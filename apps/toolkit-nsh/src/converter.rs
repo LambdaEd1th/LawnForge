@@ -217,6 +217,8 @@ pub fn with_drop(
             "wem-workspace" => "[data-testid='wem-workspace']",
             "bnk-workspace" => "[data-testid='bnk-workspace']",
             "newton-workspace" => "[data-testid='newton-workspace']",
+            "particle-workspace" => "[data-testid='particle-workspace']",
+            "reanim-workspace" => "[data-testid='reanim-workspace']",
             _ => unreachable!("unregistered converter workspace"),
         };
         if let Ok(mut events) = drops(selector, false) {

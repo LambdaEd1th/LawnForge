@@ -1,3 +1,5 @@
+mod animation_page;
+mod animation_workspace;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod archive_fixture;
 mod archive_forms;
@@ -25,7 +27,10 @@ mod pam_page;
 mod pam_stage;
 #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 mod pam_workspace;
+mod particle_page;
 mod preferences;
+mod reanim_page;
+mod reanim_workspace;
 mod rsb_page;
 mod rsb_patch_page;
 mod rsb_patch_workspace;

@@ -296,6 +296,114 @@ fn write_newton_fixtures_when_requested() {
 }
 
 #[test]
+fn write_animation_fixtures_when_requested() {
+    use particle_tool::model::ParticleDocument;
+    use reanim_codec::{ReanimTransform, ReanimVersion};
+
+    let Some(dir) = std::env::var_os("NSH_ANIMATION_FIXTURE_DIR").map(PathBuf::from) else {
+        return;
+    };
+    fs::create_dir_all(&dir).unwrap();
+    let particle = ParticleDocument::blank_particle()
+        .parse_edit("<Emitter><Name>ArchiveSnow</Name><SpawnRate>12</SpawnRate></Emitter>")
+        .unwrap();
+    let trail = ParticleDocument::blank_trail()
+        .parse_edit("<MaxPoints>42</MaxPoints><WidthOverLength>1</WidthOverLength>")
+        .unwrap();
+    let mut reanim = reanim_tool::model::blank_animation();
+    reanim.fps = 24.0;
+    reanim.tracks[0].name = "Archive Track".into();
+    reanim.tracks[0].transforms[0] = ReanimTransform {
+        x: Some(-7.0),
+        i: Some("IMAGE_REANIM_LEAF".into()),
+        ..Default::default()
+    };
+    let files = [
+        ("Snow.particle.compiled", particle.encode().unwrap()),
+        ("Smoke.trail.compiled", trail.encode().unwrap()),
+        (
+            "Walk.reanim.compiled",
+            reanim_codec::encode(&reanim, ReanimVersion::Phone64).unwrap(),
+        ),
+    ];
+    let pak = PakArchive::new(
+        EncodeOptions::default(),
+        files
+            .iter()
+            .map(|(name, data)| PakEntry::new(*name, data.clone()))
+            .collect(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("animation.pak"),
+        pak_archive::to_bytes(&pak).unwrap(),
+    )
+    .unwrap();
+    if let Some(base) = std::env::var_os("NSH_ARCHIVE_RSB_BASE") {
+        use rsb_archive::{RsbArchiveEdit, RsgPacketAddition, RsgPacketGroup, UnpackedFile};
+        let name = "Animation_Fixtures_Common";
+        let rebuilt = rsb_archive::rebuild_rsb(
+            &fs::read(base).unwrap(),
+            &RsbArchiveEdit {
+                added_packets: vec![RsgPacketAddition {
+                    name: name.into(),
+                    version: 4,
+                    compression_flags: 3,
+                    files: files
+                        .into_iter()
+                        .map(|(path, data)| UnpackedFile {
+                            path: path.into(),
+                            data,
+                            is_part1: false,
+                            part1_info: None,
+                        })
+                        .collect(),
+                    group: Some(RsgPacketGroup {
+                        name: name.into(),
+                        is_composite: false,
+                        category: ["0".into(), String::new()],
+                    }),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(dir.join("animation.rsb"), rebuilt).unwrap();
+    }
+}
+
+#[test]
+fn xfl_directory_roundtrip_and_no_overwrite() {
+    use reanim_tool::model::{blank_animation, export_xfl_folder};
+    let root = tempfile::tempdir().unwrap();
+    let mut animation = blank_animation();
+    animation.fps = 24.0;
+    animation.tracks[0].name = "Walk".into();
+    animation.tracks[0].transforms[0].i = Some("IMAGE_REANIM_LEAF".into());
+    animation.tracks[0].transforms[0].x = Some(-7.0);
+    let existing = root.path().join("walk-xfl");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("DOMDocument.xml"), "keep my project").unwrap();
+
+    let output = export_xfl_folder(root.path(), "walk-xfl", &animation).unwrap();
+    assert_eq!(output.file_name().unwrap(), "walk-xfl-2");
+    assert!(output.join("library/leaf.xml").is_file());
+    let reopened = reanim_codec::decode_xfl(&output).unwrap();
+    assert_eq!(reopened.fps, 24.0);
+    assert_eq!(reopened.tracks[0].name, "Walk");
+    assert_eq!(reopened.tracks[0].transforms[0].x, Some(-7.0));
+    assert_eq!(
+        fs::read_to_string(existing.join("DOMDocument.xml")).unwrap(),
+        "keep my project"
+    );
+    for invalid in ["../escape", "IMAGE_REANIM_AUX", "nested\\image"] {
+        animation.tracks[0].transforms[0].i = Some(invalid.into());
+        assert!(export_xfl_folder(root.path(), "invalid-xfl", &animation).is_err());
+        assert!(!root.path().join("invalid-xfl").exists());
+    }
+}
+
+#[test]
 fn directory_edits_leave_similar_prefixes_alone() {
     let mut model = Document::pak("sample.pak".into(), flat());
     model

@@ -279,7 +279,7 @@ fn write_zip(files: &Files, method: zip::CompressionMethod) -> Result<Vec<u8>, S
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn choose_directory(title: &str) -> Result<Option<PathBuf>, String> {
+pub(super) async fn choose_directory(title: &str) -> Result<Option<PathBuf>, String> {
     let dialog = nsh_core::file_dialog::OpenDialog::folders().title(title);
     Ok(pick_paths(dialog)
         .await?

@@ -385,8 +385,14 @@ impl Workspace {
                     return;
                 }
                 let destination = ToolKind::from_path(&path).filter(|kind| {
-                    matches!(kind, ToolKind::Rton | ToolKind::Wem | ToolKind::Newton)
-                        && OpenInTool::DESTINATIONS.contains(kind)
+                    matches!(
+                        kind,
+                        ToolKind::Rton
+                            | ToolKind::Wem
+                            | ToolKind::Newton
+                            | ToolKind::Particle
+                            | ToolKind::Reanim
+                    ) && OpenInTool::DESTINATIONS.contains(kind)
                 });
                 if let Some(kind) = destination {
                     self.handoff.enqueue(

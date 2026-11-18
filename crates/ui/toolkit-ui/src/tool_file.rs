@@ -64,10 +64,28 @@ impl ToolKind {
         {
             return Some(Self::Pam);
         }
-        if path.ends_with(".reanim.compiled") {
+        if [
+            ".reanim.compiled",
+            ".reanim.json",
+            ".reanim.yaml",
+            ".reanim.yml",
+            ".reanim.toml",
+        ]
+        .iter()
+        .any(|extension| path.ends_with(extension))
+        {
             return Some(Self::Reanim);
         }
-        if path.ends_with(".xml.compiled") {
+        if [
+            ".xml.compiled",
+            ".particle.compiled",
+            ".trail.compiled",
+            ".particle.xml",
+            ".trail.xml",
+        ]
+        .iter()
+        .any(|extension| path.ends_with(extension))
+        {
             return Some(Self::Particle);
         }
         if path.ends_with(".compiled.txt") {
@@ -83,7 +101,7 @@ impl ToolKind {
             "crypt" | "cryptdata" | "cdat" => Some(Self::CryptData),
             "rton" => Some(Self::Rton),
             "pam" => Some(Self::Pam),
-            "particle" => Some(Self::Particle),
+            "particle" | "trail" => Some(Self::Particle),
             "reanim" => Some(Self::Reanim),
             "wem" => Some(Self::Wem),
             "bnk" => Some(Self::Bnk),
@@ -135,6 +153,17 @@ mod tests {
             ToolKind::from_path("effect.xml.compiled"),
             Some(ToolKind::Particle)
         );
+        for name in [
+            "snow.PARTICLE.XML",
+            "snow.particle.compiled",
+            "smoke.trail.compiled",
+            "smoke.trail",
+        ] {
+            assert_eq!(ToolKind::from_path(name), Some(ToolKind::Particle));
+        }
+        for name in ["walk.reanim.json", "walk.reanim.yml", "walk.reanim.toml"] {
+            assert_eq!(ToolKind::from_path(name), Some(ToolKind::Reanim));
+        }
         assert_eq!(
             ToolKind::from_path("lawnstrings.txt.compiled"),
             Some(ToolKind::CompiledText)

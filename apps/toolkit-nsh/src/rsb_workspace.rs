@@ -31,6 +31,8 @@ pub(super) fn packet_file_tool(path: &str) -> Option<(ToolKind, &'static str)> {
         ToolKind::Newton => "在 NEWTON Manifest 中打开",
         ToolKind::Rton => "在 RTON Editor 中打开",
         ToolKind::Wem => "在 WEM Audio 中打开",
+        ToolKind::Particle => "在 Particle 中打开",
+        ToolKind::Reanim => "在 REANIM 中打开",
         _ => return None,
     };
     Some((kind, label))

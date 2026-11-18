@@ -73,19 +73,7 @@ pub async fn save_xfl(default_name: &str, reanim: &Reanim) -> Result<bool, Strin
     let Some(parent) = rfd::AsyncFileDialog::new().pick_folder().await else {
         return Ok(false);
     };
-    let mut output = parent.path().join(default_name);
-    if output.exists() {
-        for index in 2..10_000 {
-            let candidate = parent.path().join(format!("{default_name}-{index}"));
-            if !candidate.exists() {
-                output = candidate;
-                break;
-            }
-        }
-    }
-    reanim_codec::encode_xfl(reanim, &output)
-        .map(|()| true)
-        .map_err(|error| format!("无法导出 XFL：{error}"))
+    crate::model::export_xfl_folder(parent.path(), default_name, reanim).map(|_| true)
 }
 
 #[cfg(target_arch = "wasm32")]

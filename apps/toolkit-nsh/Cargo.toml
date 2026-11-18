@@ -23,11 +23,15 @@ nsh-base = { version = "=0.6.0", default-features = false, features = ["editor",
 nsh-core = { version = "=0.6.0", features = ["svg"] }
 pak-archive.workspace = true
 pak-tool = { path = "../../crates/tools/pak-tool", default-features = false }
+particle-codec.workspace = true
+particle-tool = { path = "../../crates/tools/particle-tool", default-features = false }
 pam-tool = { path = "../../crates/tools/pam-tool", default-features = false }
 pam_editor_core.workspace = true
 pam_editor_formats.workspace = true
 pam_editor_renderer.workspace = true
 pam_editor_worker.workspace = true
+reanim-codec.workspace = true
+reanim-tool = { path = "../../crates/tools/reanim-tool", default-features = false }
 rton-tool = { path = "../../crates/tools/rton-tool", default-features = false }
 rton_editor_core.workspace = true
 rsb-tool = { path = "../../crates/tools/rsb-tool", default-features = false }

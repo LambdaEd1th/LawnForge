@@ -1,5 +1,37 @@
 import { expect, open, test } from "nsh/test";
 
+test("edits Particle and REANIM documents on the native desktop", async () => {
+  const app = await open(".", { locale: "zh-CN" });
+  await app.setViewport(1440, 960);
+  await app.press("Particle Editor");
+  await app.press("id:particle-new");
+  await app.waitFor("id:particle-emitters");
+  await app.press("添加空发射器");
+  await app.waitFor("Emitter 2");
+  await app.press("删除当前发射器");
+  expect(app.texts()).not.toContain("Emitter 2");
+  await app.press("关闭 untitled.particle.xml");
+  await app.waitFor("id:particle-discard");
+  await app.press("取消");
+  await app.waitFor("id:particle-source");
+  await app.press("id:toolkit-nav-toggle");
+  await app.press("REANIM Editor");
+  await app.press("id:reanim-new");
+  await app.waitFor("id:reanim-inspector");
+  await app.press("id:reanim-add-frame");
+  await app.waitFor("text:Frame 1");
+  await app.type("X", "-12.5");
+  await app.waitFor("text:x -12.5");
+  await app.press("id:toolkit-nav-toggle");
+  await app.press("Particle Editor");
+  await app.waitFor("id:particle-emitters");
+  await app.press("id:toolkit-nav-toggle");
+  await app.press("REANIM Editor");
+  await app.waitFor("text:x -12.5");
+  await app.press("id:reanim-remove-frame");
+  await app.waitFor("text:Frame 0");
+});
+
 test("edits a NEWTON manifest on the native desktop", async () => {
   const app = await open(".", { locale: "zh-CN" });
   await app.setViewport(1440, 960);
