@@ -193,6 +193,8 @@ payloads are required.
 
 Clone with submodules and use stable Rust. On Linux, install GTK 4 and GStreamer
 development headers and `pkg-config` to build the standalone desktop application.
+Linux WEM previews also use GStreamer's base and good plugin packs for
+pitch-preserving playback speed. The Debian package installs both.
 Then install the pinned Native Shell CLI for your host (`macos`, `linux`, or
 `windows`; `arm64` or `x86_64`):
 

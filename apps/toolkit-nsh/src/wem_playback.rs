@@ -1,13 +1,31 @@
-//! Use NSH's streaming audio player for local preview. The converter's output
-//! is independent: preview normalization never changes the source bytes.
+//! Stream local previews without changing the source or converter output.
 use std::{future::poll_fn, io::Cursor, time::Duration};
 
 use nsh_core::{
     audio::{AudioEvent, PlayerSettings},
-    element::{AudioPlayer, Stored, audio_player, stored},
+    element::{Stored, stored},
     prelude::*,
 };
 use wem_audio_worker::PreparedAudio;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::Player;
+#[cfg(not(target_os = "linux"))]
+use nsh_core::element::AudioPlayer as Player;
+
+fn create_player(uri: &str) -> Result<Player, String> {
+    let settings = PlayerSettings::default();
+    #[cfg(target_os = "linux")]
+    {
+        Player::new(uri, settings)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(nsh_core::element::audio_player(uri, settings))
+    }
+}
 
 pub(super) const BARS: usize = 56;
 const RATES: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
@@ -235,7 +253,7 @@ pub(super) struct ViewState {
 
 struct Engine {
     // Drop the player before releasing its Blob or generated file.
-    player: AudioPlayer,
+    player: Player,
     _source: Source,
 }
 
@@ -253,10 +271,11 @@ pub(super) struct Playback {
 
 impl Playback {
     pub fn new(source: Result<Source, String>) -> Self {
-        let (engine, waveform, error) = match source {
-            Ok(source) => {
+        let (engine, waveform, error) = match source
+            .and_then(|source| create_player(&source.uri).map(|player| (source, player)))
+        {
+            Ok((source, player)) => {
                 let waveform = source.waveform;
-                let player = audio_player(&source.uri, PlayerSettings::default());
                 (
                     Some(Engine {
                         player,
@@ -303,7 +322,7 @@ impl Playback {
         state
     }
 
-    fn call(self, f: impl FnOnce(&AudioPlayer)) {
+    fn call(self, f: impl FnOnce(&Player)) {
         self.engine.with(|slot| {
             if let Some(handle) = slot {
                 f(&handle.player);
@@ -323,7 +342,7 @@ impl Playback {
                 s.buffering = false;
                 s.failed = None;
             }),
-            AudioEvent::Playing => self.call(AudioPlayer::pause),
+            AudioEvent::Playing => self.call(Player::pause),
             AudioEvent::Paused => self.state.update(|s| {
                 s.playing = false;
                 s.buffering = false;
@@ -367,7 +386,7 @@ impl Playback {
             }
             self.desired.set(true);
             self.state.update(|s| s.failed = None);
-            self.call(AudioPlayer::play);
+            self.call(Player::play);
         }
     }
 
@@ -378,7 +397,7 @@ impl Playback {
                 s.playing = false;
                 s.buffering = false;
             });
-            self.call(AudioPlayer::pause);
+            self.call(Player::pause);
         }
     }
 
