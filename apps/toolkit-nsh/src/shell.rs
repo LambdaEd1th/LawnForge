@@ -5,6 +5,9 @@ use toolkit_ui::{ToolFile, ToolKind};
 use crate::{pam_page::pam_page, pam_workspace::PamWorkspace};
 
 use crate::{
+    archive_model::Kind as ArchiveKind,
+    archive_page,
+    archive_workspace::Workspace as ArchiveWorkspace,
     compiled_page, compiled_workspace,
     crypt_page::{CryptWorkspace, crypt_page},
     home::{dashboard, libraries},
@@ -36,6 +39,8 @@ pub(crate) struct Shell {
     rton: RtonWorkspace,
     rsb: RsbWorkspace,
     rsb_patch: rsb_patch_workspace::Workspace,
+    pak: ArchiveWorkspace,
+    dzip: ArchiveWorkspace,
     smf: SmfWorkspace,
     compiled: compiled_workspace::Workspace,
     #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
@@ -56,6 +61,8 @@ impl Shell {
 
     fn destination_busy(self, kind: ToolKind) -> bool {
         match kind {
+            ToolKind::Pak => self.pak.io.busy.get() || self.pak.dialog.with(Option::is_some),
+            ToolKind::Dzip => self.dzip.io.busy.get() || self.dzip.dialog.with(Option::is_some),
             ToolKind::Rton => self.rton.busy.get(),
             #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
             ToolKind::Pam => self.pam.busy.get(),
@@ -66,6 +73,14 @@ impl Shell {
 
     fn open_extracted(self, kind: ToolKind, files: Vec<ToolFile>) {
         batch(|| match kind {
+            ToolKind::Pak => {
+                self.open(AppRoute::Pak);
+                self.pak.open_extracted(files);
+            }
+            ToolKind::Dzip => {
+                self.open(AppRoute::Dzip);
+                self.dzip.open_extracted(files);
+            }
             ToolKind::Rton => {
                 self.open(AppRoute::Rton);
                 self.rton
@@ -98,6 +113,8 @@ pub(crate) fn available(route: AppRoute) -> bool {
             | AppRoute::Rton
             | AppRoute::Rsb
             | AppRoute::RsbPatch
+            | AppRoute::Pak
+            | AppRoute::Dzip
             | AppRoute::Smf
             | AppRoute::CompiledText
     )
@@ -120,6 +137,8 @@ pub(crate) fn shell() -> impl IntoElement {
         rton: RtonWorkspace::new(),
         rsb: RsbWorkspace::new(open_in_tool),
         rsb_patch: rsb_patch_workspace::Workspace::new(),
+        pak: ArchiveWorkspace::new(ArchiveKind::Pak, open_in_tool),
+        dzip: ArchiveWorkspace::new(ArchiveKind::Dzip, open_in_tool),
         smf: SmfWorkspace::new(),
         compiled: compiled_workspace::Workspace::new(),
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
@@ -266,6 +285,14 @@ pub(crate) fn shell() -> impl IntoElement {
                                 }
                                 AppRoute::RsbPatch => {
                                     rsb_patch_page::page(shell.rsb_patch, palette, content_width)
+                                        .into_element()
+                                }
+                                AppRoute::Pak => {
+                                    archive_page::page(shell.pak, palette, content_width)
+                                        .into_element()
+                                }
+                                AppRoute::Dzip => {
+                                    archive_page::page(shell.dzip, palette, content_width)
                                         .into_element()
                                 }
                                 AppRoute::Smf => {

@@ -12,8 +12,12 @@ base64.workspace = true
 compiled-text-tool = { path = "../../crates/tools/compiled-text-tool", default-features = false }
 compiled_text_worker.workspace = true
 crypt-data-tool = { path = "../../crates/tools/crypt-data-tool", default-features = false }
+dzip.workspace = true
+dzip-tool = { path = "../../crates/tools/dzip-tool", default-features = false }
 nsh-base = { version = "=0.6.0", default-features = false, features = ["editor", "highlight"] }
 nsh-core = { version = "=0.6.0", features = ["svg"] }
+pak-archive.workspace = true
+pak-tool = { path = "../../crates/tools/pak-tool", default-features = false }
 pam-tool = { path = "../../crates/tools/pam-tool", default-features = false }
 pam_editor_core.workspace = true
 pam_editor_formats.workspace = true
@@ -38,6 +42,7 @@ url = "2.5"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 nsh-i18n = { version = "=0.6.0", features = ["build"] }
+serde-rton.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-channel.workspace = true
@@ -55,6 +60,7 @@ web-sys = { workspace = true, features = [
     "ErrorEvent", "HtmlElement", "HtmlInputElement", "MessageEvent", "MouseEvent", "Node",
     "Storage", "Url", "Window", "Worker", "WorkerOptions", "WorkerType",
 ] }
+zip.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "=0.6.0", default-features = false, features = ["svg"] }

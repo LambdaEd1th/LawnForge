@@ -1,5 +1,26 @@
 import { expect, open, test } from "nsh/test";
 
+test("mounts the PAK workspace and creates a DZip archive", async () => {
+  const app = await open(".");
+  await app.setViewport(1440, 960);
+  await app.press("PAK Archive");
+  await app.waitFor("id:pak-workspace");
+  expect(app.texts()).toContain("打开 PopCap PAK");
+  await app.press("id:toolkit-nav-toggle");
+  await app.press("DZip Archive");
+  await app.press("id:archive-new");
+  await app.waitFor("archive.dz");
+  await app.press("归档设置");
+  await app.waitFor("id:archive-edit-dialog");
+  expect(app.texts()).toContain("分卷数量");
+  await app.press("DZ Common Buffer");
+  await app.press("应用");
+  await app.press("关闭 archive.dz");
+  await app.waitFor("尚未保存");
+  await app.press("取消");
+  await app.waitFor("archive.dz");
+});
+
 test("opens both RSBP workflow dialogs", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);

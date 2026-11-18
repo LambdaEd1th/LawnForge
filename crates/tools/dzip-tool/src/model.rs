@@ -3,60 +3,60 @@ use std::sync::Arc;
 use dzip::{Compression, RangeSettings};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct NamedBytes {
-    pub(crate) name: String,
-    pub(crate) bytes: Vec<u8>,
+pub struct NamedBytes {
+    pub name: String,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SegmentRecipe {
-    pub(crate) length: usize,
-    pub(crate) raw_flags: u16,
-    pub(crate) volume: u16,
+pub struct SegmentRecipe {
+    pub length: usize,
+    pub raw_flags: u16,
+    pub volume: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct EntrySummary {
-    pub(crate) id: usize,
-    pub(crate) path: String,
-    pub(crate) size: u64,
-    pub(crate) packed_size: Option<u64>,
-    pub(crate) compression: Compression,
-    pub(crate) volume: u16,
-    pub(crate) chunks: usize,
-    pub(crate) segments: Vec<SegmentRecipe>,
+pub struct EntrySummary {
+    pub id: usize,
+    pub path: String,
+    pub size: u64,
+    pub packed_size: Option<u64>,
+    pub compression: Compression,
+    pub volume: u16,
+    pub chunks: usize,
+    pub segments: Vec<SegmentRecipe>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ArchiveSummary {
-    pub(crate) session_id: u64,
-    pub(crate) name: String,
-    pub(crate) entries: Vec<EntrySummary>,
-    pub(crate) source_size: u64,
-    pub(crate) source_complete: bool,
-    pub(crate) unpacked_size: u64,
-    pub(crate) chunk_count: usize,
-    pub(crate) volume_count: usize,
-    pub(crate) loaded_volume_count: usize,
-    pub(crate) range_settings: RangeSettings,
-    pub(crate) use_common_buffer: bool,
+pub struct ArchiveSummary {
+    pub session_id: u64,
+    pub name: String,
+    pub entries: Vec<EntrySummary>,
+    pub source_size: u64,
+    pub source_complete: bool,
+    pub unpacked_size: u64,
+    pub chunk_count: usize,
+    pub volume_count: usize,
+    pub loaded_volume_count: usize,
+    pub range_settings: RangeSettings,
+    pub use_common_buffer: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DraftEntry {
-    pub(crate) id: u64,
-    pub(crate) source_id: Option<usize>,
-    pub(crate) path: String,
-    pub(crate) bytes: Option<Arc<[u8]>>,
-    pub(crate) size: u64,
-    pub(crate) packed_size: Option<u64>,
-    pub(crate) compression: Compression,
-    pub(crate) volume: u16,
-    pub(crate) segments: Option<Vec<SegmentRecipe>>,
+pub struct DraftEntry {
+    pub id: u64,
+    pub source_id: Option<usize>,
+    pub path: String,
+    pub bytes: Option<Arc<[u8]>>,
+    pub size: u64,
+    pub packed_size: Option<u64>,
+    pub compression: Compression,
+    pub volume: u16,
+    pub segments: Option<Vec<SegmentRecipe>>,
 }
 
 impl DraftEntry {
-    pub(crate) fn from_summary(entry: EntrySummary) -> Self {
+    pub fn from_summary(entry: EntrySummary) -> Self {
         Self {
             id: entry.id as u64 + 1,
             source_id: Some(entry.id),
@@ -70,12 +70,7 @@ impl DraftEntry {
         }
     }
 
-    pub(crate) fn replacement(
-        id: u64,
-        path: String,
-        bytes: Vec<u8>,
-        compression: Compression,
-    ) -> Self {
+    pub fn replacement(id: u64, path: String, bytes: Vec<u8>, compression: Compression) -> Self {
         let size = bytes.len() as u64;
         Self {
             id,
@@ -90,14 +85,14 @@ impl DraftEntry {
         }
     }
 
-    pub(crate) fn replace_bytes(&mut self, bytes: Vec<u8>) {
+    pub fn replace_bytes(&mut self, bytes: Vec<u8>) {
         self.size = bytes.len() as u64;
         self.bytes = Some(Arc::from(bytes));
         self.packed_size = None;
         self.segments = None;
     }
 
-    pub(crate) fn replace_compression(&mut self, compression: Compression) {
+    pub fn replace_compression(&mut self, compression: Compression) {
         if self.compression != compression {
             self.compression = compression;
             self.packed_size = None;
@@ -105,7 +100,7 @@ impl DraftEntry {
         }
     }
 
-    pub(crate) fn replace_volume(&mut self, volume: u16) {
+    pub fn replace_volume(&mut self, volume: u16) {
         if self.volume != volume {
             self.volume = volume;
             self.packed_size = None;
@@ -115,24 +110,24 @@ impl DraftEntry {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct BuildRequest {
-    pub(crate) source_session: Option<u64>,
-    pub(crate) archive_name: String,
-    pub(crate) volume_count: usize,
-    pub(crate) alignment: u32,
-    pub(crate) range_settings: RangeSettings,
-    pub(crate) use_common_buffer: bool,
-    pub(crate) entries: Vec<DraftEntry>,
+pub struct BuildRequest {
+    pub source_session: Option<u64>,
+    pub archive_name: String,
+    pub volume_count: usize,
+    pub alignment: u32,
+    pub range_settings: RangeSettings,
+    pub use_common_buffer: bool,
+    pub entries: Vec<DraftEntry>,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct BuiltArchive {
-    pub(crate) volumes: Vec<NamedBytes>,
-    pub(crate) summary: ArchiveSummary,
+pub struct BuiltArchive {
+    pub volumes: Vec<NamedBytes>,
+    pub summary: ArchiveSummary,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct MaterializeRequest {
-    pub(crate) source_session: Option<u64>,
-    pub(crate) entries: Vec<DraftEntry>,
+pub struct MaterializeRequest {
+    pub source_session: Option<u64>,
+    pub entries: Vec<DraftEntry>,
 }

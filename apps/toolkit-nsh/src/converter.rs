@@ -212,6 +212,8 @@ pub fn with_drop(
             "smf-workspace" => "[data-testid='smf-workspace']",
             "compiled-workspace" => "[data-testid='compiled-workspace']",
             "rsb-patch-workspace" => "[data-testid='rsb-patch-workspace']",
+            "pak-workspace" => "[data-testid='pak-workspace']",
+            "dzip-workspace" => "[data-testid='dzip-workspace']",
             _ => unreachable!("unregistered converter workspace"),
         };
         if let Ok(mut events) = drops(selector, false) {

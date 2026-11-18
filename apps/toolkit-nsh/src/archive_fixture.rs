@@ -1,0 +1,185 @@
+use std::{fs, path::PathBuf};
+
+use dzip::{ArchiveBuilder, Compression, EntryOptions, MemoryVolumeSink, PackOptions};
+use pak_archive::{
+    EncodeOptions, PakArchive, PakCompression, PakEntry, PakFormat, ZipCompression,
+    ZipEntryMetadata,
+};
+
+use crate::archive_model::{Document, Target};
+
+fn flat() -> PakArchive {
+    let config = serde_json::json!({"test": "PAK → RTON", "value": 42});
+    PakArchive::new(
+        EncodeOptions {
+            format: PakFormat::pc(PakCompression::None),
+            ..Default::default()
+        },
+        vec![
+            PakEntry::new("assets/config.txt", b"original config".to_vec())
+                .with_popcap_time(116_444_736_000_000_000),
+            PakEntry::new("assets/sample.rton", serde_rton::to_bytes(&config).unwrap()),
+            PakEntry::new("assets_extra/keep.txt", b"separate directory".to_vec()),
+        ],
+    )
+    .unwrap()
+}
+
+fn tv() -> PakArchive {
+    let mut meta = ZipEntryMetadata::new(ZipCompression::Stored);
+    meta.set_comment("keep this entry comment");
+    meta.set_unix_mode(Some(0o644));
+    let mut archive = PakArchive::new(
+        EncodeOptions {
+            format: PakFormat::TvZip {
+                compression: ZipCompression::Stored,
+            },
+            ..Default::default()
+        },
+        vec![
+            PakEntry::directory("empty"),
+            PakEntry::new("stored.txt", b"TV metadata".to_vec())
+                .with_zip_metadata(Some((43_219, 0)), meta),
+        ],
+    )
+    .unwrap();
+    archive
+        .set_zip_comment(b"keep the archive comment".to_vec())
+        .unwrap();
+    archive
+}
+
+fn dz(volumes: &[&str]) -> Vec<Vec<u8>> {
+    let mut builder = ArchiveBuilder::with_options(PackOptions {
+        volume_names: volumes.iter().copied().map(String::from).collect(),
+        ..Default::default()
+    });
+    builder
+        .add_bytes(
+            "scene/local.txt",
+            b"base volume".to_vec(),
+            EntryOptions::new().compression(Compression::Copy),
+        )
+        .unwrap();
+    builder
+        .add_bytes(
+            "scene/extra.txt",
+            b"auxiliary volume".to_vec(),
+            EntryOptions::new()
+                .compression(Compression::Zlib)
+                .volume((volumes.len() - 1) as u16),
+        )
+        .unwrap();
+    let mut sink = MemoryVolumeSink::default();
+    assert_eq!(
+        builder.write_to_sink(&mut sink).unwrap().volumes,
+        volumes.len()
+    );
+    (0..volumes.len())
+        .map(|id| sink.volume(id as u16).unwrap().to_vec())
+        .collect()
+}
+
+#[test]
+fn write_archive_fixtures_when_requested() {
+    let Some(dir) = std::env::var_os("NSH_ARCHIVE_FIXTURE_DIR").map(PathBuf::from) else {
+        return;
+    };
+    fs::create_dir_all(&dir).unwrap();
+    let flat = pak_archive::to_bytes(&flat()).unwrap();
+    fs::write(dir.join("sample.pak"), &flat).unwrap();
+    fs::write(
+        dir.join("tvsample.zip"),
+        pak_archive::to_bytes(&tv()).unwrap(),
+    )
+    .unwrap();
+    let names = ["split.dz", "split.001"];
+    for (name, bytes) in names.into_iter().zip(dz(&names)) {
+        fs::write(dir.join(name), bytes).unwrap();
+    }
+    if let Some(base) = std::env::var_os("NSH_ARCHIVE_RSB_BASE") {
+        use rsb_archive::{RsbArchiveEdit, RsgPacketAddition, RsgPacketGroup, UnpackedFile};
+        let file = |path: &str, data| UnpackedFile {
+            path: path.into(),
+            data,
+            is_part1: false,
+            part1_info: None,
+        };
+        let nested = rsb_archive::rebuild_rsb(
+            &fs::read(base).unwrap(),
+            &RsbArchiveEdit {
+                added_packets: vec![RsgPacketAddition {
+                    name: "Nested_Common".into(),
+                    version: 4,
+                    compression_flags: 3,
+                    files: vec![
+                        file("nested/nested-example.pak", flat),
+                        file(
+                            "nested/nested-example.dz",
+                            dz(&["nested-example.dz"]).pop().unwrap(),
+                        ),
+                    ],
+                    group: Some(RsgPacketGroup {
+                        name: "Nested_Common".into(),
+                        is_composite: false,
+                        category: ["0".into(), String::new()],
+                    }),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(dir.join("nested.rsb"), nested).unwrap();
+    }
+}
+
+#[test]
+fn directory_edits_leave_similar_prefixes_alone() {
+    let mut model = Document::pak("sample.pak".into(), flat());
+    model
+        .rename(&Target::Directory("assets".into()), "changed")
+        .unwrap();
+    assert!(model.catalog.directories.contains("assets_extra"));
+    assert_eq!(model.catalog.entries_in("changed"), 2);
+    assert!(model.dirty);
+    model.delete(&Target::Directory("changed".into())).unwrap();
+    assert_eq!(model.catalog.entries.len(), 1);
+    assert_eq!(model.catalog.entries[0].path, "assets_extra/keep.txt");
+}
+
+#[test]
+fn lossless_pak_model_protects_zip_specific_metadata() {
+    let mut model = Document::pak("tvsample.zip".into(), tv());
+    let result = model.pak_options(EncodeOptions {
+        format: PakFormat::plain(PakCompression::None),
+        ..Default::default()
+    });
+    assert!(result.is_err());
+    assert!(!model.dirty);
+    assert_eq!(model.format(), "TV ZIP · Stored");
+}
+
+#[test]
+fn dzip_session_is_released_after_the_last_document_is_dropped() {
+    use dzip_tool::processing;
+    use toolkit_ui::ToolFile;
+
+    let input = crate::archive_io::Input::Extracted(ToolFile::new(
+        "test.dz",
+        dz(&["test.dz"]).pop().unwrap(),
+    ));
+    let doc = pollster::block_on(crate::archive_io::open_dzip(vec![input])).unwrap();
+    let crate::archive_model::Data::Dzip(draft) = &doc.data else {
+        panic!("expected DZip");
+    };
+    let read = draft.materialize(None);
+    let snapshot = doc.clone();
+    drop(doc);
+    assert!(pollster::block_on(processing::materialize_entries(read.clone())).is_ok());
+    drop(snapshot);
+    assert!(
+        pollster::block_on(processing::materialize_entries(read))
+            .unwrap_err()
+            .contains("已失效")
+    );
+}

@@ -18,6 +18,8 @@ pub(crate) struct OpenInTool(Signal<VecDeque<Request>>);
 
 impl OpenInTool {
     pub const DESTINATIONS: &[ToolKind] = &[
+        ToolKind::Pak,
+        ToolKind::Dzip,
         ToolKind::Rton,
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         ToolKind::Pam,

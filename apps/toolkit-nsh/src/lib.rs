@@ -1,3 +1,10 @@
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod archive_fixture;
+mod archive_forms;
+mod archive_io;
+mod archive_model;
+mod archive_page;
+mod archive_workspace;
 #[cfg(target_arch = "wasm32")]
 mod browser_files;
 mod compiled_page;

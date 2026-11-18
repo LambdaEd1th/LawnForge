@@ -1,10 +1,16 @@
+#[cfg(feature = "dioxus-ui")]
 mod app;
+pub mod model;
+#[cfg(feature = "dioxus-ui")]
 mod platform;
 
+#[cfg(feature = "dioxus-ui")]
 use dioxus::prelude::*;
 use std::sync::Arc;
+#[cfg(feature = "dioxus-ui")]
 use toolkit_ui::ToolSurface;
 
+#[cfg(feature = "dioxus-ui")]
 pub use app::PakArchivePage;
 
 #[derive(Clone, Debug)]
@@ -26,6 +32,7 @@ pub struct PakWemOpenRequest {
 }
 
 /// Mount the PopCap PAK archive workspace inside the Toolkit shell.
+#[cfg(feature = "dioxus-ui")]
 #[component]
 pub fn PakTool(
     on_open_newton: Option<EventHandler<PakNewtonOpenRequest>>,

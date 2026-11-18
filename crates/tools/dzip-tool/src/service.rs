@@ -352,7 +352,7 @@ fn portable_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-pub(crate) fn normalize_archive_name(value: &str) -> String {
+pub fn normalize_archive_name(value: &str) -> String {
     let value = value.trim();
     let name = if value.is_empty() { "archive" } else { value };
     let lower = name.to_ascii_lowercase();

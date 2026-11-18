@@ -1,0 +1,284 @@
+// Generate fixtures:
+// NSH_ARCHIVE_FIXTURE_DIR="$PWD/target/nsh-archive-fixtures" \
+// NSH_ARCHIVE_RSB_BASE="$PWD/target/resource-edit.rsb" \
+// cargo test -p toolkit-nsh --lib write_archive_fixtures_when_requested
+const assert = require('node:assert/strict');
+const { access, readFile } = require('node:fs/promises');
+const { resolve } = require('node:path');
+const { inflateRawSync } = require('node:zlib');
+const { chromium, webkit } = require('playwright');
+
+const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
+const dir = process.env.NSH_ARCHIVE_FIXTURE_DIR || resolve(__dirname, '../../target/nsh-archive-fixtures');
+const screenshots = process.env.NSH_SCREENSHOT_DIR;
+const path = name => resolve(dir, name);
+const payload = (name, buffer) => ({ name, buffer: Buffer.from(buffer), mimeType: 'application/octet-stream' });
+const changed = Buffer.from('updated data from NSH\n');
+
+function zipEntries(zip) {
+  const result = new Map();
+  let offset = 0;
+  while (offset + 30 <= zip.length && zip.readUInt32LE(offset) === 0x04034b50) {
+    const flags = zip.readUInt16LE(offset + 6);
+    const method = zip.readUInt16LE(offset + 8);
+    const compressed = zip.readUInt32LE(offset + 18);
+    const nameLength = zip.readUInt16LE(offset + 26);
+    const extraLength = zip.readUInt16LE(offset + 28);
+    const name = zip.subarray(offset + 30, offset + 30 + nameLength).toString();
+    offset += 30 + nameLength + extraLength;
+    assert.equal(flags & 8, 0, 'exports use a seekable ZIP writer');
+    assert.ok(method === 0 || method === 8, `ZIP method ${method}`);
+    const bytes = zip.subarray(offset, offset + compressed);
+    result.set(name, method === 8 ? inflateRawSync(bytes) : bytes);
+    offset += compressed;
+  }
+  return result;
+}
+
+function controls(page, engine, workspace) {
+  const app = page.getByTestId(workspace);
+  const id = name => app.getByTestId(name);
+  const button = (name, scope = app) => scope.getByRole('button', { name, exact: true });
+  const tab = name => app.getByRole('tab', { name, exact: true });
+  const panel = id('tool-drawer-panel');
+  const handle = id('tool-drawer-handle');
+  const inspector = id('archive-inspector');
+  const search = id('archive-search').locator('input');
+  const status = id('archive-status');
+  const dialog = page.getByTestId('archive-edit-dialog');
+  const row = (name, directory = false) => id(directory ? 'archive-directory-row' : 'archive-file-row').and(button(name));
+  const enter = name => row(name, true).dblclick();
+  const route = async name => {
+    const sidebar = page.getByTestId('toolkit-sidebar');
+    if (!await sidebar.isVisible()) await page.getByTestId('toolkit-nav-toggle').click();
+    await button(name, sidebar).click();
+  };
+  const pick = async (trigger, files) => {
+    const pending = page.waitForEvent('filechooser');
+    await trigger.click();
+    await (await pending).setFiles(files);
+  };
+  const drawer = async open => {
+    if (open !== await panel.isVisible()) await handle.click();
+    await panel.waitFor({ state: open ? 'visible' : 'hidden' });
+  };
+  const run = async name => {
+    await drawer(true);
+    await button(name, panel).click();
+    if (await panel.isVisible()) await drawer(false);
+  };
+  const download = async (trigger, name) => {
+    const pending = page.waitForEvent('download');
+    await trigger.click();
+    const file = await pending;
+    assert.equal(file.suggestedFilename(), name);
+    return readFile(await file.path());
+  };
+  const save = async (action, name) => {
+    await drawer(true);
+    const data = await download(button(action, panel), name);
+    await drawer(false);
+    return data;
+  };
+  const select = async (label, value, scope = dialog) => {
+    await scope.getByRole('combobox', { name: label, exact: true }).click();
+    await page.getByRole('option', { name: value, exact: true }).click();
+  };
+  const submit = async (name = '应用', closes = true) => {
+    await button(name, dialog).click();
+    if (closes) await dialog.waitFor({ state: 'hidden' });
+  };
+  const capture = async name => {
+    if (screenshots) await page.screenshot({ path: resolve(screenshots, `${engine}-${name}.png`) });
+  };
+  return { app, id, button, tab, panel, inspector, search, status, dialog, row,
+    enter, route, pick, drawer, run, download, save, select, submit, capture };
+}
+
+async function pak(page, h) {
+  await h.route('PAK Archive');
+  await h.id('archive-open').waitFor();
+  await h.capture('pak-empty');
+  await h.pick(h.id('archive-open'), [path('sample.pak')]);
+  await h.tab('sample.pak').waitFor();
+  await h.enter('assets');
+  await h.row('config.txt').click();
+  await h.inspector.getByText('1970-01-01 00:00:00', { exact: true }).waitFor();
+  await h.capture('pak-loaded');
+  await h.pick(h.button('替换', h.inspector), payload('replacement.txt', changed));
+  await h.id('archive-dirty-tab').waitFor();
+
+  // The row menu must operate on the right-clicked file, not an old selection.
+  await h.row('config.txt').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '重命名', exact: true }).click();
+  await h.dialog.getByRole('textbox', { name: '新名称', exact: true }).fill('renamed.txt');
+  await h.submit();
+  await h.row('renamed.txt').waitFor();
+
+  await h.row('sample.rton').dblclick();
+  const rton = page.getByTestId('rton-workspace');
+  await rton.getByTestId('rton-hex').waitFor();
+  await rton.getByTestId('tool-drawer-handle').click();
+  await rton.getByTestId('rton-mode-json').click();
+  const json = await h.download(rton.getByTestId('rton-save'), 'sample.json');
+  assert.deepEqual(JSON.parse(json.toString()), { test: 'PAK → RTON', value: 42 });
+  await h.route('PAK Archive');
+  await h.id('archive-breadcrumb').getByText('assets', { exact: true }).waitFor();
+  await h.row('renamed.txt').click();
+  assert.deepEqual(zipEntries(await h.download(h.button('提取', h.inspector), 'sample-extracted.zip'))
+    .get('assets/renamed.txt'), changed);
+  await h.button('关闭 sample.pak').click();
+  await h.dialog.getByText(/包含尚未保存/).waitFor();
+  await h.submit('取消');
+
+  await h.run('归档属性');
+  await h.select('输出格式', 'PC XOR · zlib');
+  await h.select('压缩级别', '最佳');
+  await h.submit();
+  const bytes = await h.save('另存为', 'sample.pak');
+  await h.pick(h.id('archive-open-tab'), payload('roundtrip.pak', bytes));
+  await h.tab('roundtrip.pak').waitFor();
+  await h.inspector.getByText('PC XOR · zlib', { exact: true }).first().waitFor();
+  await h.enter('assets');
+  await h.row('renamed.txt').click();
+  assert.deepEqual(zipEntries(await h.download(h.button('提取', h.inspector), 'roundtrip-extracted.zip'))
+    .get('assets/renamed.txt'), changed);
+
+  await h.pick(h.id('archive-open-tab'), [path('tvsample.zip')]);
+  await h.tab('tvsample.zip').waitFor();
+  await h.run('归档属性');
+  await h.select('输出格式', 'Plain · Raw');
+  await h.submit('应用', false);
+  await h.dialog.getByRole('alert').filter({ hasText: /无法无损转换/ }).waitFor();
+  await h.submit('取消');
+  assert.equal(await h.id('archive-dirty-tab').count(), 0);
+  await h.run('新建文件夹');
+  await h.dialog.getByRole('textbox', { name: '文件夹名称', exact: true }).fill('new-dir');
+  await h.submit('创建');
+  await h.row('new-dir', true).waitFor();
+  const zip = await h.save('另存为', 'tvsample.zip');
+  assert.ok(zip.includes(Buffer.from('keep the archive comment')));
+  assert.ok(zip.includes(Buffer.from('keep this entry comment')));
+  assert.equal(zipEntries(zip).get('stored.txt').toString(), 'TV metadata');
+  await h.row('new-dir', true).click();
+  await h.button('删除', h.inspector).click();
+  await h.submit('删除');
+  await h.row('new-dir', true).waitFor({ state: 'hidden' });
+  await h.button('关闭 tvsample.zip').click();
+  await h.submit('放弃更改');
+  await h.tab('tvsample.zip').waitFor({ state: 'hidden' });
+}
+
+async function dzip(page, h) {
+  await h.route('DZip Archive');
+  await h.capture('dzip-empty');
+  await h.pick(h.id('archive-open'), [path('split.dz')]);
+  await h.id('archive-volume-warning').waitFor();
+  await h.enter('scene');
+  await h.row('extra.txt').click();
+  await h.button('提取', h.inspector).click();
+  await h.status.getByRole('alert').waitFor();
+  await h.button('关闭 split.dz').click();
+
+  await h.pick(h.id('archive-open'), [path('split.001'), path('split.dz')]);
+  await h.tab('split.dz').waitFor();
+  assert.equal(await h.id('archive-volume-warning').count(), 0);
+  await h.enter('scene');
+  await h.capture('dzip-loaded');
+  await h.row('extra.txt').click();
+  assert.equal(zipEntries(await h.download(h.button('提取', h.inspector), 'dzip-extracted.zip'))
+    .get('scene/extra.txt').toString(), 'auxiliary volume');
+  await h.pick(h.button('替换', h.inspector), payload('replacement.txt', changed));
+  await h.select('压缩算法', 'Copy', h.inspector);
+  await h.select('分卷', 'Volume 0', h.inspector);
+
+  await h.run('归档设置');
+  await h.dialog.getByRole('textbox', { name: '归档文件名', exact: true }).fill('roundtrip.dzip');
+  await h.select('数据对齐', '512 B');
+  await h.select('新增文件默认算法', 'LZMA');
+  await h.submit();
+  await h.drawer(true);
+  await h.pick(h.button('添加文件', h.panel), payload('added.txt', 'fresh LZMA entry'));
+  await h.drawer(false);
+  await h.row('added.txt').waitFor();
+  const group = zipEntries(await h.save('保存', 'roundtrip-volumes.zip'));
+  assert.deepEqual([...group.keys()], ['roundtrip.dzip', 'roundtrip.001']);
+  await h.button('关闭 roundtrip.dzip').click();
+  await h.pick(h.id('archive-open'), [...group].map(([name, bytes]) => payload(name, bytes)));
+  await h.tab('roundtrip.dzip').waitFor();
+  await h.row('scene', true).click();
+  const checked = zipEntries(await h.download(h.button('提取', h.inspector), 'dzip-extracted.zip'));
+  assert.deepEqual(checked.get('scene/extra.txt'), changed);
+  assert.equal(checked.get('scene/local.txt').toString(), 'base volume');
+  assert.equal(checked.get('scene/added.txt').toString(), 'fresh LZMA entry');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width <= 390);
+  await h.capture('dzip-narrow');
+  await h.button('关闭 roundtrip.dzip').click();
+  await h.id('archive-new').click();
+  await h.tab('archive.dz').waitFor();
+  await h.drawer(true);
+  await h.pick(h.button('添加文件', h.panel), payload('small.txt', 'new DZip archive'));
+  await h.drawer(false);
+  await h.row('small.txt').waitFor();
+  const single = await h.save('保存', 'archive.dz');
+  assert.equal(single.subarray(0, 4).toString(), 'DTRZ');
+}
+
+async function nested(page, h) {
+  if (!await access(path('nested.rsb')).then(() => true, () => false)) return;
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await h.route('RSB Archive');
+  await h.pick(page.getByTestId('rsb-open'), [path('nested.rsb')]);
+  await page.getByRole('tab', { name: 'nested.rsb', exact: true }).waitFor();
+  await page.getByTestId('rsb-show-resources').click();
+  await page.getByTestId('rsb-catalog-ready').waitFor();
+  const search = page.getByTestId('rsb-resource-search').locator('input');
+  for (const [name, target] of [['nested-example.pak', 'pak-workspace'], ['nested-example.dz', 'dzip-workspace']]) {
+    await search.fill(name);
+    await page.getByTestId('rsb-resource-row').filter({ hasText: name }).click();
+    await page.getByTestId('rsb-open-resource').click();
+    await page.getByTestId(target).getByRole('tab', { name, exact: true }).waitFor();
+    await h.route('RSB Archive');
+    assert.equal(await search.inputValue(), name);
+  }
+  console.log('RSB → PAK and DZip in-memory handoffs: OK');
+}
+
+async function check(engine) {
+  const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
+    ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
+  let page;
+  try {
+    page = await browser.newPage({
+      locale: 'zh-CN',
+      colorScheme: process.env.NSH_TEST_COLOR_SCHEME || 'dark',
+      viewport: { width: 1440, height: 960 },
+    });
+    page.setDefaultTimeout(20_000);
+    const errors = [];
+    page.on('pageerror', error => { errors.push(error.message); console.error(error); });
+    await page.goto(url);
+    await page.getByTestId('toolkit-sidebar').waitFor();
+    const helpers = workspace => controls(page, engine.name(), workspace);
+    await pak(page, helpers('pak-workspace'));
+    console.log(engine.name(), 'PAK edits, ZIP metadata, validated save/reopen, RTON handoff: OK');
+    await dzip(page, helpers('dzip-workspace'));
+    console.log(engine.name(), 'DZip partial/full volumes, edits, algorithms, split and single save: OK');
+    await nested(page, helpers('pak-workspace'));
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    if (screenshots && page) {
+      await page.screenshot({ path: resolve(screenshots, `${engine.name()}-archives-failure.png`) }).catch(() => {});
+    }
+    throw error;
+  } finally {
+    await browser.close();
+  }
+}
+
+(async () => {
+  for (const engine of [chromium, webkit]) {
+    if (!process.env.NSH_TEST_BROWSER || process.env.NSH_TEST_BROWSER === engine.name()) await check(engine);
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

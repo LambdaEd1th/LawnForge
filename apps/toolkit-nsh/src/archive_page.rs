@@ -1,0 +1,1239 @@
+use std::sync::Arc;
+
+use nsh_base::{SelectItem, context_menu, menu_item, menu_separator};
+use nsh_core::{keymap::Keystroke, prelude::*};
+use pak_archive::PakEntryKind;
+use pak_tool::model as pak;
+use rsb_tool::view_model::BrowserSortKey;
+
+use crate::{
+    archive_forms,
+    archive_model::{
+        Data, Document, Kind, Row, Target, compression_label, leaf, parse_compression,
+    },
+    archive_workspace::{Dialog, Tab, Workspace},
+    converter::{self as ui, ARCHIVE, CODE, DOWNLOAD, FILE, FOLDER, SETTINGS, SHIELD},
+    rsb_page::{UP, input_field, live_rows, row_layout},
+    ui::{Palette, button, card, icon, label},
+};
+
+const PANELS: &str = "M3 4h18v16H3V4Zm6 0v16m6-16v16";
+const TREE: &str = "M4 4v16m0-12h5m-5 8h5m2-10h9v4h-9V6Zm0 8h9v4h-9v-4Z";
+const NEW: &str = "M12 5v14M5 12h14";
+const REPLACE: &str = "M4 7h16l-4-4m4 14H4l4 4";
+const PENCIL: &str = "m4 16 11-11 4 4L8 20H4v-4Zm9-9 4 4";
+const DELETE: &str = "M4 6h16m-13 0 1 14h8l1-14m-8 0V3h6v3";
+const LINK: &str =
+    "M10 14l4-4m-6 6-2 2a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0m2 6a3 3 0 0 0 4 0l5-5a3 3 0 0 0-4-4l-2 2";
+const SEARCH: &str = "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 4 6 6";
+const ROW_HEIGHT: f32 = 43.0;
+
+pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
+    let drop_hint = match state.kind {
+        Kind::Pak => "松开以打开 PAK / TV ZIP",
+        Kind::Dzip => "松开以打开 DZip 归档和分卷",
+    };
+    let page = ui::frame(width, 10.0)
+        .pt(px(3.0))
+        .capture_keys(KeyCapture::keys(
+            ["ctrl+s", "cmd+s", "ctrl+o", "cmd+o"]
+                .into_iter()
+                .filter_map(|binding| Keystroke::parse_with(binding, false).ok()),
+        ))
+        .on_key_down(move |event: &KeyEvent| {
+            if (event.modifiers.cmd || event.modifiers.ctrl)
+                && !event.modifiers.alt
+                && state.dialog.get_untracked().is_none()
+            {
+                match event.key.as_str() {
+                    "o" | "O" => state.choose(),
+                    "s" | "S" => {
+                        if let Some(tab) = state.active.get_untracked() {
+                            state.save(tab);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .child(when(
+            move || state.tabs.with(|tabs| !tabs.is_empty()),
+            move || tabs(state, palette),
+        ))
+        .child(
+            ui::workspace_card(palette, state.io, drop_hint)
+                .rounded(px(18.0))
+                .child(dynamic(move || match state.active.get() {
+                    Some(tab) => document(state, tab, palette, width),
+                    None => empty(state, palette),
+                }))
+                .child(ui::status(state.io, palette).test_id("archive-status")),
+        )
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .left(px(if width > 720.0 { -12.0 } else { 0.0 }))
+                .pointer_events(PointerEvents::None)
+                .child(
+                    state
+                        .drawer
+                        .overlay(palette, width, move || drawer(state, palette)),
+                ),
+        )
+        .child(dynamic(move || {
+            state
+                .dialog
+                .get()
+                .map(|dialog| archive_forms::dialog(state, dialog, palette, width))
+        }));
+    ui::with_drop(page, state.kind.test_id(), state.io, move |files| {
+        state.drop_files(files)
+    })
+}
+
+fn tabs(state: Workspace, palette: Palette) -> View {
+    ui::tab_row(palette).child(
+        scroll().horizontal().w_full().h_full().child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(8.0))
+                .child(each(
+                    state.tabs,
+                    |tab| tab.id,
+                    move |tab, _| {
+                        let tab = tab.get_untracked();
+                        dynamic(move || {
+                            tab.doc.with(|doc| {
+                                ui::file_tab(
+                                    palette,
+                                    doc.name.clone(),
+                                    state.active.get() == Some(tab),
+                                    doc.dirty,
+                                    move || state.activate(tab),
+                                    move || state.close_request(tab),
+                                )
+                                .test_id(if doc.dirty {
+                                    "archive-dirty-tab"
+                                } else {
+                                    "archive-tab"
+                                })
+                                .w(px(250.0))
+                            })
+                        })
+                    },
+                ))
+                .child(
+                    ui::add_tab(palette, move || state.choose())
+                        .test_id("archive-open-tab")
+                        .disabled(move || state.io.busy.get()),
+                ),
+        ),
+    )
+}
+
+fn drawer(state: Workspace, palette: Palette) -> View {
+    let (open, save, validate, properties) = match state.kind {
+        Kind::Pak => ("打开 PAK", "另存为", "校验归档", "归档属性"),
+        Kind::Dzip => ("打开 DZip", "保存", "检查归档", "归档设置"),
+    };
+    view()
+        .gap(px(7.0))
+        .child(toggle(
+            palette,
+            "显示或隐藏目录",
+            TREE,
+            state.tree,
+            move || state.active.get().is_none(),
+        ))
+        .child(
+            ui::action(palette, open, Some(FOLDER), true, move || state.choose())
+                .disabled(move || state.io.busy.get()),
+        )
+        .child(dynamic(move || {
+            let tab = state.active.get();
+            let busy = move || state.io.busy.get();
+            view()
+                .gap(px(7.0))
+                .child(
+                    ui::action(palette, "返回上级", Some(UP), false, move || {
+                        if let Some(tab) = tab {
+                            tab.up(state.kind);
+                        }
+                    })
+                    .disabled(move || {
+                        busy() || tab.is_none_or(|tab| tab.directory.with(String::is_empty))
+                    }),
+                )
+                .child(
+                    ui::action(palette, "提取", Some(DOWNLOAD), false, move || {
+                        if let Some(tab) = tab {
+                            state.extract(tab, tab.selection.get_untracked());
+                        }
+                    })
+                    .disabled(move || busy() || tab.is_none()),
+                )
+                .child(
+                    ui::action(palette, "添加文件", Some(FILE), false, move || {
+                        if let Some(tab) = tab {
+                            state.import(tab);
+                        }
+                    })
+                    .disabled(move || busy() || tab.is_none()),
+                )
+                .child((state.kind == Kind::Pak).then(|| {
+                    ui::action(palette, "新建文件夹", Some(NEW), false, move || {
+                        if let Some(tab) = tab {
+                            state.show(Dialog::Folder(tab));
+                        }
+                    })
+                    .disabled(move || busy() || tab.is_none())
+                }))
+                .child(
+                    ui::action(palette, save, Some(DOWNLOAD), true, move || {
+                        if let Some(tab) = tab {
+                            state.save(tab);
+                        }
+                    })
+                    .disabled(move || {
+                        busy() || tab.is_none_or(|tab| !tab.doc.with(Document::can_save))
+                    }),
+                )
+                .child(tab.map(|tab| {
+                    label(
+                        tab.doc.with(Document::format),
+                        10.0,
+                        630,
+                        palette.accent_text,
+                    )
+                }))
+                .child((state.kind == Kind::Dzip).then(|| {
+                    ui::action(palette, "新建归档", Some(NEW), false, move || {
+                        state.blank();
+                        state.drawer.open.set(false);
+                    })
+                    .disabled(busy)
+                }))
+                .child(
+                    ui::action(palette, validate, Some(SHIELD), false, move || {
+                        if let Some(tab) = tab {
+                            state.validate(tab);
+                        }
+                    })
+                    .disabled(move || busy() || tab.is_none()),
+                )
+                .child(
+                    ui::action(palette, properties, Some(SETTINGS), false, move || {
+                        if let Some(tab) = tab {
+                            state.show(Dialog::Properties(tab));
+                        }
+                    })
+                    .disabled(move || busy() || tab.is_none()),
+                )
+                .child(toggle(
+                    palette,
+                    "显示或隐藏属性",
+                    PANELS,
+                    state.inspector,
+                    move || tab.is_none(),
+                ))
+        }))
+}
+
+fn toggle(
+    palette: Palette,
+    title: &'static str,
+    glyph: &'static str,
+    value: Signal<bool>,
+    disabled: impl Fn() -> bool + 'static,
+) -> View {
+    ui::action(palette, title, Some(glyph), false, move || {
+        value.update(|value| *value = !*value)
+    })
+    .accessibility_state(move || AccessibilityState {
+        selected: value.get(),
+        ..Default::default()
+    })
+    .bg(move || {
+        rgb(if value.get() {
+            palette.accent_soft
+        } else {
+            palette.control
+        })
+    })
+    .disabled(disabled)
+}
+
+fn empty(state: Workspace, palette: Palette) -> View {
+    let (eyebrow, title, description, open, hint) = match state.kind {
+        Kind::Pak => (
+            "POPCAP ARCHIVE WORKSPACE",
+            "打开 PopCap PAK",
+            "浏览 PC XOR、Plain、Xbox 360 与 TV ZIP 归档，编辑文件后以校验过的格式重新保存。",
+            "选择 PAK",
+            "也可以把一个或多个 .pak / TV ZIP 文件拖到这里",
+        ),
+        Kind::Dzip => (
+            "DZIP ARCHIVE",
+            "打开或创建归档",
+            "选择主 .dz/.dzip 与所有数字分卷；文件只在本地解析和重建。",
+            "选择归档与分卷",
+            "支持 DZ · Zlib · BZip · LZMA · Copy · Zero",
+        ),
+    };
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .p(px(16.0))
+        .gap(px(10.0))
+        .items_center()
+        .justify_center()
+        .child(ui::badge(palette, ARCHIVE, 70.0).mb(px(5.0)))
+        .child(ui::kicker(palette, eyebrow))
+        .child(label(title, 23.0, 745, palette.ink).text_center())
+        .child(
+            label(description, 11.0, 540, palette.muted)
+                .text_center()
+                .max_w(px(490.0)),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .justify_center()
+                .mt(px(7.0))
+                .gap(px(8.0))
+                .child(
+                    ui::action(palette, open, Some(FOLDER), true, move || state.choose())
+                        .test_id("archive-open")
+                        .disabled(move || state.io.busy.get()),
+                )
+                .child((state.kind == Kind::Dzip).then(|| {
+                    ui::action(palette, "新建归档", Some(NEW), false, move || {
+                        state.blank();
+                    })
+                    .test_id("archive-new")
+                    .disabled(move || state.io.busy.get())
+                })),
+        )
+        .child(label(hint, 10.0, 540, palette.faint).text_center())
+}
+
+fn document(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {
+    let compact = width <= 1000.0;
+    let narrow = width <= 750.0;
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .p(px(9.0))
+        .gap(px(8.0))
+        .child(dynamic(move || {
+            tab.doc.with(|doc| summary(doc, palette, width))
+        }))
+        .child(dynamic(move || {
+            tab.doc.with(|doc| {
+                matches!(&doc.data, Data::Dzip(draft) if !draft.complete).then(|| {
+                    label(
+                        "当前只加载了部分分卷；浏览可用，但读取相关文件时可能失败。",
+                        11.0,
+                        620,
+                        palette.warning,
+                    )
+                    .test_id("archive-volume-warning")
+                    .number_of_lines(2)
+                })
+            })
+        }))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .min_w(px(0.0))
+                .when(!narrow, |v| v.flex_row())
+                .gap(px(8.0))
+                .child(when(
+                    move || !narrow && state.tree.get(),
+                    move || directory_tree(state, tab, palette, compact),
+                ))
+                .child(file_table(state, tab, palette, width))
+                .child(when(
+                    move || {
+                        state.inspector.get() && (!narrow || tab.selection.with(Option::is_some))
+                    },
+                    move || {
+                        inspector(
+                            state,
+                            tab,
+                            palette,
+                            if compact {
+                                232.0
+                            } else if state.kind == Kind::Pak {
+                                264.0
+                            } else {
+                                278.0
+                            },
+                            narrow,
+                        )
+                    },
+                )),
+        )
+}
+
+fn summary(doc: &Document, palette: Palette, width: f32) -> View {
+    let values = match &doc.data {
+        Data::Pak(archive) => [
+            ("格式", doc.format(), ARCHIVE),
+            ("文件", pak::file_count(archive).to_string(), FILE),
+            ("目录", doc.catalog.directories.len().to_string(), FOLDER),
+            ("原始大小", pak::format_bytes(doc.catalog.size), DOWNLOAD),
+        ],
+        Data::Dzip(draft) => [
+            ("文件", draft.entries.len().to_string(), FILE),
+            ("解压大小", ui::units(doc.catalog.size), DOWNLOAD),
+            (
+                "压缩大小",
+                doc.catalog
+                    .packed
+                    .map_or_else(|| "待重建".into(), ui::units),
+                CODE,
+            ),
+            (
+                "分卷",
+                format!("{} / {}", draft.loaded, draft.options.volumes),
+                ARCHIVE,
+            ),
+        ],
+    };
+    let row = |range: &[(&'static str, String, &'static str)]| {
+        view().flex_row().gap(px(7.0)).children(
+            range.iter().map(|(key, value, glyph)| {
+                ui::metric(palette, key, value.clone(), Some(glyph), false)
+            }),
+        )
+    };
+    if width <= 560.0 {
+        view().gap(px(6.0)).child(row(&values[..2]))
+    } else if width < 980.0 {
+        view()
+            .gap(px(6.0))
+            .child(row(&values[..2]))
+            .child(row(&values[2..]))
+    } else {
+        row(&values)
+    }
+}
+
+fn directory_tree(state: Workspace, tab: Tab, palette: Palette, compact: bool) -> View {
+    let directories = computed(move || {
+        tab.doc
+            .with(|doc| Arc::new(doc.catalog.directories.iter().cloned().collect::<Vec<_>>()))
+    });
+    card(palette, 14.0)
+        .bg(rgb(palette.surface))
+        .w(px(if compact {
+            162.0
+        } else if state.kind == Kind::Pak {
+            203.0
+        } else {
+            218.0
+        }))
+        .min_h(px(0.0))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .test_id("archive-directories")
+        .child(panel_title(palette, "目录", TREE).child(dynamic(move || {
+            label(
+                directories.with(|paths| paths.len()).to_string(),
+                10.0,
+                550,
+                palette.faint,
+            )
+        })))
+        .child(directory_button(state, tab, palette, String::new()))
+        .child(live_rows(
+            move || directories.with(|dirs| dirs.len()),
+            29.0,
+            move |row| {
+                directories
+                    .with(|dirs| dirs.get(row).cloned())
+                    .map_or_else(view, |path| directory_button(state, tab, palette, path))
+            },
+        ))
+}
+
+fn directory_button(state: Workspace, tab: Tab, palette: Palette, path: String) -> View {
+    let name = if path.is_empty() {
+        "归档根目录".to_owned()
+    } else {
+        leaf(&path).to_owned()
+    };
+    let depth = path.bytes().filter(|byte| *byte == b'/').count().min(5) as f32;
+    let active = path.clone();
+    let glyph = if path.is_empty() { ARCHIVE } else { FOLDER };
+    button(name.clone(), move || tab.navigate(state.kind, path.clone()))
+        .role(AccessibilityRole::TreeItem)
+        .focusable(true)
+        .h(px(29.0))
+        .mx(px(5.0))
+        .rounded(px(8.0))
+        .gap(px(6.0))
+        .pl(px(9.0 + 11.0 * depth))
+        .pr(px(6.0))
+        .flex_shrink_0()
+        .justify_start()
+        .bg(move || {
+            rgb(if tab.directory.with(|dir| *dir == active) {
+                palette.accent_soft
+            } else {
+                palette.surface
+            })
+        })
+        .child(icon(glyph, palette.accent_text, 13.0))
+        .child(label(name, 11.0, 570, palette.ink).number_of_lines(1))
+}
+
+fn panel_title(palette: Palette, caption: &'static str, glyph: &'static str) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(34.0))
+        .px(px(9.0))
+        .flex_shrink_0()
+        .border_b_1()
+        .border_color(rgb(palette.border))
+        .child(icon(glyph, palette.accent_text, 13.0))
+        .child(label(caption, 11.0, 680, palette.ink).flex_1())
+}
+
+fn file_table(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {
+    let rows = computed(move || {
+        tab.doc.with(|doc| {
+            Arc::new(
+                doc.catalog
+                    .rows(&tab.directory.get(), &tab.query.get(), tab.sort.get()),
+            )
+        })
+    });
+    let length = computed(move || rows.with(|rows| rows.len()).min(tab.limit.get()));
+    let show_details = width > 1020.0;
+    let show_columns = width > 650.0;
+    let narrow = width <= 750.0;
+    card(palette, 14.0)
+        .bg(rgb(palette.surface))
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .flex_1()
+        .overflow_hidden()
+        .child(
+            view()
+                .when(!narrow, |v| v.flex_row().items_center())
+                .gap(px(8.0))
+                .p(px(7.0))
+                .flex_shrink_0()
+                .child(breadcrumb(state, tab, palette, narrow))
+                .child(
+                    card(palette, 10.0)
+                        .flex_row()
+                        .items_center()
+                        .pl(px(8.0))
+                        .when(!narrow, |field| {
+                            field.w(px(if state.kind == Kind::Pak {
+                                190.0
+                            } else {
+                                213.0
+                            }))
+                        })
+                        .child(icon(SEARCH, palette.muted, 13.0))
+                        .child(
+                            input_field(palette, "搜索归档", tab.query, move || {
+                                tab.limit.set(state.kind.page_size());
+                                tab.selection.set(None);
+                            })
+                            .bg(rgb(palette.card))
+                            .border_color(rgb(palette.card))
+                            .flex_1()
+                            .test_id("archive-search"),
+                        ),
+                ),
+        )
+        .child(table_header(
+            state.kind,
+            tab,
+            palette,
+            show_columns,
+            show_details,
+        ))
+        .child(when(
+            move || length.get() == 0,
+            move || {
+                view()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .p(px(12.0))
+                    .child(icon(FOLDER, palette.muted, 24.0))
+                    .child(dynamic(move || {
+                        label(
+                            if tab.query.with(String::is_empty) {
+                                "此目录为空"
+                            } else {
+                                "没有匹配项"
+                            },
+                            12.0,
+                            620,
+                            palette.muted,
+                        )
+                    }))
+            },
+        ))
+        .child(when(
+            move || length.get() > 0,
+            move || {
+                live_rows(length, ROW_HEIGHT, move |position| {
+                    rows.with(|items| items.get(position).cloned())
+                        .map_or_else(view, |row| {
+                            file_row(state, tab, palette, row, show_columns, show_details)
+                        })
+                })
+                .test_id("archive-entry-list")
+            },
+        ))
+        .child(when(
+            move || length.get() < rows.with(|rows| rows.len()),
+            move || {
+                button("再显示更多项目", move || {
+                    tab.limit.update(|limit| *limit += state.kind.page_size())
+                })
+                .h(px(32.0))
+                .focusable(true)
+                .flex_shrink_0()
+                .child(dynamic(move || {
+                    let shown = length.get();
+                    let total = rows.with(|rows| rows.len());
+                    label(
+                        format!(
+                            "再显示 {} 项 · {shown} / {total}",
+                            (total - shown).min(state.kind.page_size())
+                        ),
+                        11.0,
+                        600,
+                        palette.accent_text,
+                    )
+                }))
+            },
+        ))
+}
+
+fn breadcrumb(state: Workspace, tab: Tab, palette: Palette, narrow: bool) -> Scroll {
+    scroll()
+        .horizontal()
+        .min_w(px(0.0))
+        .h(px(30.0))
+        .when(!narrow, |v| v.flex_1())
+        .test_id("archive-breadcrumb")
+        .child(dynamic(move || {
+            let dir = tab.directory.get();
+            let name = tab.doc.with(|doc| doc.name.clone());
+            let mut ancestors = Vec::new();
+            let mut path = String::new();
+            for part in dir.split('/').filter(|part| !part.is_empty()) {
+                path = crate::archive_model::join(&path, part);
+                ancestors.push((part.to_owned(), path.clone()));
+            }
+            view()
+                .flex_row()
+                .gap(px(5.0))
+                .items_center()
+                .h_full()
+                .child(
+                    button(name.clone(), move || {
+                        tab.navigate(state.kind, String::new())
+                    })
+                    .focusable(true)
+                    .h_full()
+                    .flex_shrink_0()
+                    .gap(px(4.0))
+                    .child(icon(ARCHIVE, palette.accent_text, 13.0))
+                    .child(label(name, 11.0, 630, palette.ink)),
+                )
+                .children(ancestors.into_iter().map(move |(name, path)| {
+                    view()
+                        .flex_row()
+                        .gap(px(5.0))
+                        .items_center()
+                        .h_full()
+                        .flex_shrink_0()
+                        .child(label("/", 10.0, 550, palette.faint))
+                        .child(
+                            button(name.clone(), move || tab.navigate(state.kind, path.clone()))
+                                .focusable(true)
+                                .h_full()
+                                .child(label(name, 11.0, 570, palette.ink)),
+                        )
+                }))
+        }))
+}
+
+fn table_header(kind: Kind, tab: Tab, palette: Palette, columns: bool, details: bool) -> View {
+    row_layout(palette, 30.0)
+        .flex_shrink_0()
+        .bg(rgb(palette.control))
+        .child(
+            sort_header(palette, tab, "名称", BrowserSortKey::Name)
+                .flex_1()
+                .min_w(px(0.0)),
+        )
+        .children(
+            columns_for(kind, columns, details)
+                .into_iter()
+                .map(|(title, key, width)| {
+                    key.map_or_else(
+                        || view().child(label(title, 10.0, 630, palette.muted)),
+                        |key| sort_header(palette, tab, title, key),
+                    )
+                    .w(px(width))
+                    .flex_shrink_0()
+                }),
+        )
+}
+
+fn sort_header(palette: Palette, tab: Tab, title: &'static str, key: BrowserSortKey) -> View {
+    button(title, move || {
+        tab.sort.update(|sort| *sort = sort.toggled(key))
+    })
+    .h(px(27.0))
+    .focusable(true)
+    .justify_start()
+    .child(dynamic(move || {
+        label(
+            format!("{title}  {}", tab.sort.get().indicator(key)),
+            10.0,
+            630,
+            palette.muted,
+        )
+    }))
+}
+
+fn columns_for(
+    kind: Kind,
+    columns: bool,
+    detail: bool,
+) -> Vec<(&'static str, Option<BrowserSortKey>, f32)> {
+    use BrowserSortKey::{Size, Type};
+    if !columns {
+        return Vec::new();
+    }
+    match kind {
+        Kind::Pak => {
+            let mut cols = vec![("类型", Some(Type), 72.0), ("大小", Some(Size), 74.0)];
+            if detail {
+                cols.push(("属性", None, 108.0));
+            }
+            cols
+        }
+        Kind::Dzip => {
+            let mut cols = vec![
+                ("原始", Some(Size), 67.0),
+                ("压缩", None, 64.0),
+                ("算法", Some(Type), 62.0),
+            ];
+            if detail {
+                cols.push(("分卷", None, 47.0));
+            }
+            cols
+        }
+    }
+}
+
+fn file_row(
+    state: Workspace,
+    tab: Tab,
+    palette: Palette,
+    row: Row,
+    columns: bool,
+    details: bool,
+) -> View {
+    let selected = row.target.clone();
+    let styled = selected.clone();
+    let pressed = selected.clone();
+    let keyboard = selected.clone();
+    let name = row.name().to_owned();
+    let is_folder = row.kind == PakEntryKind::Directory;
+    let values = if !columns {
+        Vec::new()
+    } else if state.kind == Kind::Pak {
+        let mut cells = vec![
+            pak::kind_label(row.kind).to_owned(),
+            pak::format_bytes(row.size),
+        ];
+        if details {
+            cells.push(row.detail.clone());
+        }
+        cells
+    } else {
+        let mut cells = vec![
+            ui::units(row.size),
+            row.packed.map_or_else(|| "—".into(), ui::units),
+            row.compression.map_or("—", compression_label).to_owned(),
+        ];
+        if details {
+            cells.push(
+                row.volume
+                    .map_or_else(|| "—".into(), |volume| volume.to_string()),
+            );
+        }
+        cells
+    };
+    let trigger = row_layout(palette, ROW_HEIGHT)
+        .label(name.clone())
+        .role(AccessibilityRole::Button)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .test_id(if is_folder {
+            "archive-directory-row"
+        } else {
+            "archive-file-row"
+        })
+        .accessibility_state(move || AccessibilityState {
+            selected: tab.selection.with(|v| v.as_ref() == Some(&selected)),
+            ..Default::default()
+        })
+        .bg(move || {
+            rgb(if tab.selection.with(|v| v.as_ref() == Some(&styled)) {
+                palette.accent_soft
+            } else {
+                palette.surface
+            })
+        })
+        .hover(move |style| style.bg(rgb(palette.accent_soft)))
+        .on_press(move |event: &PressEvent| {
+            let already_selected = tab
+                .selection
+                .with_untracked(|v| v.as_ref() == Some(&pressed));
+            tab.selection.set(Some(pressed.clone()));
+            if event.clicks == 2 && already_selected {
+                state.open_target(tab, pressed.clone());
+            }
+        })
+        .on_key_down(move |event: &KeyEvent| {
+            if event.key.as_str() == "Enter" {
+                state.open_target(tab, keyboard.clone());
+            }
+        })
+        .child(
+            view()
+                .min_w(px(0.0))
+                .flex_1()
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .child(ui::badge(palette, entry_icon(row.kind), 27.0))
+                .child(
+                    view()
+                        .min_w(px(0.0))
+                        .flex_1()
+                        .gap(px(1.0))
+                        .child(label(name, 11.0, 630, palette.ink).number_of_lines(1))
+                        .child(
+                            label(
+                                if is_folder {
+                                    row.detail.clone()
+                                } else {
+                                    row.path.clone()
+                                },
+                                9.0,
+                                520,
+                                palette.muted,
+                            )
+                            .number_of_lines(1),
+                        ),
+                ),
+        )
+        .children(
+            values
+                .into_iter()
+                .zip(columns_for(state.kind, columns, details))
+                .map(|(value, (_, _, width))| {
+                    label(value, 10.0, 560, palette.muted)
+                        .w(px(width))
+                        .flex_shrink_0()
+                        .number_of_lines(1)
+                }),
+        );
+    view().h(px(ROW_HEIGHT)).child(row_menu(
+        state, tab, palette, row.target, trigger, is_folder,
+    ))
+}
+
+fn row_menu(
+    state: Workspace,
+    tab: Tab,
+    palette: Palette,
+    target: Target,
+    trigger: View,
+    dir: bool,
+) -> impl IntoElement {
+    let open = target.clone();
+    let extract = target.clone();
+    let rename = target.clone();
+    context_menu()
+        .disabled(move || state.io.busy.get())
+        .trigger(trigger)
+        .popup_style(move |style| {
+            style
+                .w(px(165.0))
+                .p(px(4.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.card))
+                .shadow_md()
+        })
+        .child((dir || state.kind == Kind::Pak).then(|| {
+            menu_action(palette, "打开", FOLDER, move || {
+                state.open_target(tab, open.clone());
+            })
+        }))
+        .child(menu_action(palette, "提取", DOWNLOAD, move || {
+            state.extract(tab, Some(extract.clone()))
+        }))
+        .child(menu_separator())
+        .child((state.kind == Kind::Pak).then(|| {
+            menu_action(palette, "新建文件夹", NEW, move || {
+                state.show(Dialog::Folder(tab))
+            })
+        }))
+        .child(menu_action(palette, "重命名", PENCIL, move || {
+            state.ask_edit(tab, rename.clone(), false)
+        }))
+        .child(menu_action(palette, "删除", DELETE, move || {
+            state.ask_edit(tab, target.clone(), true)
+        }))
+}
+
+fn menu_action(
+    palette: Palette,
+    name: &'static str,
+    glyph: &'static str,
+    activate: impl Fn() + 'static,
+) -> impl IntoElement {
+    menu_item()
+        .accessibility_label(name)
+        .on_select(activate)
+        .child(
+            view()
+                .h(px(30.0))
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .child(icon(
+                    glyph,
+                    if name == "删除" {
+                        palette.error
+                    } else {
+                        palette.muted
+                    },
+                    13.0,
+                ))
+                .child(label(name, 11.0, 600, palette.ink)),
+        )
+}
+
+fn entry_icon(kind: PakEntryKind) -> &'static str {
+    match kind {
+        PakEntryKind::Directory => FOLDER,
+        PakEntryKind::File => FILE,
+        PakEntryKind::Symlink => LINK,
+    }
+}
+
+fn inspector(state: Workspace, tab: Tab, palette: Palette, width: f32, narrow: bool) -> View {
+    card(palette, 14.0)
+        .bg(rgb(palette.surface))
+        .min_h(px(0.0))
+        .flex_shrink_0()
+        .when(narrow, |v| v.h(px(146.0)).w_full())
+        .when(!narrow, |v| v.w(px(width)))
+        .test_id("archive-inspector")
+        .child(panel_title(palette, "属性", PANELS))
+        .child(scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
+            let selection = tab.selection.get();
+            tab.doc
+                .with(|doc| inspector_body(state, tab, doc, selection, palette))
+        })))
+}
+
+fn inspector_body(
+    state: Workspace,
+    tab: Tab,
+    doc: &Document,
+    selection: Option<Target>,
+    palette: Palette,
+) -> View {
+    let body = view().p(px(10.0)).gap(px(7.0));
+    if let Some(target) = selection {
+        match &target {
+            Target::Directory(dir) => {
+                return body
+                    .child(hero(palette, FOLDER, leaf(dir), "目录".into()))
+                    .child(ui::fact(palette, "路径", dir.clone()))
+                    .child(ui::fact(
+                        palette,
+                        "条目",
+                        doc.catalog.entries_in(dir).to_string(),
+                    ))
+                    .child(edit_actions(state, tab, target, palette, false));
+            }
+            Target::Entry(id) => {
+                let id = *id;
+                match &doc.data {
+                    Data::Pak(archive) => {
+                        if let Some(entry) = archive.entry_at(id as usize) {
+                            let path =
+                                crate::archive_model::normalized(&entry.path().to_string_lossy());
+                            let mut details = body
+                                .child(hero(
+                                    palette,
+                                    entry_icon(entry.kind()),
+                                    leaf(&path),
+                                    format!("条目 #{id}"),
+                                ))
+                                .child(ui::fact(palette, "路径", path))
+                                .child(ui::fact(
+                                    palette,
+                                    "类型",
+                                    pak::kind_label(entry.kind()).into(),
+                                ))
+                                .child(ui::fact(
+                                    palette,
+                                    "大小",
+                                    pak::format_bytes(entry.data().len() as u64),
+                                ))
+                                .child(ui::fact(
+                                    palette,
+                                    "时间",
+                                    pak::timestamp_label(entry.timestamp()),
+                                ));
+                            if let Some(zip) = entry.zip_metadata() {
+                                details = details
+                                    .child(ui::fact(
+                                        palette,
+                                        "压缩",
+                                        pak::zip_compression_label(zip.compression()).into(),
+                                    ))
+                                    .child(ui::fact(
+                                        palette,
+                                        "权限",
+                                        pak::unix_mode_label(zip.unix_mode()),
+                                    ));
+                            }
+                            return details.child(edit_actions(
+                                state,
+                                tab,
+                                target,
+                                palette,
+                                entry.kind() != PakEntryKind::Directory,
+                            ));
+                        }
+                    }
+                    Data::Dzip(draft) => {
+                        if let Some(entry) = draft.entry(id) {
+                            let codec = entry.compression.name().to_owned();
+                            let volume = entry.volume.to_string();
+                            return body
+                                .child(hero(
+                                    palette,
+                                    FILE,
+                                    leaf(&entry.path),
+                                    format!(
+                                        "条目 #{}",
+                                        entry.source_id.map_or(id as usize, |id| id + 1)
+                                    ),
+                                ))
+                                .child(ui::fact(palette, "路径", entry.path.clone()))
+                                .child(ui::fact(palette, "原始大小", ui::units(entry.size)))
+                                .child(ui::fact(
+                                    palette,
+                                    "压缩大小",
+                                    entry.packed_size.map_or_else(|| "—".into(), ui::units),
+                                ))
+                                .child(ui::fact(
+                                    palette,
+                                    "数据块",
+                                    entry.segments.as_ref().map_or(1, Vec::len).to_string(),
+                                ))
+                                .child(archive_forms::field(
+                                    palette,
+                                    "压缩算法",
+                                    move || codec.clone(),
+                                    archive_forms::compression_options(),
+                                    move |value| {
+                                        state.dzip_entry(tab, id, parse_compression(&value), None);
+                                    },
+                                ))
+                                .child(archive_forms::field(
+                                    palette,
+                                    "分卷",
+                                    move || volume.clone(),
+                                    (0..draft.options.volumes)
+                                        .map(|volume| {
+                                            SelectItem::new(
+                                                volume.to_string(),
+                                                format!("Volume {volume}"),
+                                            )
+                                        })
+                                        .collect(),
+                                    move |value| {
+                                        state.dzip_entry(tab, id, None, value.parse().ok())
+                                    },
+                                ))
+                                .child(edit_actions(state, tab, target, palette, true));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match &doc.data {
+        Data::Pak(archive) => body
+            .child(overview(palette, &doc.name, doc.format()))
+            .child(ui::fact(
+                palette,
+                "文件",
+                pak::file_count(archive).to_string(),
+            ))
+            .child(ui::fact(palette, "条目", archive.len().to_string()))
+            .child(ui::fact(
+                palette,
+                "源格式",
+                pak::source_format_label(archive).into(),
+            ))
+            .child(ui::action(
+                palette,
+                "校验归档",
+                Some(SHIELD),
+                false,
+                move || state.validate(tab),
+            )),
+        Data::Dzip(draft) => body
+            .child(overview(
+                palette,
+                &doc.name,
+                if draft.opened() {
+                    "已打开的 DZip 归档"
+                } else {
+                    "新建 DZip 归档"
+                }
+                .into(),
+            ))
+            .child(ui::fact(palette, "文件", draft.entries.len().to_string()))
+            .child(ui::fact(palette, "数据块", draft.chunks.to_string()))
+            .child(ui::fact(palette, "源大小", ui::units(draft.source_size)))
+            .child(ui::fact(
+                palette,
+                "默认算法",
+                compression_label(draft.options.compression).into(),
+            ))
+            .child(ui::fact(
+                palette,
+                "对齐",
+                if draft.options.alignment == 0 {
+                    "无".into()
+                } else {
+                    format!("{} B", draft.options.alignment)
+                },
+            ))
+            .child(ui::action(
+                palette,
+                "归档设置",
+                Some(SETTINGS),
+                false,
+                move || state.show(Dialog::Properties(tab)),
+            )),
+    }
+}
+
+fn overview(palette: Palette, title: &str, description: String) -> View {
+    view()
+        .items_center()
+        .gap(px(5.0))
+        .py(px(8.0))
+        .child(ui::badge(palette, ARCHIVE, 38.0).mb(px(4.0)))
+        .child(label(title.to_owned(), 12.0, 700, palette.ink).number_of_lines(1))
+        .child(label(description, 10.0, 540, palette.muted).number_of_lines(1))
+}
+
+fn hero(palette: Palette, glyph: &'static str, title: &str, description: String) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .mb(px(3.0))
+        .child(ui::badge(palette, glyph, 39.0))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(3.0))
+                .child(label(title.to_owned(), 12.0, 700, palette.ink).number_of_lines(1))
+                .child(label(description, 10.0, 540, palette.muted).number_of_lines(1)),
+        )
+}
+
+fn edit_actions(
+    state: Workspace,
+    tab: Tab,
+    target: Target,
+    palette: Palette,
+    replace: bool,
+) -> View {
+    let extract = target.clone();
+    let rename = target.clone();
+    let id = match &target {
+        Target::Entry(id) if replace => Some(*id),
+        _ => None,
+    };
+    let busy = move || state.io.busy.get();
+    let extract = ui::action(palette, "提取", Some(DOWNLOAD), false, move || {
+        state.extract(tab, Some(extract.clone()))
+    })
+    .flex_1()
+    .min_w(px(0.0))
+    .disabled(busy);
+    let rename = ui::action(palette, "重命名", Some(PENCIL), false, move || {
+        state.ask_edit(tab, rename.clone(), false)
+    })
+    .flex_1()
+    .min_w(px(0.0))
+    .disabled(busy);
+    let delete = ui::action(palette, "删除", Some(DELETE), false, move || {
+        state.ask_edit(tab, target.clone(), true)
+    })
+    .flex_1()
+    .min_w(px(0.0))
+    .disabled(busy);
+    let line = || view().flex_row().gap(px(6.0));
+    if let Some(id) = id {
+        let replace = ui::action(palette, "替换", Some(REPLACE), false, move || {
+            state.replace(tab, id)
+        })
+        .flex_1()
+        .min_w(px(0.0))
+        .disabled(busy);
+        view()
+            .gap(px(6.0))
+            .child(line().child(extract).child(replace))
+            .child(line().child(rename).child(delete))
+    } else {
+        view()
+            .gap(px(6.0))
+            .child(line().child(extract).child(rename))
+            .child(line().child(delete).child(view().flex_1()))
+    }
+}
