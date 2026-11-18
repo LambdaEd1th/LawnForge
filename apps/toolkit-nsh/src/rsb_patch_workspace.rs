@@ -141,7 +141,7 @@ impl Workspace {
         });
         Self {
             io: FileIo::new(),
-            drawer: ToolDrawer::new(),
+            drawer: ToolDrawer::at(74.0),
             tabs,
             active: signal(None),
             draft: Draft {

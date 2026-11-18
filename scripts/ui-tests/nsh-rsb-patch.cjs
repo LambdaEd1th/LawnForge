@@ -7,6 +7,7 @@ const { chromium, webkit } = require('playwright');
 
 const base = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const fixtures = process.env.RSB_PATCH_FIXTURE_DIR || resolve(__dirname, '../../target/rsb-patch-fixtures');
+const screenshots = process.env.NSH_SCREENSHOT_DIR;
 const fixture = name => resolve(fixtures, name);
 
 async function check(engine) {
@@ -83,6 +84,9 @@ async function check(engine) {
     await record.click();
     await details.getByText('Before MD5', { exact: true }).waitFor();
     await details.getByText(/^[\da-f]{32}$/).waitFor();
+    if (screenshots) {
+      await page.screenshot({ path: resolve(screenshots, `rsb-patch-${engine.name()}-loaded.png`) });
+    }
     await search.fill('not-a-packet');
     await record.waitFor({ state: 'hidden' });
     await search.fill('data');

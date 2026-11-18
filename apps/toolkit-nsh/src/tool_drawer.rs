@@ -15,9 +15,13 @@ pub(crate) struct ToolDrawer {
 
 impl ToolDrawer {
     pub(crate) fn new() -> Self {
+        Self::at(28.0)
+    }
+
+    pub(crate) fn at(top: f32) -> Self {
         Self {
             open: signal(false),
-            top: signal(28.0),
+            top: signal(top),
         }
     }
 

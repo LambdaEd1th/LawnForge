@@ -16,9 +16,14 @@ const DIFFERENCE: &str = "M4 6h16m-16 6h11m-11 6h16m-2-8v4";
 const APPLY: &str = "M3 12h15m-5-5 5 5-5 5m8-13v16";
 const CHECK: &str = "m5 12 4 4L19 6";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
+const PACKAGE: &str = "m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9v9M4 7.5l8 4.5 8-4.5";
+const SEARCH: &str = "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 4 6 6";
 
 pub fn page(state: Workspace, palette: Palette, width: f32) -> View {
-    let page = ui::frame(width, 52.0)
+    let page = ui::frame(width, 10.0)
+        .pt(px(3.0))
+        .pr(px(if width > 720.0 { 10.0 } else { 8.0 }))
+        .gap(px(10.0))
         .capture_keys(KeyCapture::keys(
             ["ctrl+o", "cmd+o", "ctrl+s", "cmd+s"]
                 .into_iter()
@@ -46,6 +51,7 @@ pub fn page(state: Workspace, palette: Palette, width: f32) -> View {
         ))
         .child(
             ui::workspace_card(palette, state.io, "松开以打开 RSBP 补丁")
+                .rounded(px(18.0))
                 .child(dynamic(move || match state.active.get() {
                     Some(tab) => document(tab, palette, width),
                     None => empty(state, palette),
@@ -56,9 +62,16 @@ pub fn page(state: Workspace, palette: Palette, width: f32) -> View {
                 )),
         )
         .child(
-            state
-                .drawer
-                .overlay(palette, width, move || drawer_actions(state, palette)),
+            view()
+                .absolute()
+                .inset_0()
+                .left(px(if width > 720.0 { -12.0 } else { 0.0 }))
+                .pointer_events(PointerEvents::None)
+                .child(
+                    state
+                        .drawer
+                        .overlay(palette, width, move || drawer_actions(state, palette)),
+                ),
         )
         .child(dynamic(move || {
             state
@@ -79,7 +92,7 @@ fn tabs(state: Workspace, palette: Palette) -> View {
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .px(px(6.0))
+                .px(px(8.0))
                 .child(each(
                     state.tabs,
                     |tab| tab.id,
@@ -99,6 +112,7 @@ fn tabs(state: Workspace, palette: Palette) -> View {
                                 },
                                 move || state.close(tab),
                             )
+                            .w(px(260.0))
                         })
                     },
                 ))
@@ -249,7 +263,7 @@ fn document(tab: Tab, palette: Palette, width: f32) -> View {
         (
             "RSG 记录",
             summary.packet_count.to_string(),
-            format!("{} 项有差分", summary.changed_packet_count),
+            format!("{} 个发生变化", summary.changed_packet_count),
             DIFFERENCE,
         ),
         (
@@ -268,7 +282,7 @@ fn document(tab: Tab, palette: Palette, width: f32) -> View {
     let metric_row = |items: &[(&'static str, String, String, &'static str)]| {
         view()
             .flex_row()
-            .gap(px(7.0))
+            .gap(px(8.0))
             .children(items.iter().map(|(name, value, detail, glyph)| {
                 metric(
                     palette,
@@ -284,7 +298,7 @@ fn document(tab: Tab, palette: Palette, width: f32) -> View {
         .flex_1()
         .min_h(px(0.0))
         .p(px(10.0))
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(metric_row(if compact_metrics {
             &items[..2]
         } else {
@@ -296,14 +310,18 @@ fn document(tab: Tab, palette: Palette, width: f32) -> View {
                 .flex_1()
                 .min_h(px(0.0))
                 .flex_row()
-                .gap(px(8.0))
+                .gap(px(10.0))
                 .child(records(tab, summary.clone(), palette, width))
                 .child((width > 720.0).then(|| {
                     details(
                         tab,
                         summary,
                         palette,
-                        if compact_metrics { 220.0 } else { 258.0 },
+                        if compact_metrics {
+                            220.0
+                        } else {
+                            (width - 50.0) * (0.3 / 1.3)
+                        },
                     )
                 })),
         )
@@ -319,14 +337,14 @@ fn metric(
 ) -> View {
     card(palette, 14.0)
         .bg(rgb(palette.surface))
-        .h(px(62.0))
+        .h(px(if show_icon { 70.0 } else { 62.0 }))
         .flex_1()
         .min_w(px(0.0))
-        .px(px(8.0))
+        .px(px(if show_icon { 11.0 } else { 8.0 }))
         .flex_row()
         .items_center()
-        .gap(px(8.0))
-        .child(show_icon.then(|| ui::badge(palette, glyph, 30.0)))
+        .gap(px(10.0))
+        .child(show_icon.then(|| ui::badge(palette, glyph, 34.0)))
         .child(
             view()
                 .min_w(px(0.0))
@@ -339,6 +357,9 @@ fn metric(
 
 fn records(tab: Tab, summary: Arc<PatchSummary>, palette: Palette, width: f32) -> View {
     let show_size = width > 520.0;
+    let status_width = if width > 720.0 { 92.0 } else { 66.0 };
+    let size_width = if width > 720.0 { 92.0 } else { 76.0 };
+    let total = summary.records.len();
     let all = summary.clone();
     let filtered = computed(move || {
         let query = tab.query.with(|v| v.trim().to_ascii_lowercase());
@@ -353,26 +374,52 @@ fn records(tab: Tab, summary: Arc<PatchSummary>, palette: Palette, width: f32) -
     });
     let length = computed(move || filtered.with(Vec::len).min(tab.limit.get()));
     card(palette, 15.0)
+        .bg(rgb(palette.surface))
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
         .overflow_hidden()
         .child(
             view()
-                .when(width > 520.0, |v| {
-                    v.flex_row().items_center().justify_between()
-                })
-                .gap(px(8.0))
-                .p(px(10.0))
+                .when(show_size, |v| v.flex_row().items_center())
+                .gap(px(12.0))
+                .px(px(12.0))
+                .py(px(10.0))
                 .flex_shrink_0()
-                .child(label("Packet records", 13.0, 700, palette.ink))
                 .child(
-                    input_field(palette, "搜索 RSG…", tab.query, move || {
-                        tab.limit.set(RECORD_PAGE);
-                        tab.selected.set(None);
-                    })
-                    .test_id("rsb-patch-search")
-                    .when(width > 520.0, |input| input.w(px(178.0))),
+                    view()
+                        .min_w(px(110.0))
+                        .flex_shrink_0()
+                        .gap(px(2.0))
+                        .child(label("Packet records", 11.0, 700, palette.ink))
+                        .child(dynamic(move || {
+                            label(
+                                format!("{} / {total}", filtered.with(Vec::len)),
+                                9.0,
+                                540,
+                                palette.muted,
+                            )
+                        })),
+                )
+                .child(
+                    card(palette, 11.0)
+                        .when(show_size, |v| v.flex_1())
+                        .min_w(px(0.0))
+                        .flex_row()
+                        .items_center()
+                        .pl(px(9.0))
+                        .bg(rgb(palette.card))
+                        .child(icon(SEARCH, palette.faint, 13.0))
+                        .child(
+                            input_field(palette, "搜索 RSG…", tab.query, move || {
+                                tab.limit.set(RECORD_PAGE);
+                                tab.selected.set(None);
+                            })
+                            .flex_1()
+                            .border_color(rgb(palette.card))
+                            .bg(rgb(palette.card))
+                            .test_id("rsb-patch-search"),
+                        ),
                 ),
         )
         .child(
@@ -384,14 +431,21 @@ fn records(tab: Tab, summary: Arc<PatchSummary>, palette: Palette, width: f32) -
                         .flex_1()
                         .min_w(px(0.0)),
                 )
-                .child(column(palette, "状态", 66.0))
-                .child(show_size.then(|| column(palette, "Delta", 76.0))),
+                .child(column(palette, "状态", status_width))
+                .child(show_size.then(|| column(palette, "Delta", size_width))),
         )
-        .child(live_rows(length, 34.0, move |row| {
+        .child(live_rows(length, 37.0, move |row| {
             let Some(index) = filtered.with(|indices| indices.get(row).copied()) else {
                 return view();
             };
-            record_row(tab, index, &summary.records[index], palette, show_size)
+            record_row(
+                tab,
+                index,
+                &summary.records[index],
+                palette,
+                status_width,
+                show_size.then_some(size_width),
+            )
         }))
         .child(when(
             move || length.get() == 0,
@@ -421,10 +475,11 @@ fn record_row(
     index: usize,
     record: &PatchRecordSummary,
     palette: Palette,
-    show_size: bool,
+    status_width: f32,
+    size_width: Option<f32>,
 ) -> View {
     let selected = tab.selected.get() == Some(index);
-    row_layout(palette, 34.0)
+    row_layout(palette, 37.0)
         .test_id(&format!("rsb-patch-record-{index}"))
         .label(record.name.clone())
         .role(AccessibilityRole::Button)
@@ -434,61 +489,95 @@ fn record_row(
             ..Default::default()
         })
         .on_press(move || tab.selected.set(Some(index)))
+        .hover(move |style| style.bg(rgb(palette.accent_soft)))
         .when(selected, |row| row.bg(rgb(palette.accent_soft)))
         .child(
-            label(record.name.clone(), 11.0, 630, palette.ink)
+            view()
                 .flex_1()
                 .min_w(px(0.0))
-                .number_of_lines(1),
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(icon(PACKAGE, palette.accent_text, 13.0))
+                .child(label(record.name.clone(), 11.0, 560, palette.ink).number_of_lines(1)),
         )
         .child(
-            label(
-                if record.changed { "Changed" } else { "Reused" },
-                10.0,
-                620,
-                if record.changed {
-                    palette.accent_text
-                } else {
-                    palette.muted
-                },
-            )
-            .w(px(66.0))
-            .flex_shrink_0(),
+            view()
+                .w(px(status_width))
+                .items_start()
+                .child(change_badge(
+                    palette,
+                    if record.changed { "Changed" } else { "Reused" },
+                    record.changed,
+                ))
+                .flex_shrink_0(),
         )
-        .child(show_size.then(|| column(palette, ui::units(record.delta_size), 76.0)))
+        .child(size_width.map(|width| {
+            label(ui::units(record.delta_size), 10.0, 540, palette.muted)
+                .w(px(width))
+                .flex_shrink_0()
+                .text_right()
+        }))
+}
+
+fn change_badge(palette: Palette, text: &'static str, changed: bool) -> View {
+    view()
+        .px(px(7.0))
+        .py(px(3.0))
+        .rounded(px(10.0))
+        .bg(rgb(if changed {
+            palette.accent_soft
+        } else {
+            palette.control_hover
+        }))
+        .child(label(
+            text,
+            9.0,
+            670,
+            if changed {
+                palette.accent_text
+            } else {
+                palette.muted
+            },
+        ))
 }
 
 fn details(tab: Tab, summary: Arc<PatchSummary>, palette: Palette, width: f32) -> View {
     card(palette, 15.0)
+        .bg(rgb(palette.surface))
         .w(px(width))
         .flex_shrink_0()
-        .p(px(11.0))
+        .overflow_hidden()
         .test_id("rsb-patch-details")
-        .child(dynamic(move || {
+        .child(scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
             let selected = tab.selected.get().and_then(|i| summary.records.get(i));
-            let details = view().gap(px(8.0)).child(ui::kicker(palette, "RSG RECORD"));
+            let details = view()
+                .p(px(18.0))
+                .gap(px(8.0))
+                .child(ui::badge(palette, PACKAGE, 40.0).mb(px(8.0)))
+                .child(ui::kicker(palette, "RSG RECORD"));
             match selected {
                 Some(record) => details
                     .child(label(record.name.clone(), 13.0, 700, palette.ink).number_of_lines(2))
-                    .child(label(
+                    .child(view().items_start().mb(px(12.0)).child(change_badge(
+                        palette,
                         if record.changed {
                             "包含 VCDIFF"
                         } else {
                             "复用原始包"
                         },
-                        11.0,
-                        630,
-                        palette.accent_text,
-                    ))
-                    .child(ui::fact(
+                        record.changed,
+                    )))
+                    .child(detail_fact(
                         palette,
                         "Delta size",
                         ui::units(record.delta_size),
                     ))
-                    .child(label("Before MD5", 10.0, 560, palette.muted))
-                    .child(
-                        label(record.before_md5.clone(), 10.0, 650, palette.ink).number_of_lines(2),
-                    ),
+                    .child(detail_fact(
+                        palette,
+                        "Before MD5",
+                        record.before_md5.clone(),
+                    )),
                 None => details.child(label(
                     "选择一条 RSG 记录查看差分信息。",
                     11.0,
@@ -496,7 +585,17 @@ fn details(tab: Tab, summary: Arc<PatchSummary>, palette: Palette, width: f32) -
                     palette.muted,
                 )),
             }
-        }))
+        })))
+}
+
+fn detail_fact(palette: Palette, caption: &'static str, value: String) -> View {
+    view()
+        .pt(px(8.0))
+        .gap(px(4.0))
+        .border_t_1()
+        .border_color(rgb(palette.border))
+        .child(label(caption, 9.0, 640, palette.faint).letter_spacing(px(0.8)))
+        .child(label(value, 10.0, 550, palette.muted).number_of_lines(2))
 }
 
 fn workflow_dialog(state: Workspace, workflow: Workflow, palette: Palette, width: f32) -> Modal {
