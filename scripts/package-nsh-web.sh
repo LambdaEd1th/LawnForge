@@ -3,25 +3,55 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app="$repo_root/apps/toolkit-nsh"
-bundle="$app/.nsh/out/Ed1th's PvZ Toolkit"
+name="Ed1th's PvZ Toolkit"
+if [[ $# -gt 1 ]]; then
+  echo "usage: $0 [new-site-directory]" >&2
+  exit 2
+fi
+mkdir -p "$repo_root/target"
+work="$(mktemp -d "$repo_root/target/nsh-web-package.XXXXXX")"
+out="$app/.nsh/out"
+if [[ $# == 1 ]]; then
+  mkdir -p "$(dirname -- "$1")"
+  site="$(cd "$(dirname -- "$1")" && pwd -P)/$(basename -- "$1")"
+  if [[ -e $site || -L $site ]]; then
+    echo "Not overwriting an existing site directory: $site" >&2
+    exit 2
+  fi
+  out="$work/site"
+fi
+bundle="$out/$name"
 
-cd "$app"
-"${NSH_CLI:-nsh}" package --target web
-
-# Use the same versioned runtime used by the legacy Web build. Keep its
-# module and Wasm files together so the worker also works under a Pages path.
-install_worker() {
+# Build only the six Workers used by NSH. PAM already ships in the NSH Web
+# runtime. Stage the Worker loaders next to their rebuilt wasm-bindgen modules
+# so that relative URLs work when the site is deployed below a Pages path.
+build_worker() {
   local tool="$1" entry="$2" module="$3"
+  local output="$work/assets/$tool/worker"
   local source="$repo_root/crates/tools/$tool-tool/assets/$tool/worker"
-  local output="$bundle/assets/$tool/worker"
+  "${WASM_PACK:-wasm-pack}" build "$repo_root/crates/runtime/$tool/worker" \
+    --target web --release --out-dir "$work/$tool" --out-name "$module" --locked
   install -d "$output/pkg"
   install -m 644 "$source/$entry.js" "$output/"
-  install -m 644 "$source/pkg/$module.js" "$source/pkg/${module}_bg.wasm" "$output/pkg/"
+  install -m 644 "$work/$tool/$module.js" "$work/$tool/${module}_bg.wasm" "$output/pkg/"
 }
 
-install_worker rton rton-worker-runtime rton_editor_worker
-install_worker rsb rsb-worker rsb_preview_worker
-install_worker rsb-patch rsb-patch-worker rsb_patch_worker
-install_worker smf smf-worker smf_worker
-install_worker compiled-text compiled-text-worker compiled_text_worker
-install_worker wem wem-worker wem_audio_worker
+build_worker rton rton-worker-runtime rton_editor_worker
+build_worker rsb rsb-worker rsb_preview_worker
+build_worker rsb-patch rsb-patch-worker rsb_patch_worker
+build_worker smf smf-worker smf_worker
+build_worker compiled-text compiled-text-worker compiled_text_worker
+build_worker wem wem-worker wem_audio_worker
+
+args=(package --target web --out "$out")
+if [[ -n ${NSH_WEB_VERSION:-} ]]; then args+=(--app-version "$NSH_WEB_VERSION"); fi
+(cd "$app" && "${NSH_CLI:-nsh}" "${args[@]}")
+test -f "$bundle/index.html"
+install -d "$bundle/assets"
+cp -R "$work/assets/." "$bundle/assets/"
+touch "$bundle/.nojekyll"
+if [[ $# == 1 ]]; then
+  mv -- "$bundle" "$site"
+  bundle="$site"
+fi
+printf '%s\n' "$bundle"

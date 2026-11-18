@@ -190,7 +190,10 @@ async function check(engine, options) {
   if (!selected || selected === 'chromium') {
     await check(chromium, {
       ...(process.env.PLAYWRIGHT_CHROMIUM_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {}),
-      args: ['--enable-unsafe-webgpu'],
+      args: ['--enable-unsafe-webgpu',
+        ...(process.platform === 'linux' && process.env.LIBGL_ALWAYS_SOFTWARE === '1'
+          ? ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []),
+      ],
     });
   }
   if (!selected || selected === 'webkit') await check(webkit, {});

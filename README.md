@@ -23,10 +23,10 @@ authoring and drawing new artwork are not implemented.
 ## Project layout
 
 ```text
-apps/toolkit/             The only desktop/Web application
-  assets/i18n/            External Fluent localization resources
-  src/shell/              Persistent top bar, sidebar, settings, and content host
-  src/pages/              App-level pages such as Home, Libraries, and About
+apps/toolkit-nsh/         Native Shell application for desktop and Web
+  locales/               Generated NSH translation catalog
+  src/                   Application shell, preferences, and tool workspaces
+apps/toolkit/             Legacy UI baseline and Fluent source files
 crates/formats/
   bnk-archive/            Public Wwise BNK reader/writer and embedded media API
   compiled-text/          Public Compiled Text reader/writer
@@ -73,7 +73,7 @@ The dependency direction is intentionally one-way:
 
 ```text
 public format crates -> private runtime crates -> tool crates ─┐
-public format crates --------------------------> tool crates ──┼-> toolkit-app
+public format crates --------------------------> tool crates ──┼-> toolkit-nsh
 toolkit-ui ------------------------------------> tool crates ──┘
 ```
 
@@ -108,26 +108,8 @@ document's loaded image assets as `<name>_sprites.zip`. PNGs retain their origin
 pixel dimensions and alpha, independently of timeline transforms, display scale,
 and visibility filters. Image names are normalized and made safe, collisions get
 numbered suffixes, and unavailable images are listed in `_missing-images.txt`.
-Asset export does not change the PAM's saved/dirty state. Check the real download
-flow against a served Web build with `UI_TEST_URL=http://127.0.0.1:8097 npm run
-test:pam-images` in `scripts/ui-tests`.
-
-The browser regression check runs in CI on Chromium and WebKit, using the real
-tool styles in multiple load orders, light/dark themes, and desktop/mobile widths:
-
-```sh
-cd scripts/ui-tests
-npm ci
-npx playwright install chromium webkit
-npm test
-```
-
-Shell keyboard/focus regressions run against a served Web build:
-
-```sh
-UI_TEST_URL=http://127.0.0.1:8097 npm run test:shell
-UI_TEST_URL=http://127.0.0.1:8097 npm run test:rsb-sort
-```
+Asset export does not change the PAM's saved/dirty state. The Web regression
+suite below checks the ZIP download and unmodified PAM save on both browsers.
 
 The RSB address bar also opens a **Resource Explorer**. It discovers
 v3/v4 embedded resource descriptions and packaged `RESOURCES.RTON` / `.NEWTON`
@@ -187,7 +169,9 @@ locale, resolution and dimensions, crops its atlas children, and passes all
 images to the PAM editor in memory. Equally ranked matches and missing images
 are reported instead of guessed. Each batch reuses a bounded RSG/atlas cache.
 
-Optional real-sample browser coverage (after building and serving the Web app):
+The NSH regression suite below uses synthetic RSBs to exercise an archive
+switch from approximately 1.27 GB to 1 GB, with the explorer open. Additional
+real-sample tests against the legacy baseline are also available:
 
 ```sh
 RSB_RESOURCE_REAL_SAMPLE=/path/to/main.rsb UI_TEST_URL=http://127.0.0.1:8097 \
@@ -224,33 +208,56 @@ payloads are required.
 
 ## Run
 
-```bash
-# Desktop
-cargo run -p toolkit-app
-
-# Web
-dx serve --platform web -p toolkit-app
-```
-
-The Web build uses prebuilt worker packages committed with the source. Refresh
-them after changing a renderer or worker crate:
+Clone with submodules and use stable Rust. On Linux, install GTK 4 development
+headers and `pkg-config` to build the desktop application. Then install the
+pinned Native Shell CLI for your host (`macos`, `linux`, or `windows`; `arm64`
+or `x86_64`):
 
 ```bash
-./scripts/build-web-runtime.sh
+# Example: Apple silicon
+export PATH="$(bash scripts/install-nsh.sh macos arm64 target/nsh-tools):$PATH"
+(cd apps/toolkit-nsh && nsh run)
 ```
+
+To build and serve the same layout used by GitHub Pages, install Clang and
+LLVM's `ar` with WebAssembly target support, then run:
+
+```bash
+rustup target add wasm32-unknown-unknown
+export PATH="$(bash scripts/install-nsh-web-tools.sh):$PATH"
+CC_wasm32_unknown_unknown=clang AR_wasm32_unknown_unknown=llvm-ar \
+  bash scripts/package-nsh-web.sh target/nsh-web-pages/ed1ths-pvz-toolkit
+python3 -m http.server 8097 --bind 127.0.0.1 --directory target/nsh-web-pages
+```
+
+Open `http://127.0.0.1:8097/ed1ths-pvz-toolkit/`. The build compiles the six
+standalone Workers, and the runtime, Workers and assets use relative URLs.
+Use a new output directory when building another copy of the site.
+On macOS, if `llvm-ar` is not installed system-wide, pass the one provided by
+`rustup component add llvm-tools`: `$(rustc --print target-libdir)/../bin/llvm-ar`.
+
+To test the packaged Web app (with that server still running):
+
+```bash
+npm --prefix scripts/ui-tests ci
+(cd scripts/ui-tests && npx playwright install chromium webkit)
+bash scripts/ui-tests/build-nsh-fixtures.sh
+UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ bash scripts/ui-tests/test-nsh-web.sh
+```
+
+The release workflow packages Linux `.deb`, macOS `.app` ZIP, Windows portable
+ZIP (extract the whole archive), and a Web ZIP. Manually running the workflow
+builds artifacts for the original matrix without publishing a release or Pages.
 
 ## Localization
 
-The Toolkit shell uses external Fluent `.ftl` resources under
-`apps/toolkit/assets/i18n/`. English, Simplified Chinese, French, Russian, and
-Spanish are included. The app detects the system language on first launch,
-falls back to English for missing messages, and persists the language selected
-in Settings.
-
-Desktop builds also discover additional locale files from a colocated
-`assets/i18n/` directory. Web builds load the generated locale manifest and can
-discover additional `.ftl` files when the server exposes an asset directory
-listing. Each locale provides its native menu label through `language-self`.
+The NSH shell bundles the Toolkit's existing Fluent messages in its own i18n
+runtime. Edit the Fluent sources under `apps/toolkit/assets/i18n/` and
+`crates/tools/rton-tool/assets/rton/i18n/`, then run
+`node scripts/sync-nsh-locales.cjs` to regenerate the catalog. English,
+Simplified Chinese, French, Russian, and Spanish are included. The app detects
+the system language on first launch, falls back to English for missing
+messages, and persists the language selected in Settings.
 
 ## License
 

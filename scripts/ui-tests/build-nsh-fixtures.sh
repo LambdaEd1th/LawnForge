@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+cd "$repo"
+mkdir -p target
+
+RSB_EDIT_FIXTURE_PATH="$repo/target/resource-edit.rsb" \
+RSB_TOOL_OPEN_FIXTURE_PATH="$repo/target/resource-tool-open.rsb" \
+RSB_PATCH_FIXTURE_DIR="$repo/target/rsb-patch-fixtures" \
+  cargo test --locked -p rsb-tool --no-default-features --lib write_
+
+NSH_ARCHIVE_FIXTURE_DIR="$repo/target/nsh-archive-fixtures" \
+NSH_AUDIO_FIXTURE_DIR="$repo/target/nsh-audio-fixtures" \
+NSH_NEWTON_FIXTURE_DIR="$repo/target/nsh-newton-fixtures" \
+NSH_ANIMATION_FIXTURE_DIR="$repo/target/nsh-animation-fixtures" \
+  cargo test --locked -p toolkit-nsh --lib write_

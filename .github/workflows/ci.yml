@@ -14,8 +14,6 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
-  DX_VERSION: 0.7.10
-  WASM_PACK_VERSION: 0.15.0
 
 jobs:
   ui-typography:
@@ -83,7 +81,18 @@ jobs:
         run: cargo +stable check --workspace --all-targets
 
       - name: Check wasm app
-        run: cargo +stable check --package toolkit-app --package toolkit-nsh --target wasm32-unknown-unknown
+        run: cargo +stable check --locked --package toolkit-nsh --target wasm32-unknown-unknown
+
+      - name: Check production dependency tree
+        run: |
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
+            x86_64-pc-windows-msvc aarch64-pc-windows-msvc wasm32-unknown-unknown; do
+            cargo +stable tree --locked --target "$target" --edges normal,build --prefix none --format '{p}' > "tree-$target.txt"
+            grep -q '^toolkit-nsh ' "tree-$target.txt"
+            if grep -Ei '^(dioxus|tao|wry|webkit2gtk)([-[:space:]]|$)' "tree-$target.txt"; then
+              exit 1
+            fi
+          done
 
       - name: Test
         run: cargo +stable test --workspace --all-targets
@@ -96,8 +105,14 @@ jobs:
         run: cargo clean
 
   web-build:
-    name: Web Build
-    runs-on: ubuntu-latest
+    name: NSH Web Build & Regressions
+    runs-on: ubuntu-24.04
+    env:
+      CC_wasm32_unknown_unknown: clang
+      AR_wasm32_unknown_unknown: llvm-ar
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      WEB_DIST: target/nsh-web-pages/${{ github.event.repository.name }}
+      UI_TEST_URL: http://127.0.0.1:8097/${{ github.event.repository.name }}/
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -107,7 +122,6 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: llvm-tools
           targets: wasm32-unknown-unknown
 
       - name: Cache Rust
@@ -115,35 +129,31 @@ jobs:
         with:
           cache-targets: false
 
-      - name: Cache Dioxus CLI
+      - name: Setup NSH
+        uses: ./.github/actions/setup-nsh
+        with:
+          platform: linux
+          arch: x86_64
+
+      - name: Cache Wasm tools
         uses: actions/cache@v6
         with:
-          path: ~/.cargo/bin/dx
-          key: ${{ runner.os }}-dx-${{ env.DX_VERSION }}
+          path: target/nsh-wasm-tools
+          key: ${{ runner.os }}-${{ runner.arch }}-nsh-wasm-tools-${{ hashFiles('Cargo.lock', 'scripts/install-nsh-web-tools.sh') }}
 
-      - name: Cache wasm-pack
-        uses: actions/cache@v6
-        with:
-          path: ~/.cargo/bin/wasm-pack
-          key: ${{ runner.os }}-wasm-pack-${{ env.WASM_PACK_VERSION }}
-
-      - name: Install Dioxus CLI
+      - name: Install Wasm tools
         run: |
-          if ! command -v dx >/dev/null 2>&1 || ! dx --version | grep -q "dioxus ${DX_VERSION}"; then
-            cargo +stable install dioxus-cli --version "${DX_VERSION}" --locked
-          fi
+          bin="$(bash scripts/install-nsh-web-tools.sh)"
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
 
-      - name: Install wasm-pack
+      - name: Build static site and Workers
+        run: bash scripts/package-nsh-web.sh "$WEB_DIST"
+
+      - name: Prepare synthetic tool fixtures
         run: |
-          if ! command -v wasm-pack >/dev/null 2>&1 || ! wasm-pack --version | grep -q "${WASM_PACK_VERSION}"; then
-            cargo +stable install wasm-pack --version "${WASM_PACK_VERSION}" --locked
-          fi
-
-      - name: Build Web Runtime
-        run: ./scripts/build-web-runtime.sh
-
-      - name: Build web
-        run: RUSTUP_TOOLCHAIN=stable dx build --platform web --package toolkit-app --release --debug-symbols=false
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev pkg-config
+          bash scripts/ui-tests/build-nsh-fixtures.sh
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -160,24 +170,15 @@ jobs:
         working-directory: scripts/ui-tests
         run: npx playwright install --with-deps chromium webkit
 
-      - name: Test Web shell and editors
-        working-directory: scripts/ui-tests
-        env:
-          UI_TEST_URL: http://127.0.0.1:8097
+      - name: Test the packaged site under its Pages path
         run: |
-          python3 -m http.server 8097 \
-            --directory "${GITHUB_WORKSPACE}/target/dx/pvz-toolkit/release/web/public" &
+          node scripts/sync-nsh-locales.cjs --check
+          python3 -m http.server 8097 --bind 127.0.0.1 --directory "$(dirname "$WEB_DIST")" &
           server=$!
           trap 'kill "$server"' EXIT
           for _ in $(seq 1 40); do
-            if curl -fsS "${UI_TEST_URL}/" >/dev/null; then break; fi
+            if curl -fsS "$UI_TEST_URL" >/dev/null; then break; fi
             sleep 0.5
           done
-          npm run test:shell
-          npm run test:rsb-sort
-          npm run test:rton-text
-          RTON_TEST_BROWSER=webkit npm run test:rton-text
-
-      - name: Free build artifacts
-        if: always()
-        run: cargo clean
+          curl -fsS "$UI_TEST_URL" >/dev/null
+          bash scripts/ui-tests/test-nsh-web.sh

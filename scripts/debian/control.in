@@ -1,0 +1,13 @@
+Package: pvz-toolkit
+Version: @VERSION@
+Architecture: @ARCH@
+Section: utils
+Priority: optional
+Maintainer: LambdaEd1th
+Homepage: https://github.com/LambdaEd1th/ed1ths-pvz-toolkit
+Depends: libc6 (>= 2.39), libgtk-4-1 (>= 4.14), libegl1, libvulkan1, ca-certificates, xdg-desktop-portal
+Recommends: xdg-desktop-portal-gtk | xdg-desktop-portal-gnome | xdg-desktop-portal-kde, mesa-vulkan-drivers, libgtk-4-media-gstreamer, gstreamer1.0-plugins-good
+Description: Ed1th's PvZ Toolkit
+ Inspect, edit, convert, and preview Plants vs. Zombies archives, data,
+ animations, and audio. The desktop application uses Native Shell and
+ processes project files locally.

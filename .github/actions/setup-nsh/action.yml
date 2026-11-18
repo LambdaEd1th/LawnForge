@@ -1,0 +1,23 @@
+name: Set up Native Shell
+description: Install the checksum-pinned NSH CLI and its packaged runtimes
+inputs:
+  platform:
+    description: NSH release platform (linux, macos, or windows)
+    required: true
+  arch:
+    description: NSH release architecture (x86_64 or arm64)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Native Shell
+      shell: bash
+      env:
+        NSH_PLATFORM: ${{ inputs.platform }}
+        NSH_ARCH: ${{ inputs.arch }}
+      run: |
+        tool_dir="$RUNNER_TEMP/nsh-tools"
+        if [[ $NSH_PLATFORM == windows ]]; then tool_dir="$(cygpath -u "$tool_dir")"; fi
+        bin="$(bash "$GITHUB_ACTION_PATH/../../../scripts/install-nsh.sh" "$NSH_PLATFORM" "$NSH_ARCH" "$tool_dir")"
+        if [[ $NSH_PLATFORM == windows ]]; then bin="$(cygpath -w "$bin")"; fi
+        printf '%s\n' "$bin" >> "$GITHUB_PATH"
