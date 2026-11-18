@@ -131,7 +131,7 @@ jobs:
       - name: Prepare synthetic tool fixtures
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libgstreamer1.0-dev libgtk-4-dev pkg-config
           bash scripts/ui-tests/build-nsh-fixtures.sh
 
       - name: Setup Node
