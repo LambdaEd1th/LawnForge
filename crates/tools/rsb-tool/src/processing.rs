@@ -75,31 +75,6 @@ pub async fn parse_resource_manifest(
     }
 }
 
-pub async fn build_resource_catalog(
-    manifest: Arc<crate::resources::ManifestData>,
-    files: Arc<Vec<crate::resources::ResourceLocation>>,
-    sizes: Arc<crate::resources::FileSizeMap>,
-) -> Result<crate::resources::ResourceCatalog, String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let (sender, receiver) = futures_channel::oneshot::channel();
-        archive_pool().spawn(move || {
-            let _ = sender.send(crate::resources::build_catalog_with_sizes(
-                &manifest, &files, &sizes,
-            ));
-        });
-        receiver
-            .await
-            .map_err(|_| "资源映射后台任务意外终止，请重新扫描".to_string())
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        Ok(crate::resources::build_catalog_with_sizes(
-            &manifest, &files, &sizes,
-        ))
-    }
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn open_native(path: std::path::PathBuf) -> Result<ArchiveDocument, String> {
     let (sender, receiver) = futures_channel::oneshot::channel();
@@ -489,7 +464,7 @@ struct PendingRequest {
 }
 
 #[cfg(target_arch = "wasm32")]
-struct WorkerClient {
+pub(crate) struct WorkerClient {
     worker: Worker,
     next_id: u64,
     pending: Rc<RefCell<std::collections::HashMap<u64, PendingRequest>>>,
@@ -504,9 +479,13 @@ impl WorkerClient {
     }
 
     fn new() -> Result<Self, String> {
+        Self::at(&worker_url())
+    }
+
+    pub(crate) fn at(url: &str) -> Result<Self, String> {
         let options = WorkerOptions::new();
         options.set_type(WorkerType::Module);
-        let worker = Worker::new_with_options(&worker_url(), &options).map_err(js_error_string)?;
+        let worker = Worker::new_with_options(url, &options).map_err(js_error_string)?;
         let pending = Rc::new(RefCell::new(
             std::collections::HashMap::<u64, PendingRequest>::new(),
         ));
@@ -541,7 +520,7 @@ impl WorkerClient {
         })
     }
 
-    fn request(&mut self, kind: &str, payload: JsValue) -> Result<Promise, String> {
+    pub(crate) fn request(&mut self, kind: &str, payload: JsValue) -> Result<Promise, String> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let envelope = Object::new();
@@ -609,6 +588,12 @@ impl Drop for WorkerClient {
 
 #[cfg(target_arch = "wasm32")]
 async fn decode_web_response<T: DeserializeOwned>(promise: Promise) -> Result<T, String> {
+    let response = web_worker_response(promise).await?;
+    serde_wasm_bindgen::from_value(response).map_err(|error| error.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn web_worker_response(promise: Promise) -> Result<JsValue, String> {
     let envelope = JsFuture::from(promise).await.map_err(js_error_string)?;
     let ok = Reflect::get(&envelope, &JsValue::from_str("ok"))
         .ok()
@@ -620,9 +605,7 @@ async fn decode_web_response<T: DeserializeOwned>(promise: Promise) -> Result<T,
             .and_then(|value| value.as_string())
             .unwrap_or_else(|| "PTX Preview Worker 执行失败".to_string()));
     }
-    let response =
-        Reflect::get(&envelope, &JsValue::from_str("response")).map_err(js_error_string)?;
-    serde_wasm_bindgen::from_value(response).map_err(|error| error.to_string())
+    Reflect::get(&envelope, &JsValue::from_str("response")).map_err(js_error_string)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -637,7 +620,7 @@ fn worker_url() -> String {
     )
 }
 
-/// Selects the relative Worker URL for a host that doesn't use Dioxus assets.
+/// Selects the Worker URL used below the Web application's deployment path.
 /// Set it before the first processing request.
 #[cfg(target_arch = "wasm32")]
 pub fn set_worker_url(url: impl Into<String>) {
@@ -662,7 +645,7 @@ fn transfer_list(value: &JsValue) -> Array {
 #[cfg(target_arch = "wasm32")]
 fn collect_transferables(value: &JsValue, transfer: &Array) {
     if value.is_instance_of::<Uint8Array>() {
-        transfer.push(Uint8Array::new(value).buffer().as_ref());
+        transfer.push(value.unchecked_ref::<Uint8Array>().buffer().as_ref());
         return;
     }
     if Array::is_array(value) {

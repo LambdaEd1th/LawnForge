@@ -10,6 +10,7 @@ const { chromium, webkit } = require('playwright');
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const fixture = process.env.RSB_EDIT_FIXTURE_PATH || path.join(__dirname, '../../target/resource-edit.rsb');
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
+const scope = process.env.RSB_TEST_SCOPE || 'all';
 
 function sparseArchive(output, byteLength) {
   fs.copyFileSync(fixture, output);
@@ -282,20 +283,32 @@ async function small(page, engine) {
   console.log(engine, 'definition + atlas pixels + failed edits + reopen + narrow layout: OK');
 }
 
+function watchCatalogWorkers(page) {
+  let count = 0;
+  page.on('worker', worker => {
+    if (worker.url().includes('/rsb-catalog-worker.js')) count++;
+  });
+  return () => count;
+}
+
 async function large(page, engine, original, second, byteLengths) {
+  const catalogWorkers = watchCatalogWorkers(page);
   await setup(page);
   const { id, tab, search, ready, row, rename, save } = controls(page);
   await dropArchive(page, original);
   await tab('first.rsb').waitFor();
   await id('rsb-show-resources').click();
   await ready();
+  assert.ok(catalogWorkers() >= 1, 'The first catalog must run in a Worker');
   await id('rsb-resource-folder').filter({ hasText: /^data/ }).first().dblclick();
   await id('rsb-resource-path').getByText('data', { exact: true }).waitFor();
   await row('CONFIG').waitFor();
 
+  const workersBeforeDrop = catalogWorkers();
   await dropArchive(page, second, true);
   await tab('second.rsb').waitFor();
   await ready();
+  assert.ok(catalogWorkers() > workersBeforeDrop, 'The second catalog must use a new Worker');
   assert.equal(await id('rsb-tab').count(), 2);
   assert.equal(await id('rsb-resource-path').getByText('data', { exact: true }).count(), 0);
   for (const current of ['first.rsb', 'second.rsb']) {
@@ -311,11 +324,13 @@ async function large(page, engine, original, second, byteLengths) {
   const originalSave = await save('second.rsb', true);
   await originalSave.cancel().catch(() => {}); // Do not write a GB-sized test artifact.
   assert.equal(await page.evaluate(() => window.rsbReads.calls), reads, 'Save As did not read the original File');
+  const workersBeforeEdit = catalogWorkers();
   await rename('ATLAS', 'LARGE_ARCHIVE_ATLAS');
   const editedSave = await save('second.rsb');
   await editedSave.cancel().catch(() => {});
   await id('rsb-status').getByText('RSB 归档已保存并重新验证', { exact: true }).waitFor();
   await ready();
+  assert.ok(catalogWorkers() > workersBeforeEdit, 'Edited catalogs must also run in Workers');
   await row('LARGE_ARCHIVE_ATLAS').waitFor();
   const stats = await page.evaluate(() => window.rsbReads);
   assert.equal(stats.rejected, 0);
@@ -326,6 +341,101 @@ async function large(page, engine, original, second, byteLengths) {
   console.log(engine, 'sequential sparse RSBs + preserved folders + bounded save: OK', {
     sizes: byteLengths, largestRead: stats.max, totalRead: stats.bytes, savedSize: stats.downloads[1],
   });
+}
+
+async function real(page, engine, files, byteLengths) {
+  const catalogWorkers = watchCatalogWorkers(page);
+  await setup(page);
+  page.setDefaultTimeout(90_000);
+  const { id, tab, search, ready } = controls(page);
+  const [firstName, secondName] = files.map(file => path.basename(file));
+  await page.evaluate(() => {
+    const frames = window.rsbFrames = { running: true, count: 0, longestGap: 0, phase: 'initial', gaps: {} };
+    let previous;
+    const heartbeat = now => {
+      if (!frames.running) return;
+      if (previous !== undefined) {
+        const gap = now - previous;
+        frames.longestGap = Math.max(frames.longestGap, gap);
+        frames.gaps[frames.phase] = Math.max(frames.gaps[frames.phase] || 0, gap);
+      }
+      previous = now;
+      frames.count++;
+      requestAnimationFrame(heartbeat);
+    };
+    requestAnimationFrame(heartbeat);
+    // Capture the File published for download without writing a second copy of
+    // the game archive. The synthetic test covers the actual download event.
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.protocol === 'blob:' && this.download.endsWith('.rsb')) return;
+      return click.call(this);
+    };
+  });
+  const stage = phase => page.evaluate(name => { window.rsbFrames.phase = name; }, phase);
+  let phase = 'first archive';
+  try {
+    await stage('first index');
+    await dropArchive(page, files[0]);
+    await tab(firstName).waitFor();
+    await stage('first catalog');
+    await id('rsb-show-resources').click();
+    await ready();
+    await stage('first folder navigation');
+    const folder = id('rsb-resource-folder').first();
+    await folder.waitFor();
+    const folderName = await folder.getAttribute('aria-label');
+    assert.ok(folderName, 'First archive must have a browsable resource folder');
+    await folder.dblclick();
+    const crumb = id('rsb-resource-path').getByText(folderName, { exact: true });
+    await crumb.waitFor();
+
+    phase = 'second archive dropped on the resource list';
+    await stage('second index and catalog');
+    await dropArchive(page, files[1], true);
+    await tab(secondName).waitFor();
+    await ready();
+    assert.equal(await id('rsb-tab').count(), 2);
+    assert.equal(await crumb.count(), 0, 'second archive has its own starting directory');
+    await id('rsb-resource-folder').or(id('rsb-resource-row')).first().waitFor();
+
+    phase = 'switching and filtering both resource catalogs';
+    for (const name of [firstName, secondName]) {
+      await stage(`switch to ${name}`);
+      await tab(name).click();
+      await ready();
+      if (name === firstName) await crumb.waitFor();
+      await stage(`filter ${name}`);
+      await search.fill('nsh-rsb-real-test-no-matching-file');
+      await page.getByText('当前目录没有符合条件的资源', { exact: true }).waitFor();
+      await search.fill('');
+      await id('rsb-resource-folder').or(id('rsb-resource-row')).first().waitFor();
+    }
+
+    phase = 'saving the original without a full read';
+    await stage('save original');
+    const before = await page.evaluate(() => ({ ...window.rsbReads }));
+    await id('rsb-workspace').getByTestId('tool-drawer-handle').click();
+    await id('rsb-save-as').click();
+    await page.waitForFunction(size => window.rsbReads.downloads.includes(size), byteLengths[1]);
+    const { reads, frames } = await page.evaluate(() => {
+      window.rsbFrames.running = false;
+      return { reads: window.rsbReads, frames: window.rsbFrames };
+    });
+    assert.equal(reads.calls, before.calls, 'Save As must reuse the original File');
+    assert.equal(reads.rejected, 0);
+    assert.ok(catalogWorkers() >= 2, 'Both resource catalogs must run in Workers');
+    assert.ok(reads.bytes < byteLengths.reduce((a, b) => a + b) / 10, JSON.stringify(reads));
+    assert.ok(frames.count > 1 && frames.longestGap < 1_000, `UI stalled: ${JSON.stringify(frames)}`);
+    console.log(engine, 'real RSBs + independent catalogs + bounded Save As: OK', {
+      sizes: byteLengths, largestRead: reads.max, totalRead: reads.bytes,
+      longestFrameGapMs: Math.round(frames.longestGap),
+      frameGapsByPhase: frames.gaps,
+    });
+  } catch (error) {
+    const status = await id('rsb-workspace').innerText({ timeout: 3_000 }).catch(() => '');
+    throw new Error(`Real RSB phase failed: ${phase}\n${status.slice(0, 1000)}`, { cause: error });
+  }
 }
 
 async function check(engine, files, byteLengths) {
@@ -347,28 +457,40 @@ async function check(engine, files, byteLengths) {
       assert.deepEqual(errors, []);
       await page.close();
     };
-    if (process.env.RSB_TEST_SCOPE !== 'large') {
+    if (scope === 'real') {
+      await run(page => real(page, engine.name(), files, byteLengths));
+      return;
+    }
+    if (scope !== 'large') {
       await run(page => small(page, engine.name()));
       await run(page => sortResources(page, engine.name()));
     }
-    if (process.env.RSB_TEST_SCOPE !== 'small') await run(page => large(page, engine.name(), ...files, byteLengths));
+    if (scope !== 'small') await run(page => large(page, engine.name(), ...files, byteLengths));
   } finally {
     await browser.close();
   }
 }
 
 (async () => {
-  assert.ok(fs.existsSync(fixture), `Generate the RSB edit fixture first: ${fixture}`);
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'nsh-rsb-regression-'));
-  const files = [path.join(temporary, 'first.rsb'), path.join(temporary, 'second.rsb')];
+  assert.ok(['all', 'large', 'small', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
+  if (scope !== 'real') assert.ok(fs.existsSync(fixture), `Generate the RSB edit fixture first: ${fixture}`);
+  const realFiles = [process.env.RSB_REAL_FIRST, process.env.RSB_REAL_SECOND];
+  if (scope === 'real') {
+    assert.ok(realFiles.every(file => file && fs.existsSync(file) && fs.statSync(file).isFile()),
+      'Set RSB_REAL_FIRST and RSB_REAL_SECOND to two existing local archives');
+    assert.notEqual(path.basename(realFiles[0]), path.basename(realFiles[1]), 'Samples must have distinct file names');
+  }
+  const temporary = scope === 'large' || scope === 'all'
+    ? fs.mkdtempSync(path.join(os.tmpdir(), 'nsh-rsb-regression-')) : null;
+  const files = temporary ? ['first.rsb', 'second.rsb'].map(file => path.join(temporary, file))
+    : scope === 'real' ? realFiles : [];
   const watchdog = setTimeout(() => {
     console.error('RSB browser regression timed out (possible UI freeze)');
     process.exit(1);
-  }, 210_000).unref();
+  }, scope === 'real' ? 430_000 : 210_000).unref();
   try {
-    const byteLengths = process.env.RSB_TEST_SCOPE === 'small' ? [] : files.map(
-      (filename, i) => sparseArchive(filename, [1_270_000_000, 1_000_000_000][i]),
-    );
+    const byteLengths = scope === 'real' ? files.map(file => fs.statSync(file).size)
+      : files.map((file, i) => sparseArchive(file, [1_270_000_000, 1_000_000_000][i]));
     for (const engine of [chromium, webkit]) {
       if (!process.env.NSH_TEST_BROWSER || process.env.NSH_TEST_BROWSER === engine.name()) {
         await check(engine, files, byteLengths);
@@ -376,7 +498,9 @@ async function check(engine, files, byteLengths) {
     }
   } finally {
     clearTimeout(watchdog);
-    for (const file of files) if (fs.existsSync(file)) fs.unlinkSync(file);
-    fs.rmdirSync(temporary);
+    if (temporary) {
+      for (const file of files) if (fs.existsSync(file)) fs.unlinkSync(file);
+      fs.rmdirSync(temporary);
+    }
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

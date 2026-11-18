@@ -20,6 +20,22 @@ pub async fn read_range(
     offset: u64,
     length: usize,
 ) -> Result<Vec<u8>, String> {
+    let array = read_slice(file, offset, length).await?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| "浏览器内存不足，请关闭其他归档后重试".to_string())?;
+    bytes.resize(length, 0);
+    array.copy_to(&mut bytes);
+    Ok(bytes)
+}
+
+/// A bounded slice in JS-owned memory, transferable straight to a Worker.
+pub(crate) async fn read_slice(
+    file: &web_sys::Blob,
+    offset: u64,
+    length: usize,
+) -> Result<js_sys::Uint8Array, String> {
     check_read_size(length)?;
     let end = offset
         .checked_add(length as u64)
@@ -35,13 +51,7 @@ pub async fn read_range(
     if array.length() as usize != length {
         return Err("归档区段读取不完整".into());
     }
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(length)
-        .map_err(|_| "浏览器内存不足，请关闭其他归档后重试".to_string())?;
-    bytes.resize(length, 0);
-    array.copy_to(&mut bytes);
-    Ok(bytes)
+    Ok(array)
 }
 
 pub async fn open_browser(file: web_sys::File) -> Result<ArchiveDocument, String> {

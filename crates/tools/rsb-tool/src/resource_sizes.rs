@@ -6,7 +6,7 @@
 
 use crate::domain::ArchiveDocument;
 use crate::editing::{PacketEdits, RemovedPackets};
-use crate::resources::{FileSizeMap, normalize_path, physical_files};
+use crate::resources::{FileSizeMap, ResourceLocation, normalize_path, physical_files};
 use rsb_archive::rsg::RsgPayload;
 use rsb_archive::schema::file_list::read_file_list;
 use std::collections::BTreeSet;
@@ -20,8 +20,17 @@ pub async fn load_file_sizes(
     edits: PacketEdits,
     removed: RemovedPackets,
 ) -> FileSizeMap {
-    let packets = physical_files(&archive, &edits, &removed)
-        .into_iter()
+    let files = physical_files(&archive, &edits, &removed);
+    load_sizes_for(&archive, &edits, &files).await
+}
+
+pub(crate) async fn load_sizes_for(
+    archive: &ArchiveDocument,
+    edits: &PacketEdits,
+    files: &[ResourceLocation],
+) -> FileSizeMap {
+    let packets = files
+        .iter()
         .map(|file| file.packet_index)
         .collect::<BTreeSet<_>>();
     let mut sizes = FileSizeMap::new();

@@ -213,8 +213,9 @@ CC_wasm32_unknown_unknown=clang AR_wasm32_unknown_unknown=llvm-ar \
 python3 -m http.server 8097 --bind 127.0.0.1 --directory target/nsh-web-pages
 ```
 
-Open `http://127.0.0.1:8097/ed1ths-pvz-toolkit/`. The build compiles the six
-standalone Workers, and the runtime, Workers and assets use relative URLs.
+Open `http://127.0.0.1:8097/ed1ths-pvz-toolkit/`. The build compiles the
+standalone Workers, including the RSB resource-directory scanner. The runtime,
+Workers and assets use relative URLs.
 Use a new output directory when building another copy of the site.
 On macOS, if `llvm-ar` is not installed system-wide, pass the one provided by
 `rustup component add llvm-tools`: `$(rustc --print target-libdir)/../bin/llvm-ar`.
@@ -226,6 +227,17 @@ npm --prefix scripts/ui-tests ci
 (cd scripts/ui-tests && npx playwright install chromium webkit)
 bash scripts/ui-tests/build-nsh-fixtures.sh
 UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ bash scripts/ui-tests/test-nsh-web.sh
+```
+
+For the optional real-archive test, pass two existing RSB files with different
+names. It drops the second file on the Resource Manager, checks that both tabs
+stay browsable, and measures frame gaps and bounded reads. The test does not
+write to either input or retain a downloaded copy.
+
+```bash
+UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ RSB_TEST_SCOPE=real \
+  RSB_REAL_FIRST=/path/to/first.rsb RSB_REAL_SECOND=/path/to/second.rsb \
+  npm --prefix scripts/ui-tests run test:nsh-rsb
 ```
 
 The release workflow packages Linux `.deb`, macOS `.app` ZIP, Windows portable

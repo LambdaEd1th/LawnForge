@@ -3446,6 +3446,7 @@ version = "0.2.0"
 dependencies = [
  "arboard",
  "base64 0.23.1",
+ "bincode",
  "futures-channel",
  "gloo-timers",
  "image",
@@ -3468,6 +3469,16 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "zip",
+]
+
+[[package]]
+name = "rsb_catalog_worker"
+version = "0.2.0"
+dependencies = [
+ "console_error_panic_hook",
+ "rsb-tool",
+ "serde-wasm-bindgen",
+ "wasm-bindgen",
 ]
 
 [[package]]

@@ -2,13 +2,14 @@
 
 use crate::resources::{MappingState, ResourceCatalog, normalize_path};
 use crate::view_model::{BrowserSort, BrowserSortKey};
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PROGRAM_FOLDER: &str = "\0program";
 const UNPATHED_FOLDER: &str = "\0unpathed";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Directory {
     pub name: String,
     pub children: BTreeSet<String>,
@@ -40,13 +41,13 @@ impl Directory {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourcePath {
     pub folder: String,
     pub name: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectoryIndex {
     pub directories: BTreeMap<String, Directory>,
     pub paths: Vec<ResourcePath>,

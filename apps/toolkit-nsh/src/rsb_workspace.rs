@@ -13,7 +13,7 @@ use rsb_tool::{
     resource_actions::{self, ResourceReader},
     resource_browser::{BrowserSelection, BrowserTarget, DirectoryIndex, NavigationHistory},
     resource_edit::{self, ResourceDraft, ResourceEditMode},
-    resources::{self, MappedResource, MappingState, ResourceCatalog, ResourceEntry},
+    resources::{MappedResource, MappingState, ResourceCatalog, ResourceEntry},
     view_model::BrowserSort,
 };
 use toolkit_ui::{ToolFile, ToolKind};
@@ -907,25 +907,31 @@ async fn scan_catalog(snapshot: ArchiveSnapshot) -> Result<CatalogView, String> 
         removed,
         ..
     } = snapshot;
-    let manifest =
-        Arc::new(resources::load_manifests(document.clone(), edits.clone(), removed.clone()).await);
-    let files = Arc::new(resources::physical_files(&document, &edits, &removed));
-    let sizes = rsb_tool::resource_sizes::load_file_sizes(document, edits, removed);
     #[cfg(target_arch = "wasm32")]
-    let sizes = sizes.await;
+    let data = rsb_tool::web_catalog::scan(document, edits, removed).await?;
     #[cfg(not(target_arch = "wasm32"))]
-    let sizes = blocking(move || pollster::block_on(sizes))
+    let data = {
+        use rsb_tool::{
+            catalog::{CatalogData, CatalogInputs},
+            resource_sizes, resources,
+        };
+
+        let manifest =
+            resources::load_manifests(document.clone(), edits.clone(), removed.clone()).await;
+        blocking(move || {
+            let files = resources::physical_files(&document, &edits, &removed);
+            let sizes =
+                pollster::block_on(resource_sizes::load_file_sizes(document, edits, removed));
+            CatalogData::build(manifest, CatalogInputs { files, sizes })
+        })
         .await
-        .map_err(|error| error.to_string())?;
-    let catalog = Arc::new(
-        processing::build_resource_catalog(manifest.clone(), files, Arc::new(sizes)).await?,
-    );
-    let tree = DirectoryIndex::build(&catalog);
+        .map_err(|error| error.to_string())?
+    };
     Ok(CatalogView {
-        catalog,
-        tree,
-        sources: manifest.sources.clone(),
-        warnings: manifest.warnings.clone(),
+        catalog: Arc::new(data.catalog),
+        tree: data.tree,
+        sources: data.sources,
+        warnings: data.warnings,
     })
 }
 

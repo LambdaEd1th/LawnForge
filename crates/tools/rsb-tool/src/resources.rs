@@ -4,6 +4,7 @@
 use crate::domain::ArchiveDocument;
 use crate::editing::{PacketEdits, RemovedPackets};
 use rsb_archive::{ResourcesDescription, Rsb};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
@@ -11,7 +12,7 @@ use std::sync::Arc;
 
 const MAX_MANIFEST_BYTES: usize = 128 * 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ResourceLocation {
     pub packet_index: usize,
     pub packet_name: String,
@@ -21,7 +22,7 @@ pub struct ResourceLocation {
 /// Unpacked file sizes keyed by packet index and normalized logical path.
 pub type FileSizeMap = HashMap<(usize, String), u64>;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtlasRegion {
     pub x: u32,
     pub y: u32,
@@ -29,7 +30,7 @@ pub struct AtlasRegion {
     pub height: u32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceEntry {
     pub id: String,
     pub path: String,
@@ -231,6 +232,10 @@ pub fn is_manifest_path(path: &str) -> bool {
 
 pub fn embedded_manifest(archive: &ArchiveDocument) -> Result<ManifestData, String> {
     let metadata = archive.metadata_bytes()?;
+    read_embedded_manifest(&metadata)
+}
+
+pub fn read_embedded_manifest(metadata: &[u8]) -> Result<ManifestData, String> {
     let metadata_len = metadata.len();
     let mut reader = Rsb::open(Cursor::new(metadata)).map_err(|error| error.to_string())?;
     let header = reader.header.clone();
@@ -479,7 +484,7 @@ pub(crate) fn parse_manifest_json(name: &str, value: Value) -> Result<ManifestDa
     Ok(output)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MappingState {
     File,
     AtlasChild,
@@ -509,7 +514,7 @@ impl MappingState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MappedResource {
     pub entry: ResourceEntry,
     pub state: MappingState,
@@ -567,7 +572,7 @@ fn locations_size(locations: &[ResourceLocation], sizes: &FileSizeMap) -> Option
     total
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceCatalog {
     pub rows: Vec<MappedResource>,
     pub groups: BTreeMap<String, usize>,
@@ -803,24 +808,13 @@ pub fn build_catalog_with_sizes(
     output
 }
 
-pub async fn load_manifests(
-    archive: Arc<ArchiveDocument>,
-    edits: PacketEdits,
-    removed: RemovedPackets,
-) -> ManifestData {
-    let mut output = match crate::processing::load_embedded_manifest(archive.clone()).await {
-        Ok(data) => data,
-        Err(error) => ManifestData {
-            warnings: vec![format!("内嵌资源描述读取失败：{error}")],
-            ..Default::default()
-        },
-    };
-    let files = physical_files(&archive, &edits, &removed);
+pub(crate) fn manifest_candidates(
+    archive: &ArchiveDocument,
+    files: &[ResourceLocation],
+    removed: &RemovedPackets,
+) -> BTreeMap<usize, BTreeSet<String>> {
     let mut candidates = BTreeMap::<usize, BTreeSet<String>>::new();
-    for file in files
-        .into_iter()
-        .filter(|file| is_manifest_path(&file.path))
-    {
+    for file in files.iter().filter(|file| is_manifest_path(&file.path)) {
         candidates
             .entry(file.packet_index)
             .or_default()
@@ -835,6 +829,27 @@ pub async fn load_manifests(
             candidates.entry(packet.index).or_default();
         }
     }
+    candidates
+}
+
+pub(crate) fn matches_manifest(path: &str, selected_paths: &BTreeSet<String>) -> bool {
+    is_manifest_path(path) || selected_paths.contains(&normalize_path(path))
+}
+
+pub async fn load_manifests(
+    archive: Arc<ArchiveDocument>,
+    edits: PacketEdits,
+    removed: RemovedPackets,
+) -> ManifestData {
+    let mut output = match crate::processing::load_embedded_manifest(archive.clone()).await {
+        Ok(data) => data,
+        Err(error) => ManifestData {
+            warnings: vec![format!("内嵌资源描述读取失败：{error}")],
+            ..Default::default()
+        },
+    };
+    let files = physical_files(&archive, &edits, &removed);
+    let candidates = manifest_candidates(&archive, &files, &removed);
     for (packet_index, selected_paths) in candidates {
         let packet = if let Some(edit) = edits.get(&packet_index) {
             Ok(edit.document.clone())
@@ -845,10 +860,11 @@ pub async fn load_manifests(
         };
         match packet {
             Ok(packet) => {
-                for file in packet.files.iter().filter(|file| {
-                    is_manifest_path(&file.path)
-                        || selected_paths.contains(&normalize_path(&file.path))
-                }) {
+                for file in packet
+                    .files
+                    .iter()
+                    .filter(|file| matches_manifest(&file.path, &selected_paths))
+                {
                     match crate::processing::parse_resource_manifest(crate::editing::AddedFile {
                         name: file.path.clone(),
                         data: file.data.clone(),

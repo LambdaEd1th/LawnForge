@@ -22,22 +22,24 @@ if [[ $# == 1 ]]; then
 fi
 bundle="$out/$name"
 
-# Build only the six Workers used by NSH. PAM already ships in the NSH Web
+# Build the Workers used by NSH. PAM already ships in the NSH Web
 # runtime. Stage the Worker loaders next to their rebuilt wasm-bindgen modules
 # so that relative URLs work when the site is deployed below a Pages path.
 build_worker() {
   local tool="$1" entry="$2" module="$3"
+  local crate="${4:-$tool/worker}"
   local output="$work/assets/$tool/worker"
   local source="$repo_root/crates/tools/$tool-tool/assets/$tool/worker"
-  "${WASM_PACK:-wasm-pack}" build "$repo_root/crates/runtime/$tool/worker" \
-    --target web --release --out-dir "$work/$tool" --out-name "$module" --locked
+  "${WASM_PACK:-wasm-pack}" build "$repo_root/crates/runtime/$crate" \
+    --target web --release --out-dir "$work/$module" --out-name "$module" --locked
   install -d "$output/pkg"
   install -m 644 "$source/$entry.js" "$output/"
-  install -m 644 "$work/$tool/$module.js" "$work/$tool/${module}_bg.wasm" "$output/pkg/"
+  install -m 644 "$work/$module/$module.js" "$work/$module/${module}_bg.wasm" "$output/pkg/"
 }
 
 build_worker rton rton-worker-runtime rton_editor_worker
 build_worker rsb rsb-worker rsb_preview_worker
+build_worker rsb rsb-catalog-worker rsb_catalog_worker rsb/catalog-worker
 build_worker rsb-patch rsb-patch-worker rsb_patch_worker
 build_worker smf smf-worker smf_worker
 build_worker compiled-text compiled-text-worker compiled_text_worker
