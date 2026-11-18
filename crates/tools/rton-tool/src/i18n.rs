@@ -56,6 +56,25 @@ impl I18n {
         Self { locale }
     }
 
+    /// Built-in resources for hosts that do not use Dioxus's asset loader.
+    pub fn builtin(locale_code: &str) -> Self {
+        thread_local! {
+            static INSTALLED: () = {
+                for (code, source) in [
+                    ("en-US", include_str!("../assets/rton/i18n/en-US.ftl")),
+                    ("es-ES", include_str!("../assets/rton/i18n/es-ES.ftl")),
+                    ("fr-FR", include_str!("../assets/rton/i18n/fr-FR.ftl")),
+                    ("ru-RU", include_str!("../assets/rton/i18n/ru-RU.ftl")),
+                    ("zh-CN", include_str!("../assets/rton/i18n/zh-CN.ftl")),
+                ] {
+                    install_locale(code, source).expect("valid built-in RTON Fluent resource");
+                }
+            };
+        }
+        INSTALLED.with(|_| ());
+        Self::new(Locale::supported_from_code(locale_code).unwrap_or(Locale::EN_US))
+    }
+
     pub fn t(self, key: &str) -> String {
         self.t_args(key, &[])
     }

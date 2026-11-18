@@ -96,15 +96,16 @@ async function check(engine, options) {
     }, total);
     await id('pam-play').click();
 
-    const handle = id('tool-drawer-handle');
+    const handle = id('pam-workspace').getByTestId('tool-drawer-handle');
+    const drawer = id('pam-workspace').getByTestId('tool-drawer-panel');
     await handle.click();
-    await id('tool-drawer-panel').waitFor();
+    await drawer.waitFor();
     await button('放大').click();
     await id('pam-zoom-percentage').getByText('125%', { exact: true }).waitFor();
     await button('重置视图').click();
     await id('pam-zoom-percentage').getByText('100%', { exact: true }).waitFor();
     await handle.click();
-    await id('tool-drawer-panel').waitFor({ state: 'detached' });
+    await drawer.waitFor({ state: 'detached' });
 
     const zipButton = id('pam-sprites-export');
     const saveButton = id('pam-save');

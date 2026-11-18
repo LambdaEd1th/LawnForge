@@ -1,0 +1,786 @@
+use std::{future::Future, sync::Arc};
+
+use nsh_base::{Editor, EditorApi, EditorCommand, EditorSearchResult, EditorSelection};
+use nsh_core::{element::create_root, prelude::*};
+use rton_editor_core::{
+    BinaryEncoding, ENCRYPTED_RTON_PREFIX, EncodeOptions, SourceFormat, TextFormat, TreeRows,
+    ValueStats, WorkerDocumentSource, WorkerEditorMode, WorkerModeSwitchRequest,
+    WorkerParseRequest, WorkerSurface,
+};
+use rton_tool::{file_paths, i18n::I18n};
+
+use crate::{rton_processing, tool_drawer::ToolDrawer};
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum Surface {
+    Bytes(Arc<[u8]>),
+    Text {
+        initial: SharedString,
+        format: TextFormat,
+    },
+}
+
+impl Surface {
+    pub fn mode(&self) -> WorkerEditorMode {
+        match self {
+            Self::Bytes(_) => WorkerEditorMode::RtonHex,
+            Self::Text { format, .. } => text_mode(*format),
+        }
+    }
+
+    fn baseline(&self) -> Option<SharedString> {
+        match self {
+            Self::Text { initial, .. } => Some(initial.clone()),
+            Self::Bytes(_) => None,
+        }
+    }
+}
+
+impl From<WorkerSurface> for Surface {
+    fn from(surface: WorkerSurface) -> Self {
+        match surface {
+            WorkerSurface::RtonBytes(bytes) => Self::Bytes(bytes.into()),
+            WorkerSurface::Text { text, format, .. } => Self::Text {
+                initial: text.into(),
+                format,
+            },
+        }
+    }
+}
+
+pub(crate) const fn text_mode(format: TextFormat) -> WorkerEditorMode {
+    match format {
+        TextFormat::Json => WorkerEditorMode::Json,
+        TextFormat::Yaml => WorkerEditorMode::Yaml,
+        TextFormat::Toml => WorkerEditorMode::Toml,
+    }
+}
+
+pub(crate) fn mode_name(mode: WorkerEditorMode) -> &'static str {
+    mode.text_format().map_or("RTON", TextFormat::label)
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct Index {
+    pub stats: ValueStats,
+    pub rows: TreeRows,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RtonTab {
+    pub id: u64,
+    pub name: Signal<String>,
+    pub surface: Signal<Surface>,
+    pub editor: ComponentRef<Editor>,
+    pub dirty: Signal<bool>,
+    pub undo: Signal<bool>,
+    pub redo: Signal<bool>,
+    pub index: Signal<Option<Arc<Index>>>,
+    pub matches: Signal<Option<EditorSearchResult>>,
+    pub selection: Signal<Option<EditorSelection>>,
+    owner: Owner,
+    revision: Signal<u64>,
+    saved: Signal<Option<SharedString>>,
+    dirty_at_switch: Signal<bool>,
+    origin: Option<u64>,
+}
+
+impl PartialEq for RtonTab {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl RtonTab {
+    pub fn changed(self, text: &SharedString) {
+        batch(|| {
+            let dirty =
+                self.dirty_at_switch.get() || self.saved.with(|saved| saved.as_ref() != Some(text));
+            self.dirty.set(dirty);
+            self.revision.update(|value| *value = value.wrapping_add(1));
+            self.index.set(None);
+            if let Some(api) = self.editor.api::<EditorApi>() {
+                self.undo.set(api.can_undo());
+                self.redo.set(api.can_redo());
+            }
+        });
+    }
+
+    pub fn command(self, command: EditorCommand) {
+        if let Some(api) = self.editor.api::<EditorApi>() {
+            api.run(command);
+            api.focus();
+        }
+    }
+
+    fn source(self) -> Result<WorkerDocumentSource, String> {
+        match self.surface.with(Surface::mode).text_format() {
+            Some(format) => {
+                let text = self
+                    .editor
+                    .api::<EditorApi>()
+                    .ok_or("RTON code editor is not mounted")?
+                    .value();
+                Ok(WorkerDocumentSource::Text { text, format })
+            }
+            None => self.surface.with(|surface| match surface {
+                Surface::Bytes(bytes) => Ok(WorkerDocumentSource::RtonBytes(bytes.to_vec())),
+                _ => unreachable!("text mode checked above"),
+            }),
+        }
+    }
+
+    fn replace_surface(self, surface: Surface) {
+        self.dirty_at_switch.set(self.dirty.get());
+        self.saved.set(surface.baseline());
+        self.surface.set(surface);
+        self.undo.set(false);
+        self.redo.set(false);
+        self.matches.set(None);
+        self.selection.set(None);
+    }
+
+    fn saved_as(self, expected_revision: u64, baseline: Option<SharedString>) {
+        self.dirty_at_switch.set(false);
+        self.saved.set(baseline);
+        if self.revision.get() == expected_revision {
+            self.dirty.set(false);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct IndexedFile {
+    pub id: u64,
+    pub name: String,
+    pub size: u64,
+    source: FileSource,
+}
+
+impl PartialEq for IndexedFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+#[derive(Clone)]
+enum FileSource {
+    #[cfg(not(target_arch = "wasm32"))]
+    Path(std::path::PathBuf),
+    #[cfg(target_arch = "wasm32")]
+    Browser(web_sys::File),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RtonWorkspace {
+    owner: Owner,
+    pub tabs: Signal<Vec<RtonTab>>,
+    pub active: Signal<Option<RtonTab>>,
+    next_tab: Signal<u64>,
+    next_file: Signal<u64>,
+    pub files: Signal<Vec<IndexedFile>>,
+    pub files_open: Signal<bool>,
+    pub index_open: Signal<bool>,
+    pub pending_close: Signal<Option<RtonTab>>,
+    pub drawer: ToolDrawer,
+    pub new_open: Signal<bool>,
+    pub hover_drop: Signal<bool>,
+    pub busy: Signal<bool>,
+    pub status: Signal<Option<(String, bool)>>,
+    pub wrap: Signal<bool>,
+    pub compact: Signal<bool>,
+    pub encrypted: Signal<bool>,
+    pub search_open: Signal<bool>,
+    pub search: Signal<String>,
+    pub replace: Signal<String>,
+    pub match_case: Signal<bool>,
+}
+
+type FileDraft = (String, u64, FileSource);
+
+impl RtonWorkspace {
+    pub(crate) fn new() -> Self {
+        let tabs = signal(Vec::<RtonTab>::new());
+        cleanup(move || {
+            for tab in tabs.get_untracked() {
+                tab.owner.dispose();
+            }
+        });
+        Self {
+            owner: Owner::current(),
+            tabs,
+            active: signal(None),
+            next_tab: signal(1),
+            next_file: signal(1),
+            files: signal(Vec::new()),
+            files_open: signal(false),
+            index_open: signal(false),
+            pending_close: signal(None),
+            drawer: ToolDrawer::new(),
+            new_open: signal(false),
+            hover_drop: signal(false),
+            busy: signal(false),
+            status: signal(None),
+            wrap: signal(false),
+            compact: signal(false),
+            encrypted: signal(false),
+            search_open: signal(false),
+            search: signal(String::new()),
+            replace: signal(String::new()),
+            match_case: signal(false),
+        }
+    }
+
+    fn task(self, job: impl Future<Output = ()> + 'static) {
+        self.owner.run(|| drop(spawn(job)));
+    }
+
+    fn notice(self, message: String, error: bool) {
+        self.status.set(Some((message, error)));
+    }
+
+    fn append(self, name: String, surface: Surface, origin: Option<u64>) {
+        let id = self.next_tab.get();
+        self.next_tab.set(id.wrapping_add(1).max(1));
+        let initializer = surface.baseline();
+        let (owner, create_tab) = self.owner.run(|| {
+            create_root(|| {
+                let name = signal(name);
+                let surface = signal(surface);
+                let editor = component_ref::<Editor>();
+                let dirty = signal(false);
+                let undo = signal(false);
+                let redo = signal(false);
+                let index = signal(None);
+                let matches = signal(None);
+                let selection = signal(None);
+                let revision = signal(0);
+                let saved = signal(initializer);
+                let dirty_at_switch = signal(false);
+                move |owner| RtonTab {
+                    id,
+                    name,
+                    surface,
+                    editor,
+                    dirty,
+                    undo,
+                    redo,
+                    index,
+                    matches,
+                    selection,
+                    owner,
+                    revision,
+                    saved,
+                    dirty_at_switch,
+                    origin,
+                }
+            })
+        });
+        let tab = create_tab(owner);
+        batch(|| {
+            self.tabs.update(|tabs| tabs.push(tab));
+            self.activate(tab);
+        });
+    }
+
+    pub fn new_document(self, format: TextFormat, i18n: I18n) {
+        let name = format!("untitled-{}.{}", self.next_tab.get(), format.extension());
+        batch(|| {
+            self.new_open.set(false);
+            self.append(
+                name.clone(),
+                Surface::Text {
+                    initial: "".into(),
+                    format,
+                },
+                None,
+            );
+            self.notice(
+                i18n.t_args("status-blank-created", &[("name", name)]),
+                false,
+            );
+        });
+    }
+
+    pub fn activate(self, tab: RtonTab) {
+        self.active.set(Some(tab));
+        self.status.set(None);
+    }
+
+    pub fn request_close(self, tab: RtonTab) {
+        if tab.dirty.get() {
+            self.pending_close.set(Some(tab));
+        } else {
+            self.close(tab);
+        }
+    }
+
+    pub fn close(self, tab: RtonTab) {
+        batch(|| {
+            self.pending_close.set(None);
+            self.tabs.update(|tabs| {
+                if let Some(index) = tabs.iter().position(|other| *other == tab) {
+                    tabs.remove(index);
+                    if self.active.get() == Some(tab) {
+                        self.active
+                            .set(tabs.get(index).copied().or_else(|| tabs.last().copied()));
+                        self.status.set(None);
+                    }
+                }
+            });
+        });
+        after_answer(move || tab.owner.dispose());
+    }
+
+    pub fn choose(self, folders: bool, i18n: I18n) {
+        if self.busy.get() {
+            return;
+        }
+        self.busy.set(true);
+        #[cfg(target_arch = "wasm32")]
+        match crate::browser_files::pick_filtered("", folders) {
+            Ok(pick) => self.task(async move {
+                let selected = pick.await.into_iter().map(crate::browser_files::named_file);
+                self.index_files(Ok(browser_drafts(selected)), i18n);
+            }),
+            Err(error) => self.index_files(Err(error), i18n),
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use nsh_core::file_dialog::OpenDialog;
+            let dialog = if folders {
+                OpenDialog::folders()
+            } else {
+                OpenDialog::files()
+            };
+            let pick = pick_paths(dialog.multiple(true));
+            self.task(async move {
+                let result = match pick.await {
+                    Ok(Some(paths)) => native_drafts(paths).await,
+                    Ok(None) => Ok(Vec::new()),
+                    Err(error) => Err(error),
+                };
+                self.index_files(result, i18n);
+            });
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn drop_browser(self, files: crate::browser_files::DroppedFiles, i18n: I18n) {
+        if self.busy.get() {
+            return;
+        }
+        self.busy.set(true);
+        self.task(async move {
+            let result = files.named().await.map(browser_drafts);
+            self.index_files(result, i18n);
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn drop_native(self, event: &FileDropEvent, i18n: I18n) {
+        self.hover_drop.set(false);
+        if self.busy.get() {
+            return;
+        }
+        let paths = event
+            .uris
+            .iter()
+            .filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
+            .collect::<Vec<_>>();
+        self.busy.set(true);
+        self.task(async move {
+            self.index_files(native_drafts(paths).await, i18n);
+        });
+    }
+
+    fn index_files(self, drafts: Result<Vec<FileDraft>, String>, i18n: I18n) {
+        batch(|| {
+            self.busy.set(false);
+            match drafts {
+                Ok(mut drafts) if !drafts.is_empty() => {
+                    drafts.sort_by(|a, b| a.0.cmp(&b.0));
+                    let count = drafts.len();
+                    self.files.update(|files| {
+                        files.extend(drafts.into_iter().map(|(name, size, source)| {
+                            let id = self.next_file.get();
+                            self.next_file.set(id.wrapping_add(1).max(1));
+                            IndexedFile {
+                                id,
+                                name,
+                                size,
+                                source,
+                            }
+                        }))
+                    });
+                    self.drawer.open.set(false);
+                    self.files_open.set(true);
+                    self.notice(
+                        i18n.t_args("status-indexed-files", &[("count", count.to_string())]),
+                        false,
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => self.notice(error, true),
+            }
+        });
+    }
+
+    pub fn open_file(self, file: IndexedFile, i18n: I18n) {
+        if self.busy.get() {
+            return;
+        }
+        if let Some(tab) = self
+            .tabs
+            .with(|tabs| tabs.iter().find(|tab| tab.origin == Some(file.id)).copied())
+        {
+            self.activate(tab);
+            return;
+        }
+        self.busy.set(true);
+        self.task(async move {
+            let result = load_surface(&file).await;
+            batch(|| {
+                self.busy.set(false);
+                match result {
+                    Ok(surface) => {
+                        if let Surface::Bytes(bytes) = &surface {
+                            self.encrypted.set(bytes.starts_with(ENCRYPTED_RTON_PREFIX));
+                            self.compact.set(
+                                rton_editor_core::detect_rton_binary_encoding(bytes)
+                                    == BinaryEncoding::Compact,
+                            );
+                        }
+                        let name = file.name.clone();
+                        self.append(file.name, surface, Some(file.id));
+                        self.notice(i18n.t_args("status-opened-file", &[("name", name)]), false);
+                    }
+                    Err(error) => self.notice(
+                        i18n.t_args(
+                            "status-file-read-error",
+                            &[("name", file.name), ("error", error)],
+                        ),
+                        true,
+                    ),
+                }
+            });
+        });
+    }
+
+    fn options(self) -> EncodeOptions {
+        EncodeOptions {
+            encoding: if self.compact.get() {
+                BinaryEncoding::Compact
+            } else {
+                BinaryEncoding::Standard
+            },
+            encrypted: self.encrypted.get(),
+        }
+    }
+
+    pub fn switch(self, target: WorkerEditorMode, i18n: I18n) {
+        let Some(tab) = self
+            .active
+            .get()
+            .filter(|tab| tab.surface.with(Surface::mode) != target)
+        else {
+            return;
+        };
+        if self.busy.get() {
+            return;
+        }
+        let source = match tab.source() {
+            Ok(source) => source,
+            Err(error) => {
+                self.notice(error, true);
+                return;
+            }
+        };
+        let revision = tab.revision.get();
+        let request = WorkerModeSwitchRequest {
+            previous_document_id: None,
+            source: Some(source),
+            target_mode: target,
+            encode_options: self.options(),
+            search_query: String::new(),
+        };
+        self.busy.set(true);
+        self.notice(
+            i18n.t_args(
+                "status-switching",
+                &[("mode", mode_name(target).to_owned())],
+            ),
+            false,
+        );
+        self.task(async move {
+            let result = rton_processing::convert(request).await;
+            batch(|| {
+                self.busy.set(false);
+                if !tab.owner.is_live() {
+                    return;
+                }
+                if tab.revision.get() != revision {
+                    self.notice(i18n.t("status-stale-conversion"), true);
+                    return;
+                }
+                match result {
+                    Ok(result) => {
+                        tab.replace_surface(result.surface.into());
+                        tab.index.set(Some(Arc::new(Index {
+                            stats: result.stats,
+                            rows: result.tree_rows,
+                        })));
+                        self.notice(
+                            i18n.t_args(
+                                "status-switched",
+                                &[("mode", mode_name(target).to_owned())],
+                            ),
+                            false,
+                        );
+                    }
+                    Err(error) => self.notice(
+                        i18n.t_args("status-cannot-switch", &[("error", error)]),
+                        true,
+                    ),
+                }
+            });
+        });
+    }
+
+    pub fn validate(self, i18n: I18n) {
+        let Some(tab) = self.active.get() else {
+            return;
+        };
+        if self.busy.get() {
+            return;
+        }
+        let source = match tab.source() {
+            Ok(source) => source,
+            Err(error) => {
+                self.notice(error, true);
+                return;
+            }
+        };
+        let revision = tab.revision.get();
+        self.busy.set(true);
+        self.task(async move {
+            let result = rton_processing::parse(WorkerParseRequest {
+                previous_document_id: None,
+                source: Some(source),
+                search_query: String::new(),
+            })
+            .await;
+            batch(|| {
+                self.busy.set(false);
+                if !tab.owner.is_live() || tab.revision.get() != revision {
+                    return;
+                }
+                match result {
+                    Ok(result) => {
+                        tab.index.set(Some(Arc::new(Index {
+                            stats: result.stats,
+                            rows: result.tree_rows,
+                        })));
+                        self.notice(i18n.t("status-parsed"), false);
+                        self.index_open.set(true);
+                        self.drawer.open.set(false);
+                    }
+                    Err(error) => self.notice(error, true),
+                }
+            });
+        });
+    }
+
+    pub fn save(self, export_as: Option<WorkerEditorMode>, i18n: I18n) {
+        let Some(tab) = self.active.get() else {
+            return;
+        };
+        if self.busy.get() {
+            return;
+        }
+        let source = match tab.source() {
+            Ok(source) => source,
+            Err(error) => {
+                self.notice(error, true);
+                return;
+            }
+        };
+        let revision = tab.revision.get();
+        let mode = export_as.unwrap_or_else(|| tab.surface.with(Surface::mode));
+        let source_name = tab.name.get();
+        let name = match mode.text_format() {
+            Some(format)
+                if export_as.is_none()
+                    && matches!(
+                        SourceFormat::from_file_name(&source_name),
+                        SourceFormat::Yaml
+                    )
+                    && format == TextFormat::Yaml =>
+            {
+                file_paths::leaf_display_name(&source_name)
+            }
+            Some(format) => file_paths::export_text_name(&source_name, format),
+            None => file_paths::export_rton_name(&source_name),
+        };
+        let options = self.options();
+        self.busy.set(true);
+        self.task(async move {
+            let payload = if export_as.is_none() {
+                match source {
+                    WorkerDocumentSource::RtonBytes(bytes) => Ok((bytes, None)),
+                    WorkerDocumentSource::Text { text, .. } => {
+                        let baseline = SharedString::from(text.as_str().to_owned());
+                        Ok((text.into_bytes(), Some(baseline)))
+                    }
+                }
+            } else {
+                rton_processing::convert(WorkerModeSwitchRequest {
+                    previous_document_id: None,
+                    source: Some(source),
+                    target_mode: mode,
+                    encode_options: options,
+                    search_query: String::new(),
+                })
+                .await
+                .map(|output| {
+                    let bytes = match output.surface {
+                        WorkerSurface::RtonBytes(bytes) => bytes,
+                        WorkerSurface::Text { text, .. } => text.into_bytes(),
+                    };
+                    (bytes, None)
+                })
+            };
+            let result = match payload {
+                Ok((bytes, clean)) => save_bytes(&name, bytes).await.map(|saved| (saved, clean)),
+                Err(error) => Err(error),
+            };
+            batch(|| {
+                self.busy.set(false);
+                match result {
+                    Ok((true, clean)) => {
+                        if export_as.is_none() && tab.owner.is_live() {
+                            tab.saved_as(revision, clean);
+                        }
+                        self.notice(
+                            i18n.t_args("status-exported-file", &[("name", name)]),
+                            false,
+                        );
+                    }
+                    Ok((false, _)) => self.notice(i18n.t("status-export-cancelled"), false),
+                    Err(error) => self.notice(error, true),
+                }
+            });
+        });
+    }
+}
+
+async fn load_surface(file: &IndexedFile) -> Result<Surface, String> {
+    let format = match SourceFormat::from_file_name(&file.name) {
+        SourceFormat::Json => Some(TextFormat::Json),
+        SourceFormat::Yaml => Some(TextFormat::Yaml),
+        SourceFormat::Toml => Some(TextFormat::Toml),
+        SourceFormat::Rton | SourceFormat::Unknown => None,
+    };
+    #[cfg(target_arch = "wasm32")]
+    if let (FileSource::Browser(file), Some(format)) = (&file.source, format) {
+        return rton_processing::text_file(file.clone(), format)
+            .await
+            .map(Surface::from);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let bytes = {
+        let FileSource::Browser(file) = &file.source;
+        let buffer = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
+            .await
+            .map_err(crate::browser_files::js_error)?;
+        js_sys::Uint8Array::new(&buffer).to_vec()
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let bytes = {
+        let FileSource::Path(path) = &file.source;
+        let path = path.clone();
+        blocking(move || std::fs::read(path))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?
+    };
+    match format {
+        Some(format) => rton_processing::text(bytes, format)
+            .await
+            .map(Surface::from),
+        None => Ok(Surface::Bytes(bytes.into())),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_drafts(files: impl IntoIterator<Item = (String, web_sys::File)>) -> Vec<FileDraft> {
+    files
+        .into_iter()
+        .filter(|(name, _)| file_paths::is_loadable_display_name(name))
+        .map(|(name, file)| {
+            (
+                file_paths::normalize_display_path(&name),
+                file.size() as u64,
+                FileSource::Browser(file),
+            )
+        })
+        .collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn native_drafts(paths: Vec<std::path::PathBuf>) -> Result<Vec<FileDraft>, String> {
+    blocking(move || {
+        let mut queue = paths
+            .into_iter()
+            .map(|path| {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                (name, path)
+            })
+            .collect::<Vec<_>>();
+        let mut files = Vec::new();
+        while let Some((name, path)) = queue.pop() {
+            let error = |error: std::io::Error| format!("{}: {error}", path.display());
+            let metadata = std::fs::symlink_metadata(&path).map_err(error)?;
+            if metadata.is_dir() {
+                for entry in std::fs::read_dir(&path).map_err(error)? {
+                    let entry = entry.map_err(error)?;
+                    queue.push((
+                        format!("{name}/{}", entry.file_name().to_string_lossy()),
+                        entry.path(),
+                    ));
+                }
+            } else if metadata.is_file() && file_paths::is_loadable_display_name(&name) {
+                files.push((name, metadata.len(), FileSource::Path(path)));
+            }
+        }
+        Ok(files)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn save_bytes(name: &str, bytes: Vec<u8>) -> Result<bool, String> {
+    crate::browser_files::download(name, &bytes).map(|()| true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn save_bytes(name: &str, bytes: Vec<u8>) -> Result<bool, String> {
+    use nsh_core::file_dialog::{FileFilter, SaveDialog};
+    let mut dialog = SaveDialog::new().file_name(name);
+    if let Some((_, extension)) = name.rsplit_once('.') {
+        dialog = dialog.filter(FileFilter::new(extension.to_uppercase(), [extension]));
+    }
+    let Some(path) = pick_save_path(dialog).await? else {
+        return Ok(false);
+    };
+    blocking(move || std::fs::write(path, bytes))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    Ok(true)
+}

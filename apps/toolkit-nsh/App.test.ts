@@ -41,3 +41,24 @@ test("mounts the PAM WGPU stage and edits frames", async () => {
   expect(app.texts()).toContain("1/2");
   await app.waitFor("id:pam-gpu-ready", { timeout: 20_000 });
 });
+
+test("keeps the native RTON code editor and undo history on navigation", async () => {
+  const app = await open(".");
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  await app.press("id:rton-new");
+  await app.press("text:/新建空白.*YAML.*文件/");
+  await app.waitFor("id:rton-code-editor-1");
+  await app.type("RTON 代码编辑器", "abc中文");
+  await app.waitFor("text:abc中文");
+  await app.press("id:toolkit-home");
+  await app.press("id:toolkit-nav-toggle");
+  await app.press("RTON Editor");
+  await app.waitFor("text:abc中文");
+  await app.press("id:tool-drawer-handle");
+  await app.press("撤销");
+  await app.waitFor("text:/^第.*行，第.*1.*列$/");
+  expect(app.texts()).not.toContain("abc中文");
+  await app.press("重做");
+  await app.waitFor("text:abc中文");
+});

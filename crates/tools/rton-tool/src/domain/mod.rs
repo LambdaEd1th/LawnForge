@@ -4,7 +4,6 @@ pub(crate) mod byte_document;
 pub(crate) mod drag;
 pub(crate) mod editor_preferences;
 pub(crate) mod editor_tab;
-pub(crate) mod file_paths;
 pub(crate) mod hex_edit;
 pub(crate) mod identity_arc;
 pub(crate) mod rton_inspector;
@@ -13,6 +12,13 @@ pub(crate) mod text_history;
 pub(crate) mod text_search;
 pub(crate) mod virtual_scroll;
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) use crate::file_paths::normalize_display_path;
+pub(crate) use crate::file_paths::{
+    export_rton_name, export_text_name, file_list_file_key, file_list_tab_key,
+    is_loadable_display_name, leaf_display_name, loadable_file_kind_label,
+    parse_file_list_file_key, parse_file_list_tab_key,
+};
 pub(crate) use app_state::{OpenTabError, Status, Tone};
 #[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) use batch_export::encode_batch_export_document;
@@ -44,13 +50,6 @@ pub(crate) use editor_tab::{
 pub(crate) use editor_tab::{document_for_owned_tab, value_tree_rows_for_doc_with_expansion};
 #[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) use editor_tab::{value_search_result_for_doc, value_tree_rows_for_doc};
-#[cfg(target_arch = "wasm32")]
-pub(crate) use file_paths::normalize_display_path;
-pub(crate) use file_paths::{
-    export_rton_name, export_text_name, file_list_file_key, file_list_tab_key,
-    is_loadable_display_name, leaf_display_name, loadable_file_kind_label,
-    parse_file_list_file_key, parse_file_list_tab_key,
-};
 #[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) use hex_edit::find_hex_search_result;
 #[cfg(test)]

@@ -11,13 +11,16 @@ description = "Native Shell application for Ed1th's PvZ Toolkit"
 base64.workspace = true
 crypt-data-tool = { path = "../../crates/tools/crypt-data-tool", default-features = false }
 fluent-bundle.workspace = true
-nsh-base = { version = "=0.6.0", default-features = false }
+nsh-base = { version = "=0.6.0", default-features = false, features = ["editor", "highlight"] }
 nsh-core = { version = "=0.6.0", features = ["svg"] }
 pam-tool = { path = "../../crates/tools/pam-tool", default-features = false }
 pam_editor_core.workspace = true
 pam_editor_formats.workspace = true
 pam_editor_renderer.workspace = true
 pam_editor_worker.workspace = true
+rton-tool = { path = "../../crates/tools/rton-tool", default-features = false }
+rton_editor_core.workspace = true
+serde.workspace = true
 unic-langid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -29,6 +32,7 @@ futures-channel.workspace = true
 futures-util.workspace = true
 js-sys.workspace = true
 pam_editor_renderer = { workspace = true, features = ["web-host"] }
+serde-wasm-bindgen.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
@@ -36,7 +40,8 @@ web-sys = { workspace = true, features = [
     "DragEvent", "Element", "Event", "EventTarget", "File", "FileList",
     "FileSystemDirectoryEntry", "FileSystemDirectoryReader", "FileSystemEntry",
     "FileSystemFileEntry", "HtmlAnchorElement", "HtmlCanvasElement",
-    "HtmlElement", "HtmlInputElement", "MouseEvent", "Node", "Url", "Window",
+    "ErrorEvent", "HtmlElement", "HtmlInputElement", "MessageEvent", "MouseEvent", "Node",
+    "Url", "Window", "Worker", "WorkerOptions", "WorkerType",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

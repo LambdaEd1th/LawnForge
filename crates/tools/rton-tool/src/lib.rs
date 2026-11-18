@@ -1,25 +1,40 @@
+#[cfg(feature = "dioxus-ui")]
 mod app_actions;
+#[cfg(feature = "dioxus-ui")]
 mod app_constants;
+#[cfg(feature = "dioxus-ui")]
 mod app_i18n;
-#[cfg(test)]
+#[cfg(all(test, feature = "dioxus-ui"))]
 mod app_sample;
+#[cfg(feature = "dioxus-ui")]
 mod app_view;
+#[cfg(feature = "dioxus-ui")]
 mod application;
+#[cfg(feature = "dioxus-ui")]
 mod batch_export_runner;
+#[cfg(feature = "dioxus-ui")]
 mod components;
+#[cfg(feature = "dioxus-ui")]
 mod domain;
+#[cfg(feature = "dioxus-ui")]
 mod file_import;
-mod i18n;
+pub mod file_paths;
+pub mod i18n;
+#[cfg(feature = "dioxus-ui")]
 mod platform;
-#[cfg(test)]
+#[cfg(all(test, feature = "dioxus-ui"))]
 mod tests;
 
+#[cfg(feature = "dioxus-ui")]
 use dioxus::prelude::*;
 use std::sync::Arc;
+#[cfg(feature = "dioxus-ui")]
 use toolkit_ui::{Appearance, ToolSurface, use_appearance};
 
+#[cfg(feature = "dioxus-ui")]
 static LOG_INIT: std::sync::Once = std::sync::Once::new();
 
+#[cfg(feature = "dioxus-ui")]
 use domain::ThemePreference;
 
 /// A file supplied by another Toolkit workspace for opening in RTON Editor.
@@ -38,6 +53,10 @@ impl RtonOpenRequest {
             bytes,
         }
     }
+
+    pub fn into_file(self) -> (String, Arc<[u8]>) {
+        (self.name, self.bytes)
+    }
 }
 
 impl PartialEq for RtonOpenRequest {
@@ -46,6 +65,7 @@ impl PartialEq for RtonOpenRequest {
     }
 }
 
+#[cfg(feature = "dioxus-ui")]
 fn rton_theme(appearance: Appearance) -> ThemePreference {
     match appearance {
         Appearance::System => ThemePreference::System,
@@ -55,6 +75,7 @@ fn rton_theme(appearance: Appearance) -> ThemePreference {
 }
 
 /// Mount the RTON editor inside the Toolkit shell.
+#[cfg(feature = "dioxus-ui")]
 #[component]
 pub fn RtonTool(
     open_request: Option<RtonOpenRequest>,

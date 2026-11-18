@@ -219,3 +219,7 @@ title-close-tab = 关闭标签
 title-remove-file = 移除文件
 title-remove-path = 移除路径
 aria-select-file = 选择 { $name }
+toolbar-save-source = 保存
+editor-code-label = RTON 代码编辑器
+editor-caret-position = 第 { $line } 行，第 { $column } 列
+status-stale-conversion = 转换期间文档有新修改。请重新转换。

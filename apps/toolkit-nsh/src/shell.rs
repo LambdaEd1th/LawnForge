@@ -8,6 +8,8 @@ use crate::{
     home::{dashboard, libraries},
     i18n::{I18n, LANGUAGES, language},
     navigation::AppRoute,
+    rton_page::rton_page,
+    rton_workspace::RtonWorkspace,
     tool_registry::TOOLS,
     ui::{Palette, button, card, icon, island, label},
 };
@@ -23,6 +25,7 @@ pub(crate) struct Shell {
     appearance: Signal<Appearance>,
     locale: Signal<&'static str>,
     crypt: CryptWorkspace,
+    rton: RtonWorkspace,
     #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
     pam: PamWorkspace,
 }
@@ -47,7 +50,7 @@ pub(crate) fn available(route: AppRoute) -> bool {
     }
     matches!(
         route,
-        AppRoute::Home | AppRoute::Libraries | AppRoute::CryptData
+        AppRoute::Home | AppRoute::Libraries | AppRoute::CryptData | AppRoute::Rton
     )
 }
 
@@ -59,6 +62,7 @@ pub(crate) fn shell() -> impl IntoElement {
         appearance: signal(Appearance::System),
         locale: signal(language(locale().as_str())),
         crypt: CryptWorkspace::new(),
+        rton: RtonWorkspace::new(),
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         pam: PamWorkspace::new(),
     };
@@ -76,79 +80,122 @@ pub(crate) fn shell() -> impl IntoElement {
         });
         width
     };
-    dynamic(move || {
-        let palette = Palette::current();
-        #[cfg(target_arch = "wasm32")]
-        let width = viewport_width.get();
-        #[cfg(not(target_arch = "wasm32"))]
-        let width = window().width.0;
-        let compact = width <= 1200.0;
-        let narrow = width <= 720.0;
-        let open = shell.sidebar.get().unwrap_or(!compact);
-        let i18n = I18n::new(shell.locale.get());
-        let route = shell.route.get();
-        let settings = shell.settings.get();
-        let content_width = if narrow {
-            width
+    #[cfg(target_arch = "wasm32")]
+    let width = move || viewport_width.get();
+    #[cfg(not(target_arch = "wasm32"))]
+    let width = || window().width.0;
+    let compact = computed(move || width() <= 1200.0);
+    let narrow = computed(move || width() <= 720.0);
+    let open = computed(move || shell.sidebar.get().unwrap_or(!compact.get()));
+    let content_width = computed(move || {
+        if narrow.get() {
+            width()
         } else {
-            width - if open && !compact { 292.0 } else { 24.0 }
-        };
-        let content = match route {
-            AppRoute::Home => {
-                dashboard(shell, palette, &i18n, content_width, narrow).into_element()
-            }
-            AppRoute::Libraries => libraries(palette, &i18n).into_element(),
-            AppRoute::CryptData => crypt_page(shell.crypt, palette, content_width).into_element(),
-            #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
-            AppRoute::Pam => {
-                pam_page(shell.pam, palette, content_width, shell.locale.get()).into_element()
-            }
-            _ => view().into_element(),
-        };
-
-        view()
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_hidden()
-            .bg(rgb(palette.background))
-            .p(px(12.0))
-            .gap(px(12.0))
-            .child(
-                view()
-                    .absolute()
-                    .top(px(-220.0))
-                    .left(px(-20.0))
-                    .w(px(820.0))
-                    .h(px(630.0))
-                    .bg_radial()
-                    .gradient_from(rgba(0x33ccbb17))
-                    .gradient_to(rgba(0x33ccbb00))
-                    .gradient_to_position(percentage(0.65)),
+            width()
+                - if open.get() && !compact.get() {
+                    292.0
+                } else {
+                    24.0
+                }
+        }
+    });
+    let rton_active = computed(move || shell.route.get() == AppRoute::Rton);
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .overflow_hidden()
+        .bg(move || rgb(Palette::current().background))
+        .p(px(12.0))
+        .gap(px(12.0))
+        .child(
+            view()
+                .absolute()
+                .top(px(-220.0))
+                .left(px(-20.0))
+                .w(px(820.0))
+                .h(px(630.0))
+                .bg_radial()
+                .gradient_from(rgba(0x33ccbb17))
+                .gradient_to(rgba(0x33ccbb00))
+                .gradient_to_position(percentage(0.65)),
+        )
+        .child(
+            view()
+                .absolute()
+                .bottom(px(-360.0))
+                .right(px(-160.0))
+                .w(px(900.0))
+                .h(px(850.0))
+                .bg_radial()
+                .gradient_from(rgba(0x6dbeff13))
+                .gradient_to(rgba(0x6dbeff00))
+                .gradient_to_position(percentage(0.65)),
+        )
+        .child(dynamic(move || {
+            topbar(
+                shell,
+                Palette::current(),
+                &I18n::new(shell.locale.get()),
+                open.get(),
+                narrow.get(),
             )
-            .child(
-                view()
-                    .absolute()
-                    .bottom(px(-360.0))
-                    .right(px(-160.0))
-                    .w(px(900.0))
-                    .h(px(850.0))
-                    .bg_radial()
-                    .gradient_from(rgba(0x6dbeff13))
-                    .gradient_to(rgba(0x6dbeff00))
-                    .gradient_to_position(percentage(0.65)),
-            )
-            .child(topbar(shell, palette, &i18n, open, narrow))
-            .child(
-                view()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .flex_row()
-                    .gap(px(12.0))
-                    .when(narrow, |s| s.mx(px(-12.0)))
-                    .child((open && !compact).then(|| sidebar(shell, palette, &i18n, 256.0)))
-                    .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(content)),
-            )
-            .child((open && compact).then(|| {
+        }))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex_row()
+                .gap(px(12.0))
+                .mx(move || px(if narrow.get() { -12.0 } else { 0.0 }))
+                .child(dynamic(move || {
+                    (open.get() && !compact.get()).then(|| {
+                        sidebar(
+                            shell,
+                            Palette::current(),
+                            &I18n::new(shell.locale.get()),
+                            256.0,
+                        )
+                    })
+                }))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        // Changing the route or shell layout never reconstructs a
+                        // mounted RTON Editor, which owns the user's undo history.
+                        .child(rton_page(
+                            shell.rton,
+                            rton_active,
+                            content_width,
+                            shell.locale,
+                        ))
+                        .child(dynamic(move || {
+                            let palette = Palette::current();
+                            let i18n = I18n::new(shell.locale.get());
+                            let content_width = content_width.get();
+                            match shell.route.get() {
+                                AppRoute::Home => {
+                                    dashboard(shell, palette, &i18n, content_width, narrow.get())
+                                        .into_element()
+                                }
+                                AppRoute::Libraries => libraries(palette, &i18n).into_element(),
+                                AppRoute::CryptData => {
+                                    crypt_page(shell.crypt, palette, content_width).into_element()
+                                }
+                                #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+                                AppRoute::Pam => {
+                                    pam_page(shell.pam, palette, content_width, shell.locale.get())
+                                        .into_element()
+                                }
+                                _ => view().hidden().into_element(),
+                            }
+                        })),
+                ),
+        )
+        .child(dynamic(move || {
+            (open.get() && compact.get()).then(|| {
+                let i18n = I18n::new(shell.locale.get());
                 view()
                     .absolute()
                     .inset_0()
@@ -162,15 +209,20 @@ pub(crate) fn shell() -> impl IntoElement {
                             .on_press(move || shell.sidebar.set(Some(false))),
                     )
                     .child(
-                        sidebar(shell, palette, &i18n, 280.0)
+                        sidebar(shell, Palette::current(), &i18n, 280.0)
                             .absolute()
                             .top(px(88.0))
                             .bottom(px(12.0))
                             .left(px(12.0)),
                     )
-            }))
-            .child(settings.then(|| settings_panel(shell, palette, &i18n)))
-    })
+            })
+        }))
+        .child(dynamic(move || {
+            shell
+                .settings
+                .get()
+                .then(|| settings_panel(shell, Palette::current(), &I18n::new(shell.locale.get())))
+        }))
 }
 
 fn topbar(shell: Shell, palette: Palette, i18n: &I18n, open: bool, narrow: bool) -> View {

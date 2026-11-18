@@ -219,3 +219,7 @@ title-close-tab = Close tab
 title-remove-file = Remove file
 title-remove-path = Remove path
 aria-select-file = Select { $name }
+toolbar-save-source = Save
+editor-code-label = RTON code editor
+editor-caret-position = Ln { $line }, Col { $column }
+status-stale-conversion = The document changed during conversion. Run the conversion again.
