@@ -47,6 +47,10 @@ build_worker wem wem-worker wem_audio_worker
 
 args=(package --target web --out "$out")
 if [[ -n ${NSH_WEB_VERSION:-} ]]; then args+=(--app-version "$NSH_WEB_VERSION"); fi
+# Pin the app's dependencies in NSH's generated workspace, too. The
+# separate Worker builds already use the checked-in lock with --locked.
+install -d "$app/.nsh/rust"
+install -m 644 "$repo_root/Cargo.lock" "$app/.nsh/rust/Cargo.lock"
 (cd "$app" && "${NSH_CLI:-nsh}" "${args[@]}")
 test -f "$bundle/index.html"
 install -d "$bundle/assets"
