@@ -227,7 +227,10 @@ async fn decode_web_response<T: DeserializeOwned>(promise: Promise) -> Result<T,
 
 #[cfg(target_arch = "wasm32")]
 fn worker_url() -> String {
+    #[cfg(feature = "dioxus-ui")]
     let root = crate::SMF_ASSETS.to_string();
+    #[cfg(not(feature = "dioxus-ui"))]
+    let root = "./assets/smf";
     format!(
         "{}/worker/smf-worker.js?v=20260822-smf-1",
         root.trim_end_matches('/')

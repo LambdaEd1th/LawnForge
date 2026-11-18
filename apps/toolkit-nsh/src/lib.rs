@@ -1,5 +1,8 @@
 #[cfg(target_arch = "wasm32")]
 mod browser_files;
+mod compiled_page;
+mod compiled_workspace;
+mod converter;
 mod crypt_page;
 mod home;
 mod i18n;
@@ -17,6 +20,7 @@ mod rton_page;
 mod rton_processing;
 mod rton_workspace;
 mod shell;
+mod smf_page;
 mod tool_drawer;
 mod ui;
 

@@ -74,3 +74,21 @@ test("opens the NSH RSB workspace at desktop and mobile widths", async () => {
   await app.waitFor("id:rsb-new-tab");
   expect(app.texts()).toContain("打开 RSB 归档");
 });
+
+test("opens the SMF and Compiled Text workspaces in the desktop shell", async () => {
+  const app = await open(".");
+  await app.setViewport(1440, 960);
+  await app.press("SMF Container");
+  await app.waitFor("id:smf-open");
+  expect(app.texts()).toContain("压缩或解开 PopCap SMF");
+  await app.press("id:toolkit-nav-toggle");
+  await app.press("Compiled Text");
+  await app.press("id:compiled-blank");
+  await app.waitFor("id:compiled-editor-1");
+  await app.type("文本内容", "编译测试");
+  await app.waitFor("text:编译测试");
+  await app.press("关闭 untitled-1.txt");
+  await app.waitFor("放弃并关闭");
+  await app.press("取消");
+  expect(app.texts()).toContain("编译测试");
+});

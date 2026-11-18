@@ -227,7 +227,10 @@ async fn decode_web_response<T: DeserializeOwned>(promise: Promise) -> Result<T,
 
 #[cfg(target_arch = "wasm32")]
 fn worker_url() -> String {
+    #[cfg(feature = "dioxus-ui")]
     let root = crate::COMPILED_TEXT_ASSETS.to_string();
+    #[cfg(not(feature = "dioxus-ui"))]
+    let root = "./assets/compiled-text";
     format!(
         "{}/worker/compiled-text-worker.js?v=20260824-compiled-text-1",
         root.trim_end_matches('/')

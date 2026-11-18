@@ -9,6 +9,8 @@ description = "Native Shell application for Ed1th's PvZ Toolkit"
 
 [dependencies]
 base64.workspace = true
+compiled-text-tool = { path = "../../crates/tools/compiled-text-tool", default-features = false }
+compiled_text_worker.workspace = true
 crypt-data-tool = { path = "../../crates/tools/crypt-data-tool", default-features = false }
 nsh-base = { version = "=0.6.0", default-features = false, features = ["editor", "highlight"] }
 nsh-core = { version = "=0.6.0", features = ["svg"] }
@@ -22,6 +24,8 @@ rton_editor_core.workspace = true
 rsb-tool = { path = "../../crates/tools/rsb-tool", default-features = false }
 rsb-archive.workspace = true
 serde.workspace = true
+smf-tool = { path = "../../crates/tools/smf-tool", default-features = false }
+smf_worker.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 directories.workspace = true

@@ -4,6 +4,7 @@ use nsh_core::prelude::*;
 use crate::{pam_page::pam_page, pam_workspace::PamWorkspace};
 
 use crate::{
+    compiled_page, compiled_workspace,
     crypt_page::{CryptWorkspace, crypt_page},
     home::{dashboard, libraries},
     i18n::{self, I18n, LANGUAGES},
@@ -13,6 +14,7 @@ use crate::{
     rsb_workspace::RsbWorkspace,
     rton_page::rton_page,
     rton_workspace::RtonWorkspace,
+    smf_page::{self, SmfWorkspace},
     tool_registry::TOOLS,
     ui::{Palette, button, card, icon, island, label},
 };
@@ -30,6 +32,8 @@ pub(crate) struct Shell {
     crypt: CryptWorkspace,
     rton: RtonWorkspace,
     rsb: RsbWorkspace,
+    smf: SmfWorkspace,
+    compiled: compiled_workspace::Workspace,
     #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
     pam: PamWorkspace,
 }
@@ -54,7 +58,13 @@ pub(crate) fn available(route: AppRoute) -> bool {
     }
     matches!(
         route,
-        AppRoute::Home | AppRoute::Libraries | AppRoute::CryptData | AppRoute::Rton | AppRoute::Rsb
+        AppRoute::Home
+            | AppRoute::Libraries
+            | AppRoute::CryptData
+            | AppRoute::Rton
+            | AppRoute::Rsb
+            | AppRoute::Smf
+            | AppRoute::CompiledText
     )
 }
 
@@ -73,6 +83,8 @@ pub(crate) fn shell() -> impl IntoElement {
         crypt: CryptWorkspace::new(),
         rton: RtonWorkspace::new(),
         rsb: RsbWorkspace::new(),
+        smf: SmfWorkspace::new(),
+        compiled: compiled_workspace::Workspace::new(),
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         pam: PamWorkspace::new(),
     };
@@ -110,6 +122,7 @@ pub(crate) fn shell() -> impl IntoElement {
         }
     });
     let rton_active = computed(move || shell.route.get() == AppRoute::Rton);
+    let compiled_active = computed(move || shell.route.get() == AppRoute::CompiledText);
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -180,6 +193,11 @@ pub(crate) fn shell() -> impl IntoElement {
                             content_width,
                             shell.locale,
                         ))
+                        .child(compiled_page::page(
+                            shell.compiled,
+                            compiled_active,
+                            content_width,
+                        ))
                         .child(dynamic(move || {
                             let palette = Palette::current();
                             let i18n = I18n::new(shell.locale.get());
@@ -195,6 +213,9 @@ pub(crate) fn shell() -> impl IntoElement {
                                 }
                                 AppRoute::Rsb => {
                                     rsb_page(shell.rsb, palette, content_width).into_element()
+                                }
+                                AppRoute::Smf => {
+                                    smf_page::page(shell.smf, palette, content_width).into_element()
                                 }
                                 #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
                                 AppRoute::Pam => {

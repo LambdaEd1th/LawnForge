@@ -2,86 +2,15 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use dioxus_html::{FileData, HasFileData};
-use smf_worker::{
-    DocumentMetadata, HeaderVariant, PrepareRequest, PreparedDocument, RebuildRequest, SourceKind,
-};
+use smf_worker::{DocumentMetadata, HeaderVariant, PrepareRequest, RebuildRequest, SourceKind};
 use toolkit_ui::{
     DropIndicator, InlineNotice, Select, SelectOption, ToolPage, WorkspaceCard,
     push_application_log,
 };
 
-use crate::{platform, processing};
+use crate::{model::SmfTab, platform, processing};
 
 const SMF_PAGE_CSS: Asset = asset!("/assets/smf/page.css");
-
-#[derive(Clone)]
-struct SmfDocument {
-    name: String,
-    source_kind: SourceKind,
-    payload_kind: String,
-    payload_name: String,
-    smf_name: String,
-    tag_name: String,
-    payload: Arc<[u8]>,
-    encoded: Arc<[u8]>,
-    metadata: DocumentMetadata,
-}
-
-impl From<PreparedDocument> for SmfDocument {
-    fn from(value: PreparedDocument) -> Self {
-        Self {
-            name: value.name,
-            source_kind: value.source_kind,
-            payload_kind: value.payload_kind,
-            payload_name: value.payload_name,
-            smf_name: value.smf_name,
-            tag_name: value.tag_name,
-            payload: Arc::from(value.payload),
-            encoded: Arc::from(value.encoded),
-            metadata: value.metadata,
-        }
-    }
-}
-
-#[derive(Clone)]
-struct SmfTab {
-    id: u64,
-    document: Arc<SmfDocument>,
-    variant: HeaderVariant,
-    compression_level: u32,
-    built_variant: HeaderVariant,
-    built_level: u32,
-}
-
-impl PartialEq for SmfTab {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-            && Arc::ptr_eq(&self.document, &other.document)
-            && self.variant == other.variant
-            && self.compression_level == other.compression_level
-            && self.built_variant == other.built_variant
-            && self.built_level == other.built_level
-    }
-}
-
-impl SmfTab {
-    fn new(id: u64, prepared: PreparedDocument) -> Self {
-        let variant = prepared.metadata.variant;
-        let compression_level = prepared.compression_level;
-        Self {
-            id,
-            document: Arc::new(prepared.into()),
-            variant,
-            compression_level,
-            built_variant: variant,
-            built_level: compression_level,
-        }
-    }
-
-    fn dirty(&self) -> bool {
-        self.variant != self.built_variant || self.compression_level != self.built_level
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum StatusTone {

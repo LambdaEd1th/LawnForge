@@ -5,6 +5,7 @@
     "test": "node typography.cjs && node tooltips.cjs",
     "test:rton-text": "node rton-text.cjs",
     "test:nsh-crypt-data": "node nsh-crypt-data.cjs",
+    "test:nsh-converters": "node nsh-converters.cjs",
     "test:nsh-i18n": "node nsh-i18n.cjs",
     "test:nsh-pam": "node nsh-pam.cjs",
     "test:nsh-rsb": "node nsh-rsb.cjs",

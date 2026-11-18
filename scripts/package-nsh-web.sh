@@ -10,14 +10,16 @@ cd "$app"
 
 # Use the same versioned runtime used by the legacy Web build. Keep its
 # module and Wasm files together so the worker also works under a Pages path.
-rt="$repo_root/crates/tools/rton-tool/assets/rton/worker"
-install -d "$bundle/assets/rton/worker/pkg"
-install -m 644 "$rt/rton-worker-runtime.js" "$bundle/assets/rton/worker/"
-install -m 644 "$rt/pkg/rton_editor_worker.js" "$rt/pkg/rton_editor_worker_bg.wasm" \
-  "$bundle/assets/rton/worker/pkg/"
+install_worker() {
+  local tool="$1" entry="$2" module="$3"
+  local source="$repo_root/crates/tools/$tool-tool/assets/$tool/worker"
+  local output="$bundle/assets/$tool/worker"
+  install -d "$output/pkg"
+  install -m 644 "$source/$entry.js" "$output/"
+  install -m 644 "$source/pkg/$module.js" "$source/pkg/${module}_bg.wasm" "$output/pkg/"
+}
 
-rsb="$repo_root/crates/tools/rsb-tool/assets/rsb/worker"
-install -d "$bundle/assets/rsb/worker/pkg"
-install -m 644 "$rsb/rsb-worker.js" "$bundle/assets/rsb/worker/"
-install -m 644 "$rsb/pkg/rsb_preview_worker.js" "$rsb/pkg/rsb_preview_worker_bg.wasm" \
-  "$bundle/assets/rsb/worker/pkg/"
+install_worker rton rton-worker-runtime rton_editor_worker
+install_worker rsb rsb-worker rsb_preview_worker
+install_worker smf smf-worker smf_worker
+install_worker compiled-text compiled-text-worker compiled_text_worker

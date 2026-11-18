@@ -5,25 +5,13 @@ use dioxus::prelude::*;
 use dioxus_html::{FileData, HasFileData};
 use toolkit_ui::{DropIndicator, InlineNotice, ToolPage, WorkspaceCard, push_application_log};
 
-use crate::{platform, processing};
+use crate::{
+    model::{SourceKind, compiled_output_name, detect_source_kind, plain_output_name},
+    platform, processing,
+};
 
 const PAGE_CSS: Asset = asset!("/assets/compiled-text/page.css");
 const DEFAULT_MAX_OUTPUT_SIZE: u64 = 512 * 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SourceKind {
-    Plain,
-    Compiled,
-}
-
-impl SourceKind {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Plain => "原始文本",
-            Self::Compiled => "Compiled Text",
-        }
-    }
-}
 
 #[derive(Clone, PartialEq)]
 struct CompiledTextTab {
@@ -890,73 +878,6 @@ fn export_compiled(tab: CompiledTextTab, mut status: Signal<AppStatus>) {
             Err(error) => status.set(AppStatus::new(error, StatusTone::Error)),
         }
     });
-}
-
-fn detect_source_kind(name: &str, data: &[u8]) -> SourceKind {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".compiled") || lower.ends_with(".compiled.txt") {
-        return SourceKind::Compiled;
-    }
-    let compact = data
-        .iter()
-        .copied()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect::<Vec<_>>();
-    if compact.is_empty() || !compact.len().is_multiple_of(4) {
-        return SourceKind::Plain;
-    }
-    if !compact
-        .iter()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
-    {
-        return SourceKind::Plain;
-    }
-    let padding = compact
-        .iter()
-        .rev()
-        .take_while(|byte| **byte == b'=')
-        .count();
-    let decoded_size = compact.len() / 4 * 3 - padding;
-    if decoded_size > 0 && decoded_size.is_multiple_of(24) {
-        SourceKind::Compiled
-    } else {
-        SourceKind::Plain
-    }
-}
-
-fn plain_output_name(name: &str) -> String {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".compiled.txt") {
-        let stem = &name[..name.len() - ".compiled.txt".len()];
-        return if stem.is_empty() {
-            "decoded.txt".to_string()
-        } else {
-            format!("{stem}.txt")
-        };
-    }
-    if lower.ends_with(".compiled") {
-        let stem = &name[..name.len() - ".compiled".len()];
-        return if stem.is_empty() {
-            "decoded.txt".to_string()
-        } else {
-            stem.to_string()
-        };
-    }
-    if name.is_empty() {
-        "decoded.txt".to_string()
-    } else {
-        name.to_string()
-    }
-}
-
-fn compiled_output_name(name: &str) -> String {
-    if name.to_ascii_lowercase().ends_with(".compiled") {
-        name.to_string()
-    } else if name.is_empty() {
-        "untitled.txt.compiled".to_string()
-    } else {
-        format!("{name}.compiled")
-    }
 }
 
 fn format_bytes(bytes: u64) -> String {
