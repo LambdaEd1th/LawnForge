@@ -134,9 +134,7 @@ pub fn ResourceOperations(
                                 notes.len()
                             ));
                             warnings.set(notes);
-                            handler
-                                .0
-                                .call((kind, files.into_iter().map(Into::into).collect()));
+                            handler.0.call((kind, files));
                         }
                         Ok(_) => message.set("已取消".into()),
                         Err(error) => message.set(format!("打开失败：{error}")),

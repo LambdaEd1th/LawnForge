@@ -9,33 +9,8 @@ use image::{ImageFormat, RgbaImage};
 use std::collections::BTreeSet;
 use std::io::{Cursor, Seek, Write};
 use std::sync::Arc;
-#[cfg(feature = "dioxus-ui")]
+pub use toolkit_ui::ToolFile as ResourceFile;
 use toolkit_ui::ToolKind;
-
-#[derive(Clone, Debug)]
-pub struct ResourceFile {
-    pub name: String,
-    pub bytes: Arc<Vec<u8>>,
-}
-
-impl ResourceFile {
-    pub fn new(name: impl Into<String>, bytes: Vec<u8>) -> Self {
-        Self {
-            name: name.into(),
-            bytes: Arc::new(bytes),
-        }
-    }
-}
-
-#[cfg(feature = "dioxus-ui")]
-impl From<ResourceFile> for toolkit_ui::ToolFile {
-    fn from(file: ResourceFile) -> Self {
-        Self {
-            name: file.name,
-            bytes: file.bytes,
-        }
-    }
-}
 
 /// Per-ZIP cap for browser downloads and PAM companion images. Native desktop
 /// exports stream to disk and are not limited by this value.
@@ -60,7 +35,6 @@ pub fn can_preview(row: &MappedResource) -> bool {
             }))
 }
 
-#[cfg(feature = "dioxus-ui")]
 pub fn tool_kind(row: &MappedResource) -> Option<ToolKind> {
     row.locations
         .first()

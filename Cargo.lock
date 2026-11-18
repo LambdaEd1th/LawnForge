@@ -8261,6 +8261,7 @@ dependencies = [
  "serde_json",
  "smf-tool",
  "smf_worker",
+ "toolkit-ui",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",

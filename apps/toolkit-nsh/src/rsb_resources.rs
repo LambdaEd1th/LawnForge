@@ -11,6 +11,7 @@ use rsb_tool::{
 };
 
 use crate::{
+    open_in_tool::OpenInTool,
     rsb_page::{
         ARCHIVE, FILE, FOLDER, LEFT, RIGHT, UP, action, column, dialog_layer, heading, icon_action,
         input_field, live_rows, primary, row_layout, table_header,
@@ -341,6 +342,16 @@ fn filter(
     value: Signal<String>,
     options: Vec<SelectItem>,
 ) -> SelectElement {
+    resource_select(palette, title, value, options, move || reset_selection(tab))
+}
+
+fn resource_select(
+    palette: Palette,
+    title: &'static str,
+    value: Signal<String>,
+    options: Vec<SelectItem>,
+    changed: impl Fn() + 'static,
+) -> SelectElement {
     let titles = options
         .iter()
         .map(|item| (item.value.clone(), item.title.clone()))
@@ -372,8 +383,10 @@ fn filter(
                 .child(icon(COLLAPSE, palette.muted, 12.0)),
         )
         .on_change(move |next: &Option<SharedString>| {
-            value.set(next.as_ref().map_or_else(String::new, ToString::to_string));
-            reset_selection(tab);
+            batch(|| {
+                value.set(next.as_ref().map_or_else(String::new, ToString::to_string));
+                changed();
+            });
         })
 }
 
@@ -392,6 +405,13 @@ fn operations(
     };
     let extract = move || !tab.busy() && current.with(|row| row.as_ref().is_some_and(can_extract));
     let preview = move || !tab.busy() && current.with(|row| row.as_ref().is_some_and(can_preview));
+    let destinations = std::iter::once(SelectItem::new("", "自动识别"))
+        .chain(
+            OpenInTool::DESTINATIONS
+                .iter()
+                .map(|tool| SelectItem::new(tool.label(), tool.label())),
+        )
+        .collect();
     view()
         .flex_shrink_0()
         .px(px(10.0))
@@ -410,6 +430,22 @@ fn operations(
         .child(
             action(palette, "取消选择", move || reset_selection(tab))
                 .disabled(move || tab.selection.with(|selection| selection.targets.is_empty())),
+        )
+        .child(resource_select(
+            palette,
+            "打开方式",
+            tab.open_as,
+            destinations,
+            || {},
+        ))
+        .child(
+            action(palette, "打开", move || {
+                if let Some(row) = current.get() {
+                    tab.open_resource(row);
+                }
+            })
+            .test_id("rsb-open-resource")
+            .disabled(move || !extract()),
         )
         .child(
             action(palette, "预览", move || {
@@ -621,7 +657,7 @@ fn resource_list(
                     let enter = move || match &open {
                         BrowserTarget::Folder(path) => tab.navigate(path.clone(), &entered),
                         BrowserTarget::Resource(i) => {
-                            tab.preview_row(entered.catalog.rows[*i].clone())
+                            tab.open_resource(entered.catalog.rows[*i].clone())
                         }
                     };
                     let pressed = enter.clone();

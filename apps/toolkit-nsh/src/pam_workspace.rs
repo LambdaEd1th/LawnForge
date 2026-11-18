@@ -143,6 +143,20 @@ impl PamWorkspace {
         });
     }
 
+    pub(crate) fn open_extracted(self, files: Vec<toolkit_ui::ToolFile>) {
+        self.busy.set(true);
+        self.task(async move {
+            #[cfg(target_arch = "wasm32")]
+            let result = read_extracted(files);
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = blocking(move || read_extracted(files))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            self.loaded(result.map(Some));
+        });
+    }
+
     pub(crate) fn activate(self, tab: PamTab) {
         self.stop();
         self.active.set(Some(tab));
@@ -572,6 +586,17 @@ fn file_budget(total: &mut u64, next: u64) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+fn read_extracted(files: Vec<toolkit_ui::ToolFile>) -> Result<LoadedPam, String> {
+    let mut total = 0;
+    let mut inputs = Vec::with_capacity(files.len());
+    for file in files {
+        file_budget(&mut total, file.bytes.len() as u64)?;
+        let (path, bytes) = file.into_bytes();
+        inputs.push(InputFile::new(path, bytes));
+    }
+    load_pam_document(&inputs).map_err(|error| error.to_string())
 }
 
 #[cfg(target_arch = "wasm32")]

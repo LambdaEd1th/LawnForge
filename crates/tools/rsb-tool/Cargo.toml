@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["dioxus-ui"]
-dioxus-ui = ["dep:dioxus", "dep:dioxus-html", "dep:toolkit-ui"]
+dioxus-ui = ["dep:dioxus", "dep:dioxus-html", "toolkit-ui/dioxus-ui"]
 
 [dependencies]
 base64.workspace = true
@@ -25,7 +25,7 @@ serde-rton.workspace = true
 serde_json.workspace = true
 rsb_preview_worker.workspace = true
 rsb-archive.workspace = true
-toolkit-ui = { workspace = true, optional = true }
+toolkit-ui = { path = "../../ui/toolkit-ui", default-features = false }
 zip.workspace = true
 
 [dev-dependencies]

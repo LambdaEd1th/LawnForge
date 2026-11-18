@@ -28,6 +28,7 @@ rsb-patch-tool = { path = "../../crates/tools/rsb-patch-tool", default-features 
 serde.workspace = true
 smf-tool = { path = "../../crates/tools/smf-tool", default-features = false }
 smf_worker.workspace = true
+toolkit-ui = { path = "../../crates/ui/toolkit-ui", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 directories.workspace = true

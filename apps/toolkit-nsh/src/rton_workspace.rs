@@ -441,29 +441,50 @@ impl RtonWorkspace {
         self.task(async move {
             let result = load_surface(&file).await;
             batch(|| {
+                self.finish_open(file.name, Some(file.id), result, &i18n);
                 self.busy.set(false);
-                match result {
-                    Ok(surface) => {
-                        if let Surface::Bytes(bytes) = &surface {
-                            self.encrypted.set(bytes.starts_with(ENCRYPTED_RTON_PREFIX));
-                            self.compact.set(
-                                rton_editor_core::detect_rton_binary_encoding(bytes)
-                                    == BinaryEncoding::Compact,
-                            );
-                        }
-                        let name = file.name.clone();
-                        self.append(file.name, surface, Some(file.id));
-                        self.notice(i18n.t_args("status-opened-file", &[("name", name)]), false);
-                    }
-                    Err(error) => self.notice(
-                        i18n.t_args(
-                            "status-file-read-error",
-                            &[("name", file.name), ("error", error)],
-                        ),
-                        true,
-                    ),
-                }
             });
+        });
+    }
+
+    pub fn open_extracted(self, files: Vec<toolkit_ui::ToolFile>, i18n: I18n) {
+        self.busy.set(true);
+        self.task(async move {
+            for file in files {
+                let (name, bytes) = file.into_bytes();
+                let result = surface_from_bytes(bytes, text_format(&name)).await;
+                self.finish_open(name, None, result, &i18n);
+            }
+            self.busy.set(false);
+        });
+    }
+
+    fn finish_open(
+        self,
+        name: String,
+        origin: Option<u64>,
+        result: Result<Surface, String>,
+        i18n: &I18n,
+    ) {
+        batch(|| match result {
+            Ok(surface) => {
+                if let Surface::Bytes(bytes) = &surface {
+                    self.encrypted.set(bytes.starts_with(ENCRYPTED_RTON_PREFIX));
+                    self.compact.set(
+                        rton_editor_core::detect_rton_binary_encoding(bytes)
+                            == BinaryEncoding::Compact,
+                    );
+                }
+                self.append(name.clone(), surface, origin);
+                self.notice(i18n.t_args("status-opened-file", &[("name", name)]), false);
+            }
+            Err(error) => self.notice(
+                i18n.t_args(
+                    "status-file-read-error",
+                    &[("name", name), ("error", error)],
+                ),
+                true,
+            ),
         });
     }
 
@@ -674,13 +695,17 @@ impl RtonWorkspace {
     }
 }
 
-async fn load_surface(file: &IndexedFile) -> Result<Surface, String> {
-    let format = match SourceFormat::from_file_name(&file.name) {
+fn text_format(name: &str) -> Option<TextFormat> {
+    match SourceFormat::from_file_name(name) {
         SourceFormat::Json => Some(TextFormat::Json),
         SourceFormat::Yaml => Some(TextFormat::Yaml),
         SourceFormat::Toml => Some(TextFormat::Toml),
         SourceFormat::Rton | SourceFormat::Unknown => None,
-    };
+    }
+}
+
+async fn load_surface(file: &IndexedFile) -> Result<Surface, String> {
+    let format = text_format(&file.name);
     #[cfg(target_arch = "wasm32")]
     if let (FileSource::Browser(file), Some(format)) = (&file.source, format) {
         return rton_processing::text_file(file.clone(), format)
@@ -704,6 +729,10 @@ async fn load_surface(file: &IndexedFile) -> Result<Surface, String> {
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?
     };
+    surface_from_bytes(bytes, format).await
+}
+
+async fn surface_from_bytes(bytes: Vec<u8>, format: Option<TextFormat>) -> Result<Surface, String> {
     match format {
         Some(format) => rton_processing::text(bytes, format)
             .await

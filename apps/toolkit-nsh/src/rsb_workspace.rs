@@ -16,8 +16,9 @@ use rsb_tool::{
     resources::{self, MappedResource, MappingState, ResourceCatalog, ResourceEntry},
     view_model::BrowserSort,
 };
+use toolkit_ui::{ToolFile, ToolKind};
 
-use crate::tool_drawer::ToolDrawer;
+use crate::{open_in_tool::OpenInTool, tool_drawer::ToolDrawer};
 
 #[cfg(not(target_arch = "wasm32"))]
 type ArchiveInput = std::path::PathBuf;
@@ -85,6 +86,7 @@ pub(crate) enum Scan {
 pub(crate) struct RsbTab {
     pub id: u64,
     owner: Owner,
+    handoff: OpenInTool,
     pub data: Signal<ArchiveSnapshot>,
     pub scan: Signal<Scan>,
     scan_epoch: Signal<u64>,
@@ -94,6 +96,7 @@ pub(crate) struct RsbTab {
     pub group: Signal<String>,
     pub kind: Signal<String>,
     pub mapping: Signal<String>,
+    pub open_as: Signal<String>,
     pub sort: Signal<BrowserSort>,
     pub selection: Signal<BrowserSelection>,
     pub details: Signal<bool>,
@@ -280,6 +283,74 @@ impl RsbTab {
                 Ok(preview) => self.preview.set(Some((name, preview))),
                 Err(error) => self.status(error, true),
             }
+        });
+    }
+
+    pub fn open_resource(self, row: MappedResource) {
+        if !resource_actions::can_extract(&row) {
+            return;
+        }
+        let explicit = self
+            .open_as
+            .with_untracked(|mode| OpenInTool::destination(mode));
+        if explicit.is_none() && resource_actions::can_preview(&row) {
+            self.preview_row(row);
+            return;
+        }
+        let Some(kind) = explicit
+            .or_else(|| resource_actions::tool_kind(&row))
+            .filter(|kind| OpenInTool::DESTINATIONS.contains(kind))
+        else {
+            self.status(
+                "没有可用的对应工具。请从“打开方式”选择工具，或导出原始文件。",
+                true,
+            );
+            return;
+        };
+        let Scan::Ready(ready) = self.scan.get_untracked() else {
+            return;
+        };
+        if !self.begin(if kind == ToolKind::Pam {
+            "正在读取 PAM 并收集引用的图集子图…"
+        } else {
+            "正在读取资源…"
+        }) {
+            return;
+        }
+        let snapshot = self.data.get_untracked();
+        self.task(async move {
+            let job = files_for_tool(snapshot, row, kind, ready.catalog.clone());
+            #[cfg(target_arch = "wasm32")]
+            let result = job.await;
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = blocking(move || pollster::block_on(job))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            if !self.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                self.operation.set(None);
+                match result {
+                    Ok((files, warnings)) => {
+                        for warning in &warnings {
+                            toolkit_ui::push_application_log("RSB", "WARN", "OPEN", warning);
+                        }
+                        self.status(
+                            format!(
+                                "发送到 {} · {} 个附带图片 · {} 条提示",
+                                kind.label(),
+                                files.len().saturating_sub(1),
+                                warnings.len(),
+                            ),
+                            false,
+                        );
+                        self.handoff.enqueue(kind, files);
+                    }
+                    Err(error) => self.status(format!("打开失败：{error}"), true),
+                }
+            });
         });
     }
 
@@ -495,9 +566,25 @@ impl RsbTab {
     }
 }
 
+async fn files_for_tool(
+    snapshot: ArchiveSnapshot,
+    row: MappedResource,
+    kind: ToolKind,
+    catalog: Arc<ResourceCatalog>,
+) -> Result<(Vec<ToolFile>, Vec<String>), String> {
+    let mut reader = snapshot.reader();
+    if kind == ToolKind::Pam {
+        reader.pam_files(&row, &catalog, || false).await
+    } else {
+        let file = reader.extract(&row).await?;
+        Ok((vec![file], Vec::new()))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct RsbWorkspace {
     owner: Owner,
+    handoff: OpenInTool,
     pub tabs: Signal<Vec<RsbTab>>,
     pub active: Signal<Option<RsbTab>>,
     next: Signal<u64>,
@@ -511,7 +598,7 @@ pub(crate) struct RsbWorkspace {
 }
 
 impl RsbWorkspace {
-    pub fn new() -> Self {
+    pub fn new(handoff: OpenInTool) -> Self {
         #[cfg(target_arch = "wasm32")]
         processing::set_worker_url("./assets/rsb/worker/rsb-worker.js?v=20260728-rgba8-only-api-1");
         let tabs = signal(Vec::<RsbTab>::new());
@@ -522,6 +609,7 @@ impl RsbWorkspace {
         });
         Self {
             owner: Owner::current(),
+            handoff,
             tabs,
             active: signal(None),
             next: signal(0),
@@ -546,6 +634,7 @@ impl RsbWorkspace {
             create_root(|| RsbTab {
                 id,
                 owner: Owner::current(),
+                handoff: self.handoff,
                 data: signal_with(ArchiveSnapshot::new(document), SignalEquals::Never),
                 scan: signal_with(Scan::Idle, SignalEquals::Never),
                 scan_epoch: signal(0),
@@ -555,6 +644,7 @@ impl RsbWorkspace {
                 group: signal(String::new()),
                 kind: signal(String::new()),
                 mapping: signal(String::new()),
+                open_as: signal(String::new()),
                 sort: signal(BrowserSort::default()),
                 selection: signal(BrowserSelection::default()),
                 details: signal(true),

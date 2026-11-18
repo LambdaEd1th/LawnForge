@@ -191,6 +191,18 @@ impl Workspace {
         self.io.notice(format!("已新建 {name}。"), Tone::Normal);
     }
 
+    pub(super) fn open_extracted(self, files: Vec<toolkit_ui::ToolFile>) {
+        batch(|| {
+            for file in files {
+                let name = file.leaf_name().to_owned();
+                let (_, bytes) = file.into_bytes();
+                self.append(name.clone(), bytes);
+                self.io
+                    .notice(format!("已从归档打开 {name}。"), Tone::Normal);
+            }
+        });
+    }
+
     fn append(self, name: String, bytes: Vec<u8>) {
         let kind = detect_source_kind(&name, &bytes);
         let is_plain = kind == SourceKind::Plain;

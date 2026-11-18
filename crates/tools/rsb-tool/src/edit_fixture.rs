@@ -27,6 +27,10 @@ pub fn file(path: &str, data: Vec<u8>) -> UnpackedFile {
 }
 
 pub fn bytes() -> Vec<u8> {
+    bytes_with_pam(false)
+}
+
+fn bytes_with_pam(include_pam: bool) -> Vec<u8> {
     let header = RsbHeader {
         magic: rsb_archive::RSB_MAGIC,
         version: 4,
@@ -56,8 +60,26 @@ pub fn bytes() -> Vec<u8> {
     };
     let mut source = Cursor::new(vec![0; 4096]);
     RsbWriter::new(&mut source).write_header(&header).unwrap();
-    let newton = serde_json::from_value(manifest()).unwrap();
     let mut rton = manifest();
+    let mut textures = vec![UnpackedFile {
+        path: "atlases/test.ptx".into(),
+        data: [20, 40, 60, 255].repeat(16),
+        is_part1: true,
+        part1_info: Some(rsb_archive::Part1Extra {
+            id: 0,
+            width: 4,
+            height: 4,
+        }),
+    }];
+    if include_pam {
+        rton["slot_count"] = json!(4);
+        rton["groups"][1]["resources"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"PopAnim","slot":3,"id":"SPROUT","path":"animations/sprout"}));
+        textures.push(file("animations/sprout.pam", sprout_pam()));
+    }
+    let newton = serde_json::from_value(rton.clone()).unwrap();
     rton["unknown"] = json!({"keep":true});
     rton["groups"][1]["resources"][1]["custom"] = json!({"not_exposed":"preserve"});
     let packet = |name: &str, files, group: &str, res: &str| RsgPacketAddition {
@@ -90,21 +112,7 @@ pub fn bytes() -> Vec<u8> {
                     "__MANIFESTGROUP__",
                     "0",
                 ),
-                packet(
-                    "Textures_768",
-                    vec![UnpackedFile {
-                        path: "atlases/test.ptx".into(),
-                        data: [20, 40, 60, 255].repeat(16),
-                        is_part1: true,
-                        part1_info: Some(rsb_archive::Part1Extra {
-                            id: 0,
-                            width: 4,
-                            height: 4,
-                        }),
-                    }],
-                    "Textures",
-                    "768",
-                ),
+                packet("Textures_768", textures, "Textures", "768"),
                 packet(
                     "Data_Common",
                     vec![file("data/config.txt", b"original config".to_vec())],
@@ -127,6 +135,41 @@ pub fn bytes() -> Vec<u8> {
     .unwrap()
 }
 
+fn sprout_pam() -> Vec<u8> {
+    use pam_editor_core::{AddsInfo, FrameInfo, ImageInfo, PamInfo, SpriteInfo, encode_pam_bytes};
+
+    encode_pam_bytes(&PamInfo {
+        version: 6,
+        frame_rate: 24,
+        position: [0.0, 0.0],
+        size: [8.0, 8.0],
+        image: vec![ImageInfo {
+            name: "leaf".into(),
+            size: Some([2, 2]),
+            transform: vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        }],
+        sprite: Vec::new(),
+        main_sprite: Some(SpriteInfo {
+            name: Some("sprout".into()),
+            frame_rate: Some(24.0),
+            work_area: Some([0, 1]),
+            frame: vec![FrameInfo {
+                append: vec![AddsInfo {
+                    index: 0,
+                    name: None,
+                    resource: 0,
+                    sprite: false,
+                    additive: false,
+                    preload_frame: 0,
+                    time_scale: 1.0,
+                }],
+                ..Default::default()
+            }],
+        }),
+    })
+    .unwrap()
+}
+
 pub fn archive() -> std::sync::Arc<crate::domain::ArchiveDocument> {
     std::sync::Arc::new(crate::loader::open_memory("resource-edit.rsb".into(), bytes()).unwrap())
 }
@@ -135,6 +178,13 @@ pub fn archive() -> std::sync::Arc<crate::domain::ArchiveDocument> {
 fn write_browser_fixture_when_requested() {
     if let Ok(path) = std::env::var("RSB_EDIT_FIXTURE_PATH") {
         std::fs::write(path, bytes()).unwrap();
+    }
+}
+
+#[test]
+fn write_tool_open_fixture_when_requested() {
+    if let Some(path) = std::env::var_os("RSB_TOOL_OPEN_FIXTURE_PATH") {
+        std::fs::write(path, bytes_with_pam(true)).unwrap();
     }
 }
 

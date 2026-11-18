@@ -1,4 +1,5 @@
 use nsh_core::prelude::*;
+use toolkit_ui::{ToolFile, ToolKind};
 
 #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 use crate::{pam_page::pam_page, pam_workspace::PamWorkspace};
@@ -9,6 +10,7 @@ use crate::{
     home::{dashboard, libraries},
     i18n::{self, I18n, LANGUAGES},
     navigation::AppRoute,
+    open_in_tool::OpenInTool,
     preferences::{self, Preference},
     rsb_page::rsb_page,
     rsb_patch_page, rsb_patch_workspace,
@@ -51,6 +53,36 @@ impl Shell {
             self.sidebar.set(Some(false));
         }
     }
+
+    fn destination_busy(self, kind: ToolKind) -> bool {
+        match kind {
+            ToolKind::Rton => self.rton.busy.get(),
+            #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+            ToolKind::Pam => self.pam.busy.get(),
+            ToolKind::CompiledText => self.compiled.io.busy.get(),
+            _ => false,
+        }
+    }
+
+    fn open_extracted(self, kind: ToolKind, files: Vec<ToolFile>) {
+        batch(|| match kind {
+            ToolKind::Rton => {
+                self.open(AppRoute::Rton);
+                self.rton
+                    .open_extracted(files, i18n::RtonI18n::new(self.locale.get_untracked()));
+            }
+            #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+            ToolKind::Pam => {
+                self.open(AppRoute::Pam);
+                self.pam.open_extracted(files);
+            }
+            ToolKind::CompiledText => {
+                self.open(AppRoute::CompiledText);
+                self.compiled.open_extracted(files);
+            }
+            _ => {}
+        });
+    }
 }
 
 pub(crate) fn available(route: AppRoute) -> bool {
@@ -77,6 +109,7 @@ pub(crate) fn shell() -> impl IntoElement {
     if appearance != Appearance::System {
         set_color_scheme(appearance);
     }
+    let open_in_tool = OpenInTool::new();
     let shell = Shell {
         route: signal(AppRoute::Home),
         sidebar: signal(None),
@@ -85,13 +118,26 @@ pub(crate) fn shell() -> impl IntoElement {
         locale: signal(language),
         crypt: CryptWorkspace::new(),
         rton: RtonWorkspace::new(),
-        rsb: RsbWorkspace::new(),
+        rsb: RsbWorkspace::new(open_in_tool),
         rsb_patch: rsb_patch_workspace::Workspace::new(),
         smf: SmfWorkspace::new(),
         compiled: compiled_workspace::Workspace::new(),
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         pam: PamWorkspace::new(),
     };
+    effect(move || {
+        if let Some(kind) = open_in_tool.next()
+            && !shell.destination_busy(kind)
+        {
+            after_answer(move || {
+                if untracked(|| open_in_tool.next() == Some(kind) && !shell.destination_busy(kind))
+                    && let Some(request) = open_in_tool.take()
+                {
+                    shell.open_extracted(request.kind, request.files);
+                }
+            });
+        }
+    });
     #[cfg(target_arch = "wasm32")]
     let viewport_width = {
         let width = signal(window().width.0);
