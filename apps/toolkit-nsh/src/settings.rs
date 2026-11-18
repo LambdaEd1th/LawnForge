@@ -7,7 +7,12 @@ use std::{
 };
 
 use nsh_base::{SelectItem, SelectValue, editor, select};
-use nsh_core::{element::modal, platform::HttpRequest, prelude::*};
+use nsh_core::{
+    element::{ElementRef, after_answer, element_ref, modal},
+    keymap::Keystroke,
+    platform::HttpRequest,
+    prelude::*,
+};
 use toolkit_ui::{application_log_lines, clear_application_logs, push_application_log};
 
 use crate::{
@@ -36,13 +41,24 @@ enum Update {
     Failed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FocusTail {
+    DarkAppearance,
+    Update,
+    RefreshLogs,
+    ClearLogs,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
     pub visible: Signal<bool>,
+    pub trigger: ElementRef,
     page: Signal<Page>,
     logs: Signal<Vec<String>>,
     copied: Signal<bool>,
     update: Signal<Update>,
+    close_button: ElementRef,
+    tail_buttons: [ElementRef; 4],
     owner: Owner,
 }
 
@@ -50,23 +66,71 @@ impl Settings {
     pub(crate) fn new() -> Self {
         Self {
             visible: signal(false),
+            trigger: element_ref(),
             page: signal(Page::General),
             logs: signal(Vec::new()),
             copied: signal(false),
             update: signal(Update::Idle),
+            close_button: element_ref(),
+            tail_buttons: std::array::from_fn(|_| element_ref()),
             owner: Owner::current(),
         }
     }
 
     pub(crate) fn toggle(self) {
         if self.visible.get_untracked() {
-            self.visible.set(false);
+            self.dismiss();
             return;
         }
         if self.page.get_untracked() == Page::Logs {
             self.refresh_logs();
         }
         self.visible.set(true);
+        self.focus_after_commit(true, self.close_button);
+    }
+
+    fn dismiss(self) {
+        self.visible.set(false);
+        self.focus_after_commit(false, self.trigger);
+    }
+
+    fn focus_after_commit(self, visible: bool, target: ElementRef) {
+        self.owner.run(|| {
+            after_answer(move || {
+                if self.visible.get_untracked() == visible {
+                    target.focus();
+                }
+            });
+        });
+    }
+
+    fn current_tail(self) -> FocusTail {
+        match self.page.get() {
+            Page::General if self.update.with(|update| *update == Update::Checking) => {
+                FocusTail::DarkAppearance
+            }
+            Page::General => FocusTail::Update,
+            Page::Logs if self.logs.with(Vec::is_empty) => FocusTail::RefreshLogs,
+            Page::Logs => FocusTail::ClearLogs,
+        }
+    }
+
+    // Preserve the platform's usual Tab order; only wrap at the two edges.
+    fn last_tab_stop(self, view: View, tail: FocusTail) -> View {
+        view.element_ref(&self.tail_buttons[tail as usize])
+            .capture_keys(move || {
+                if self.current_tail() == tail {
+                    capture_tab("tab")
+                } else {
+                    KeyCapture::None
+                }
+            })
+            .on_key_down(move |event: &KeyEvent| {
+                if event.key.as_str() == "Tab" && event.default_prevented && !event.modifiers.shift
+                {
+                    self.close_button.focus();
+                }
+            })
     }
 
     fn change_page(self, page: Page) {
@@ -138,6 +202,10 @@ impl Settings {
     }
 }
 
+fn capture_tab(binding: &str) -> KeyCapture {
+    KeyCapture::keys([Keystroke::parse_with(binding, false).expect("valid Tab binding")])
+}
+
 pub(crate) fn panel(
     state: Settings,
     palette: Palette,
@@ -151,7 +219,7 @@ pub(crate) fn panel(
         .label(title.clone())
         .close_on_escape(true)
         .close_on_backdrop_press(true)
-        .on_cancel(move || state.visible.set(false))
+        .on_cancel(move || state.dismiss())
         .bg(rgba(0x00000066))
         .items_center()
         .justify_center()
@@ -174,7 +242,17 @@ pub(crate) fn panel(
                         .justify_between()
                         .child(label(title, 19.0, 750, palette.ink))
                         .child(
-                            button(i18n.t("settings-close"), move || state.visible.set(false))
+                            button(i18n.t("settings-close"), move || state.dismiss())
+                                .element_ref(&state.close_button)
+                                .capture_keys(capture_tab("shift+tab"))
+                                .on_key_down(move |event: &KeyEvent| {
+                                    if event.key.as_str() == "Tab"
+                                        && event.default_prevented
+                                        && event.modifiers.shift
+                                    {
+                                        state.tail_buttons[state.current_tail() as usize].focus();
+                                    }
+                                })
                                 .test_id("toolkit-settings-close")
                                 .focusable(true)
                                 .w(px(32.0))
@@ -291,6 +369,9 @@ fn general(
                                 })
                             })
                             .test_id(id)
+                            .when(mode == Appearance::Dark, |view| {
+                                state.last_tab_stop(view, FocusTail::DarkAppearance)
+                            })
                         }),
                     ),
             ),
@@ -337,6 +418,9 @@ fn general(
                                             v.role(AccessibilityRole::Link)
                                         })
                                         .test_id("toolkit-settings-update")
+                                        .when(update != Update::Checking, |view| {
+                                            state.last_tab_stop(view, FocusTail::Update)
+                                        })
                                     }))
                                     .child(label(VERSION, 12.0, 720, palette.ink)),
                             ),
@@ -453,10 +537,13 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
                 .gap(px(6.0))
                 .justify_end()
                 .child(
-                    action(palette, i18n.t("logs-refresh"), false, move || {
-                        state.refresh_logs()
-                    })
-                    .test_id("toolkit-logs-refresh"),
+                    state.last_tab_stop(
+                        action(palette, i18n.t("logs-refresh"), false, move || {
+                            state.refresh_logs()
+                        })
+                        .test_id("toolkit-logs-refresh"),
+                        FocusTail::RefreshLogs,
+                    ),
                 )
                 .child(dynamic(move || {
                     let key = if state.copied.get() {
@@ -472,12 +559,15 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
                     .test_id("toolkit-logs-copy")
                 }))
                 .child(
-                    action(palette, i18n.t("logs-clear"), true, move || {
-                        clear_application_logs();
-                        state.refresh_logs();
-                    })
-                    .disabled(disabled)
-                    .test_id("toolkit-logs-clear"),
+                    state.last_tab_stop(
+                        action(palette, i18n.t("logs-clear"), true, move || {
+                            clear_application_logs();
+                            state.refresh_logs();
+                        })
+                        .disabled(disabled)
+                        .test_id("toolkit-logs-clear"),
+                        FocusTail::ClearLogs,
+                    ),
                 ),
         )
 }

@@ -52,6 +52,11 @@ async function check(engine) {
       await newPage.close();
     };
     const update = (text) => id('toolkit-settings-update').filter({ hasText: text }).waitFor();
+    const focus = testId => page.waitForFunction(
+      testId => document.activeElement?.getAttribute('data-testid') === testId,
+      testId,
+      { timeout: 5_000 },
+    );
 
     await page.goto(url);
     await navigate('About');
@@ -65,6 +70,11 @@ async function check(engine) {
 
     await id('toolkit-settings-open').click();
     await settings.waitFor();
+    await focus('toolkit-settings-close');
+    await page.keyboard.press('Shift+Tab');
+    await focus('toolkit-settings-update');
+    await page.keyboard.press('Tab');
+    await focus('toolkit-settings-close');
     assert.equal(calls, 0, 'checking for a release is user-triggered');
     await capture('settings-desktop');
     await id('toolkit-settings-update').click();
@@ -91,6 +101,11 @@ async function check(engine) {
     await id('toolkit-logs-clear').click();
     await logs.getByText('No logs yet', { exact: true }).waitFor();
     assert.equal(await id('toolkit-logs-copy').isDisabled(), true);
+    await id('toolkit-settings-close').focus();
+    await page.keyboard.press('Shift+Tab');
+    await focus('toolkit-logs-refresh');
+    await page.keyboard.press('Tab');
+    await focus('toolkit-settings-close');
 
     await id('toolkit-settings-general').click();
     await id('toolkit-settings-language').getByRole('combobox').click();
@@ -99,6 +114,7 @@ async function check(engine) {
     await id('toolkit-appearance-light').click();
     await page.keyboard.press('Escape');
     await settings.waitFor({ state: 'hidden' });
+    await focus('toolkit-settings-open');
     assert.deepEqual(await page.evaluate(() => [
       localStorage.getItem('ed1ths-pvz-toolkit-locale'), localStorage.getItem('ed1ths-pvz-toolkit-appearance'),
     ]), ['zh-CN', 'light']);
@@ -113,8 +129,9 @@ async function check(engine) {
     await settings.getByText('设置', { exact: true }).waitFor();
     await capture('settings-mobile');
     await id('toolkit-settings-close').click();
+    await focus('toolkit-settings-open');
     assert.deepEqual(errors, []);
-    console.log(engine.name(), 'About, external links, settings, release check, logs, clipboard and narrow layout: OK');
+    console.log(engine.name(), 'About, settings, keyboard focus, release check, logs, clipboard and narrow layout: OK');
   } finally {
     await browser.close();
   }
