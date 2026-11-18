@@ -4,7 +4,7 @@ use crate::editing;
 #[cfg(target_arch = "wasm32")]
 use rsb_archive::{Part1Extra, UnpackedFile};
 #[cfg(target_arch = "wasm32")]
-use rsb_preview_worker::{PacketRequest, PacketResponse};
+use rsb_preview_worker::{PacketFile, PacketRequest, PacketResponse};
 use rsb_preview_worker::{
     PreviewResponse, PreviewSpec, TextureEncodeRequest, TextureEncodeResponse,
 };
@@ -309,20 +309,21 @@ async fn load_packet_impl(
             WORKER.with(unpack)
         }?;
         let response = decode_web_response::<PacketResponse>(promise).await?;
-        let files = response
-            .files
-            .into_iter()
-            .map(|file| UnpackedFile {
-                path: file.path,
-                data: file.data,
-                is_part1: file.is_part1,
-                part1_info: match (file.texture_id, file.width, file.height) {
-                    (Some(id), Some(width), Some(height)) => Some(Part1Extra { id, width, height }),
-                    _ => None,
-                },
-            })
-            .collect();
+        let files = response.files.into_iter().map(unpacked_file).collect();
         Ok(PacketDocument::new(record, Vec::new(), files))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn unpacked_file(file: PacketFile) -> UnpackedFile {
+    UnpackedFile {
+        path: file.path,
+        data: file.data,
+        is_part1: file.is_part1,
+        part1_info: match (file.texture_id, file.width, file.height) {
+            (Some(id), Some(width), Some(height)) => Some(Part1Extra { id, width, height }),
+            _ => None,
+        },
     }
 }
 

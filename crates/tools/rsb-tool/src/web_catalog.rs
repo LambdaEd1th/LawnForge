@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue};
 
-const WORKER: &str = "./assets/rsb/worker/rsb-catalog-worker.js?v=1";
+pub(crate) const WORKER: &str = "./assets/rsb/worker/rsb-catalog-worker.js?v=2";
 
 pub async fn scan(
     archive: Arc<ArchiveDocument>,

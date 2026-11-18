@@ -3463,6 +3463,7 @@ dependencies = [
  "serde",
  "serde-rton",
  "serde-wasm-bindgen",
+ "serde_bytes",
  "serde_json",
  "toolkit-ui",
  "wasm-bindgen",
@@ -3476,6 +3477,7 @@ name = "rsb_catalog_worker"
 version = "0.2.0"
 dependencies = [
  "console_error_panic_hook",
+ "js-sys",
  "rsb-tool",
  "serde-wasm-bindgen",
  "wasm-bindgen",

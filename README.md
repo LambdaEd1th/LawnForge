@@ -214,8 +214,9 @@ python3 -m http.server 8097 --bind 127.0.0.1 --directory target/nsh-web-pages
 ```
 
 Open `http://127.0.0.1:8097/ed1ths-pvz-toolkit/`. The build compiles the
-standalone Workers, including the RSB resource-directory scanner. The runtime,
-Workers and assets use relative URLs.
+standalone Workers, including the one that scans RSB directories, syncs
+resource definitions, and repacks modified RSG packets. The runtime, Workers
+and assets use relative URLs.
 Use a new output directory when building another copy of the site.
 On macOS, if `llvm-ar` is not installed system-wide, pass the one provided by
 `rustup component add llvm-tools`: `$(rustc --print target-libdir)/../bin/llvm-ar`.
@@ -232,7 +233,9 @@ UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ bash scripts/ui-tests/test
 For the optional real-archive test, pass two existing RSB files with different
 names. It drops the second file on the Resource Manager, checks that both tabs
 stay browsable, and measures frame gaps and bounded reads. The test does not
-write to either input or retain a downloaded copy.
+write to either input or retain a downloaded copy. Set `RSB_REAL_EDIT_ID` to a
+unique editable resource ID in the first archive to also rename that definition
+and verify it in the rebuilt archive, entirely in the browser.
 
 ```bash
 UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ RSB_TEST_SCOPE=real \

@@ -43,10 +43,28 @@ pub fn repack_packet(
         .as_ref()
         .map(|header| header.version)
         .ok_or_else(|| "RSG 包头不可用，无法编辑".to_string())?;
+    let raw = pack_files(&files, version, compression_flags)?;
+    repacked_packet(original, name, raw, files)
+}
+
+pub(crate) fn pack_files(
+    files: &[UnpackedFile],
+    version: u32,
+    compression_flags: u32,
+) -> Result<Vec<u8>, String> {
     let mut packed = Cursor::new(Vec::new());
-    pack_rsg(&mut packed, &files, version, compression_flags).map_err(|error| error.to_string())?;
+    pack_rsg(&mut packed, files, version, compression_flags).map_err(|error| error.to_string())?;
     let mut raw = packed.into_inner();
     raw.resize(raw.len().next_multiple_of(PACKET_ALIGNMENT), 0);
+    Ok(raw)
+}
+
+pub(crate) fn repacked_packet(
+    original: &PacketDocument,
+    name: String,
+    raw: Vec<u8>,
+    files: Vec<UnpackedFile>,
+) -> Result<PacketDocument, String> {
     let header = RsgHeader::read_from(&mut Cursor::new(&raw)).map_err(|error| error.to_string())?;
     let mut record = original.record.clone();
     record.info.name = name;

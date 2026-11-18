@@ -1,7 +1,12 @@
 //! Loss-conscious resource-definition edits. Unknown JSON/RTON fields and
 //! untouched RTON values are retained; slots are stable across renames/deletes.
 use crate::resources::{ResourceEntry, normalize_path};
+use rsb_archive::{Rsb, RsbWriter};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::io::{Cursor, Seek, SeekFrom};
+
+pub(crate) const MAX_MANIFEST_BYTES: usize = 128 * 1024 * 1024;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
@@ -116,9 +121,130 @@ pub struct ManifestDocument {
     encoding: Encoding,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct DefinitionChange {
+    pub before: Option<ResourceEntry>,
+    pub after: Option<ResourceEntry>,
+}
+
+/// The same manifest transaction runs in the native blocking pool and the
+/// isolated browser Worker. It returns only changed files and metadata.
+#[derive(Default)]
+pub struct DefinitionJob {
+    documents: Vec<(usize, usize, String, ManifestDocument)>,
+    slot: u32,
+}
+
+pub struct ManifestPatch {
+    pub packet: usize,
+    pub file: usize,
+    pub data: Vec<u8>,
+}
+
+pub struct DefinitionPatch {
+    pub files: Vec<ManifestPatch>,
+    pub metadata: Option<Vec<u8>>,
+}
+
+impl DefinitionJob {
+    pub fn add(
+        &mut self,
+        packet: usize,
+        file: usize,
+        path: &str,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let document = ManifestDocument::decode(path, data)
+            .map_err(|error| format!("{path} 无法安全同步：{error}"))?;
+        self.slot = self.slot.max(next_slot(&document.value));
+        self.documents.push((packet, file, path.into(), document));
+        Ok(())
+    }
+
+    pub fn apply(
+        self,
+        change: &DefinitionChange,
+        metadata: &[u8],
+    ) -> Result<DefinitionPatch, String> {
+        let mut files = Vec::new();
+        for (packet, file, path, mut document) in self.documents {
+            if change.before.is_none()
+                && change
+                    .after
+                    .as_ref()
+                    .is_some_and(|entry| !entry.source.lines().any(|source| source == path))
+            {
+                continue;
+            }
+            if document.apply(change.before.as_ref(), change.after.as_ref(), self.slot)? != 0 {
+                files.push(ManifestPatch {
+                    packet,
+                    file,
+                    data: document.encode()?,
+                });
+            }
+        }
+        let metadata = apply_embedded(change, metadata, self.slot)?;
+        if files.is_empty() && metadata.is_none() {
+            return Err(
+                "没有找到可写入的包内清单。外部导入清单仅用于映射；请从包内资源创建或编辑定义。"
+                    .into(),
+            );
+        }
+        Ok(DefinitionPatch { files, metadata })
+    }
+}
+
+fn apply_embedded(
+    change: &DefinitionChange,
+    metadata: &[u8],
+    slot: u32,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut reader = Rsb::open(Cursor::new(metadata)).map_err(|error| error.to_string())?;
+    let mut header = reader.header.clone();
+    if header.part1_begin_offset == 0 {
+        return Ok(None);
+    }
+    let description = serde_json::to_value(
+        reader
+            .read_resources_description("")
+            .map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    let source = format!("RSB v{} · 内嵌资源描述", header.version);
+    if change.before.is_none()
+        && !change
+            .after
+            .as_ref()
+            .is_some_and(|entry| entry.source.lines().any(|line| line == source))
+    {
+        return Ok(None);
+    }
+    let bytes = serde_json::to_vec(&description).map_err(|error| error.to_string())?;
+    let mut document = ManifestDocument::decode("description.json", &bytes)?;
+    if document.apply(change.before.as_ref(), change.after.as_ref(), slot)? == 0 {
+        return Ok(None);
+    }
+    let description = serde_json::from_value(document.value).map_err(|error| error.to_string())?;
+    let mut output = Cursor::new(metadata.to_vec());
+    output
+        .seek(SeekFrom::End(0))
+        .map_err(|error| error.to_string())?;
+    RsbWriter::new(&mut output)
+        .write_resources_description(&description, &mut header)
+        .map_err(|error| error.to_string())?;
+    header.information_section_size =
+        u32::try_from(output.get_ref().len()).map_err(|_| "资源描述过大")?;
+    output.set_position(0);
+    RsbWriter::new(&mut output)
+        .write_header(&header)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(output.into_inner()))
+}
+
 impl ManifestDocument {
     pub fn decode(name: &str, bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() > 128 * 1024 * 1024 {
+        if bytes.len() > MAX_MANIFEST_BYTES {
             return Err("资源清单超过 128 MiB".into());
         }
         let (value, encoding) = if bytes.starts_with(b"RTON") {

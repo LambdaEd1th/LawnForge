@@ -1,15 +1,21 @@
+#[cfg(not(target_arch = "wasm32"))]
+use crate::manifest_edit::DefinitionJob;
+#[cfg(target_arch = "wasm32")]
+use crate::web_resource_edit::EditWorker;
 use crate::{
     domain::{ArchiveDocument, PacketDocument},
     editing::{self, AddedFile, PacketEdits, RemovedPackets},
-    manifest_edit::ManifestDocument,
+    manifest_edit::DefinitionChange,
     resource_actions::ResourceReader,
     resources::{self, AtlasRegion, MappedResource, MappingState, ResourceCatalog, ResourceEntry},
 };
-use rsb_archive::{Rsb, RsbPtxInfo, RsbWriter, UnpackedFile};
+use rsb_archive::{RsbPtxInfo, UnpackedFile};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::manifest_edit::ManifestDocument;
+    use rsb_archive::Rsb;
 
     fn catalog(archive: Arc<ArchiveDocument>, edits: &PacketEdits) -> Arc<ResourceCatalog> {
         let manifest = pollster::block_on(resources::load_manifests(
@@ -450,7 +456,7 @@ mod tests {
 }
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{Cursor, Seek, SeekFrom},
+    io::Cursor,
     sync::Arc,
 };
 
@@ -704,6 +710,8 @@ pub async fn apply(
         message: String::new(),
     };
     let mut drafts = BTreeMap::<usize, PacketDraft>::new();
+    #[cfg(target_arch = "wasm32")]
+    let mut worker = EditWorker::default();
     let definition_changed = change.before != change.after;
     if definition_changed
         && let Some(after) = &change.after
@@ -734,8 +742,8 @@ pub async fn apply(
                 })
                 .map(|p| p.index),
         );
-        let mut documents = Vec::new();
-        let mut slot = 0;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut job = DefinitionJob::default();
         for index in indices {
             let packet = packet(&archive, &edits, index).await?;
             for (file_index, file) in packet
@@ -744,10 +752,12 @@ pub async fn apply(
                 .enumerate()
                 .filter(|(_, f)| resources::is_manifest_path(&f.path))
             {
-                let document = ManifestDocument::decode(&file.path, &file.data)
-                    .map_err(|e| format!("{} 无法安全同步：{e}", file.path))?;
-                slot = slot.max(crate::manifest_edit::next_slot(&document.value));
-                documents.push((index, file_index, file.path.clone(), document));
+                #[cfg(not(target_arch = "wasm32"))]
+                job.add(index, file_index, &file.path, &file.data)?;
+                #[cfg(target_arch = "wasm32")]
+                worker
+                    .add(index, file_index, &file.path, &file.data)
+                    .await?;
             }
             drafts.insert(
                 index,
@@ -757,64 +767,25 @@ pub async fn apply(
                 },
             );
         }
-        for (index, file_index, path, mut document) in documents {
-            if change.before.is_none()
-                && change
-                    .after
-                    .as_ref()
-                    .is_some_and(|e| !e.source.lines().any(|source| source == path))
-            {
-                continue;
-            }
-            if document.apply(change.before.as_ref(), change.after.as_ref(), slot)? != 0 {
-                drafts.get_mut(&index).unwrap().files[file_index].data = document.encode()?;
-                manifest_count += 1;
-            }
-        }
+        let definition = DefinitionChange {
+            before: change.before.clone(),
+            after: change.after.clone(),
+        };
         let metadata = archive.metadata_bytes()?;
-        let mut reader = Rsb::open(Cursor::new(&metadata)).map_err(|e| e.to_string())?;
-        let mut header = reader.header.clone();
-        if header.part1_begin_offset != 0 {
-            let mut description = serde_json::to_value(
-                reader
-                    .read_resources_description("")
-                    .map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
-            let source = format!("RSB v{} · 内嵌资源描述", header.version);
-            if change.before.is_some()
-                || change
-                    .after
-                    .as_ref()
-                    .is_some_and(|e| e.source.lines().any(|s| s == source))
-            {
-                let bytes = serde_json::to_vec(&description).map_err(|e| e.to_string())?;
-                let mut document = ManifestDocument::decode("description.json", &bytes)?;
-                if document.apply(change.before.as_ref(), change.after.as_ref(), slot)? != 0 {
-                    description = document.value;
-                    let description =
-                        serde_json::from_value(description).map_err(|e| e.to_string())?;
-                    let mut output = Cursor::new(metadata);
-                    output.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
-                    RsbWriter::new(&mut output)
-                        .write_resources_description(&description, &mut header)
-                        .map_err(|e| e.to_string())?;
-                    header.information_section_size =
-                        u32::try_from(output.get_ref().len()).map_err(|_| "资源描述过大")?;
-                    output.set_position(0);
-                    RsbWriter::new(&mut output)
-                        .write_header(&header)
-                        .map_err(|e| e.to_string())?;
-                    commit.metadata = Some(Arc::new(output.into_inner()));
-                    manifest_count += 1;
-                }
-            }
+        #[cfg(not(target_arch = "wasm32"))]
+        let patches = job.apply(&definition, &metadata)?;
+        #[cfg(target_arch = "wasm32")]
+        let patches = worker.apply(&definition, &metadata).await?;
+        manifest_count = patches.files.len() + usize::from(patches.metadata.is_some());
+        for patch in patches.files {
+            let file = drafts
+                .get_mut(&patch.packet)
+                .and_then(|draft| draft.files.get_mut(patch.file))
+                .ok_or("已修改的清单索引已失效")?;
+            file.data = patch.data;
         }
-        if manifest_count == 0 {
-            return Err(
-                "没有找到可写入的包内清单。外部导入清单仅用于映射；请从包内资源创建或编辑定义。"
-                    .into(),
-            );
+        if let Some(metadata) = patches.metadata {
+            commit.metadata = Some(Arc::new(metadata));
         }
     }
 
@@ -899,15 +870,14 @@ pub async fn apply(
             .as_ref()
             .ok_or("RSG 包头不可用")?
             .flags;
-        let rebuilt = editing::repack_packet(
-            &draft.original,
-            draft.original.record.info.name.clone(),
-            flags,
-            draft.files,
-        )?;
-        editing::record_edit(&mut commit.edits, &draft.original, rebuilt);
+        let name = draft.original.record.info.name.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let rebuilt = editing::repack_packet(&draft.original, name, flags, draft.files)?;
         #[cfg(target_arch = "wasm32")]
-        gloo_timers::future::TimeoutFuture::new(0).await;
+        let rebuilt = worker
+            .repack(&draft.original, name, flags, draft.files)
+            .await?;
+        editing::record_edit(&mut commit.edits, &draft.original, rebuilt);
     }
     commit.message = if definition_changed {
         format!("资源定义已更新 · 同步 {manifest_count} 份清单 · 尚未保存 RSB")

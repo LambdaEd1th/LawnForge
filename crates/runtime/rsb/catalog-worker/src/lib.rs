@@ -1,7 +1,12 @@
 #![cfg(target_arch = "wasm32")]
 
-use rsb_tool::catalog::{self, CatalogJob};
-use std::collections::BTreeSet;
+use js_sys::{Array, Uint8Array};
+use rsb_tool::{
+    catalog::{self, CatalogJob},
+    manifest_edit::{DefinitionJob, ManifestPatch},
+    web_resource_edit::pack_wire_files,
+};
+use std::{collections::BTreeSet, mem, vec::IntoIter};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
@@ -13,6 +18,8 @@ fn init() {
 #[wasm_bindgen]
 pub struct Scanner {
     job: CatalogJob,
+    definitions: DefinitionJob,
+    patches: IntoIter<ManifestPatch>,
 }
 
 #[wasm_bindgen]
@@ -48,5 +55,40 @@ impl Scanner {
 
     pub fn next_batch(&mut self) -> Result<Vec<u8>, JsValue> {
         Ok(catalog::encode(&self.job.next_batch())?)
+    }
+
+    pub fn definition_add(
+        &mut self,
+        packet: usize,
+        file: usize,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<(), JsValue> {
+        Ok(self.definitions.add(packet, file, path, bytes)?)
+    }
+
+    pub fn definition_apply(&mut self, change: JsValue, metadata: &[u8]) -> Result<Array, JsValue> {
+        let change = serde_wasm_bindgen::from_value(change).map_err(|error| error.to_string())?;
+        let result = mem::take(&mut self.definitions).apply(&change, metadata)?;
+        let message = Array::new();
+        message.push(&JsValue::from(result.files.len() as u32));
+        message.push(&result.metadata.map_or(JsValue::NULL, |bytes| {
+            Uint8Array::from(bytes.as_slice()).into()
+        }));
+        self.patches = result.files.into_iter();
+        Ok(message)
+    }
+
+    pub fn definition_next(&mut self) -> Result<Array, JsValue> {
+        let patch = self.patches.next().ok_or("资源清单修改已全部返回")?;
+        let message = Array::new();
+        message.push(&JsValue::from(patch.packet as u32));
+        message.push(&JsValue::from(patch.file as u32));
+        message.push(Uint8Array::from(patch.data.as_slice()).as_ref());
+        Ok(message)
+    }
+
+    pub fn repack(&self, version: u32, flags: u32, files: JsValue) -> Result<Vec<u8>, JsValue> {
+        Ok(pack_wire_files(version, flags, files)?)
     }
 }

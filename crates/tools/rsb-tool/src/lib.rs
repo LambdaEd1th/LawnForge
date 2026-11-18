@@ -19,3 +19,5 @@ pub mod view_model;
 pub mod web_catalog;
 #[cfg(target_arch = "wasm32")]
 pub mod web_file;
+#[cfg(target_arch = "wasm32")]
+pub mod web_resource_edit;

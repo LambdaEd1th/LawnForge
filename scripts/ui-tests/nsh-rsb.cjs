@@ -74,6 +74,13 @@ async function dropArchive(page, filename, onExplorer = false) {
 async function setup(page) {
   await page.addInitScript(() => {
     const stats = window.rsbReads = { calls: 0, bytes: 0, max: 0, rejected: 0, downloads: [] };
+    const operations = window.rsbWorkerOperations = { definition_apply: 0, repack: 0 };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...transfer) {
+      const kind = message?.request?.kind;
+      if (Object.hasOwn(operations, kind)) operations[kind]++;
+      return post.call(this, message, ...transfer);
+    };
     const measure = blob => {
       stats.calls++;
       stats.bytes += blob.size;
@@ -332,6 +339,8 @@ async function large(page, engine, original, second, byteLengths) {
   await ready();
   assert.ok(catalogWorkers() > workersBeforeEdit, 'Edited catalogs must also run in Workers');
   await row('LARGE_ARCHIVE_ATLAS').waitFor();
+  const operations = await page.evaluate(() => window.rsbWorkerOperations);
+  assert.ok(operations.definition_apply >= 1 && operations.repack >= 1, JSON.stringify(operations));
   const stats = await page.evaluate(() => window.rsbReads);
   assert.equal(stats.rejected, 0);
   assert.ok(stats.max < 1024 * 1024, JSON.stringify(stats));
@@ -347,7 +356,7 @@ async function real(page, engine, files, byteLengths) {
   const catalogWorkers = watchCatalogWorkers(page);
   await setup(page);
   page.setDefaultTimeout(90_000);
-  const { id, tab, search, ready } = controls(page);
+  const { id, tab, search, ready, row, rename } = controls(page);
   const [firstName, secondName] = files.map(file => path.basename(file));
   await page.evaluate(() => {
     const frames = window.rsbFrames = { running: true, count: 0, longestGap: 0, phase: 'initial', gaps: {} };
@@ -417,17 +426,44 @@ async function real(page, engine, files, byteLengths) {
     const before = await page.evaluate(() => ({ ...window.rsbReads }));
     await id('rsb-workspace').getByTestId('tool-drawer-handle').click();
     await id('rsb-save-as').click();
-    await page.waitForFunction(size => window.rsbReads.downloads.includes(size), byteLengths[1]);
+    await page.waitForFunction(size => window.rsbReads.downloads[0] === size, byteLengths[1]);
+    assert.equal(await page.evaluate(() => window.rsbReads.calls), before.calls,
+      'Save As must reuse the original File');
+
+    const from = process.env.RSB_REAL_EDIT_ID;
+    if (from) {
+      phase = 'renaming a definition in the first archive';
+      const to = `${from}_NSH_BENCHMARK_ONLY`;
+      await stage('select definition');
+      await tab(firstName).click();
+      await ready();
+      await id('rsb-resource-path').getByRole('button').first().click();
+      await search.fill(from);
+      await row(from).waitFor();
+      await stage('edit definition');
+      await rename(from, to);
+      const operations = await page.evaluate(() => window.rsbWorkerOperations);
+      assert.ok(operations.definition_apply >= 1 && operations.repack >= 1, JSON.stringify(operations));
+
+      phase = 'saving and reopening the modified archive';
+      await stage('save edited');
+      await id('rsb-workspace').getByTestId('tool-drawer-handle').click();
+      await id('rsb-save').click();
+      await page.waitForFunction(() => window.rsbReads.downloads.length === 2);
+      await id('rsb-status').getByText('RSB 归档已保存并重新验证', { exact: true }).waitFor();
+      await ready();
+      await row(to).waitFor();
+    }
+
     const { reads, frames } = await page.evaluate(() => {
       window.rsbFrames.running = false;
       return { reads: window.rsbReads, frames: window.rsbFrames };
     });
-    assert.equal(reads.calls, before.calls, 'Save As must reuse the original File');
     assert.equal(reads.rejected, 0);
     assert.ok(catalogWorkers() >= 2, 'Both resource catalogs must run in Workers');
     assert.ok(reads.bytes < byteLengths.reduce((a, b) => a + b) / 10, JSON.stringify(reads));
     assert.ok(frames.count > 1 && frames.longestGap < 1_000, `UI stalled: ${JSON.stringify(frames)}`);
-    console.log(engine, 'real RSBs + independent catalogs + bounded Save As: OK', {
+    console.log(engine, `real RSBs + independent catalogs + bounded Save As${from ? ' + edit and reopen' : ''}: OK`, {
       sizes: byteLengths, largestRead: reads.max, totalRead: reads.bytes,
       longestFrameGapMs: Math.round(frames.longestGap),
       frameGapsByPhase: frames.gaps,
