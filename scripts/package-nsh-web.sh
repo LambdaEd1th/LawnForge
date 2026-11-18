@@ -21,5 +21,6 @@ install_worker() {
 
 install_worker rton rton-worker-runtime rton_editor_worker
 install_worker rsb rsb-worker rsb_preview_worker
+install_worker rsb-patch rsb-patch-worker rsb_patch_worker
 install_worker smf smf-worker smf_worker
 install_worker compiled-text compiled-text-worker compiled_text_worker

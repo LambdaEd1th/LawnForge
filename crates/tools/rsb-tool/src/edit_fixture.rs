@@ -138,6 +138,63 @@ fn write_browser_fixture_when_requested() {
     }
 }
 
+#[test]
+fn write_patch_fixtures_when_requested() {
+    use rsb_archive::{Rsb, RsgPacketEdit};
+    use rsb_patch_worker::{CreateRequest, PatchMode};
+
+    let Some(dir) = std::env::var_os("RSB_PATCH_FIXTURE_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let before = bytes();
+    let packets = Rsb::open(Cursor::new(&before))
+        .unwrap()
+        .read_rsg_info()
+        .unwrap();
+    let index = packets
+        .iter()
+        .position(|packet| packet.name == "Data_Common")
+        .unwrap();
+    let after = rsb_archive::rebuild_rsb(
+        &before,
+        &RsbArchiveEdit {
+            packets: vec![RsgPacketEdit {
+                packet_index: index,
+                original_paths: vec!["data/config.txt".into()],
+                name: "Data_Common".into(),
+                version: 4,
+                compression_flags: 3,
+                files: vec![file("data/config.txt", b"changed packet contents".to_vec())],
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let create = |mode| {
+        rsb_patch_worker::create(CreateRequest {
+            before_name: "before.rsb".into(),
+            before: before.clone(),
+            after_name: "after.rsb".into(),
+            after: after.clone(),
+            mode,
+        })
+        .unwrap()
+        .data
+    };
+    let stored = create(PatchMode::Stored);
+    let raw = create(PatchMode::Raw);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, bytes) in [
+        ("before.rsb", before),
+        ("after.rsb", after),
+        ("after.rsbpatch", stored),
+        ("raw.rsbpatch", raw),
+    ] {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+}
+
 pub fn with_description() -> std::sync::Arc<crate::domain::ArchiveDocument> {
     use std::io::{Seek, SeekFrom};
     let mut archive = archive().as_ref().clone();

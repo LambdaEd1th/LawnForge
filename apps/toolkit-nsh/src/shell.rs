@@ -11,6 +11,7 @@ use crate::{
     navigation::AppRoute,
     preferences::{self, Preference},
     rsb_page::rsb_page,
+    rsb_patch_page, rsb_patch_workspace,
     rsb_workspace::RsbWorkspace,
     rton_page::rton_page,
     rton_workspace::RtonWorkspace,
@@ -32,6 +33,7 @@ pub(crate) struct Shell {
     crypt: CryptWorkspace,
     rton: RtonWorkspace,
     rsb: RsbWorkspace,
+    rsb_patch: rsb_patch_workspace::Workspace,
     smf: SmfWorkspace,
     compiled: compiled_workspace::Workspace,
     #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
@@ -63,6 +65,7 @@ pub(crate) fn available(route: AppRoute) -> bool {
             | AppRoute::CryptData
             | AppRoute::Rton
             | AppRoute::Rsb
+            | AppRoute::RsbPatch
             | AppRoute::Smf
             | AppRoute::CompiledText
     )
@@ -83,6 +86,7 @@ pub(crate) fn shell() -> impl IntoElement {
         crypt: CryptWorkspace::new(),
         rton: RtonWorkspace::new(),
         rsb: RsbWorkspace::new(),
+        rsb_patch: rsb_patch_workspace::Workspace::new(),
         smf: SmfWorkspace::new(),
         compiled: compiled_workspace::Workspace::new(),
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
@@ -213,6 +217,10 @@ pub(crate) fn shell() -> impl IntoElement {
                                 }
                                 AppRoute::Rsb => {
                                     rsb_page(shell.rsb, palette, content_width).into_element()
+                                }
+                                AppRoute::RsbPatch => {
+                                    rsb_patch_page::page(shell.rsb_patch, palette, content_width)
+                                        .into_element()
                                 }
                                 AppRoute::Smf => {
                                     smf_page::page(shell.smf, palette, content_width).into_element()

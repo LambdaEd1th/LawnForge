@@ -10,19 +10,23 @@ description = "Internal RSBPatch workspace for Ed1th's PvZ Toolkit"
 [lib]
 path = "src/lib.rs"
 
+[features]
+default = ["dioxus-ui"]
+dioxus-ui = ["dep:dioxus", "dep:dioxus-html", "dep:toolkit-ui", "dep:rfd"]
+
 [dependencies]
-dioxus-html.workspace = true
+dioxus-html = { workspace = true, optional = true }
 rsb_patch_worker.workspace = true
-toolkit-ui.workspace = true
+toolkit-ui = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-dioxus = { workspace = true, features = ["desktop"] }
+dioxus = { workspace = true, features = ["desktop"], optional = true }
 futures-channel.workspace = true
 rayon.workspace = true
-rfd.workspace = true
+rfd = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-dioxus = { workspace = true, features = ["web"] }
+dioxus = { workspace = true, features = ["web"], optional = true }
 js-sys.workspace = true
 serde.workspace = true
 serde-wasm-bindgen.workspace = true

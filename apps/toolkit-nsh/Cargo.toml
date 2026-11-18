@@ -23,6 +23,8 @@ rton-tool = { path = "../../crates/tools/rton-tool", default-features = false }
 rton_editor_core.workspace = true
 rsb-tool = { path = "../../crates/tools/rsb-tool", default-features = false }
 rsb-archive.workspace = true
+rsb_patch_worker.workspace = true
+rsb-patch-tool = { path = "../../crates/tools/rsb-patch-tool", default-features = false }
 serde.workspace = true
 smf-tool = { path = "../../crates/tools/smf-tool", default-features = false }
 smf_worker.workspace = true

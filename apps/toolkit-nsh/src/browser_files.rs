@@ -126,6 +126,14 @@ pub(crate) fn pick_filtered(
     accept: &str,
     directory: bool,
 ) -> Result<impl Future<Output = Vec<File>>, String> {
+    pick_selection(accept, directory, true)
+}
+
+pub(crate) fn pick_selection(
+    accept: &str,
+    directory: bool,
+    multiple: bool,
+) -> Result<impl Future<Output = Vec<File>>, String> {
     let document = document()?;
     let input = document
         .create_element("input")
@@ -133,7 +141,7 @@ pub(crate) fn pick_filtered(
         .dyn_into::<HtmlInputElement>()
         .map_err(|_| "无法创建文件选择器".to_string())?;
     input.set_type("file");
-    input.set_multiple(true);
+    input.set_multiple(multiple);
     input.set_hidden(true);
     input.set_accept(accept);
     if directory {

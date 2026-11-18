@@ -62,17 +62,34 @@ impl FileIo {
     }
 
     pub fn pick(self, accept: &'static str, opened: impl Fn(Vec<SelectedFile>) + 'static) {
+        self.pick_files(accept, true, opened);
+    }
+
+    pub fn pick_one(self, accept: &'static str, opened: impl Fn(SelectedFile) + 'static) {
+        self.pick_files(accept, false, move |files| {
+            if let Some(file) = files.into_iter().next() {
+                opened(file);
+            }
+        });
+    }
+
+    fn pick_files(
+        self,
+        accept: &'static str,
+        multiple: bool,
+        opened: impl Fn(Vec<SelectedFile>) + 'static,
+    ) {
         if self.busy.get_untracked() {
             return;
         }
         self.busy.set(true);
         // Opening the web picker must happen in the original press event.
         #[cfg(target_arch = "wasm32")]
-        let selection = crate::browser_files::pick_filtered(accept, false);
+        let selection = crate::browser_files::pick_selection(accept, false, multiple);
         #[cfg(not(target_arch = "wasm32"))]
         let selection = {
             let _ = accept;
-            pick_paths(nsh_core::file_dialog::OpenDialog::files().multiple(true))
+            pick_paths(nsh_core::file_dialog::OpenDialog::files().multiple(multiple))
         };
         self.task(async move {
             #[cfg(target_arch = "wasm32")]
@@ -155,12 +172,12 @@ pub async fn read_file(path: SelectedFile) -> Result<(String, Vec<u8>), String> 
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn save_file(name: &str, _: &str, _: &[&str], data: Arc<[u8]>) -> Result<bool, String> {
+pub async fn save_file(name: &str, _: &str, _: &[&str], data: Arc<[u8]>) -> Result<bool, String> {
     crate::browser_files::download(name, &data).map(|()| true)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn save_file(
+pub async fn save_file(
     name: &str,
     title: &str,
     extensions: &[&str],
@@ -194,6 +211,7 @@ pub fn with_drop(
         let selector = match test_id {
             "smf-workspace" => "[data-testid='smf-workspace']",
             "compiled-workspace" => "[data-testid='compiled-workspace']",
+            "rsb-patch-workspace" => "[data-testid='rsb-patch-workspace']",
             _ => unreachable!("unregistered converter workspace"),
         };
         if let Ok(mut events) = drops(selector, false) {

@@ -14,6 +14,8 @@ mod pam_stage;
 mod pam_workspace;
 mod preferences;
 mod rsb_page;
+mod rsb_patch_page;
+mod rsb_patch_workspace;
 mod rsb_resources;
 mod rsb_workspace;
 mod rton_page;

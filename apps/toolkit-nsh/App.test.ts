@@ -1,5 +1,22 @@
 import { expect, open, test } from "nsh/test";
 
+test("opens both RSBP workflow dialogs", async () => {
+  const app = await open(".");
+  await app.setViewport(1440, 960);
+  await app.press("RSB Patch");
+  await app.waitFor("id:rsb-patch-workspace");
+  await app.press("创建补丁");
+  await app.waitFor("id:rsb-patch-workflow");
+  expect(app.texts()).toContain("Before archive");
+  expect(app.texts()).toContain("After archive");
+  await app.press("Raw");
+  await app.press("取消");
+  await app.press("应用补丁");
+  await app.waitFor("id:rsb-patch-workflow");
+  expect(app.texts()).toContain("Patch file");
+  await app.press("取消");
+});
+
 test("opens the Crypt-Data workspace in the Toolkit shell", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);

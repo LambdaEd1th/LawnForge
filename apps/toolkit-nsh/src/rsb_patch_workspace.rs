@@ -1,0 +1,387 @@
+use std::{rc::Rc, sync::Arc};
+
+use nsh_core::{element::create_root, prelude::*};
+use rsb_patch_tool::processing;
+use rsb_patch_worker::{ApplyRequest, CreateRequest, InspectRequest, PatchMode, PatchSummary};
+
+use crate::{
+    converter::{self, FileIo, SelectedFile, Tone},
+    tool_drawer::ToolDrawer,
+};
+
+pub const PATCH_ACCEPT: &str = ".rsbpatch,.rsbp,.patch";
+pub const ARCHIVE_ACCEPT: &str = ".rsb,.obb";
+pub const RECORD_PAGE: usize = 500;
+
+#[derive(Clone)]
+struct Document {
+    summary: Arc<PatchSummary>,
+    bytes: Arc<[u8]>,
+    created_mode: Option<PatchMode>,
+}
+
+impl PartialEq for Document {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.summary, &other.summary)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Tab {
+    pub id: u64,
+    owner: Owner,
+    document: Signal<Document>,
+    pub query: Signal<String>,
+    pub selected: Signal<Option<usize>>,
+    pub limit: Signal<usize>,
+}
+
+impl Tab {
+    pub fn summary(self) -> Arc<PatchSummary> {
+        self.document.with(|doc| doc.summary.clone())
+    }
+}
+
+#[derive(Clone)]
+pub struct Input(Rc<InputFile>);
+
+struct InputFile {
+    name: String,
+    size: u64,
+    data: InputData,
+}
+
+enum InputData {
+    Selected(SelectedFile),
+    Memory(Arc<[u8]>),
+}
+
+impl PartialEq for Input {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Input {
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    pub fn size(&self) -> u64 {
+        self.0.size
+    }
+
+    async fn read(self) -> Result<(String, Vec<u8>), String> {
+        match &self.0.data {
+            InputData::Selected(file) => converter::read_file(file.clone()).await,
+            InputData::Memory(bytes) => Ok((self.0.name.clone(), bytes.to_vec())),
+        }
+    }
+
+    async fn selected(file: SelectedFile) -> Result<Self, String> {
+        #[cfg(target_arch = "wasm32")]
+        let (name, size) = (file.name(), file.size() as u64);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (name, size) = {
+            let path = file.clone();
+            blocking(move || {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let size = std::fs::metadata(path)
+                    .map_err(|err| format!("无法读取 {name}：{err}"))?
+                    .len();
+                Ok::<_, String>((name, size))
+            })
+            .await
+            .map_err(|err| err.to_string())??
+        };
+        Ok(Self(Rc::new(InputFile {
+            name,
+            size,
+            data: InputData::Selected(file),
+        })))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Workflow {
+    Create,
+    Apply,
+}
+
+#[derive(Clone, Copy)]
+pub struct Draft {
+    pub workflow: Signal<Option<Workflow>>,
+    pub before: Signal<Option<Input>>,
+    pub other: Signal<Option<Input>>,
+    pub mode: Signal<PatchMode>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Workspace {
+    pub io: FileIo,
+    pub drawer: ToolDrawer,
+    pub tabs: Signal<Vec<Tab>>,
+    pub active: Signal<Option<Tab>>,
+    pub draft: Draft,
+    owner: Owner,
+    next: Signal<u64>,
+}
+
+impl Workspace {
+    pub fn new() -> Self {
+        let tabs = signal(Vec::<Tab>::new());
+        cleanup(move || {
+            for tab in tabs.get_untracked() {
+                tab.owner.dispose();
+            }
+        });
+        Self {
+            io: FileIo::new(),
+            drawer: ToolDrawer::new(),
+            tabs,
+            active: signal(None),
+            draft: Draft {
+                workflow: signal(None),
+                before: signal(None),
+                other: signal(None),
+                mode: signal(PatchMode::default()),
+            },
+            owner: Owner::current(),
+            next: signal(1),
+        }
+    }
+
+    pub fn choose(self) {
+        self.io.pick(PATCH_ACCEPT, move |files| self.open(files));
+    }
+
+    pub fn open(self, files: Vec<SelectedFile>) {
+        if files.is_empty()
+            || self.draft.workflow.get_untracked().is_some()
+            || !self.io.begin("正在检查 RSBP…")
+        {
+            return;
+        }
+        self.io.task(async move {
+            let mut opened = 0;
+            let mut errors = Vec::new();
+            for file in files {
+                let result = async {
+                    let (name, data) = converter::read_file(file).await?;
+                    processing::inspect_patch(InspectRequest { name, data }).await
+                }
+                .await;
+                match result {
+                    Ok(patch) => {
+                        self.append(patch.summary, patch.data, None);
+                        opened += 1;
+                    }
+                    Err(err) => errors.push(err),
+                }
+            }
+            batch(|| {
+                self.io.busy.set(false);
+                if errors.is_empty() {
+                    self.io
+                        .notice(format!("已打开 {opened} 个补丁。"), Tone::Normal);
+                } else {
+                    let errors = errors.join("；");
+                    if opened == 0 {
+                        self.io.notice(errors, Tone::Error);
+                    } else {
+                        self.io
+                            .notice(format!("已打开 {opened} 个补丁。{errors}"), Tone::Warning);
+                    }
+                }
+            });
+        });
+    }
+
+    fn append(self, summary: PatchSummary, bytes: Vec<u8>, created_mode: Option<PatchMode>) {
+        let id = self.next.get_untracked();
+        self.next.set(id + 1);
+        let (_, tab) = self.owner.run(|| {
+            create_root(|| Tab {
+                id,
+                owner: Owner::current(),
+                document: signal(Document {
+                    summary: Arc::new(summary),
+                    bytes: bytes.into(),
+                    created_mode,
+                }),
+                query: signal(String::new()),
+                selected: signal(None),
+                limit: signal(RECORD_PAGE),
+            })
+        });
+        batch(|| {
+            self.tabs.update(|tabs| tabs.push(tab));
+            self.active.set(Some(tab));
+        });
+    }
+
+    pub fn close(self, tab: Tab) {
+        if self.io.busy.get_untracked() {
+            return;
+        }
+        batch(|| {
+            let mut successor = None;
+            self.tabs.update(|tabs| {
+                if let Some(index) = tabs.iter().position(|other| *other == tab) {
+                    tabs.remove(index);
+                    successor = tabs.get(index).or_else(|| tabs.last()).copied();
+                }
+            });
+            if self.active.get_untracked() == Some(tab) {
+                self.active.set(successor);
+            }
+            self.io.status.set(None);
+        });
+        after_answer(move || tab.owner.dispose());
+    }
+
+    pub fn export(self, tab: Tab) {
+        let doc = tab.document.get_untracked();
+        self.io.export(
+            doc.summary.name.clone(),
+            "RSBP Patch",
+            &["rsbpatch"],
+            doc.bytes,
+            || {},
+        );
+    }
+
+    pub fn workflow(self, workflow: Workflow, current: Option<Tab>) {
+        if self.io.busy.get_untracked() {
+            return;
+        }
+        let doc = current
+            .filter(|_| workflow == Workflow::Apply)
+            .map(|tab| tab.document.get_untracked());
+        batch(|| {
+            self.drawer.open.set(false);
+            self.draft.before.set(None);
+            self.draft.mode.set(
+                doc.as_ref()
+                    .and_then(|doc| doc.created_mode)
+                    .unwrap_or_default(),
+            );
+            self.draft.other.set(doc.map(|doc| {
+                Input(Rc::new(InputFile {
+                    name: doc.summary.name.clone(),
+                    size: doc.summary.container_size,
+                    data: InputData::Memory(doc.bytes),
+                }))
+            }));
+            self.io.status.set(None);
+            self.draft.workflow.set(Some(workflow));
+        });
+    }
+
+    fn clear_workflow(self) {
+        self.draft.workflow.set(None);
+        self.draft.before.set(None);
+        self.draft.other.set(None);
+    }
+
+    pub fn cancel(self) {
+        if !self.io.busy.get_untracked() {
+            batch(|| {
+                self.clear_workflow();
+                self.io.status.set(None);
+            });
+        }
+    }
+
+    pub fn choose_input(self, slot: Signal<Option<Input>>, accept: &'static str) {
+        self.io.pick_one(accept, move |file| {
+            if !self.io.begin("正在读取文件信息…") {
+                return;
+            }
+            self.io.task(async move {
+                let result = Input::selected(file).await;
+                batch(|| {
+                    self.io.busy.set(false);
+                    match result {
+                        Ok(file) => {
+                            slot.set(Some(file));
+                            self.io.status.set(None);
+                        }
+                        Err(err) => self.io.notice(err, Tone::Error),
+                    }
+                });
+            });
+        });
+    }
+
+    pub fn submit(self) {
+        let (Some(workflow), Some(before), Some(other)) = (
+            self.draft.workflow.get_untracked(),
+            self.draft.before.get_untracked(),
+            self.draft.other.get_untracked(),
+        ) else {
+            return;
+        };
+        if !self.io.begin(match workflow {
+            Workflow::Create => "正在后台比较 RSB 并创建补丁…",
+            Workflow::Apply => "正在后台验证并重建 RSB…",
+        }) {
+            return;
+        }
+        let mode = self.draft.mode.get_untracked();
+        self.io.task(async move {
+            let result: Result<Option<String>, String> = async {
+                let (before_name, before) = before.read().await?;
+                let (other_name, other) = other.read().await?;
+                match workflow {
+                    Workflow::Create => {
+                        let created = processing::create_patch(CreateRequest {
+                            before_name,
+                            before,
+                            after_name: other_name,
+                            after: other,
+                            mode,
+                        })
+                        .await?;
+                        self.append(created.summary, created.data, Some(mode));
+                        Ok(Some(format!("已创建 {}，可以检查并导出。", created.name)))
+                    }
+                    Workflow::Apply => {
+                        let applied = processing::apply_patch(ApplyRequest {
+                            before_name,
+                            before,
+                            patch_name: other_name,
+                            patch: other,
+                            mode,
+                        })
+                        .await?;
+                        let saved = converter::save_file(
+                            &applied.name,
+                            "RSB Archive",
+                            &["rsb"],
+                            applied.data.into(),
+                        )
+                        .await?;
+                        Ok(saved.then(|| format!("已重建并导出 {}。", applied.name)))
+                    }
+                }
+            }
+            .await;
+            batch(|| {
+                self.io.busy.set(false);
+                match result {
+                    Ok(Some(message)) => {
+                        self.clear_workflow();
+                        self.io.notice(message, Tone::Normal);
+                    }
+                    Ok(None) => self.io.status.set(None),
+                    Err(err) => self.io.notice(err, Tone::Error),
+                }
+            });
+        });
+    }
+}
