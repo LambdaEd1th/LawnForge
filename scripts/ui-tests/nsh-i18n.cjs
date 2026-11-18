@@ -23,7 +23,8 @@ async function check(engine) {
     const editor = id('rton-code-editor-1');
     const choose = async (language, title) => {
       await id('toolkit-settings-open').click();
-      await id('toolkit-settings').getByRole('button', { name: language, exact: true }).click();
+      await id('toolkit-settings-language').getByRole('combobox').click();
+      await page.getByRole('option', { name: language, exact: true }).click();
       await id('toolkit-settings').getByText(title, { exact: true }).waitFor();
       await id('toolkit-settings-close').click();
     };
@@ -57,7 +58,7 @@ async function check(engine) {
     await drawer.waitFor();
     assert.equal(await drawer.getAttribute('aria-label'), 'Développer la barre d’outils');
     await id('toolkit-settings-open').click();
-    await button('Sombre').click();
+    await id('toolkit-appearance-dark').click();
     await id('toolkit-settings-close').click();
     await page.waitForFunction(light => {
       const node = document.querySelector('[data-testid="toolkit-topbar"]');

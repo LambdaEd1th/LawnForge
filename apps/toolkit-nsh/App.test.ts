@@ -1,5 +1,21 @@
 import { expect, open, test } from "nsh/test";
 
+test("opens the About and settings pages on the native desktop", async () => {
+  const app = await open(".");
+  await app.setViewport(1440, 960);
+  await app.press("id:toolkit-nav-about");
+  await app.waitFor("id:toolkit-about");
+  expect(app.texts()).toContain("Native Shell 0.6");
+  await app.press("id:toolkit-settings-open");
+  await app.waitFor("id:toolkit-settings-language");
+  await app.waitFor("id:toolkit-settings-update");
+  await app.press("id:toolkit-settings-logs");
+  await app.waitFor("id:toolkit-log-viewer");
+  await app.press("id:toolkit-settings-close");
+  await app.waitFor("id:toolkit-settings", { state: "gone" });
+  expect(app.texts()).toContain("Native Shell 0.6");
+});
+
 test("edits Particle and REANIM documents on the native desktop", async () => {
   const app = await open(".", { locale: "zh-CN" });
   await app.setViewport(1440, 960);

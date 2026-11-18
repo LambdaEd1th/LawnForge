@@ -12,23 +12,23 @@ use crate::{
     compiled_page, compiled_workspace,
     crypt_page::{CryptWorkspace, crypt_page},
     home::{dashboard, libraries},
-    i18n::{self, I18n, LANGUAGES},
+    i18n::{self, I18n},
     navigation::AppRoute,
     newton_page,
     newton_workspace::Workspace as NewtonWorkspace,
     open_in_tool::OpenInTool,
     particle_page::{self, ParticleWorkspace},
-    preferences::{self, Preference},
-    reanim_page,
+    preferences, reanim_page,
     reanim_workspace::ReanimWorkspace,
     rsb_page::rsb_page,
     rsb_patch_page, rsb_patch_workspace,
     rsb_workspace::RsbWorkspace,
     rton_page::rton_page,
     rton_workspace::RtonWorkspace,
+    settings::{self, Settings},
     smf_page::{self, SmfWorkspace},
     tool_registry::TOOLS,
-    ui::{Palette, button, card, icon, island, label},
+    ui::{Palette, button, icon, island, label},
     wem_page,
     wem_workspace::Workspace as WemWorkspace,
 };
@@ -40,7 +40,7 @@ const SETTINGS_ICON: &str = "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z M10 2h4l1 3 3 1 
 pub(crate) struct Shell {
     route: Signal<AppRoute>,
     sidebar: Signal<Option<bool>>,
-    settings: Signal<bool>,
+    settings: Settings,
     appearance: Signal<Appearance>,
     locale: Signal<&'static str>,
     crypt: CryptWorkspace,
@@ -151,6 +151,7 @@ pub(crate) fn available(route: AppRoute) -> bool {
         route,
         AppRoute::Home
             | AppRoute::Libraries
+            | AppRoute::About
             | AppRoute::CryptData
             | AppRoute::Rton
             | AppRoute::Rsb
@@ -169,6 +170,8 @@ pub(crate) fn available(route: AppRoute) -> bool {
 }
 
 pub(crate) fn shell() -> impl IntoElement {
+    #[cfg(not(target_arch = "wasm32"))]
+    preferences::window();
     let language = i18n::initialize();
     let appearance = preferences::appearance();
     if appearance != Appearance::System {
@@ -178,7 +181,7 @@ pub(crate) fn shell() -> impl IntoElement {
     let shell = Shell {
         route: signal(AppRoute::Home),
         sidebar: signal(None),
-        settings: signal(false),
+        settings: Settings::new(),
         appearance: signal(appearance),
         locale: signal(language),
         crypt: CryptWorkspace::new(),
@@ -341,6 +344,9 @@ pub(crate) fn shell() -> impl IntoElement {
                                         .into_element()
                                 }
                                 AppRoute::Libraries => libraries(palette, &i18n).into_element(),
+                                AppRoute::About => {
+                                    crate::about::page(palette, i18n, content_width).into_element()
+                                }
                                 AppRoute::CryptData => {
                                     crypt_page(shell.crypt, palette, content_width).into_element()
                                 }
@@ -406,10 +412,15 @@ pub(crate) fn shell() -> impl IntoElement {
             })
         }))
         .child(dynamic(move || {
-            shell
-                .settings
-                .get()
-                .then(|| settings_panel(shell, Palette::current(), &I18n::new(shell.locale.get())))
+            shell.settings.visible.get().then(|| {
+                settings::panel(
+                    shell.settings,
+                    Palette::current(),
+                    I18n::new(shell.locale.get()),
+                    shell.locale,
+                    shell.appearance,
+                )
+            })
         }))
 }
 
@@ -443,7 +454,19 @@ fn topbar(shell: Shell, palette: Palette, i18n: &I18n, open: bool, narrow: bool)
                 .child(
                     button(i18n.t("app-name"), move || shell.open(AppRoute::Home))
                         .test_id("toolkit-home")
-                        .child(label(i18n.t("app-name"), 13.0, 700, palette.ink)),
+                        .child(
+                            label(
+                                if narrow && route != AppRoute::Home {
+                                    route_label(route, i18n)
+                                } else {
+                                    i18n.t("app-name")
+                                },
+                                13.0,
+                                700,
+                                palette.ink,
+                            )
+                            .number_of_lines(1),
+                        ),
                 )
                 .child((!narrow).then(|| view().h(px(24.0)).w(px(1.0)).bg(rgb(palette.border))))
                 .child((!narrow).then(|| label("Toolkit  /", 12.0, 500, palette.muted)))
@@ -451,7 +474,7 @@ fn topbar(shell: Shell, palette: Palette, i18n: &I18n, open: bool, narrow: bool)
         )
         .child(
             button(i18n.t("topbar-open-settings"), move || {
-                shell.settings.set(true)
+                shell.settings.toggle()
             })
             .test_id("toolkit-settings-open")
             .w(px(40.0))
@@ -547,6 +570,7 @@ fn nav_item(
     };
     button(title.clone(), move || shell.open(route))
         .disabled(!available(route))
+        .when(route == AppRoute::About, |v| v.test_id("toolkit-nav-about"))
         .justify_start()
         .gap(px(16.0))
         .h(px(42.0))
@@ -561,99 +585,4 @@ fn nav_item(
         .child(label(glyph, 12.0, 750, color).w(px(18.0)).text_center())
         .child(label(title, 12.0, 650, color).flex_1())
         .child(experimental.then(|| label("EXP", 8.0, 850, palette.warning)))
-}
-
-fn settings_panel(shell: Shell, palette: Palette, i18n: &I18n) -> View {
-    view()
-        .absolute()
-        .inset_0()
-        .justify_center()
-        .items_center()
-        .child(
-            view()
-                .absolute()
-                .inset_0()
-                .bg(rgba(0x00000060))
-                .on_press(move || shell.settings.set(false)),
-        )
-        .child(
-            card(palette, 28.0)
-                .test_id("toolkit-settings")
-                .w(px((window().width.0 - 24.0).min(480.0)))
-                .p(px(22.0))
-                .gap(px(14.0))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(label(i18n.t("settings-title"), 20.0, 750, palette.ink))
-                        .child(
-                            button(i18n.t("settings-close"), move || shell.settings.set(false))
-                                .test_id("toolkit-settings-close")
-                                .w(px(32.0))
-                                .h(px(32.0))
-                                .child(label("×", 21.0, 600, palette.muted)),
-                        ),
-                )
-                .child(label(i18n.t("settings-language"), 12.0, 650, palette.muted))
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .children(LANGUAGES.map(|(code, name)| {
-                            choice(
-                                palette,
-                                name.to_owned(),
-                                shell.locale.get() == code,
-                                move || {
-                                    preferences::save(Preference::Locale, code);
-                                    i18n::set(code);
-                                    shell.locale.set(code);
-                                },
-                            )
-                        })),
-                )
-                .child(label(
-                    i18n.t("settings-appearance"),
-                    12.0,
-                    650,
-                    palette.muted,
-                ))
-                .child(
-                    view().flex_row().flex_wrap().gap(px(8.0)).children(
-                        [
-                            (Appearance::System, "appearance-system"),
-                            (Appearance::Light, "appearance-light"),
-                            (Appearance::Dark, "appearance-dark"),
-                        ]
-                        .map(|(appearance, key)| {
-                            choice(
-                                palette,
-                                i18n.t(key),
-                                shell.appearance.get() == appearance,
-                                move || {
-                                    shell.appearance.set(appearance);
-                                    set_color_scheme(appearance);
-                                    preferences::save_appearance(appearance);
-                                },
-                            )
-                        }),
-                    ),
-                ),
-        )
-}
-
-fn choice(palette: Palette, title: String, chosen: bool, action: impl Fn() + 'static) -> View {
-    button(title.clone(), action)
-        .px(px(12.0))
-        .h(px(32.0))
-        .rounded(px(8.0))
-        .bg(rgb(if chosen {
-            palette.accent_soft
-        } else {
-            palette.control
-        }))
-        .child(label(title, 12.0, 650, palette.ink))
 }

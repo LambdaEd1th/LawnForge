@@ -86,6 +86,10 @@ impl I18n {
     pub(crate) fn with_tool(self, key: &str, tool: &str) -> String {
         nsh_core::t!(key, locale = self.0, tool = tool)
     }
+
+    pub(crate) fn t_args(self, key: &str, args: &[(&str, String)]) -> String {
+        global::<Translations>().with(|catalog| catalog.translate(self.0, key, args))
+    }
 }
 
 #[derive(Clone, Copy)]

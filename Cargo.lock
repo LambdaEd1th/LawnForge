@@ -8269,6 +8269,7 @@ dependencies = [
  "rsb_patch_worker",
  "rton-tool",
  "rton_editor_core",
+ "semver",
  "serde",
  "serde-rton",
  "serde-wasm-bindgen",

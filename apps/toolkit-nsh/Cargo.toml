@@ -38,6 +38,7 @@ rsb-tool = { path = "../../crates/tools/rsb-tool", default-features = false }
 rsb-archive.workspace = true
 rsb_patch_worker.workspace = true
 rsb-patch-tool = { path = "../../crates/tools/rsb-patch-tool", default-features = false }
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smf-tool = { path = "../../crates/tools/smf-tool", default-features = false }

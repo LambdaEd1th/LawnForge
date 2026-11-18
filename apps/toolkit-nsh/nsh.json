@@ -6,7 +6,17 @@
   "rust": ".",
   "root": "App",
   "capabilities": {
+    "application": true,
     "audio": true,
+    "clipboard": true,
+    "openUrl": { "schemes": ["https"] },
+    "network": {
+      "http": [
+        { "host": "api.github.com", "methods": ["GET"], "schemes": ["https"], "paths": ["/repos/LambdaEd1th/ed1ths-pvz-toolkit/releases/latest"] },
+        { "host": "github.com", "methods": ["GET"], "schemes": ["https"], "paths": ["/LambdaEd1th.png"] },
+        { "host": "avatars.githubusercontent.com", "methods": ["GET"], "schemes": ["https"] }
+      ]
+    },
     "fs": { "read": ["${dataDir}/wem-preview"] }
   }
 }

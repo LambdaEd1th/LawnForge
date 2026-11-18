@@ -1,3 +1,4 @@
+mod about;
 mod animation_page;
 mod animation_workspace;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -36,6 +37,7 @@ mod rsb_workspace;
 mod rton_page;
 mod rton_processing;
 mod rton_workspace;
+mod settings;
 mod shell;
 mod smf_page;
 mod tool_drawer;

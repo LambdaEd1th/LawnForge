@@ -4,15 +4,29 @@ use nsh_core::platform::Appearance;
 pub(crate) enum Preference {
     Locale,
     Appearance,
+    #[cfg(not(target_arch = "wasm32"))]
+    WindowSize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Preference {
     fn path(self) -> Option<std::path::PathBuf> {
-        let dirs = directories::ProjectDirs::from("io", "LambdaEd1th", "pvz-toolkit")?;
-        Some(dirs.config_dir().join(match self {
+        let dir = match std::env::var_os("PVZ_TOOLKIT_CONFIG_DIR") {
+            Some(path) => {
+                let path = std::path::PathBuf::from(path);
+                if !path.is_absolute() {
+                    return None;
+                }
+                path
+            }
+            None => directories::ProjectDirs::from("io", "LambdaEd1th", "pvz-toolkit")?
+                .config_dir()
+                .to_path_buf(),
+        };
+        Some(dir.join(match self {
             Self::Locale => "locale",
             Self::Appearance => "appearance",
+            Self::WindowSize => "window-size",
         }))
     }
 }
@@ -79,3 +93,127 @@ pub(crate) fn save_appearance(appearance: Appearance) {
         },
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod window_size {
+    use nsh_core::{
+        desktop::{WindowFrame, WindowMode},
+        element::{
+            Spawned,
+            desktop::{display, main_window},
+            stored,
+        },
+        prelude::*,
+    };
+    use std::{cell::Cell, time::Duration};
+
+    use super::{Preference, read, save};
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct WindowSize(u32, u32);
+
+    impl WindowSize {
+        const DEFAULT: Self = Self(1440, 900);
+
+        fn parse(raw: &str) -> Option<Self> {
+            let (width, height) = raw.trim().split_once(['x', 'X', ','])?;
+            Some(Self::clamp(
+                width.trim().parse().ok()?,
+                height.trim().parse().ok()?,
+            ))
+        }
+
+        fn clamp(width: u32, height: u32) -> Self {
+            Self(width.clamp(720, 7680), height.clamp(560, 4320))
+        }
+
+        fn viewport(width: f32, height: f32) -> Option<Self> {
+            if !width.is_finite() || !height.is_finite() {
+                return None;
+            }
+            let width = width.round() as u32;
+            let height = height.round() as u32;
+            (width >= 720 && height >= 560).then(|| Self::clamp(width, height))
+        }
+
+        fn save(self) {
+            save(Preference::WindowSize, &format!("{}x{}", self.0, self.1));
+        }
+    }
+
+    pub(crate) fn mount() {
+        let main = main_window();
+        let saved = read(Preference::WindowSize)
+            .as_deref()
+            .and_then(WindowSize::parse);
+        let ready = Cell::new(false);
+        let observed = Cell::new(None::<WindowSize>);
+        let pending = stored(None::<Spawned<()>>);
+        effect(move || {
+            let Some(state) = main.state() else {
+                return;
+            };
+            if state.mode != WindowMode::Normal || state.minimized || !state.visible {
+                return;
+            }
+            let current = state.content_bounds.size;
+            let Some(size) = WindowSize::viewport(current.width.0, current.height.0) else {
+                return;
+            };
+            if !ready.replace(true) {
+                // The legacy file stores the content dimensions. NSH sets
+                // the outer frame on AppKit/Win32, rather than the viewport.
+                let desired = saved.unwrap_or(WindowSize::DEFAULT);
+                let decor_w = (state.bounds.size.width.0 - current.width.0).max(0.0);
+                let decor_h = (state.bounds.size.height.0 - current.height.0).max(0.0);
+                let mut width = desired.0 as f32 + decor_w;
+                let mut height = desired.1 as f32 + decor_h;
+                if let Some(screen) = state.display.and_then(display) {
+                    width = width.min(screen.visible_bounds.size.width.0);
+                    height = height.min(screen.visible_bounds.size.height.0);
+                }
+                let expected = WindowSize::viewport(width - decor_w, height - decor_h);
+                observed.set(expected.or(Some(size)));
+                if expected != Some(size) {
+                    main.set_bounds(WindowFrame {
+                        width: Some(Points(width)),
+                        height: Some(Points(height)),
+                        ..Default::default()
+                    });
+                }
+                return;
+            }
+            if observed.replace(Some(size)) == Some(size) {
+                return;
+            }
+            // A resize emits multiple reports; only save the settled size.
+            pending.with(|pending| {
+                if let Some(previous) = pending.take() {
+                    previous.cancel();
+                }
+                *pending = Some(set_timeout(Duration::from_millis(280), move || size.save()));
+            });
+        });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn window_size_uses_the_existing_format_and_rejects_unsettled_dimensions() {
+            assert_eq!(
+                WindowSize::parse(" 1280, 760 "),
+                Some(WindowSize(1280, 760))
+            );
+            assert_eq!(WindowSize::parse("1440x900"), Some(WindowSize::DEFAULT));
+            assert_eq!(WindowSize::parse("20X100000"), Some(WindowSize(720, 4320)));
+            assert_eq!(WindowSize::parse("invalid"), None);
+            assert_eq!(WindowSize::viewport(390.0, 844.0), None);
+            assert_eq!(WindowSize::viewport(1440.0, f32::INFINITY), None);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use window_size::mount as window;

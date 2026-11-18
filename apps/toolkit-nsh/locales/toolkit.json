@@ -155,11 +155,11 @@
     "zh": "格式研究与界面设计"
   },
   "about-tech-body": {
-    "en": "A shared Dioxus UI shell with WGPU / WebGPU providing real-time PAM rendering.",
-    "es": "Una interfaz Dioxus compartida con WGPU / WebGPU para renderizado PAM en tiempo real.",
-    "fr": "Une interface Dioxus partagée, avec WGPU / WebGPU pour le rendu PAM en temps réel.",
-    "ru": "Общая оболочка Dioxus и WGPU / WebGPU для отрисовки PAM в реальном времени.",
-    "zh": "共享 Dioxus UI 外壳，并由 WGPU / WebGPU 提供 PAM 实时渲染。"
+    "en": "A shared Native Shell interface with WGPU / WebGPU providing real-time PAM rendering.",
+    "es": "Una interfaz Native Shell compartida con WGPU / WebGPU para renderizado PAM en tiempo real.",
+    "fr": "Une interface Native Shell partagée, avec WGPU / WebGPU pour le rendu PAM en temps réel.",
+    "ru": "Общий интерфейс Native Shell и WGPU / WebGPU для отрисовки PAM в реальном времени.",
+    "zh": "共享 Native Shell 界面，并由 WGPU / WebGPU 提供 PAM 实时渲染。"
   },
   "about-tech-stack": {
     "en": "Tech stack",
