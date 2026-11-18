@@ -1,5 +1,21 @@
 import { expect, open, test } from "nsh/test";
 
+test("mounts the WEM and BNK workspaces in the desktop shell", async () => {
+  const app = await open(".");
+  await app.setViewport(1440, 960);
+  await app.press("WEM Audio");
+  await app.waitFor("id:wem-open");
+  expect(app.texts()).toContain("打开音频，立即播放或转换");
+  await app.press("id:toolkit-nav-toggle");
+  await app.press("BNK Archive");
+  await app.waitFor("id:bnk-open");
+  expect(app.texts()).toContain("打开 Wwise BNK");
+  await app.press("id:tool-drawer-handle");
+  await app.waitFor("id:tool-drawer-panel");
+  expect(app.texts()).toContain("校验当前 BNK");
+  expect(app.texts()).toContain("重建并另存当前 BNK");
+});
+
 test("mounts the PAK workspace and creates a DZip archive", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);

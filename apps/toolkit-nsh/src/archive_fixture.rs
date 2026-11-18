@@ -134,6 +134,112 @@ fn write_archive_fixtures_when_requested() {
 }
 
 #[test]
+fn write_audio_fixtures_when_requested() {
+    use bnk_archive::{
+        BankChunk, BankHeader, BankVersion, Event, HierarchyBody, HierarchyKind, HierarchyObject,
+        MediaIndexEntry, SoundBank,
+    };
+    use std::io::Cursor;
+    use wem_audio_worker::{ConvertRequest, ExportTarget};
+
+    let Some(dir) = std::env::var_os("NSH_AUDIO_FIXTURE_DIR").map(PathBuf::from) else {
+        return;
+    };
+    fs::create_dir_all(&dir).unwrap();
+    let mut wav = Vec::new();
+    let mut writer = hound::WavWriter::new(
+        Cursor::new(&mut wav),
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for frame in 0..16_000 {
+        writer
+            .write_sample(if frame % 40 < 20 {
+                1_800_i16
+            } else {
+                -1_800_i16
+            })
+            .unwrap();
+    }
+    writer.finalize().unwrap();
+    fs::write(dir.join("fixture.wav"), &wav).unwrap();
+    let wire = wem_audio_worker::convert(ConvertRequest {
+        name: "fixture.wav".into(),
+        data: wav,
+        target: ExportTarget::PcmWem,
+    })
+    .unwrap()
+    .data;
+    let bank = SoundBank {
+        header: BankHeader {
+            version: BankVersion::V140,
+            id: 7,
+            language: 2,
+            header_expand: vec![11, 10, 3, 0],
+        },
+        chunks: vec![
+            BankChunk::MediaIndex(vec![MediaIndexEntry {
+                id: 99,
+                offset: 0,
+                size: wire.len() as u32,
+            }]),
+            BankChunk::MediaData(wire.clone()),
+            BankChunk::Hierarchy(vec![HierarchyObject {
+                kind: HierarchyKind::Event,
+                type_code: 4,
+                id: 42,
+                body: HierarchyBody::Event(Event { actions: vec![800] }),
+            }]),
+        ],
+    };
+    bank.validate_twinning_compatibility().unwrap();
+    let bank = bnk_archive::to_bytes(&bank).unwrap();
+    fs::write(dir.join("fixture.bnk"), &bank).unwrap();
+    let pak = PakArchive::new(
+        EncodeOptions::default(),
+        vec![PakEntry::new("pak-audio.wem", wire.clone())],
+    )
+    .unwrap();
+    fs::write(dir.join("audio.pak"), pak_archive::to_bytes(&pak).unwrap()).unwrap();
+    if let Some(base) = std::env::var_os("NSH_ARCHIVE_RSB_BASE") {
+        use rsb_archive::{RsbArchiveEdit, RsgPacketAddition, RsgPacketGroup, UnpackedFile};
+        let file = |path: &str, data| UnpackedFile {
+            path: path.into(),
+            data,
+            is_part1: false,
+            part1_info: None,
+        };
+        let nested = rsb_archive::rebuild_rsb(
+            &fs::read(base).unwrap(),
+            &RsbArchiveEdit {
+                added_packets: vec![RsgPacketAddition {
+                    name: "Audio_Common".into(),
+                    version: 4,
+                    compression_flags: 3,
+                    files: vec![
+                        file("audio/rsb-audio.wem", wire),
+                        file("audio/rsb-bank.bnk", bank),
+                    ],
+                    group: Some(RsgPacketGroup {
+                        name: "Audio_Common".into(),
+                        is_composite: false,
+                        category: ["0".into(), String::new()],
+                    }),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(dir.join("audio.rsb"), nested).unwrap();
+    }
+}
+
+#[test]
 fn directory_edits_leave_similar_prefixes_alone() {
     let mut model = Document::pak("sample.pak".into(), flat());
     model

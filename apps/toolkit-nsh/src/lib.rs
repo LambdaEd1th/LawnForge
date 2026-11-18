@@ -5,6 +5,8 @@ mod archive_io;
 mod archive_model;
 mod archive_page;
 mod archive_workspace;
+mod bnk_page;
+mod bnk_workspace;
 #[cfg(target_arch = "wasm32")]
 mod browser_files;
 mod compiled_page;
@@ -33,6 +35,9 @@ mod shell;
 mod smf_page;
 mod tool_drawer;
 mod ui;
+mod wem_page;
+mod wem_playback;
+mod wem_workspace;
 
 #[path = "../../toolkit/src/library_registry.rs"]
 mod library_registry;

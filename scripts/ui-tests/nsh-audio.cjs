@@ -1,0 +1,370 @@
+const assert = require('node:assert/strict');
+const { access, readFile } = require('node:fs/promises');
+const { resolve } = require('node:path');
+const { chromium, webkit } = require('playwright');
+
+const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
+const sampleRate = 16_000;
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+const screenshots = process.env.NSH_SCREENSHOT_DIR;
+const fixtureDir = process.env.NSH_AUDIO_FIXTURE_DIR || resolve(__dirname, '../../target/nsh-audio-fixtures');
+
+function tone(frequency, seconds) {
+  const frames = sampleRate * seconds;
+  const wave = Buffer.alloc(44 + 2 * frames);
+  wave.write('RIFF');
+  wave.writeUInt32LE(wave.length - 8, 4);
+  wave.write('WAVEfmt ', 8);
+  wave.writeUInt32LE(16, 16);
+  wave.writeUInt16LE(1, 20);
+  wave.writeUInt16LE(1, 22);
+  wave.writeUInt32LE(sampleRate, 24);
+  wave.writeUInt32LE(2 * sampleRate, 28);
+  wave.writeUInt16LE(2, 32);
+  wave.writeUInt16LE(16, 34);
+  wave.write('data', 36);
+  wave.writeUInt32LE(wave.length - 44, 40);
+  for (let i = 0; i < frames; i++) {
+    wave.writeInt16LE(Math.trunc(5000 * Math.sin(i * 2 * Math.PI * frequency / sampleRate)), 44 + 2 * i);
+  }
+  return wave;
+}
+
+function controls(page, engine) {
+  const id = name => page.getByTestId(name);
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const route = async name => {
+    const sidebar = id('toolkit-sidebar');
+    const toggle = id('toolkit-nav-toggle');
+    // Wait for the Web shell before testing whether the sidebar opened
+    // automatically at the current width.
+    await toggle.waitFor();
+    if (!await sidebar.isVisible()) await toggle.click();
+    await button(sidebar, name).click();
+  };
+  const pick = async (trigger, name, buffer) => {
+    const pending = page.waitForEvent('filechooser');
+    await trigger.click();
+    await (await pending).setFiles({ name, buffer, mimeType: 'application/octet-stream' });
+  };
+  const download = async (trigger, name) => {
+    const pending = page.waitForEvent('download');
+    await trigger.click();
+    const file = await pending;
+    assert.equal(file.suggestedFilename(), name);
+    return readFile(await file.path());
+  };
+  const select = async (label, value) => {
+    await page.getByRole('combobox', { name: label, exact: true }).click();
+    await page.getByRole('option', { name: value, exact: true }).click();
+  };
+  const drawer = async (workspace, open) => {
+    const panel = workspace.getByTestId('tool-drawer-panel');
+    if (await panel.isVisible() !== open) await workspace.getByTestId('tool-drawer-handle').click();
+    await panel.waitFor({ state: open ? 'visible' : 'hidden' });
+    return panel;
+  };
+  const capture = async name => {
+    if (screenshots) await page.screenshot({ path: resolve(screenshots, `${engine}-${name}.png`) });
+  };
+  return { id, button, route, pick, download, select, drawer, capture };
+}
+
+async function wem(page, h) {
+  await h.route('WEM Audio');
+  const wav = tone(440, 5);
+  await h.pick(h.id('wem-open'), 'tone.wav', wav);
+  await h.id('wem-ready').waitFor();
+  assert.equal(await h.id('wem-duration').innerText(), '0:05');
+  await h.id('wem-mute').click();
+  await h.id('wem-play').click();
+  await h.id('wem-playing').waitFor();
+  const position = h.id('wem-position');
+  await position.filter({ hasText: '0:01' }).waitFor();
+  await h.id('wem-rate').click();
+  assert.match(await h.id('wem-rate').innerText(), /1\.25/);
+  await h.route('PAK Archive');
+  await h.route('WEM Audio');
+  await h.id('wem-paused').waitFor();
+  const seek = h.id('wem-seek');
+  await seek.waitFor();
+  // Seek while paused, so the retained position is independent of clocks.
+  const area = await seek.boundingBox();
+  assert.ok(area?.width > 30);
+  await page.mouse.click(area.x + 0.74 * area.width, area.y + area.height / 2);
+  await position.filter({ hasText: '0:03' }).waitFor();
+
+  await h.select('输出格式', 'PCM WEM');
+  await h.id('wem-convert').click();
+  const wire = await h.download(h.id('wem-save'), 'tone.wem');
+  assert.equal(wire.subarray(0, 4).toString(), 'RIFF');
+  assert.equal(wire.subarray(8, 12).toString(), 'WAVE');
+  await h.pick(h.id('wem-open-tab'), 'tone.wem', wire);
+  await h.id('wem-ready').waitFor();
+  await h.select('输出格式', 'WAV 音频');
+  await h.id('wem-convert').click();
+  const restored = await h.download(h.id('wem-save'), 'tone.wav');
+  assert.equal(restored.readUInt32LE(24), sampleRate);
+  assert.deepEqual(restored.subarray(restored.indexOf('data') + 8), wav.subarray(44));
+  await h.capture('wem-desktop');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => {
+    const box = name => document.querySelector('[data-testid="' + name + '"]')?.getBoundingClientRect();
+    const source = box('wem-source'), player = box('wem-player');
+    return source && player && player.top >= source.bottom;
+  });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await h.capture('wem-mobile');
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await h.pick(h.id('wem-open-tab'), 'alternate.wav', tone(530, 2));
+  await h.id('wem-ready').waitFor();
+  await h.id('wem-convert').click();
+  const alternate = await h.download(h.id('wem-save'), 'alternate.wem');
+  return { wire, alternate };
+}
+
+function u32s(...values) {
+  const bytes = Buffer.alloc(4 * values.length);
+  values.forEach((value, index) => bytes.writeUInt32LE(value, index * 4));
+  return bytes;
+}
+
+function chunk(id, data) {
+  return Buffer.concat([Buffer.from(id), u32s(data.length), data]);
+}
+
+const unknown = Buffer.from([0x7b, 0xf1, 0, 0xde, 0xad]);
+const malformedInit = Buffer.from([0xde]);
+const headerExtra = Buffer.from([0x0b, 0x0a, 0x03, 0x00]);
+
+function soundBank(wire, alternate, lossless) {
+  const hirc = Buffer.concat([u32s(1), Buffer.from([4]), u32s(9, 42), Buffer.from([1]), u32s(800)]);
+  return Buffer.concat([
+    chunk('BKHD', Buffer.concat([u32s(140, 7, 2), headerExtra])),
+    chunk('DIDX', u32s(99, 0, wire.length, 123, wire.length, alternate.length)),
+    chunk('DATA', Buffer.concat([wire, alternate])),
+    chunk('HIRC', hirc),
+    // An unknown fourCC is accepted even in the regular strict decoder.
+    // A truncated known INIT payload actually triggers lossless fallback.
+    ...(lossless ? [chunk('INIT', malformedInit), chunk('PVZ2', unknown)] : []),
+  ]);
+}
+
+function contents(bank) {
+  const parts = new Map();
+  for (let at = 0; at < bank.length;) {
+    const id = bank.subarray(at, at + 4).toString();
+    const end = at + 8 + bank.readUInt32LE(at + 4);
+    assert.ok(end <= bank.length, 'rebuilt chunk stays within the bank');
+    parts.set(id, bank.subarray(at + 8, end));
+    at = end;
+  }
+  return parts;
+}
+
+async function bnk(page, h, { wire, alternate }) {
+  const app = h.id('bnk-workspace');
+  const status = app.getByTestId('bnk-status');
+  const pickSection = name => app.getByTestId('bnk-section').and(h.button(app, name)).click();
+  const row = name => app.getByTestId('bnk-row').and(h.button(app, name));
+  const inspector = app.getByTestId('bnk-inspector');
+  const openTab = app.getByTestId('bnk-open-tab');
+  const mode = app.getByTestId('bnk-parse-mode');
+  const strict = soundBank(wire, alternate, false);
+  const fallback = soundBank(wire, wire, true);
+
+  await h.route('BNK Archive');
+  await h.pick(app.getByTestId('bnk-open'), 'strict.bnk', strict);
+  await mode.filter({ hasText: '严格模式' }).waitFor();
+  let panel = await h.drawer(app, true);
+  await h.button(panel, '校验当前 BNK').click();
+  await status.filter({ hasText: '通过基础校验与严格兼容性校验' }).waitFor();
+  await h.drawer(app, false);
+  await h.pick(openTab, 'preserved.bnk', fallback);
+  await mode.filter({ hasText: '保留模式' }).waitFor();
+  await app.getByTestId('bnk-fallback').waitFor();
+  await h.capture('bnk-desktop');
+  panel = await h.drawer(app, true);
+  await h.button(panel, '校验当前 BNK').click();
+  await status.filter({ hasText: '基础校验通过，但未满足严格块顺序' }).waitFor();
+  await h.drawer(app, false);
+
+  const bankId = inspector.getByTestId('bnk-bank-id').locator('input');
+  const language = inspector.getByTestId('bnk-language').locator('input');
+  const applyHeader = h.button(inspector, '应用 BKHD 更改');
+  await bankId.fill('4294967296');
+  await applyHeader.click();
+  await status.filter({ hasText: '必须是 0–4294967295 的整数' }).waitFor();
+  await bankId.fill('27');
+  await language.fill('33');
+  await applyHeader.click();
+  await status.filter({ hasText: 'BKHD 更改已应用' }).waitFor();
+  await h.button(app, '关闭 preserved.bnk').click();
+  const discard = h.id('bnk-discard');
+  await discard.waitFor();
+  await h.button(discard, '取消').click();
+  await discard.waitFor({ state: 'hidden' });
+
+  await pickSection('数据块');
+  await row('PVZ2').click();
+  await inspector.getByText('未知块会原样保留，实验性界面不会修改其内容。').waitFor();
+  await pickSection('HIRC 对象');
+  const editor = inspector.getByTestId('bnk-hirc-editor');
+  const applyJson = h.button(inspector, '应用 JSON');
+  const typeJson = async text => {
+    await editor.click({ position: { x: 44, y: 20 } });
+    await page.keyboard.press(`${MOD}+a`);
+    await page.keyboard.insertText(text);
+  };
+  await typeJson('{garbled');
+  await applyJson.click();
+  await status.filter({ hasText: 'HIRC JSON 无法解析' }).waitFor();
+  await h.button(inspector, '重置').click();
+  await typeJson(JSON.stringify({ kind: 'event', type_code: 4, id: 84,
+    body: { type: 'event', value: { actions: [801, 802] } } }));
+  // An unapplied edit is retained when opening a different inspector.
+  await pickSection('数据块');
+  await pickSection('HIRC 对象');
+  await applyJson.click();
+  await status.filter({ hasText: 'HIRC 对象 #84 已更新' }).waitFor();
+
+  await pickSection('内嵌媒体');
+  const search = app.getByTestId('bnk-search').locator('input');
+  await search.fill('99');
+  await row('99.wem').click();
+  assert.deepEqual(await h.download(h.button(inspector, '提取 WEM'), '99.wem'), wire);
+  await h.button(inspector, '在 WEM Audio 中打开').click();
+  const wem = h.id('wem-workspace');
+  await wem.getByRole('tab', { name: '99.wem', exact: true }).waitFor();
+  await wem.getByTestId('wem-ready').waitFor();
+  await h.route('BNK Archive');
+  assert.equal(await search.inputValue(), '99');
+  const replace = h.button(inspector, '替换 WEM');
+  await h.pick(replace, 'invalid.wem', Buffer.from('bad'));
+  await status.filter({ hasText: '所选文件不是 RIFF/RIFX WEM 音频' }).waitFor();
+  await h.pick(replace, 'alternate.wem', alternate);
+  await status.filter({ hasText: '99.wem 已替换为 alternate.wem' }).waitFor();
+
+  panel = await h.drawer(app, true);
+  const rebuilt = await h.download(h.button(panel, '重建并另存当前 BNK'), 'preserved.bnk');
+  await h.drawer(app, false);
+  const parts = contents(rebuilt);
+  assert.deepEqual([...parts.keys()], ['BKHD', 'DIDX', 'DATA', 'HIRC', 'INIT', 'PVZ2']);
+  assert.deepEqual(parts.get('BKHD'), Buffer.concat([u32s(140, 27, 33), headerExtra]));
+  assert.deepEqual(parts.get('PVZ2'), unknown);
+  assert.deepEqual(parts.get('INIT'), malformedInit);
+  const hirc = parts.get('HIRC');
+  assert.deepEqual(hirc, Buffer.concat([u32s(1), Buffer.from([4]), u32s(13, 84), Buffer.from([2]), u32s(801, 802)]));
+  const index = parts.get('DIDX');
+  const second = index.readUInt32LE(16);
+  assert.equal(second % 16, 0);
+  assert.deepEqual(index, u32s(99, 0, alternate.length, 123, second, wire.length));
+  assert.deepEqual(parts.get('DATA').subarray(0, alternate.length), alternate);
+  assert.deepEqual(parts.get('DATA').subarray(second, second + wire.length), wire);
+
+  await h.button(app, '关闭 preserved.bnk').click();
+  await app.getByRole('tab', { name: 'preserved.bnk', exact: true }).waitFor({ state: 'hidden' });
+  await h.pick(openTab, 'roundtrip.bnk', rebuilt);
+  await mode.filter({ hasText: '保留模式' }).waitFor();
+  assert.equal(await bankId.inputValue(), '27');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await pickSection('内嵌媒体');
+  await row('123.wem').click();
+  await h.button(inspector, '提取 WEM').scrollIntoViewIfNeeded();
+  assert.deepEqual(await h.download(h.button(inspector, '提取 WEM'), '123.wem'), wire);
+  await h.capture('bnk-mobile');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+    'narrow SoundBank stays within the viewport');
+}
+
+// Optional archive fixtures:
+// NSH_AUDIO_FIXTURE_DIR="$PWD/target/nsh-audio-fixtures" \
+// NSH_ARCHIVE_RSB_BASE="$PWD/target/resource-edit.rsb" \
+// cargo test -p toolkit-nsh --lib write_audio_fixtures_when_requested
+async function archiveHandoffs(page, h, engine) {
+  const dir = fixtureDir;
+  const pakBytes = await readFile(resolve(dir, 'audio.pak')).catch(() => null);
+  if (!pakBytes) return;
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await h.route('PAK Archive');
+  await h.pick(h.id('archive-open'), 'audio.pak', pakBytes);
+  await h.id('archive-file-row').and(h.button(h.id('pak-workspace'), 'pak-audio.wem')).dblclick();
+  const wem = h.id('wem-workspace');
+  await wem.getByRole('tab', { name: 'pak-audio.wem', exact: true }).waitFor();
+  await wem.getByTestId('wem-ready').waitFor();
+  if (await access(resolve(dir, 'audio.rsb')).then(() => true, () => false)) {
+    await h.route('RSB Archive');
+    await h.pick(h.id('rsb-open'), 'audio.rsb', await readFile(resolve(dir, 'audio.rsb')));
+    await page.getByRole('tab', { name: 'audio.rsb', exact: true }).waitFor();
+    await h.id('rsb-show-resources').click();
+    await h.id('rsb-catalog-ready').waitFor();
+    const search = h.id('rsb-resource-search').locator('input');
+    await search.fill('rsb-audio.wem');
+    await h.id('rsb-resource-row').filter({ hasText: 'rsb-audio.wem' }).click();
+    await h.id('rsb-open-resource').click();
+    await wem.getByRole('tab', { name: 'rsb-audio.wem', exact: true }).waitFor();
+    await wem.getByTestId('wem-ready').waitFor();
+    await h.route('RSB Archive');
+    await search.fill('rsb-bank.bnk');
+    await h.id('rsb-resource-row').filter({ hasText: 'rsb-bank.bnk' }).click();
+    await h.id('rsb-open-resource').click();
+    const bnk = h.id('bnk-workspace');
+    await bnk.getByRole('tab', { name: 'rsb-bank.bnk', exact: true }).waitFor();
+    await bnk.getByTestId('bnk-parse-mode').filter({ hasText: '严格模式' }).waitFor();
+    console.log(`${engine}: RSB → WEM and BNK in-memory handoffs passed`);
+  }
+  assert.equal(downloads, 0, 'archive handoffs do not save temporary files');
+  console.log(`${engine}: PAK → WEM in-memory handoff passed`);
+}
+
+async function compressedInputs(h, engine) {
+  for (const name of ['compressed.m4a', 'compressed.ogg']) {
+    const file = await readFile(resolve(fixtureDir, name)).catch(() => null);
+    if (!file) continue;
+    await h.route('WEM Audio');
+    await h.pick(h.id('wem-open-tab'), name, file);
+    await h.id('wem-workspace').getByRole('tab', { name, exact: true }).waitFor();
+    await h.id('wem-ready').waitFor();
+    await h.id('wem-mute').click();
+    await h.id('wem-play').click();
+    await h.id('wem-playing').waitFor();
+    console.log(`${engine}: ${name} playback passed`);
+  }
+}
+
+async function check(engine) {
+  const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
+    ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
+  try {
+    const page = await browser.newPage({
+      locale: 'zh-CN',
+      colorScheme: process.env.NSH_TEST_COLOR_SCHEME || 'dark',
+      viewport: { width: 1440, height: 960 },
+    });
+    page.setDefaultTimeout(20_000);
+    page.on('pageerror', error => console.error(`[${engine.name()}] ${error}`));
+    await page.goto(url);
+    const h = controls(page, engine.name());
+    const audio = await wem(page, h);
+    console.log(`${engine.name()}: WEM playback, seek, retained state and WAV round-trip passed`);
+    if (!process.env.NSH_WEM_ONLY) {
+      await bnk(page, h, audio);
+      console.log(`${engine.name()}: BNK strict/fallback parse, validated edits, WEM handoff, rebuilt bytes and narrow UI passed`);
+      await archiveHandoffs(page, h, engine.name());
+      await compressedInputs(h, engine.name());
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+(async () => {
+  for (const engine of [chromium, webkit]) {
+    if (!process.env.NSH_TEST_ENGINE || engine.name() === process.env.NSH_TEST_ENGINE) await check(engine);
+  }
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

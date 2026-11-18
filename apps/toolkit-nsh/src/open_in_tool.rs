@@ -18,6 +18,8 @@ pub(crate) struct OpenInTool(Signal<VecDeque<Request>>);
 
 impl OpenInTool {
     pub const DESTINATIONS: &[ToolKind] = &[
+        ToolKind::Wem,
+        ToolKind::Bnk,
         ToolKind::Pak,
         ToolKind::Dzip,
         ToolKind::Rton,

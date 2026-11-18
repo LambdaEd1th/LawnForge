@@ -227,7 +227,10 @@ async fn decode_web_response<T: DeserializeOwned>(promise: Promise) -> Result<T,
 
 #[cfg(target_arch = "wasm32")]
 fn worker_url() -> String {
+    #[cfg(feature = "dioxus-ui")]
     let root = crate::WEM_ASSETS.to_string();
+    #[cfg(not(feature = "dioxus-ui"))]
+    let root = "./assets/wem";
     format!(
         "{}/worker/wem-worker.js?v=20260729-wem-audio-1",
         root.trim_end_matches('/')

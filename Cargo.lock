@@ -8229,6 +8229,8 @@ name = "toolkit-nsh"
 version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
+ "bnk-archive",
+ "bnk-tool",
  "compiled-text-tool",
  "compiled_text_worker",
  "crypt-data-tool",
@@ -8237,6 +8239,7 @@ dependencies = [
  "dzip-tool",
  "futures-channel",
  "futures-util",
+ "hound",
  "js-sys",
  "nsh-base",
  "nsh-core",
@@ -8266,11 +8269,15 @@ dependencies = [
  "serde_json",
  "smf-tool",
  "smf_worker",
+ "symphonia",
+ "tempfile",
  "toolkit-ui",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "wem-tool",
+ "wem_audio_worker",
  "wgpu",
  "zip",
 ]

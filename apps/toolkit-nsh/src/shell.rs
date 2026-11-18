@@ -8,6 +8,8 @@ use crate::{
     archive_model::Kind as ArchiveKind,
     archive_page,
     archive_workspace::Workspace as ArchiveWorkspace,
+    bnk_page,
+    bnk_workspace::Workspace as BnkWorkspace,
     compiled_page, compiled_workspace,
     crypt_page::{CryptWorkspace, crypt_page},
     home::{dashboard, libraries},
@@ -23,6 +25,8 @@ use crate::{
     smf_page::{self, SmfWorkspace},
     tool_registry::TOOLS,
     ui::{Palette, button, card, icon, island, label},
+    wem_page,
+    wem_workspace::Workspace as WemWorkspace,
 };
 
 const MENU_ICON: &str = "M3 6h18M3 12h12M3 18h18";
@@ -41,6 +45,8 @@ pub(crate) struct Shell {
     rsb_patch: rsb_patch_workspace::Workspace,
     pak: ArchiveWorkspace,
     dzip: ArchiveWorkspace,
+    wem: WemWorkspace,
+    bnk: BnkWorkspace,
     smf: SmfWorkspace,
     compiled: compiled_workspace::Workspace,
     #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
@@ -49,6 +55,9 @@ pub(crate) struct Shell {
 
 impl Shell {
     pub(crate) fn open(self, route: AppRoute) {
+        if route != AppRoute::Wem {
+            self.wem.pause();
+        }
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         if route != AppRoute::Pam {
             self.pam.stop();
@@ -61,6 +70,8 @@ impl Shell {
 
     fn destination_busy(self, kind: ToolKind) -> bool {
         match kind {
+            ToolKind::Wem => self.wem.io.busy.get(),
+            ToolKind::Bnk => self.bnk.io.busy.get() || self.bnk.discard.with(Option::is_some),
             ToolKind::Pak => self.pak.io.busy.get() || self.pak.dialog.with(Option::is_some),
             ToolKind::Dzip => self.dzip.io.busy.get() || self.dzip.dialog.with(Option::is_some),
             ToolKind::Rton => self.rton.busy.get(),
@@ -73,6 +84,14 @@ impl Shell {
 
     fn open_extracted(self, kind: ToolKind, files: Vec<ToolFile>) {
         batch(|| match kind {
+            ToolKind::Wem => {
+                self.open(AppRoute::Wem);
+                self.wem.open_extracted(files);
+            }
+            ToolKind::Bnk => {
+                self.open(AppRoute::Bnk);
+                self.bnk.open_extracted(files);
+            }
             ToolKind::Pak => {
                 self.open(AppRoute::Pak);
                 self.pak.open_extracted(files);
@@ -115,6 +134,8 @@ pub(crate) fn available(route: AppRoute) -> bool {
             | AppRoute::RsbPatch
             | AppRoute::Pak
             | AppRoute::Dzip
+            | AppRoute::Wem
+            | AppRoute::Bnk
             | AppRoute::Smf
             | AppRoute::CompiledText
     )
@@ -139,6 +160,8 @@ pub(crate) fn shell() -> impl IntoElement {
         rsb_patch: rsb_patch_workspace::Workspace::new(),
         pak: ArchiveWorkspace::new(ArchiveKind::Pak, open_in_tool),
         dzip: ArchiveWorkspace::new(ArchiveKind::Dzip, open_in_tool),
+        wem: WemWorkspace::new(),
+        bnk: BnkWorkspace::new(open_in_tool),
         smf: SmfWorkspace::new(),
         compiled: compiled_workspace::Workspace::new(),
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
@@ -294,6 +317,12 @@ pub(crate) fn shell() -> impl IntoElement {
                                 AppRoute::Dzip => {
                                     archive_page::page(shell.dzip, palette, content_width)
                                         .into_element()
+                                }
+                                AppRoute::Wem => {
+                                    wem_page::page(shell.wem, palette, content_width).into_element()
+                                }
+                                AppRoute::Bnk => {
+                                    bnk_page::page(shell.bnk, palette, content_width).into_element()
                                 }
                                 AppRoute::Smf => {
                                     smf_page::page(shell.smf, palette, content_width).into_element()
