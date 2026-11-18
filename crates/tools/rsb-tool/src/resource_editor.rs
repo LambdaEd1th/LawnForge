@@ -1,83 +1,12 @@
 use crate::{
     domain::ArchiveDocument,
     editing::{AddedFile, PacketEdits, RemovedPackets},
-    resource_edit::{self, ResourceChange, ResourceCommit},
-    resources::{AtlasRegion, MappedResource, MappingState, ResourceCatalog, ResourceEntry},
+    resource_edit::{self, ResourceCommit, ResourceDraft as Draft, ResourceEditMode as Mode},
+    resources::{MappedResource, MappingState, ResourceCatalog},
 };
 use dioxus::prelude::*;
 use rsb_archive::RsbPtxInfo;
 use std::sync::Arc;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Edit,
-    Add,
-    Replace,
-    Delete,
-}
-
-impl Mode {
-    fn title(self) -> &'static str {
-        match self {
-            Self::Edit => "编辑资源定义",
-            Self::Add => "新增资源定义",
-            Self::Replace => "替换资源内容",
-            Self::Delete => "删除资源定义",
-        }
-    }
-}
-
-#[derive(Clone)]
-struct Draft {
-    mode: Mode,
-    before: Option<ResourceEntry>,
-    entry: ResourceEntry,
-    coordinates: [String; 4],
-}
-
-impl Draft {
-    fn new(mode: Mode, entry: ResourceEntry) -> Self {
-        let region = entry.region.clone().unwrap_or_default();
-        Self {
-            mode,
-            before: (mode != Mode::Add).then(|| entry.clone()),
-            entry,
-            coordinates: [region.x, region.y, region.width, region.height].map(|n| n.to_string()),
-        }
-    }
-
-    fn change(&self, replacement: Option<AddedFile>) -> Result<ResourceChange, String> {
-        if self.mode == Mode::Replace && replacement.is_none() {
-            return Err("请先选择替换文件".into());
-        }
-        let mut entry = self.entry.clone();
-        if matches!(self.mode, Mode::Edit | Mode::Add) {
-            entry.region = if entry.parent.is_empty() {
-                None
-            } else {
-                let values = self
-                    .coordinates
-                    .iter()
-                    .map(|v| {
-                        v.parse::<u32>()
-                            .map_err(|_| "图集坐标必须是非负整数".to_string())
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Some(AtlasRegion {
-                    x: values[0],
-                    y: values[1],
-                    width: values[2],
-                    height: values[3],
-                })
-            };
-        }
-        Ok(ResourceChange {
-            before: self.before.clone(),
-            after: (self.mode != Mode::Delete).then_some(entry),
-            replacement,
-        })
-    }
-}
 
 #[component]
 pub fn ResourceEditor(

@@ -62,3 +62,15 @@ test("keeps the native RTON code editor and undo history on navigation", async (
   await app.press("重做");
   await app.waitFor("text:abc中文");
 });
+
+test("opens the NSH RSB workspace at desktop and mobile widths", async () => {
+  const app = await open(".");
+  await app.setViewport(1440, 960);
+  await app.press("RSB Archive");
+  await app.waitFor("id:rsb-workspace");
+  await app.waitFor("id:rsb-open");
+  expect(app.texts()).toContain("打开 RSB 归档");
+  await app.setViewport(390, 844);
+  await app.waitFor("id:rsb-new-tab");
+  expect(app.texts()).toContain("打开 RSB 归档");
+});

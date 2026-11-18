@@ -3456,8 +3456,7 @@ fn save_edited_archive(
     let channel_order_mode = document.channel_order_mode;
     #[cfg(target_arch = "wasm32")]
     if !has_edits && let loader::ArchiveSource::WebFile { file, .. } = &document.source {
-        let result = crate::web_file::browser_file(file)
-            .and_then(|file| platform::save_blob(&default_name, file));
+        let result = platform::save_blob(&default_name, file);
         set_status(
             status,
             match result {
@@ -3486,8 +3485,8 @@ fn save_edited_archive(
             let result = async {
                 let file = crate::archive_save::browser_file(document, &edit).await?;
                 // Verify the composed archive before offering its download.
-                let loaded = crate::web_file::open(file.clone()).await?;
-                platform::save_blob(&default_name, crate::web_file::browser_file(&file)?)?;
+                let loaded = crate::web_file::open_browser(file.clone()).await?;
+                platform::save_blob(&default_name, &file)?;
                 Ok::<_, String>(loaded)
             }
             .await;

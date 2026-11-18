@@ -96,6 +96,48 @@ mod tests {
             })
         ));
     }
+
+    #[test]
+    fn native_save_can_copy_then_atomically_replace_the_source_path() {
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let (placeholder, path) = crate::platform::create_atomic_temp(
+            &std::env::temp_dir().join("rsb-streaming-save.rsb"),
+        )
+        .unwrap();
+        drop(placeholder);
+        let destination = Remove(path);
+        let source = crate::edit_fixture::bytes();
+        let archive = crate::loader::open_memory("source.rsb".into(), source.clone()).unwrap();
+        let copy = write_native(&archive, None, destination.0.clone()).unwrap();
+        assert_eq!(copy.source_path(), Some(destination.0.as_path()));
+        assert_eq!(copy.source_bytes().unwrap(), source);
+        let edit = RsbArchiveEdit {
+            packets: vec![rsb_archive::RsgPacketEdit {
+                packet_index: 2,
+                original_paths: vec!["data/config.txt".into()],
+                name: "Data_Common".into(),
+                version: 4,
+                compression_flags: 3,
+                files: vec![crate::edit_fixture::file(
+                    "data/config.txt",
+                    b"updated".to_vec(),
+                )],
+            }],
+            ..Default::default()
+        };
+        let saved = write_native(&copy, Some(&edit), destination.0.clone()).unwrap();
+        assert_eq!(saved.source_path(), copy.source_path());
+        assert_eq!(
+            saved.source_bytes().unwrap(),
+            rsb_archive::rebuild_rsb(&source, &edit).unwrap()
+        );
+        assert_eq!(saved.load_packet(2).unwrap().files[0].data, b"updated");
+    }
 }
 
 pub enum PacketSource {
@@ -237,7 +279,7 @@ pub async fn prepare(
 pub async fn browser_file(
     archive: Arc<crate::domain::ArchiveDocument>,
     edit: &RsbArchiveEdit,
-) -> Result<dioxus_html::FileData, String> {
+) -> Result<web_sys::File, String> {
     use crate::loader::ArchiveSource;
     let plan = prepare(archive.clone(), edit).await?;
     let parts = js_sys::Array::new();
@@ -253,7 +295,7 @@ pub async fn browser_file(
                 }
                 match &archive.source {
                     ArchiveSource::WebFile { file, .. } => {
-                        let blob = crate::web_file::browser_file(file)?
+                        let blob = file
                             .slice_with_f64_and_f64(offset as f64, (offset + length as u64) as f64)
                             .map_err(|e| format!("{e:?}"))?;
                         parts.push(&blob);
@@ -285,10 +327,7 @@ pub async fn browser_file(
     if file.size() as u64 != plan.byte_len {
         return Err("重建后的归档长度校验失败".into());
     }
-    Ok(dioxus_html::FileData::new(dioxus::web::WebFileData::new(
-        file,
-        web_sys::FileReader::new().map_err(|e| format!("{e:?}"))?,
-    )))
+    Ok(file)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -296,25 +335,119 @@ pub fn rebuild_native(
     archive: &crate::domain::ArchiveDocument,
     edit: &RsbArchiveEdit,
 ) -> Result<Vec<u8>, String> {
-    use std::io::Write;
     let plan = prepare_native(archive, edit)?;
     let mut output = Vec::new();
     output
         .try_reserve_exact(plan.byte_len as usize)
         .map_err(|_| "内存不足，无法重建归档")?;
-    output.extend_from_slice(&plan.metadata);
-    for part in plan.packets {
-        match part {
-            PacketSource::Original { offset, length } => output
-                .write_all(&archive.source.read_range(offset, length)?)
-                .map_err(|e| e.to_string())?,
-            PacketSource::Rebuilt { offset, length } => {
-                output.extend_from_slice(&plan.rebuilt[offset..offset + length])
-            }
-        }
-        output.resize(output.len().next_multiple_of(4096), 0);
-    }
+    with_source(archive, |source| write_plan(source, plan, &mut output))?;
     Ok(output)
+}
+
+/// Write and verify a copy before replacing the destination. A large unchanged
+/// packet is copied through a fixed-size I/O buffer, never a packet-sized Vec.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_native(
+    archive: &crate::domain::ArchiveDocument,
+    edit: Option<&RsbArchiveEdit>,
+    path: std::path::PathBuf,
+) -> Result<crate::domain::ArchiveDocument, String> {
+    use std::io::{BufWriter, Write};
+
+    let plan = edit.map(|edit| prepare_native(archive, edit)).transpose()?;
+    let (file, temp) = crate::platform::create_atomic_temp(&path)?;
+    let result = (|| {
+        let mut writer = BufWriter::new(file);
+        with_source(archive, |source| match plan {
+            Some(plan) => write_plan(source, plan, &mut writer),
+            None => copy_exact(source, 0, archive.byte_len, &mut writer),
+        })?;
+        writer.flush().map_err(|error| error.to_string())?;
+        let mut saved = crate::loader::open_native(temp.clone())?;
+        crate::platform::finish_atomic_temp(&temp, &path, writer)?;
+        saved.display_name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        saved.source = crate::loader::ArchiveSource::Native(Arc::new(path));
+        saved.channel_order_mode = archive.channel_order_mode;
+        Ok(saved)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+trait ReadSeek: std::io::Read + std::io::Seek {}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: std::io::Read + std::io::Seek> ReadSeek for T {}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn with_source<T>(
+    archive: &crate::domain::ArchiveDocument,
+    read: impl FnOnce(&mut dyn ReadSeek) -> Result<T, String>,
+) -> Result<T, String> {
+    use crate::loader::ArchiveSource;
+    match &archive.source {
+        ArchiveSource::Native(path) => read(
+            &mut std::fs::File::open(path.as_ref())
+                .map_err(|e| format!("无法读取 {}：{e}", path.display()))?,
+        ),
+        ArchiveSource::Memory(bytes) => read(&mut Cursor::new(bytes.as_slice())),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_exact(
+    source: &mut dyn ReadSeek,
+    offset: u64,
+    length: u64,
+    output: &mut impl std::io::Write,
+) -> Result<(), String> {
+    use std::io::{Read, SeekFrom};
+    source
+        .seek(SeekFrom::Start(offset))
+        .map_err(|e| e.to_string())?;
+    if std::io::copy(&mut source.take(length), output).map_err(|e| e.to_string())? != length {
+        return Err("原始 RSG 包超出文件范围".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_plan(
+    source: &mut dyn ReadSeek,
+    plan: SavePlan,
+    output: &mut impl std::io::Write,
+) -> Result<(), String> {
+    output
+        .write_all(&plan.metadata)
+        .map_err(|e| e.to_string())?;
+    let zeros = [0; 4096];
+    for part in plan.packets {
+        let length = match part {
+            PacketSource::Original { offset, length } => {
+                copy_exact(source, offset, length as u64, output)?;
+                length
+            }
+            PacketSource::Rebuilt { offset, length } => {
+                let bytes = plan
+                    .rebuilt
+                    .get(offset..offset + length)
+                    .ok_or("重建后的 RSG 越界")?;
+                output.write_all(bytes).map_err(|e| e.to_string())?;
+                length
+            }
+        };
+        output
+            .write_all(&zeros[..length.next_multiple_of(4096) - length])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

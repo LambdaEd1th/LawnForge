@@ -127,6 +127,7 @@ pub async fn source_bytes(archive: Arc<ArchiveDocument>) -> Result<Vec<u8>, Stri
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
+    static WORKER_URL: RefCell<Option<String>> = const { RefCell::new(None) };
     static WORKER: RefCell<Option<WorkerClient>> = const { RefCell::new(None) };
     static ENCODE_WORKER: RefCell<Option<WorkerClient>> = const { RefCell::new(None) };
     static EXPORT_WORKER: RefCell<Option<WorkerClient>> = const { RefCell::new(None) };
@@ -626,11 +627,24 @@ async fn decode_web_response<T: DeserializeOwned>(promise: Promise) -> Result<T,
 
 #[cfg(target_arch = "wasm32")]
 fn worker_url() -> String {
+    if let Some(url) = WORKER_URL.with(|url| url.borrow().clone()) {
+        return url;
+    }
+    #[cfg(feature = "dioxus-ui")]
     let root = crate::RSB_ASSETS.to_string();
+    #[cfg(not(feature = "dioxus-ui"))]
+    let root = "./assets/rsb";
     format!(
         "{}/worker/rsb-worker.js?v=20260728-rgba8-only-api-1",
         root.trim_end_matches('/')
     )
+}
+
+/// Selects the relative Worker URL for a host that doesn't use Dioxus assets.
+/// Set it before the first processing request.
+#[cfg(target_arch = "wasm32")]
+pub fn set_worker_url(url: impl Into<String>) {
+    WORKER_URL.with(|stored| stored.replace(Some(url.into())));
 }
 
 #[cfg(target_arch = "wasm32")]

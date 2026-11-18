@@ -14,7 +14,7 @@ pub enum ArchiveSource {
     Memory(Arc<Vec<u8>>),
     #[cfg(target_arch = "wasm32")]
     WebFile {
-        file: dioxus_html::FileData,
+        file: web_sys::File,
         metadata: Arc<Vec<u8>>,
     },
 }
@@ -257,6 +257,14 @@ fn read_packet_records(
 }
 
 impl ArchiveDocument {
+    #[cfg(target_arch = "wasm32")]
+    pub fn browser_file(&self) -> Option<&web_sys::File> {
+        match &self.source {
+            ArchiveSource::WebFile { file, .. } => Some(file),
+            ArchiveSource::Memory(_) => None,
+        }
+    }
+
     pub fn metadata_bytes(&self) -> Result<Vec<u8>, String> {
         if let Some(metadata) = &self.metadata_override {
             return Ok(metadata.as_ref().clone());

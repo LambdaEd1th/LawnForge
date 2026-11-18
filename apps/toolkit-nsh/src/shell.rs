@@ -8,6 +8,8 @@ use crate::{
     home::{dashboard, libraries},
     i18n::{I18n, LANGUAGES, language},
     navigation::AppRoute,
+    rsb_page::rsb_page,
+    rsb_workspace::RsbWorkspace,
     rton_page::rton_page,
     rton_workspace::RtonWorkspace,
     tool_registry::TOOLS,
@@ -26,6 +28,7 @@ pub(crate) struct Shell {
     locale: Signal<&'static str>,
     crypt: CryptWorkspace,
     rton: RtonWorkspace,
+    rsb: RsbWorkspace,
     #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
     pam: PamWorkspace,
 }
@@ -50,7 +53,7 @@ pub(crate) fn available(route: AppRoute) -> bool {
     }
     matches!(
         route,
-        AppRoute::Home | AppRoute::Libraries | AppRoute::CryptData | AppRoute::Rton
+        AppRoute::Home | AppRoute::Libraries | AppRoute::CryptData | AppRoute::Rton | AppRoute::Rsb
     )
 }
 
@@ -63,6 +66,7 @@ pub(crate) fn shell() -> impl IntoElement {
         locale: signal(language(locale().as_str())),
         crypt: CryptWorkspace::new(),
         rton: RtonWorkspace::new(),
+        rsb: RsbWorkspace::new(),
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         pam: PamWorkspace::new(),
     };
@@ -182,6 +186,9 @@ pub(crate) fn shell() -> impl IntoElement {
                                 AppRoute::Libraries => libraries(palette, &i18n).into_element(),
                                 AppRoute::CryptData => {
                                     crypt_page(shell.crypt, palette, content_width).into_element()
+                                }
+                                AppRoute::Rsb => {
+                                    rsb_page(shell.rsb, palette, content_width).into_element()
                                 }
                                 #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
                                 AppRoute::Pam => {

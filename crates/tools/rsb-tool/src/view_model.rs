@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum BrowserSortKey {
+pub enum BrowserSortKey {
     #[default]
     Name,
     Type,
@@ -16,20 +16,20 @@ pub(crate) enum BrowserSortKey {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum BrowserSortDirection {
+pub enum BrowserSortDirection {
     #[default]
     Ascending,
     Descending,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BrowserSort {
-    pub(crate) key: BrowserSortKey,
-    pub(crate) direction: BrowserSortDirection,
+pub struct BrowserSort {
+    pub key: BrowserSortKey,
+    pub direction: BrowserSortDirection,
 }
 
 impl BrowserSort {
-    pub(crate) fn toggled(self, key: BrowserSortKey) -> Self {
+    pub fn toggled(self, key: BrowserSortKey) -> Self {
         if self.key == key {
             Self {
                 key,
@@ -46,7 +46,7 @@ impl BrowserSort {
         }
     }
 
-    pub(crate) fn aria_value(self, key: BrowserSortKey) -> &'static str {
+    pub fn aria_value(self, key: BrowserSortKey) -> &'static str {
         if self.key != key {
             return "none";
         }
@@ -56,7 +56,7 @@ impl BrowserSort {
         }
     }
 
-    pub(crate) fn indicator(self, key: BrowserSortKey) -> &'static str {
+    pub fn indicator(self, key: BrowserSortKey) -> &'static str {
         if self.key != key {
             return "↕";
         }
@@ -66,7 +66,7 @@ impl BrowserSort {
         }
     }
 
-    pub(crate) fn apply(self, ordering: Ordering) -> Ordering {
+    pub fn apply(self, ordering: Ordering) -> Ordering {
         match self.direction {
             BrowserSortDirection::Ascending => ordering,
             BrowserSortDirection::Descending => ordering.reverse(),
@@ -75,18 +75,14 @@ impl BrowserSort {
 }
 
 #[derive(Clone)]
-pub(crate) struct ArchiveRowSource {
+pub struct ArchiveRowSource {
     packets: Arc<Vec<PacketRecord>>,
     edits: PacketEdits,
     removed: RemovedPackets,
 }
 
 impl ArchiveRowSource {
-    pub(crate) fn new(
-        archive: &ArchiveDocument,
-        edits: PacketEdits,
-        removed: RemovedPackets,
-    ) -> Self {
+    pub fn new(archive: &ArchiveDocument, edits: PacketEdits, removed: RemovedPackets) -> Self {
         Self {
             packets: archive.packets.clone(),
             edits,
@@ -94,7 +90,7 @@ impl ArchiveRowSource {
         }
     }
 
-    pub(crate) fn build_rows(&self) -> Arc<Vec<ArchiveTableRow>> {
+    pub fn build_rows(&self) -> Arc<Vec<ArchiveTableRow>> {
         Arc::new(
             visible_packet_records_from_parts(&self.packets, &self.edits, &self.removed)
                 .into_iter()
@@ -137,16 +133,16 @@ fn visible_packet_records_from_parts(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ArchiveTableRow {
-    pub(crate) index: usize,
-    pub(crate) name: String,
-    pub(crate) subtitle: String,
-    pub(crate) compression: &'static str,
-    pub(crate) unpacked_size_bytes: u64,
-    pub(crate) unpacked_size: String,
-    pub(crate) stored_size: String,
-    pub(crate) ratio: String,
-    pub(crate) error: bool,
+pub struct ArchiveTableRow {
+    pub index: usize,
+    pub name: String,
+    pub subtitle: String,
+    pub compression: &'static str,
+    pub unpacked_size_bytes: u64,
+    pub unpacked_size: String,
+    pub stored_size: String,
+    pub ratio: String,
+    pub error: bool,
 }
 
 impl From<PacketRecord> for ArchiveTableRow {
@@ -173,10 +169,10 @@ impl From<PacketRecord> for ArchiveTableRow {
 }
 
 #[derive(Clone)]
-pub(crate) struct ArchiveRowFilter {
-    pub(crate) rows: Arc<Vec<ArchiveTableRow>>,
-    pub(crate) query: String,
-    pub(crate) sort: BrowserSort,
+pub struct ArchiveRowFilter {
+    pub rows: Arc<Vec<ArchiveTableRow>>,
+    pub query: String,
+    pub sort: BrowserSort,
 }
 
 impl PartialEq for ArchiveRowFilter {
@@ -186,7 +182,7 @@ impl PartialEq for ArchiveRowFilter {
 }
 
 impl ArchiveRowFilter {
-    pub(crate) fn indices(&self) -> Arc<Vec<usize>> {
+    pub fn indices(&self) -> Arc<Vec<usize>> {
         let query = self.query.to_ascii_lowercase();
         let mut indices = self
             .rows
@@ -220,13 +216,13 @@ fn compare_archive_rows(
 }
 
 #[derive(Clone)]
-pub(crate) struct PacketItemSource {
-    pub(crate) index: Option<Arc<PacketDirectoryIndex>>,
-    pub(crate) files: Option<Arc<Vec<UnpackedFile>>>,
-    pub(crate) directory: Vec<String>,
-    pub(crate) virtual_directories: BTreeSet<Vec<String>>,
-    pub(crate) query: String,
-    pub(crate) sort: BrowserSort,
+pub struct PacketItemSource {
+    pub index: Option<Arc<PacketDirectoryIndex>>,
+    pub files: Option<Arc<Vec<UnpackedFile>>>,
+    pub directory: Vec<String>,
+    pub virtual_directories: BTreeSet<Vec<String>>,
+    pub query: String,
+    pub sort: BrowserSort,
 }
 
 impl PartialEq for PacketItemSource {
@@ -248,7 +244,7 @@ impl PartialEq for PacketItemSource {
 }
 
 impl PacketItemSource {
-    pub(crate) fn items(&self) -> Arc<Vec<BrowserItem>> {
+    pub fn items(&self) -> Arc<Vec<BrowserItem>> {
         let query = self.query.to_ascii_lowercase();
         let Some(index) = self.index.as_ref() else {
             return Arc::new(Vec::new());
@@ -330,10 +326,10 @@ fn compare_text(left: &str, right: &str) -> Ordering {
 }
 
 #[derive(Clone)]
-pub(crate) struct PacketTreeSource {
-    pub(crate) index: Option<Arc<PacketDirectoryIndex>>,
-    pub(crate) current_directory: Vec<String>,
-    pub(crate) virtual_directories: BTreeSet<Vec<String>>,
+pub struct PacketTreeSource {
+    pub index: Option<Arc<PacketDirectoryIndex>>,
+    pub current_directory: Vec<String>,
+    pub virtual_directories: BTreeSet<Vec<String>>,
 }
 
 impl PartialEq for PacketTreeSource {
@@ -348,17 +344,17 @@ impl PartialEq for PacketTreeSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PacketTreeRow {
-    pub(crate) name: String,
-    pub(crate) path: Vec<String>,
-    pub(crate) depth: usize,
-    pub(crate) file_count: usize,
-    pub(crate) is_current: bool,
-    pub(crate) is_expanded: bool,
+pub struct PacketTreeRow {
+    pub name: String,
+    pub path: Vec<String>,
+    pub depth: usize,
+    pub file_count: usize,
+    pub is_current: bool,
+    pub is_expanded: bool,
 }
 
 impl PacketTreeSource {
-    pub(crate) fn rows(&self) -> Arc<Vec<PacketTreeRow>> {
+    pub fn rows(&self) -> Arc<Vec<PacketTreeRow>> {
         let Some(index) = self.index.as_ref() else {
             return Arc::new(Vec::new());
         };

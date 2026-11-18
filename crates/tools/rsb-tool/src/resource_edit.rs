@@ -3,7 +3,7 @@ use crate::{
     editing::{self, AddedFile, PacketEdits, RemovedPackets},
     manifest_edit::ManifestDocument,
     resource_actions::ResourceReader,
-    resources::{self, MappedResource, MappingState, ResourceCatalog, ResourceEntry},
+    resources::{self, AtlasRegion, MappedResource, MappingState, ResourceCatalog, ResourceEntry},
 };
 use rsb_archive::{Rsb, RsbPtxInfo, RsbWriter, UnpackedFile};
 
@@ -453,6 +453,77 @@ use std::{
     io::{Cursor, Seek, SeekFrom},
     sync::Arc,
 };
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ResourceEditMode {
+    Edit,
+    Add,
+    Replace,
+    Delete,
+}
+
+impl ResourceEditMode {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Edit => "编辑资源定义",
+            Self::Add => "新增资源定义",
+            Self::Replace => "替换资源内容",
+            Self::Delete => "删除资源定义",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ResourceDraft {
+    pub mode: ResourceEditMode,
+    before: Option<ResourceEntry>,
+    pub entry: ResourceEntry,
+    pub coordinates: [String; 4],
+}
+
+impl ResourceDraft {
+    pub fn new(mode: ResourceEditMode, entry: ResourceEntry) -> Self {
+        let region = entry.region.clone().unwrap_or_default();
+        Self {
+            mode,
+            before: (mode != ResourceEditMode::Add).then(|| entry.clone()),
+            entry,
+            coordinates: [region.x, region.y, region.width, region.height].map(|n| n.to_string()),
+        }
+    }
+
+    pub fn change(&self, replacement: Option<AddedFile>) -> Result<ResourceChange, String> {
+        if self.mode == ResourceEditMode::Replace && replacement.is_none() {
+            return Err("请先选择替换文件".into());
+        }
+        let mut entry = self.entry.clone();
+        if matches!(self.mode, ResourceEditMode::Edit | ResourceEditMode::Add) {
+            entry.region = if entry.parent.is_empty() {
+                None
+            } else {
+                let values = self
+                    .coordinates
+                    .iter()
+                    .map(|v| {
+                        v.parse::<u32>()
+                            .map_err(|_| "图集坐标必须是非负整数".to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Some(AtlasRegion {
+                    x: values[0],
+                    y: values[1],
+                    width: values[2],
+                    height: values[3],
+                })
+            };
+        }
+        Ok(ResourceChange {
+            before: self.before.clone(),
+            after: (self.mode != ResourceEditMode::Delete).then_some(entry),
+            replacement,
+        })
+    }
+}
 
 #[derive(Clone)]
 pub struct ResourceChange {

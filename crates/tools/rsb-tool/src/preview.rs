@@ -1,4 +1,6 @@
-use crate::domain::{ArchiveChannelOrderMode, ArchiveDocument, PacketDocument, format_bytes};
+#[cfg(feature = "dioxus-ui")]
+use crate::domain::format_bytes;
+use crate::domain::{ArchiveChannelOrderMode, ArchiveDocument, PacketDocument};
 use crate::{platform, processing};
 use rsb_archive::{
     ChannelOrder, PtxDescriptor, PtxFormat, PtxFormatCode, PtxRsbMetadata, RsbPtxInfo,
@@ -62,6 +64,10 @@ struct PreviewAssetInner {
 }
 
 impl PreviewAsset {
+    pub fn from_png(bytes: &[u8]) -> Result<Self, String> {
+        platform::preview_url(bytes).map(Self::new)
+    }
+
     pub(crate) fn new(url: String) -> Self {
         Self(Arc::new(PreviewAssetInner {
             url: Arc::from(url),
@@ -95,6 +101,7 @@ impl Drop for PreviewAssetInner {
 }
 
 /// Display data shared by the packet texture viewer and resource image preview.
+#[cfg(feature = "dioxus-ui")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreviewImage {
     pub(crate) name: String,
@@ -108,6 +115,7 @@ pub(crate) struct PreviewImage {
     pub(crate) footer_meta: Vec<String>,
 }
 
+#[cfg(feature = "dioxus-ui")]
 impl PreviewImage {
     pub(crate) fn from_ptx(preview: &PtxPreview) -> Self {
         let mut footer_meta = vec![

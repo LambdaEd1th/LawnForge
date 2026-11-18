@@ -1,0 +1,913 @@
+use std::{collections::BTreeSet, future::Future, sync::Arc};
+
+use nsh_core::{
+    element::{SignalEquals, create_root, signal_with},
+    prelude::*,
+};
+use rsb_tool::{
+    archive_save,
+    domain::{ArchiveDocument, PacketDocument},
+    editing::{self, AddedFile, PacketEdits, RemovedPackets},
+    preview::PreviewAsset,
+    processing,
+    resource_actions::{self, ResourceReader},
+    resource_browser::{BrowserSelection, BrowserTarget, DirectoryIndex, NavigationHistory},
+    resource_edit::{self, ResourceDraft, ResourceEditMode},
+    resources::{self, MappedResource, MappingState, ResourceCatalog, ResourceEntry},
+    view_model::BrowserSort,
+};
+
+use crate::tool_drawer::ToolDrawer;
+
+#[cfg(not(target_arch = "wasm32"))]
+type ArchiveInput = std::path::PathBuf;
+#[cfg(target_arch = "wasm32")]
+type ArchiveInput = web_sys::File;
+
+#[derive(Clone)]
+pub(crate) struct ArchiveSnapshot {
+    pub document: Arc<ArchiveDocument>,
+    pub edits: PacketEdits,
+    pub removed: RemovedPackets,
+    ptx: Vec<rsb_archive::RsbPtxInfo>,
+}
+
+impl ArchiveSnapshot {
+    fn new(document: ArchiveDocument) -> Self {
+        Self {
+            ptx: document.ptx_infos.as_ref().clone(),
+            document: Arc::new(document),
+            edits: PacketEdits::new(),
+            removed: RemovedPackets::new(),
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        !self.edits.is_empty()
+            || !self.removed.is_empty()
+            || self.document.metadata_override.is_some()
+            || self.ptx != *self.document.ptx_infos
+    }
+
+    fn archive_edit(&self) -> rsb_archive::RsbArchiveEdit {
+        editing::archive_edit(
+            &self.edits,
+            &self.removed,
+            self.document.packets.len(),
+            &self.ptx,
+            &self.document.ptx_infos,
+        )
+    }
+
+    fn reader(&self) -> ResourceReader {
+        let mut document = self.document.as_ref().clone();
+        document.ptx_infos = Arc::new(self.ptx.clone());
+        ResourceReader::new(Arc::new(document), self.edits.clone(), self.removed.clone())
+    }
+}
+
+pub(crate) struct CatalogView {
+    pub catalog: Arc<ResourceCatalog>,
+    pub tree: DirectoryIndex,
+    pub sources: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Scan {
+    Idle,
+    Loading,
+    Ready(Arc<CatalogView>),
+    Failed(String),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RsbTab {
+    pub id: u64,
+    owner: Owner,
+    pub data: Signal<ArchiveSnapshot>,
+    pub scan: Signal<Scan>,
+    scan_epoch: Signal<u64>,
+    pub history: Signal<NavigationHistory>,
+    pub expanded: Signal<BTreeSet<String>>,
+    pub query: Signal<String>,
+    pub group: Signal<String>,
+    pub kind: Signal<String>,
+    pub mapping: Signal<String>,
+    pub sort: Signal<BrowserSort>,
+    pub selection: Signal<BrowserSelection>,
+    pub details: Signal<bool>,
+    pub packet: Signal<Option<Arc<PacketDocument>>>,
+    pub packet_dir: Signal<Vec<String>>,
+    pub packet_query: Signal<String>,
+    pub packet_sort: Signal<BrowserSort>,
+    pub operation: Signal<Option<&'static str>>,
+    pub notice: Signal<Option<(String, bool)>>,
+    pub draft: Signal<Option<ResourceDraft>>,
+    pub draft_error: Signal<Option<String>>,
+    pub replacement: Signal<Option<Arc<AddedFile>>>,
+    pub preview: Signal<Option<(String, PreviewAsset)>>,
+}
+
+impl PartialEq for RsbTab {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl RsbTab {
+    fn task(self, job: impl Future<Output = ()> + 'static) {
+        self.owner.run(|| drop(spawn(job)));
+    }
+
+    fn status(self, message: impl Into<String>, error: bool) {
+        self.notice.set(Some((message.into(), error)));
+    }
+
+    fn begin(self, operation: &'static str) -> bool {
+        if self.operation.get_untracked().is_some() {
+            return false;
+        }
+        batch(|| {
+            self.operation.set(Some(operation));
+            self.notice.set(None);
+        });
+        true
+    }
+
+    pub fn busy(self) -> bool {
+        self.operation.get().is_some()
+    }
+
+    pub fn ensure_scan(self) {
+        if self.scan.with_untracked(|scan| matches!(scan, Scan::Idle)) {
+            self.refresh(None);
+        }
+    }
+
+    pub fn rescan(self) {
+        if !self.busy() && !self.scan.with(|scan| matches!(scan, Scan::Loading)) {
+            self.refresh(self.selected_resource().map(|row| row.entry));
+        }
+    }
+
+    fn refresh(self, selection: Option<ResourceEntry>) {
+        let epoch = self.scan_epoch.get_untracked().wrapping_add(1);
+        batch(|| {
+            self.scan_epoch.set(epoch);
+            self.scan.set(Scan::Loading);
+            self.selection.set(BrowserSelection::default());
+            self.preview.set(None);
+        });
+        let snapshot = self.data.get_untracked();
+        self.task(async move {
+            let result = scan_catalog(snapshot).await;
+            if !self.owner.is_live() || self.scan_epoch.get_untracked() != epoch {
+                return;
+            }
+            batch(|| match result {
+                Ok(ready) => {
+                    if !self.history.with_untracked(|history| {
+                        ready.tree.directories.contains_key(history.current())
+                    }) {
+                        self.history.set(NavigationHistory::default());
+                    }
+                    if let Some(entry) = selection
+                        && let Some(index) = ready.catalog.rows.iter().position(|row| {
+                            row.entry.id == entry.id
+                                && row.entry.subgroup == entry.subgroup
+                                && row.entry.path == entry.path
+                                && row.entry.resolution == entry.resolution
+                                && row.entry.language == entry.language
+                        })
+                    {
+                        self.selection.update(|selection| {
+                            let target = BrowserTarget::Resource(index);
+                            selection.targets.insert(target.clone());
+                            selection.focused = Some(target);
+                        });
+                    }
+                    self.scan.set(Scan::Ready(Arc::new(ready)));
+                }
+                Err(error) => self.scan.set(Scan::Failed(error)),
+            });
+        });
+    }
+
+    pub fn navigate(self, path: String, catalog: &CatalogView) {
+        batch(|| {
+            self.expanded
+                .update(|expanded| expanded.extend(catalog.tree.breadcrumbs(&path)));
+            self.history.update(|history| history.navigate(path));
+            self.query.set(String::new());
+            self.selection.set(BrowserSelection::default());
+        });
+    }
+
+    pub fn go(self, forward: bool) {
+        batch(|| {
+            self.history.update(|history| {
+                if forward {
+                    history.forward()
+                } else {
+                    history.back()
+                }
+            });
+            self.query.set(String::new());
+            self.selection.set(BrowserSelection::default());
+        });
+    }
+
+    pub fn selected_resource(self) -> Option<MappedResource> {
+        let Some(BrowserTarget::Resource(index)) = self.selection.with(|sel| sel.focused.clone())
+        else {
+            return None;
+        };
+        self.scan.with(|scan| match scan {
+            Scan::Ready(view) => view.catalog.rows.get(index).cloned(),
+            _ => None,
+        })
+    }
+
+    pub fn open_packet(self, index: usize) {
+        if !self.begin("正在读取 RSG…") {
+            return;
+        }
+        let snapshot = self.data.get_untracked();
+        self.task(async move {
+            let result = match snapshot.edits.get(&index) {
+                Some(edit) => Ok(edit.document.clone()),
+                None => processing::load_packet(snapshot.document, index)
+                    .await
+                    .map(Arc::new),
+            };
+            if !self.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                self.operation.set(None);
+                match result {
+                    Ok(packet) => {
+                        self.packet_dir.set(Vec::new());
+                        self.packet_query.set(String::new());
+                        self.packet.set(Some(packet));
+                    }
+                    Err(error) => self.status(error, true),
+                }
+            });
+        });
+    }
+
+    pub fn preview_row(self, row: MappedResource) {
+        if !resource_actions::can_preview(&row) || !self.begin("正在生成预览…") {
+            return;
+        }
+        let snapshot = self.data.get_untracked();
+        self.task(async move {
+            let name = resource_actions::output_path(&row);
+            #[cfg(target_arch = "wasm32")]
+            let pixels = snapshot.reader().png(&row).await;
+            #[cfg(not(target_arch = "wasm32"))]
+            let pixels = blocking(move || pollster::block_on(snapshot.reader().png(&row)))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            if !self.owner.is_live() {
+                return;
+            }
+            self.operation.set(None);
+            match pixels.and_then(|png| PreviewAsset::from_png(&png)) {
+                Ok(preview) => self.preview.set(Some((name, preview))),
+                Err(error) => self.status(error, true),
+            }
+        });
+    }
+
+    pub fn export_resource(self, row: MappedResource) {
+        if !resource_actions::can_extract(&row) || !self.begin("正在提取资源…") {
+            return;
+        }
+        let snapshot = self.data.get_untracked();
+        self.task(async move {
+            let result = async {
+                let file = snapshot.reader().extract(&row).await?;
+                let name = file.name.rsplit('/').next().unwrap_or(&file.name);
+                save_small_file(name, file.bytes).await
+            }
+            .await;
+            if self.owner.is_live() {
+                self.finish_export(result);
+            }
+        });
+    }
+
+    pub fn export_packet(self, index: usize, name: String) {
+        if !self.begin("正在提取 RSG…") {
+            return;
+        }
+        let snapshot = self.data.get_untracked();
+        let name = format!("{}.rsg", resource_actions::safe_path(&name, "packet"));
+        self.task(async move {
+            let result = async {
+                if let Some(edit) = snapshot.edits.get(&index) {
+                    return save_small_file(&name, edit.document.raw.clone()).await;
+                }
+                #[cfg(target_arch = "wasm32")]
+                if let Some(file) = snapshot.document.browser_file()
+                    && let Some(record) = snapshot.document.packets.get(index)
+                {
+                    let start = u64::from(record.info.rsg_offset);
+                    let end = start + u64::from(record.info.rsg_length);
+                    if end > snapshot.document.byte_len {
+                        return Err("RSG 包超出文件范围".into());
+                    }
+                    let part = file
+                        .slice_with_f64_and_f64(start as f64, end as f64)
+                        .map_err(crate::browser_files::js_error)?;
+                    return rsb_tool::platform::save_blob(&name, &part);
+                }
+                let bytes = processing::packet_raw(snapshot.document, index).await?;
+                save_small_file(&name, Arc::new(bytes)).await
+            }
+            .await;
+            if self.owner.is_live() {
+                self.finish_export(result);
+            }
+        });
+    }
+
+    pub fn export_file(self, name: String, packet: Arc<PacketDocument>, index: usize) {
+        if !self.begin("正在提取文件…") {
+            return;
+        }
+        self.task(async move {
+            let result = save_small_file(&name, Arc::new(packet.files[index].data.clone())).await;
+            if self.owner.is_live() {
+                self.finish_export(result);
+            }
+        });
+    }
+
+    fn finish_export(self, result: Result<bool, String>) {
+        batch(|| {
+            self.operation.set(None);
+            match result {
+                Ok(true) => self.status("已导出", false),
+                Ok(false) => {}
+                Err(error) => self.status(error, true),
+            }
+        });
+    }
+
+    pub fn open_draft(self, mode: ResourceEditMode) {
+        if self.busy() {
+            return;
+        }
+        let Scan::Ready(ready) = self.scan.get_untracked() else {
+            return;
+        };
+        let current = self.selected_resource();
+        let mut entry = current
+            .as_ref()
+            .map(|row| row.entry.clone())
+            .unwrap_or_default();
+        if mode == ResourceEditMode::Add {
+            if entry.source.is_empty()
+                || current.is_some_and(|row| row.state == MappingState::Unlisted)
+            {
+                entry = ready
+                    .catalog
+                    .rows
+                    .iter()
+                    .find(|row| row.state != MappingState::Unlisted)
+                    .map(|row| row.entry.clone())
+                    .unwrap_or_default();
+            }
+            entry.id.clear();
+            entry.path.clear();
+            entry.parent.clear();
+            entry.atlas = false;
+            entry.region = None;
+            entry.kind = "File".into();
+        }
+        batch(|| {
+            self.replacement.set(None);
+            self.draft_error.set(None);
+            self.draft.set(Some(ResourceDraft::new(mode, entry)));
+        });
+    }
+
+    pub fn cancel_draft(self) {
+        if !self.busy() {
+            batch(|| {
+                self.draft.set(None);
+                self.draft_error.set(None);
+                self.replacement.set(None);
+            });
+        }
+    }
+
+    pub fn choose_replacement(self) {
+        if !self.begin("正在读取内容文件…") {
+            return;
+        }
+        let pick = pick_replacement();
+        self.task(async move {
+            let result = pick.await;
+            if !self.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                self.operation.set(None);
+                match result {
+                    Ok(Some(file)) => {
+                        self.replacement.set(Some(Arc::new(file)));
+                        self.draft_error.set(None);
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.draft_error.set(Some(error)),
+                }
+            });
+        });
+    }
+
+    pub fn apply_draft(self) {
+        let (Some(draft), Scan::Ready(ready)) =
+            (self.draft.get_untracked(), self.scan.get_untracked())
+        else {
+            return;
+        };
+        if !self.begin("正在应用修改…") {
+            return;
+        }
+        let change = draft.change(
+            self.replacement
+                .with_untracked(|file| file.as_deref().cloned()),
+        );
+        let change = match change {
+            Ok(change) => change,
+            Err(error) => {
+                self.operation.set(None);
+                self.draft_error.set(Some(error));
+                return;
+            }
+        };
+        let selection = change.after.clone();
+        let snapshot = self.data.get_untracked();
+        self.draft_error.set(None);
+        self.task(async move {
+            let apply = resource_edit::apply(
+                snapshot.document.clone(),
+                snapshot.edits,
+                snapshot.removed,
+                snapshot.ptx,
+                ready.catalog.clone(),
+                change,
+            );
+            #[cfg(target_arch = "wasm32")]
+            let result = apply.await;
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = blocking(move || pollster::block_on(apply))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            if !self.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                self.operation.set(None);
+                match result {
+                    Ok(commit) => {
+                        self.data.update(|data| {
+                            Arc::make_mut(&mut data.document).metadata_override = commit.metadata;
+                            data.edits = commit.edits;
+                            data.ptx = commit.ptx;
+                        });
+                        self.packet.set(None);
+                        self.cancel_draft();
+                        self.refresh(selection);
+                        self.status(commit.message, false);
+                    }
+                    Err(error) => self.draft_error.set(Some(error)),
+                }
+            });
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RsbWorkspace {
+    owner: Owner,
+    pub tabs: Signal<Vec<RsbTab>>,
+    pub active: Signal<Option<RsbTab>>,
+    next: Signal<u64>,
+    pub opening: Signal<usize>,
+    chooser: Signal<bool>,
+    pub drag_over: Signal<bool>,
+    pub explorer: Signal<bool>,
+    pub drawer: ToolDrawer,
+    pub notice: Signal<Option<(String, bool)>>,
+    pub pending_close: Signal<Option<RsbTab>>,
+}
+
+impl RsbWorkspace {
+    pub fn new() -> Self {
+        #[cfg(target_arch = "wasm32")]
+        processing::set_worker_url("./assets/rsb/worker/rsb-worker.js?v=20260728-rgba8-only-api-1");
+        let tabs = signal(Vec::<RsbTab>::new());
+        cleanup(move || {
+            for tab in tabs.get_untracked() {
+                tab.owner.dispose();
+            }
+        });
+        Self {
+            owner: Owner::current(),
+            tabs,
+            active: signal(None),
+            next: signal(0),
+            opening: signal(0),
+            chooser: signal(false),
+            drag_over: signal(false),
+            explorer: signal(false),
+            drawer: ToolDrawer::new(),
+            notice: signal(None),
+            pending_close: signal(None),
+        }
+    }
+
+    fn task(self, job: impl Future<Output = ()> + 'static) {
+        self.owner.run(|| drop(spawn(job)));
+    }
+
+    fn append(self, document: ArchiveDocument) {
+        let id = self.next.get_untracked();
+        self.next.set(id.wrapping_add(1));
+        let (_, tab) = self.owner.run(|| {
+            create_root(|| RsbTab {
+                id,
+                owner: Owner::current(),
+                data: signal_with(ArchiveSnapshot::new(document), SignalEquals::Never),
+                scan: signal_with(Scan::Idle, SignalEquals::Never),
+                scan_epoch: signal(0),
+                history: signal(NavigationHistory::default()),
+                expanded: signal(BTreeSet::from([String::new()])),
+                query: signal(String::new()),
+                group: signal(String::new()),
+                kind: signal(String::new()),
+                mapping: signal(String::new()),
+                sort: signal(BrowserSort::default()),
+                selection: signal(BrowserSelection::default()),
+                details: signal(true),
+                packet: signal(None),
+                packet_dir: signal(Vec::new()),
+                packet_query: signal(String::new()),
+                packet_sort: signal(BrowserSort::default()),
+                operation: signal(None),
+                notice: signal(None),
+                draft: signal_with(None, SignalEquals::Never),
+                draft_error: signal(None),
+                replacement: signal(None),
+                preview: signal(None),
+            })
+        });
+        batch(|| {
+            self.tabs.update(|tabs| tabs.push(tab));
+            self.activate(tab);
+        });
+    }
+
+    pub fn activate(self, tab: RsbTab) {
+        batch(|| {
+            self.active.set(Some(tab));
+            self.notice.set(None);
+            if self.explorer.get_untracked() {
+                tab.ensure_scan();
+            }
+        });
+    }
+
+    pub fn show_resources(self, open: bool) {
+        batch(|| {
+            self.drawer.open.set(false);
+            self.explorer.set(open);
+            if open && let Some(tab) = self.active.get_untracked() {
+                tab.ensure_scan();
+            }
+        });
+    }
+
+    pub fn request_close(self, tab: RsbTab) {
+        if tab.busy() {
+            return;
+        }
+        if tab.data.with(ArchiveSnapshot::dirty) {
+            self.pending_close.set(Some(tab));
+        } else {
+            self.close(tab);
+        }
+    }
+
+    pub fn close(self, tab: RsbTab) {
+        batch(|| {
+            self.pending_close.set(None);
+            let mut successor = None;
+            self.tabs.update(|tabs| {
+                if let Some(index) = tabs.iter().position(|other| *other == tab) {
+                    tabs.remove(index);
+                    successor = tabs.get(index).or_else(|| tabs.last()).copied();
+                }
+            });
+            if self.active.get_untracked() == Some(tab) {
+                self.active.set(successor);
+                if let Some(next) = successor {
+                    self.activate(next);
+                }
+            }
+        });
+        after_answer(move || tab.owner.dispose());
+    }
+
+    pub fn choose(self) {
+        if self.chooser.get_untracked() {
+            return;
+        }
+        self.chooser.set(true);
+        #[cfg(target_arch = "wasm32")]
+        let picker = crate::browser_files::pick_filtered(".rsb", false);
+        #[cfg(not(target_arch = "wasm32"))]
+        let picker = pick_paths(nsh_core::file_dialog::OpenDialog::files().multiple(true));
+        self.task(async move {
+            #[cfg(target_arch = "wasm32")]
+            let paths = match picker {
+                Ok(picker) => Ok(picker.await),
+                Err(error) => Err(error),
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let paths = picker.await.map(Option::unwrap_or_default);
+            self.chooser.set(false);
+            match paths {
+                Ok(paths) => self.open(paths),
+                Err(error) => self.notice.set(Some((error, true))),
+            }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn drop_native(self, event: &FileDropEvent) {
+        self.open(
+            event
+                .uris
+                .iter()
+                .filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
+                .collect(),
+        );
+    }
+
+    pub fn open(self, paths: Vec<ArchiveInput>) {
+        self.drag_over.set(false);
+        if paths.is_empty() {
+            return;
+        }
+        self.opening.update(|count| *count += paths.len());
+        self.notice.set(None);
+        self.drawer.open.set(false);
+        self.task(async move {
+            for path in paths {
+                #[cfg(target_arch = "wasm32")]
+                let loaded = rsb_tool::web_file::open_browser(path).await;
+                #[cfg(not(target_arch = "wasm32"))]
+                let loaded = processing::open_native(path).await;
+                batch(|| {
+                    self.opening.update(|count| *count -= 1);
+                    match loaded {
+                        Ok(document) => {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if let Some(tab) = self.tabs.with_untracked(|tabs| {
+                                tabs.iter().copied().find(|tab| {
+                                    tab.data.with_untracked(|data| {
+                                        data.document.source_path() == document.source_path()
+                                    })
+                                })
+                            }) {
+                                self.activate(tab);
+                                return;
+                            }
+                            self.append(document);
+                        }
+                        Err(error) => self
+                            .notice
+                            .set(Some((format!("打开 RSB 失败：{error}"), true))),
+                    }
+                });
+            }
+        });
+    }
+
+    pub fn save(self, tab: RsbTab, save_as: bool) {
+        let snapshot = tab.data.get_untracked();
+        let dirty = snapshot.dirty();
+        if (!dirty && !save_as) || !tab.begin("正在保存 RSB…") {
+            return;
+        }
+        let selection = tab.selected_resource().map(|row| row.entry);
+        self.drawer.open.set(false);
+        tab.task(async move {
+            // Remember the view running against the original path while the
+            // save dialog and streaming write are in flight.
+            let edit = dirty.then(|| snapshot.archive_edit());
+            #[cfg(target_arch = "wasm32")]
+            let result = save_browser(snapshot, edit).await;
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = self.save_native(tab, snapshot, edit, save_as).await;
+            if !tab.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                tab.operation.set(None);
+                match result {
+                    Ok(SaveResult::Saved(document)) => {
+                        tab.data.set(ArchiveSnapshot::new(*document));
+                        tab.packet.set(None);
+                        if self.explorer.get_untracked()
+                            || !tab.scan.with_untracked(|scan| matches!(scan, Scan::Idle))
+                        {
+                            tab.refresh(selection);
+                        }
+                        tab.status("RSB 归档已保存并重新验证", false);
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    Ok(SaveResult::Original) => tab.status("已导出原始 RSB 归档", false),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Ok(SaveResult::Cancelled) => {}
+                    Err(error) => tab.status(format!("保存失败：{error}"), true),
+                }
+            });
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn save_native(
+        self,
+        tab: RsbTab,
+        snapshot: ArchiveSnapshot,
+        edit: Option<rsb_archive::RsbArchiveEdit>,
+        save_as: bool,
+    ) -> Result<SaveResult, String> {
+        let path = if let Some(path) = snapshot.document.source_path().filter(|_| !save_as) {
+            path.to_path_buf()
+        } else {
+            use nsh_core::file_dialog::{FileFilter, SaveDialog};
+            let dialog = SaveDialog::new()
+                .file_name(&snapshot.document.display_name)
+                .filter(FileFilter::new("RSB", ["rsb"]));
+            let Some(path) = pick_save_path(dialog).await? else {
+                return Ok(SaveResult::Cancelled);
+            };
+            path
+        };
+        if self.tabs.with_untracked(|tabs| {
+            tabs.iter().any(|other| {
+                *other != tab
+                    && other
+                        .data
+                        .with_untracked(|data| data.document.source_path() == Some(path.as_path()))
+            })
+        }) {
+            return Err("另一个标签页正在使用该文件".into());
+        }
+        let document =
+            blocking(move || archive_save::write_native(&snapshot.document, edit.as_ref(), path))
+                .await
+                .map_err(|error| error.to_string())??;
+        Ok(SaveResult::Saved(Box::new(document)))
+    }
+}
+
+async fn scan_catalog(snapshot: ArchiveSnapshot) -> Result<CatalogView, String> {
+    let ArchiveSnapshot {
+        document,
+        edits,
+        removed,
+        ..
+    } = snapshot;
+    let manifest =
+        Arc::new(resources::load_manifests(document.clone(), edits.clone(), removed.clone()).await);
+    let files = Arc::new(resources::physical_files(&document, &edits, &removed));
+    let sizes = rsb_tool::resource_sizes::load_file_sizes(document, edits, removed);
+    #[cfg(target_arch = "wasm32")]
+    let sizes = sizes.await;
+    #[cfg(not(target_arch = "wasm32"))]
+    let sizes = blocking(move || pollster::block_on(sizes))
+        .await
+        .map_err(|error| error.to_string())?;
+    let catalog = Arc::new(
+        processing::build_resource_catalog(manifest.clone(), files, Arc::new(sizes)).await?,
+    );
+    let tree = DirectoryIndex::build(&catalog);
+    Ok(CatalogView {
+        catalog,
+        tree,
+        sources: manifest.sources.clone(),
+        warnings: manifest.warnings.clone(),
+    })
+}
+
+enum SaveResult {
+    Saved(Box<ArchiveDocument>),
+    #[cfg(target_arch = "wasm32")]
+    Original,
+    #[cfg(not(target_arch = "wasm32"))]
+    Cancelled,
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn save_browser(
+    snapshot: ArchiveSnapshot,
+    edit: Option<rsb_archive::RsbArchiveEdit>,
+) -> Result<SaveResult, String> {
+    let document = snapshot.document;
+    let name = &document.display_name;
+    if edit.is_none()
+        && let Some(file) = document.browser_file()
+    {
+        rsb_tool::platform::save_blob(name, file)?;
+        return Ok(SaveResult::Original);
+    }
+    let file = archive_save::browser_file(document.clone(), &edit.unwrap_or_default()).await?;
+    let mut saved = rsb_tool::web_file::open_browser(file.clone()).await?;
+    saved.channel_order_mode = document.channel_order_mode;
+    rsb_tool::platform::save_blob(name, &file)?;
+    Ok(SaveResult::Saved(Box::new(saved)))
+}
+
+const MAX_REPLACEMENT_BYTES: u64 = 128 * 1024 * 1024;
+
+#[cfg(target_arch = "wasm32")]
+fn pick_replacement() -> impl Future<Output = Result<Option<AddedFile>, String>> {
+    let picked = crate::browser_files::pick();
+    async move {
+        let Some(file) = picked?.await.into_iter().next() else {
+            return Ok(None);
+        };
+        let size = file.size() as u64;
+        if size > MAX_REPLACEMENT_BYTES {
+            return Err("替换文件不能超过 128 MiB".into());
+        }
+        Ok(Some(AddedFile {
+            name: file.name(),
+            data: rsb_tool::web_file::read_range(&file, 0, size as usize).await?,
+        }))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn pick_replacement() -> Result<Option<AddedFile>, String> {
+    use std::io::Read;
+    let Some(path) = pick_paths(nsh_core::file_dialog::OpenDialog::files())
+        .await?
+        .and_then(|paths| paths.into_iter().next())
+    else {
+        return Ok(None);
+    };
+    blocking(move || {
+        let file = std::fs::File::open(&path).map_err(|error| error.to_string())?;
+        if file.metadata().map_err(|error| error.to_string())?.len() > MAX_REPLACEMENT_BYTES {
+            return Err("替换文件不能超过 128 MiB".into());
+        }
+        let mut data = Vec::new();
+        file.take(MAX_REPLACEMENT_BYTES + 1)
+            .read_to_end(&mut data)
+            .map_err(|error| error.to_string())?;
+        if data.len() as u64 > MAX_REPLACEMENT_BYTES {
+            return Err("替换文件不能超过 128 MiB".into());
+        }
+        Ok(Some(AddedFile {
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            data,
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
+    crate::browser_files::download(name, &bytes).map(|()| true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
+    let dialog = nsh_core::file_dialog::SaveDialog::new().file_name(name);
+    let Some(path) = pick_save_path(dialog).await? else {
+        return Ok(false);
+    };
+    blocking(move || std::fs::write(path, bytes.as_slice()))
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|()| true)
+        .map_err(|error| error.to_string())
+}

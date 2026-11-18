@@ -20,6 +20,8 @@ pam_editor_renderer.workspace = true
 pam_editor_worker.workspace = true
 rton-tool = { path = "../../crates/tools/rton-tool", default-features = false }
 rton_editor_core.workspace = true
+rsb-tool = { path = "../../crates/tools/rsb-tool", default-features = false }
+rsb-archive.workspace = true
 serde.workspace = true
 unic-langid.workspace = true
 

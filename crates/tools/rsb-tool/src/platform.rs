@@ -244,7 +244,7 @@ pub async fn copy_preview_image(url: &str) -> Result<(), String> {
         .map_err(|error| format!("无法复制图像：{error}"))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "dioxus-ui"))]
 pub async fn copy_preview_image(url: &str) -> Result<(), String> {
     use base64::Engine;
 

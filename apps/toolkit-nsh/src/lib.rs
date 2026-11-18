@@ -9,6 +9,9 @@ mod pam_page;
 mod pam_stage;
 #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 mod pam_workspace;
+mod rsb_page;
+mod rsb_resources;
+mod rsb_workspace;
 mod rton_page;
 mod rton_processing;
 mod rton_workspace;

@@ -2,7 +2,6 @@
 //! All reads are bounded slices; only the small metadata prefix stays resident.
 use crate::domain::{ArchiveDocument, PacketRecord};
 use crate::loader::{ArchiveSource, read_archive_index};
-use dioxus_html::FileData;
 use rsb_archive::{Rsb, RsgHeader};
 use std::{io::Cursor, sync::Arc};
 use wasm_bindgen_futures::JsFuture;
@@ -16,19 +15,24 @@ pub fn check_read_size(length: usize) -> Result<(), String> {
     Ok(())
 }
 
-pub fn browser_file(file: &FileData) -> Result<&web_sys::File, String> {
+#[cfg(feature = "dioxus-ui")]
+fn browser_file(file: &dioxus_html::FileData) -> Result<&web_sys::File, String> {
     file.inner()
         .downcast_ref::<web_sys::File>()
         .ok_or_else(|| "无法获取浏览器文件引用，请重新选择或拖入文件".into())
 }
 
-pub async fn read_range(file: &FileData, offset: u64, length: usize) -> Result<Vec<u8>, String> {
+pub async fn read_range(
+    file: &web_sys::Blob,
+    offset: u64,
+    length: usize,
+) -> Result<Vec<u8>, String> {
     check_read_size(length)?;
     let end = offset
         .checked_add(length as u64)
-        .filter(|end| *end <= file.size())
+        .filter(|end| *end <= file.size() as u64)
         .ok_or_else(|| "归档条目超出文件范围".to_string())?;
-    let blob = browser_file(file)?
+    let blob = file
         .slice_with_f64_and_f64(offset as f64, end as f64)
         .map_err(|error| format!("无法读取归档区段：{error:?}"))?;
     let buffer = JsFuture::from(blob.array_buffer())
@@ -47,28 +51,30 @@ pub async fn read_range(file: &FileData, offset: u64, length: usize) -> Result<V
     Ok(bytes)
 }
 
-pub async fn open(file: FileData) -> Result<ArchiveDocument, String> {
-    let prefix = read_range(&file, 0, file.size().min(112) as usize).await?;
+#[cfg(feature = "dioxus-ui")]
+pub async fn open(file: dioxus_html::FileData) -> Result<ArchiveDocument, String> {
+    open_browser(browser_file(&file)?.clone()).await
+}
+
+pub async fn open_browser(file: web_sys::File) -> Result<ArchiveDocument, String> {
+    let size = file.size() as u64;
+    let prefix = read_range(&file, 0, size.min(112) as usize).await?;
     let header = Rsb::open(Cursor::new(prefix))
         .map_err(|error| error.to_string())?
         .header;
-    let length = crate::loader::browser_metadata_length(&header, file.size())?;
+    let length = crate::loader::browser_metadata_length(&header, size)?;
     let metadata = Arc::new(read_range(&file, 0, length).await?);
     let source = ArchiveSource::WebFile {
         file: file.clone(),
         metadata: metadata.clone(),
     };
-    let (mut document, infos) = read_archive_index(
-        Cursor::new(metadata.as_slice()),
-        file.name(),
-        file.size(),
-        source,
-    )?;
+    let (mut document, infos) =
+        read_archive_index(Cursor::new(metadata.as_slice()), file.name(), size, source)?;
     let mut records = Vec::with_capacity(infos.len());
     for (index, info) in infos.into_iter().enumerate() {
         let result = if info.rsg_length < 80 {
             Err("RSG 包短于固定头部".to_string())
-        } else if u64::from(info.rsg_offset) + u64::from(info.rsg_length) > file.size() {
+        } else if u64::from(info.rsg_offset) + u64::from(info.rsg_length) > size {
             Err("RSG 包超出归档文件范围".to_string())
         } else {
             read_range(&file, u64::from(info.rsg_offset), 80)

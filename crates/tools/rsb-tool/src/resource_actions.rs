@@ -9,7 +9,33 @@ use image::{ImageFormat, RgbaImage};
 use std::collections::BTreeSet;
 use std::io::{Cursor, Seek, Write};
 use std::sync::Arc;
-use toolkit_ui::{ToolFile, ToolKind};
+#[cfg(feature = "dioxus-ui")]
+use toolkit_ui::ToolKind;
+
+#[derive(Clone, Debug)]
+pub struct ResourceFile {
+    pub name: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+impl ResourceFile {
+    pub fn new(name: impl Into<String>, bytes: Vec<u8>) -> Self {
+        Self {
+            name: name.into(),
+            bytes: Arc::new(bytes),
+        }
+    }
+}
+
+#[cfg(feature = "dioxus-ui")]
+impl From<ResourceFile> for toolkit_ui::ToolFile {
+    fn from(file: ResourceFile) -> Self {
+        Self {
+            name: file.name,
+            bytes: file.bytes,
+        }
+    }
+}
 
 /// Per-ZIP cap for browser downloads and PAM companion images. Native desktop
 /// exports stream to disk and are not limited by this value.
@@ -34,6 +60,7 @@ pub fn can_preview(row: &MappedResource) -> bool {
             }))
 }
 
+#[cfg(feature = "dioxus-ui")]
 pub fn tool_kind(row: &MappedResource) -> Option<ToolKind> {
     row.locations
         .first()
@@ -168,14 +195,14 @@ impl ResourceReader {
         Ok((packet, matches[0]))
     }
 
-    pub async fn extract(&mut self, row: &MappedResource) -> Result<ToolFile, String> {
+    pub async fn extract(&mut self, row: &MappedResource) -> Result<ResourceFile, String> {
         let bytes = if row.state == MappingState::AtlasChild {
             self.png(row).await?
         } else {
             let (packet, index) = self.resolve(row).await?;
             packet.files[index].data.clone()
         };
-        Ok(ToolFile::new(output_path(row), bytes))
+        Ok(ResourceFile::new(output_path(row), bytes))
     }
 
     pub async fn png(&mut self, row: &MappedResource) -> Result<Vec<u8>, String> {
@@ -219,7 +246,7 @@ impl ResourceReader {
         row: &MappedResource,
         catalog: &ResourceCatalog,
         mut cancelled: impl FnMut() -> bool,
-    ) -> Result<(Vec<ToolFile>, Vec<String>), String> {
+    ) -> Result<(Vec<ResourceFile>, Vec<String>), String> {
         let mut file = self.extract(row).await?;
         let extension = file
             .name
@@ -285,7 +312,7 @@ impl ResourceReader {
             match self.png(&catalog.rows[index]).await {
                 Ok(bytes) if total + bytes.len() <= MAX_EXPORT_BYTES => {
                     total += bytes.len();
-                    files.push(ToolFile::new(format!("{name}.png"), bytes));
+                    files.push(ResourceFile::new(format!("{name}.png"), bytes));
                 }
                 Ok(_) => warnings.push(format!("{name}：图片总量超过 512 MiB，已跳过")),
                 Err(error) => warnings.push(format!("{name}：{error}")),
@@ -669,7 +696,7 @@ mod tests {
             let pams = catalog
                 .rows
                 .iter()
-                .filter(|row| tool_kind(row) == Some(ToolKind::Pam))
+                .filter(|row| row.entry.kind == "PopAnim")
                 .filter(|row| {
                     row.entry.id.to_ascii_uppercase().contains("PEASHOOTER")
                         || row.entry.id.to_ascii_uppercase().contains("SUNFLOWER")
