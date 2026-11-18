@@ -21,11 +21,8 @@ mod newton_inspector;
 mod newton_page;
 mod newton_workspace;
 mod open_in_tool;
-#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 mod pam_page;
-#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 mod pam_stage;
-#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 mod pam_workspace;
 mod particle_page;
 mod preferences;
@@ -63,6 +60,16 @@ fn native(registry: &mut Registry) {
 
 #[native_components(macos)]
 fn register_components(components: &nsh_platform_macos::Components) {
+    pam_stage::register(components);
+}
+
+#[native_components(windows)]
+fn register_windows_components(components: &nsh_platform_windows::Components) {
+    pam_stage::register(components);
+}
+
+#[native_components(linux)]
+fn register_linux_components(components: &nsh_platform_linux::Components) {
     pam_stage::register(components);
 }
 

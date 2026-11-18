@@ -14,6 +14,8 @@ pub use offscreen::{
     ExportTarget, render_offscreen_frames, render_offscreen_frames_into_with_cancel,
     render_offscreen_frames_with_cancel,
 };
+#[cfg(target_os = "linux")]
+pub use offscreen::{StagePixels, StageReadback};
 use resources::{
     additive_blend, create_instance_buffer, create_pipeline, create_scene_bind_group, upload_asset,
     upload_texture,

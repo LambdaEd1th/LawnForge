@@ -282,6 +282,15 @@ async fn finish_readback(
         .receiver
         .await
         .map_err(|_| RendererError::CallbackDropped)??;
+    collect_rgba(target, unpadded, padded, height)
+}
+
+fn collect_rgba(
+    target: &ReadbackTarget,
+    unpadded: u32,
+    padded: u32,
+    height: u32,
+) -> Result<Vec<u8>> {
     let mapped = target
         .buffer
         .slice(..)
@@ -297,6 +306,184 @@ async fn finish_readback(
     target.buffer.unmap();
     Ok(rgba)
 }
+
+// A hosted GTK widget doesn't own a swap-chain surface, so stage preview
+// uses the same WGPU renderer and a single reusable readback target.
+#[cfg(target_os = "linux")]
+mod stage {
+    use std::time::Duration;
+
+    use super::*;
+
+    const MAX_PIXELS: f32 = 16_777_216.0; // At most 64 MiB of RGBA per preview.
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+    pub struct StageReadback {
+        _instance: wgpu::Instance,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        renderer: GpuRenderer,
+        target: Option<([u32; 2], ReadbackTarget)>,
+    }
+
+    pub struct StagePixels {
+        pub size: [u32; 2],
+        pub rgba: Vec<u8>,
+    }
+
+    impl StageReadback {
+        /// Called on the native host's render thread, not on GTK's main loop.
+        pub fn new() -> Result<Self> {
+            let instance = wgpu::Instance::default();
+            let adapter =
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: None,
+                    force_fallback_adapter: false,
+                    apply_limit_buckets: false,
+                }))
+                .map_err(|_| RendererError::NoAdapter)?;
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    label: Some("pam-editor GTK stage device"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits:
+                        wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+                    experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                    memory_hints: wgpu::MemoryHints::MemoryUsage,
+                    trace: wgpu::Trace::Off,
+                }))?;
+            let renderer = GpuRenderer::new(&device, &queue, FORMAT);
+            Ok(Self {
+                _instance: instance,
+                device,
+                queue,
+                renderer,
+                target: None,
+            })
+        }
+
+        pub fn frame(
+            &mut self,
+            scene: &StageScene,
+            points: [f32; 2],
+            scale: f32,
+        ) -> Result<StagePixels> {
+            let (size, scale) =
+                preview_size(points, scale, self.device.limits().max_texture_dimension_2d)?;
+            let [width, height] = size;
+            let unpadded = 4 * width;
+            let padded = unpadded.next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
+            if self.target.as_ref().is_none_or(|(old, _)| *old != size) {
+                self.target = Some((
+                    size,
+                    ReadbackTarget::new(&self.device, width, height, padded, 0),
+                ));
+            }
+            let (_, target) = self.target.as_ref().expect("stage readback target");
+            self.renderer.render_stage(
+                RenderTarget {
+                    view: &target.view,
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                    scale_factor: scale,
+                    clear: wgpu::Color::TRANSPARENT,
+                    corner_radii: [0.0; 4],
+                },
+                scene,
+            )?;
+            let mut pending =
+                begin_readback(&self.device, &self.queue, target, width, height, padded, 0);
+            self.device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_secs(5)),
+                })
+                .map_err(|error| RendererError::BufferAccess(error.to_string()))?;
+            pending
+                .receiver
+                .try_recv()
+                .map_err(|_| RendererError::CallbackDropped)?
+                .ok_or(RendererError::CallbackDropped)??;
+            let rgba = collect_rgba(target, unpadded, padded, height)?;
+            Ok(StagePixels { size, rgba })
+        }
+    }
+
+    fn preview_size(points: [f32; 2], scale: f32, device_max: u32) -> Result<([u32; 2], f32)> {
+        let [w, h] = points;
+        if ![w, h, scale]
+            .iter()
+            .all(|value| value.is_finite() && *value > 0.0)
+        {
+            return Err(RendererError::NativeSurface(
+                "invalid GTK stage dimensions".into(),
+            ));
+        }
+        let scale = scale
+            .min(device_max as f32 / w.max(h))
+            .min((MAX_PIXELS / w / h).sqrt());
+        let size = points.map(|value| (value * scale).floor().clamp(1.0, device_max as f32) as u32);
+        Ok((size, scale))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn preview_caps_pixel_memory_and_keeps_camera_scale() {
+            assert_eq!(
+                preview_size([960.0, 540.0], 2.0, 8192).unwrap(),
+                ([1920, 1080], 2.0)
+            );
+            let ([w, h], scale) = preview_size([10_000.0, 5_000.0], 3.0, 8192).unwrap();
+            assert!((w as u64 * h as u64) <= MAX_PIXELS as u64);
+            assert!((w as f32 - 10_000.0 * scale).abs() < 1.0);
+            assert!((h as f32 - 5_000.0 * scale).abs() < 1.0);
+            assert!(preview_size([1.0, f32::NAN], 1.0, 8192).is_err());
+        }
+
+        #[test]
+        fn stage_readback_preserves_rows_and_dark_light_background() {
+            let mut stage = match StageReadback::new() {
+                Ok(stage) => stage,
+                Err(RendererError::NoAdapter) if std::env::var_os("PAM_REQUIRE_WGPU").is_none() => {
+                    return;
+                }
+                Err(error) => panic!("{error}"),
+            };
+            let scene = StageScene::default();
+            let dark = stage.frame(&scene, [71.0, 43.0], 1.0).unwrap();
+            assert_eq!(dark.size, [71, 43], "exercise non-aligned row stride");
+            assert_eq!(dark.rgba.len(), 71 * 43 * 4);
+            assert!(dark.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255));
+            let light = stage
+                .frame(
+                    &StageScene {
+                        dark_background: false,
+                        ..scene
+                    },
+                    [71.0, 43.0],
+                    1.0,
+                )
+                .unwrap();
+            assert!(light.rgba[0] > dark.rgba[0]);
+            assert_eq!(
+                stage
+                    .frame(&StageScene::default(), [32.0, 12.0], 2.0)
+                    .unwrap()
+                    .size,
+                [64, 24]
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use stage::{StagePixels, StageReadback};
 
 fn ensure_not_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
     if cancelled.is_some_and(|cancelled| cancelled.load(Ordering::Relaxed)) {

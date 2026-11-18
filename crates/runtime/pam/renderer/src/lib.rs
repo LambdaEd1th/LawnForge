@@ -11,6 +11,8 @@ pub use gpu::{
     ExportTarget, GpuRenderer, RenderTarget, render_offscreen_frames,
     render_offscreen_frames_into_with_cancel, render_offscreen_frames_with_cancel,
 };
+#[cfg(target_os = "linux")]
+pub use gpu::{StagePixels, StageReadback};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{NativeStageRenderer, NativeViewport};
 pub use scene::{SharedStage, StageScene};

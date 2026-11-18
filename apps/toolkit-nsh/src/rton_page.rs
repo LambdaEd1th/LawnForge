@@ -784,6 +784,7 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                             tab.command(EditorCommand::Undo);
                         }
                     })
+                    .test_id("rton-undo")
                     .disabled(move || state.active.get().is_none_or(|tab| !tab.undo.get())),
                 )
                 .child(
@@ -792,6 +793,7 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                             tab.command(EditorCommand::Redo);
                         }
                     })
+                    .test_id("rton-redo")
                     .disabled(move || state.active.get().is_none_or(|tab| !tab.redo.get())),
                 )
                 .child(
@@ -969,6 +971,7 @@ fn new_menu(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                         false,
                         move || state.new_document(format, i18n),
                     )
+                    .test_id(&format!("rton-new-{}", format.extension()))
                 })),
         )
 }

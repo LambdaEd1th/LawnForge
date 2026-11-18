@@ -163,31 +163,71 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use platform::register;
 
-#[cfg(target_os = "macos")]
-mod platform {
-    use std::collections::HashMap;
-    use std::ptr::NonNull;
-    use std::rc::Rc;
-    use std::sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
+#[cfg(target_os = "windows")]
+#[path = "pam_stage_windows.rs"]
+mod platform;
+
+#[cfg(target_os = "linux")]
+#[path = "pam_stage_linux.rs"]
+mod platform;
+
+// NSH's desktop component props are JSON, whereas PAM documents and decoded
+// textures stay in Rust. Send only a handle, a version and the layout size.
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop {
+    use std::{
+        cell::Cell,
+        collections::HashMap,
+        sync::{
+            LazyLock, Mutex,
+            atomic::{AtomicU64, Ordering},
+        },
     };
 
-    use nsh_platform_macos::{ComponentContext, Components, NativeComponent};
-    use objc2::{MainThreadMarker, rc::Retained};
-    use objc2_app_kit::NSView;
-    use pam_editor_renderer::{NativeStageRenderer, NativeViewport, SharedStage};
+    use pam_editor_renderer::SharedStage;
     use serde_json::{Value, json};
-    use wgpu::rwh::{AppKitDisplayHandle, AppKitWindowHandle};
 
     use super::*;
 
-    const COMPONENT: &str = "pvz-toolkit/pam-stage";
+    pub(super) const COMPONENT: &str = "pvz-toolkit/pam-stage";
     static STAGES: LazyLock<Mutex<HashMap<u64, SharedStage>>> = LazyLock::new(Mutex::default);
     static NEXT_STAGE: AtomicU64 = AtomicU64::new(1);
+
+    pub(super) struct Paint {
+        #[cfg(target_os = "windows")]
+        pub revision: u64,
+        pub points: [f32; 2],
+        pub stage: SharedStage,
+    }
+
+    impl Paint {
+        pub(super) fn read(name: &str, value: Option<&Value>) -> Option<Self> {
+            if name != "paint" {
+                return None;
+            }
+            let value = value?.as_array()?;
+            let id = value.first()?.as_u64()?;
+            #[cfg(target_os = "windows")]
+            let revision = value.get(1)?.as_u64()?;
+            let points = [
+                value.get(2)?.as_f64()? as f32,
+                value.get(3)?.as_f64()? as f32,
+            ];
+            if !points.iter().all(|point| point.is_finite() && *point > 0.0) {
+                return None;
+            }
+            let stage = STAGES.lock().expect("PAM stage registry").get(&id)?.clone();
+            Some(Self {
+                #[cfg(target_os = "windows")]
+                revision,
+                points,
+                stage,
+            })
+        }
+    }
 
     pub(super) fn surface(
         scene: impl Fn([f32; 2]) -> StageScene + 'static,
@@ -203,17 +243,16 @@ mod platform {
         cleanup(move || {
             STAGES.lock().expect("PAM stage registry").remove(&id);
         });
-        let paint_revision = std::cell::Cell::new(0_u64);
+        let revision = Cell::new(0_u64);
         native(COMPONENT)
             .absolute()
             .inset_0()
             .pointer_events(PointerEvents::None)
             .prop("paint", move || {
-                let size = size.get();
-                stage.update(|stage| stage.replace(scene(size)));
-                let revision = paint_revision.get().wrapping_add(1);
-                paint_revision.set(revision);
-                json!([id, revision, size[0], size[1]])
+                let points = size.get();
+                stage.update(|stage| stage.replace(scene(points)));
+                revision.set(revision.get().wrapping_add(1));
+                json!([id, revision.get(), points[0], points[1]])
             })
             .on_native_event(move |event: &NativeEvent| match event.name.as_ref() {
                 "ready" => status.set(Status::Ready),
@@ -227,6 +266,22 @@ mod platform {
                 _ => {}
             })
     }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::ptr::NonNull;
+    use std::rc::Rc;
+
+    use nsh_platform_macos::{ComponentContext, Components, NativeComponent};
+    use objc2::{MainThreadMarker, rc::Retained};
+    use objc2_app_kit::NSView;
+    use pam_editor_renderer::{NativeStageRenderer, NativeViewport, SharedStage};
+    use serde_json::Value;
+    use wgpu::rwh::{AppKitDisplayHandle, AppKitWindowHandle};
+
+    pub(super) use super::desktop::surface;
+    use super::desktop::{COMPONENT, Paint};
 
     pub(crate) fn register(components: &Components) {
         components.register(
@@ -260,23 +315,13 @@ mod platform {
         }
 
         fn set_prop(&mut self, name: &str, value: Option<&Value>) {
-            if name != "paint" || self.inactive {
+            if self.inactive {
                 return;
             }
-            let Some(value) = value.and_then(Value::as_array) else {
+            let Some(paint) = Paint::read(name, value) else {
                 return;
             };
-            let (Some(id), Some(width), Some(height)) = (
-                value.first().and_then(Value::as_u64),
-                value.get(2).and_then(Value::as_f64),
-                value.get(3).and_then(Value::as_f64),
-            ) else {
-                return;
-            };
-            if width <= 0.0 || height <= 0.0 {
-                return;
-            }
-            match self.paint(id, width as f32, height as f32) {
+            match self.paint(paint) {
                 Ok(true) if !self.ready => {
                     self.ready = true;
                     self.ctx.emit("ready", Value::Null);
@@ -291,17 +336,15 @@ mod platform {
     }
 
     impl Host {
-        fn paint(&mut self, id: u64, width: f32, height: f32) -> Result<bool, String> {
+        fn paint(&mut self, paint: Paint) -> Result<bool, String> {
+            let [width, height] = paint.points;
             let Some(window) = self.view.window() else {
                 return Ok(false);
             };
             let scale = window.backingScaleFactor() as f32;
             let physical = [width, height].map(|value| (value * scale).round().max(1.0) as u32);
             if self.renderer.is_none() {
-                let Some(stage) = STAGES.lock().expect("PAM stage registry").get(&id).cloned()
-                else {
-                    return Ok(false);
-                };
+                let stage = paint.stage;
                 let handle = AppKitWindowHandle::new(NonNull::from(&*self.view).cast());
                 // SAFETY: all calls are made by NSH on the main thread, and
                 // the retained NSView outlives the surface (field drop order).

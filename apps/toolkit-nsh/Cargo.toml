@@ -83,6 +83,9 @@ wgpu.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "=0.6.0", default-features = false, features = ["media", "svg"] }
+wgpu.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+futures-channel.workspace = true
+futures-util.workspace = true
 nsh-platform-linux = { version = "=0.6.0", default-features = false, features = ["svg"] }

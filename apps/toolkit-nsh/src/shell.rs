@@ -1,7 +1,6 @@
 use nsh_core::prelude::*;
 use toolkit_ui::{ToolFile, ToolKind};
 
-#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 use crate::{pam_page::pam_page, pam_workspace::PamWorkspace};
 
 use crate::{
@@ -57,7 +56,6 @@ pub(crate) struct Shell {
     reanim: ReanimWorkspace,
     smf: SmfWorkspace,
     compiled: compiled_workspace::Workspace,
-    #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
     pam: PamWorkspace,
 }
 
@@ -69,7 +67,6 @@ impl Shell {
         if route != AppRoute::Newton {
             self.newton.export_menu.set(false);
         }
-        #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         if route != AppRoute::Pam {
             self.pam.stop();
         }
@@ -95,7 +92,6 @@ impl Shell {
             ToolKind::Pak => self.pak.io.busy.get() || self.pak.dialog.with(Option::is_some),
             ToolKind::Dzip => self.dzip.io.busy.get() || self.dzip.dialog.with(Option::is_some),
             ToolKind::Rton => self.rton.busy.get(),
-            #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
             ToolKind::Pam => self.pam.busy.get(),
             ToolKind::CompiledText => self.compiled.io.busy.get(),
             _ => false,
@@ -137,7 +133,6 @@ impl Shell {
                 self.rton
                     .open_extracted(files, i18n::RtonI18n::new(self.locale.get_untracked()));
             }
-            #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
             ToolKind::Pam => {
                 self.open(AppRoute::Pam);
                 self.pam.open_extracted(files);
@@ -152,10 +147,6 @@ impl Shell {
 }
 
 pub(crate) fn available(route: AppRoute) -> bool {
-    #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
-    if route == AppRoute::Pam {
-        return true;
-    }
     matches!(
         route,
         AppRoute::Home
@@ -171,6 +162,7 @@ pub(crate) fn available(route: AppRoute) -> bool {
             | AppRoute::Newton
             | AppRoute::Particle
             | AppRoute::Reanim
+            | AppRoute::Pam
             | AppRoute::Smf
             | AppRoute::CompiledText
     )
@@ -202,7 +194,6 @@ pub(crate) fn shell() -> impl IntoElement {
         reanim: ReanimWorkspace::new(),
         smf: SmfWorkspace::new(),
         compiled: compiled_workspace::Workspace::new(),
-        #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         pam: PamWorkspace::new(),
     };
     effect(move || {
@@ -381,7 +372,6 @@ pub(crate) fn shell() -> impl IntoElement {
                                 AppRoute::Smf => {
                                     smf_page::page(shell.smf, palette, content_width).into_element()
                                 }
-                                #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
                                 AppRoute::Pam => {
                                     pam_page(shell.pam, palette, content_width, shell.locale.get())
                                         .into_element()

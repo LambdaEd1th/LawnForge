@@ -234,6 +234,7 @@ fn action_bar(state: PamWorkspace, palette: Palette, locale: Locale, narrow: boo
                         action(palette, tr(locale, "undo"), UNDO, false, true, move || {
                             state.edit(EditorTab::undo)
                         })
+                        .test_id("pam-undo")
                         .disabled(move || {
                             state.busy.get() || tab.model.with(|model| model.undo_stack.is_empty())
                         }),
@@ -242,6 +243,7 @@ fn action_bar(state: PamWorkspace, palette: Palette, locale: Locale, narrow: boo
                         action(palette, tr(locale, "redo"), REDO, false, true, move || {
                             state.edit(EditorTab::redo)
                         })
+                        .test_id("pam-redo")
                         .disabled(move || {
                             state.busy.get() || tab.model.with(|model| model.redo_stack.is_empty())
                         }),
@@ -904,14 +906,17 @@ fn drawer_content(
             view()
                 .flex_row()
                 .gap(px(6.0))
-                .child(action(
-                    palette,
-                    tr(locale, "reset_view"),
-                    ADJUST,
-                    false,
-                    false,
-                    move || state.reset_view(),
-                ))
+                .child(
+                    action(
+                        palette,
+                        tr(locale, "reset_view"),
+                        ADJUST,
+                        false,
+                        false,
+                        move || state.reset_view(),
+                    )
+                    .test_id("pam-reset-view"),
+                )
                 .child(action(
                     palette,
                     if locale == Locale::ZhCn {
@@ -927,21 +932,24 @@ fn drawer_content(
                         state.zoom(size, size.map(|side| side / 2.0), 0.8);
                     },
                 ))
-                .child(action(
-                    palette,
-                    if locale == Locale::ZhCn {
-                        "放大"
-                    } else {
-                        "Zoom in"
-                    },
-                    PLUS,
-                    false,
-                    true,
-                    move || {
-                        let size = size.get();
-                        state.zoom(size, size.map(|side| side / 2.0), 1.25);
-                    },
-                )),
+                .child(
+                    action(
+                        palette,
+                        if locale == Locale::ZhCn {
+                            "放大"
+                        } else {
+                            "Zoom in"
+                        },
+                        PLUS,
+                        false,
+                        true,
+                        move || {
+                            let size = size.get();
+                            state.zoom(size, size.map(|side| side / 2.0), 1.25);
+                        },
+                    )
+                    .test_id("pam-zoom-in"),
+                ),
         )
         .child(dynamic(move || {
             state.active.get().map(|tab| {

@@ -106,7 +106,6 @@ impl RtonI18n {
     }
 }
 
-#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 pub(crate) fn pam(locale: pam_tool::model::Locale, key: &str) -> String {
     let code = if locale == pam_tool::model::Locale::ZhCn {
         "zh"

@@ -103,3 +103,41 @@ fn sunflower_frames_render_with_visible_and_changing_pixels() {
     let png = pam_editor_formats::encode_png(&rendered[0], 390, 390).expect("encode PNG");
     std::fs::write(output, png).expect("write render artifact");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn gtk_stage_readback_draws_animated_assets_and_responds_to_zoom() {
+    use pam_editor_renderer::{StageReadback, StageScene};
+
+    let loaded = pam_editor_formats::load_pam_document(&sample_files("sunflower")).unwrap();
+    let mut stage = StageScene {
+        boundary: false,
+        ..Default::default()
+    };
+    stage.set_document(Some(Arc::new(loaded.document)));
+    let mut renderer = StageReadback::new().expect("a WGPU device for the GTK stage");
+    let size = [390.0, 390.0];
+    let initial = renderer.frame(&stage, size, 1.0).unwrap();
+    stage.frame = 1;
+    let moved = renderer.frame(&stage, size, 1.0).unwrap();
+    assert_ne!(initial.rgba, moved.rgba, "playback changes visible pixels");
+
+    stage.zoom = 1.25;
+    let zoomed = renderer.frame(&stage, size, 1.0).unwrap();
+    assert_ne!(
+        moved.rgba, zoomed.rgba,
+        "camera scale changes visible pixels"
+    );
+    stage.image_filter.fill(false);
+    let hidden = renderer.frame(&stage, size, 1.0).unwrap();
+    let different = zoomed
+        .rgba
+        .chunks_exact(4)
+        .zip(hidden.rgba.chunks_exact(4))
+        .filter(|(left, right)| left != right)
+        .count();
+    assert!(
+        different > 500,
+        "only {different} pixels changed after hiding the images"
+    );
+}

@@ -26,7 +26,6 @@ impl OpenInTool {
         ToolKind::Pak,
         ToolKind::Dzip,
         ToolKind::Rton,
-        #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         ToolKind::Pam,
         ToolKind::CompiledText,
     ];
