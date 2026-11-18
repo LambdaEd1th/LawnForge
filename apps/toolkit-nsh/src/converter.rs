@@ -216,6 +216,7 @@ pub fn with_drop(
             "dzip-workspace" => "[data-testid='dzip-workspace']",
             "wem-workspace" => "[data-testid='wem-workspace']",
             "bnk-workspace" => "[data-testid='bnk-workspace']",
+            "newton-workspace" => "[data-testid='newton-workspace']",
             _ => unreachable!("unregistered converter workspace"),
         };
         if let Ok(mut events) = drops(selector, false) {

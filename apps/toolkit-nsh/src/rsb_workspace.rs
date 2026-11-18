@@ -25,6 +25,17 @@ type ArchiveInput = std::path::PathBuf;
 #[cfg(target_arch = "wasm32")]
 type ArchiveInput = web_sys::File;
 
+pub(super) fn packet_file_tool(path: &str) -> Option<(ToolKind, &'static str)> {
+    let kind = ToolKind::from_path(path)?;
+    let label = match kind {
+        ToolKind::Newton => "在 NEWTON Manifest 中打开",
+        ToolKind::Rton => "在 RTON Editor 中打开",
+        ToolKind::Wem => "在 WEM Audio 中打开",
+        _ => return None,
+    };
+    Some((kind, label))
+}
+
 #[derive(Clone)]
 pub(crate) struct ArchiveSnapshot {
     pub document: Arc<ArchiveDocument>,
@@ -405,6 +416,20 @@ impl RsbTab {
                 self.finish_export(result);
             }
         });
+    }
+
+    pub fn open_packet_file(self, packet: &PacketDocument, index: usize) {
+        if self.busy() {
+            return;
+        }
+        let Some(file) = packet.files.get(index) else {
+            return;
+        };
+        if let Some((kind, _)) = packet_file_tool(&file.path) {
+            let name = file.path.rsplit(['/', '\\']).next().unwrap_or(&file.path);
+            self.handoff
+                .enqueue(kind, vec![ToolFile::new(name, file.data.clone())]);
+        }
     }
 
     pub fn export_file(self, name: String, packet: Arc<PacketDocument>, index: usize) {

@@ -8241,6 +8241,8 @@ dependencies = [
  "futures-util",
  "hound",
  "js-sys",
+ "newton-manifest",
+ "newton-tool",
  "nsh-base",
  "nsh-core",
  "nsh-i18n",

@@ -20,6 +20,7 @@ impl OpenInTool {
     pub const DESTINATIONS: &[ToolKind] = &[
         ToolKind::Wem,
         ToolKind::Bnk,
+        ToolKind::Newton,
         ToolKind::Pak,
         ToolKind::Dzip,
         ToolKind::Rton,

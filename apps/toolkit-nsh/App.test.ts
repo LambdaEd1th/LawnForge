@@ -1,5 +1,28 @@
 import { expect, open, test } from "nsh/test";
 
+test("edits a NEWTON manifest on the native desktop", async () => {
+  const app = await open(".", { locale: "zh-CN" });
+  await app.setViewport(1440, 960);
+  await app.press("NEWTON Manifest");
+  await app.press("id:newton-new");
+  await app.waitFor("RESOURCES.NEWTON");
+  await app.press("简单组");
+  await app.waitFor("id:newton-add-record");
+  await app.press("id:newton-add-record");
+  await app.waitFor("NEW_RESOURCE_1");
+  await app.type("路径", "assets/plant.txt");
+  await app.press("id:toolkit-nav-toggle");
+  await app.press("PAK Archive");
+  await app.press("id:toolkit-nav-toggle");
+  await app.press("NEWTON Manifest");
+  await app.waitFor("NEW_RESOURCE_1");
+  expect(app.texts()).toContain("assets/plant.txt");
+  await app.press("关闭 RESOURCES.NEWTON");
+  await app.waitFor("id:newton-discard");
+  await app.press("取消");
+  expect(app.texts()).toContain("assets/plant.txt");
+});
+
 test("mounts the WEM and BNK workspaces in the desktop shell", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);

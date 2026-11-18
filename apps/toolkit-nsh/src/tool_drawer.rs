@@ -10,7 +10,7 @@ const PREVIOUS: &str = "m15 6-6 6 6 6";
 #[derive(Clone, Copy)]
 pub(crate) struct ToolDrawer {
     pub open: Signal<bool>,
-    top: Signal<f32>,
+    top: Signal<Option<f32>>,
 }
 
 impl ToolDrawer {
@@ -21,8 +21,19 @@ impl ToolDrawer {
     pub(crate) fn at(top: f32) -> Self {
         Self {
             open: signal(false),
-            top: signal(top),
+            top: signal(Some(top)),
         }
+    }
+
+    pub(crate) fn centered() -> Self {
+        Self {
+            open: signal(false),
+            top: signal(None),
+        }
+    }
+
+    fn default_top() -> f32 {
+        ((window().height.0 - 218.0) / 2.0).max(0.0)
     }
 
     pub(crate) fn overlay<E: IntoElement + 'static>(
@@ -82,7 +93,7 @@ impl ToolDrawer {
                             0.0
                         })
                     })
-                    .top(move || px(self.top.get()))
+                    .top(move || px(self.top.get().unwrap_or_else(Self::default_top)))
                     .w(px(44.0))
                     .h(px(120.0))
                     .gap(px(3.0))
@@ -104,8 +115,10 @@ impl ToolDrawer {
                         let displacement = event.translation.y.0;
                         if !event.cancelled && displacement.abs() >= 4.0 {
                             self.top.update(|top| {
-                                *top = (*top + displacement)
-                                    .clamp(0.0, (window().height.0 - 230.0).max(0.0));
+                                *top = Some(
+                                    (top.unwrap_or_else(Self::default_top) + displacement)
+                                        .clamp(0.0, (window().height.0 - 230.0).max(0.0)),
+                                );
                             });
                         }
                     })

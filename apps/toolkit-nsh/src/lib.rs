@@ -15,6 +15,9 @@ mod converter;
 mod crypt_page;
 mod home;
 mod i18n;
+mod newton_inspector;
+mod newton_page;
+mod newton_workspace;
 mod open_in_tool;
 #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 mod pam_page;

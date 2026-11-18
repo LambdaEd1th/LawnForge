@@ -15,6 +15,8 @@ use crate::{
     home::{dashboard, libraries},
     i18n::{self, I18n, LANGUAGES},
     navigation::AppRoute,
+    newton_page,
+    newton_workspace::Workspace as NewtonWorkspace,
     open_in_tool::OpenInTool,
     preferences::{self, Preference},
     rsb_page::rsb_page,
@@ -47,6 +49,7 @@ pub(crate) struct Shell {
     dzip: ArchiveWorkspace,
     wem: WemWorkspace,
     bnk: BnkWorkspace,
+    newton: NewtonWorkspace,
     smf: SmfWorkspace,
     compiled: compiled_workspace::Workspace,
     #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
@@ -57,6 +60,9 @@ impl Shell {
     pub(crate) fn open(self, route: AppRoute) {
         if route != AppRoute::Wem {
             self.wem.pause();
+        }
+        if route != AppRoute::Newton {
+            self.newton.export_menu.set(false);
         }
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
         if route != AppRoute::Pam {
@@ -72,6 +78,9 @@ impl Shell {
         match kind {
             ToolKind::Wem => self.wem.io.busy.get(),
             ToolKind::Bnk => self.bnk.io.busy.get() || self.bnk.discard.with(Option::is_some),
+            ToolKind::Newton => {
+                self.newton.io.busy.get() || self.newton.discard.with(Option::is_some)
+            }
             ToolKind::Pak => self.pak.io.busy.get() || self.pak.dialog.with(Option::is_some),
             ToolKind::Dzip => self.dzip.io.busy.get() || self.dzip.dialog.with(Option::is_some),
             ToolKind::Rton => self.rton.busy.get(),
@@ -91,6 +100,10 @@ impl Shell {
             ToolKind::Bnk => {
                 self.open(AppRoute::Bnk);
                 self.bnk.open_extracted(files);
+            }
+            ToolKind::Newton => {
+                self.open(AppRoute::Newton);
+                self.newton.open_extracted(files);
             }
             ToolKind::Pak => {
                 self.open(AppRoute::Pak);
@@ -136,6 +149,7 @@ pub(crate) fn available(route: AppRoute) -> bool {
             | AppRoute::Dzip
             | AppRoute::Wem
             | AppRoute::Bnk
+            | AppRoute::Newton
             | AppRoute::Smf
             | AppRoute::CompiledText
     )
@@ -162,6 +176,7 @@ pub(crate) fn shell() -> impl IntoElement {
         dzip: ArchiveWorkspace::new(ArchiveKind::Dzip, open_in_tool),
         wem: WemWorkspace::new(),
         bnk: BnkWorkspace::new(open_in_tool),
+        newton: NewtonWorkspace::new(),
         smf: SmfWorkspace::new(),
         compiled: compiled_workspace::Workspace::new(),
         #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
@@ -323,6 +338,10 @@ pub(crate) fn shell() -> impl IntoElement {
                                 }
                                 AppRoute::Bnk => {
                                     bnk_page::page(shell.bnk, palette, content_width).into_element()
+                                }
+                                AppRoute::Newton => {
+                                    newton_page::page(shell.newton, palette, content_width)
+                                        .into_element()
                                 }
                                 AppRoute::Smf => {
                                     smf_page::page(shell.smf, palette, content_width).into_element()

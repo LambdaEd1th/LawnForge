@@ -1,9 +1,9 @@
-use crate::{NewtonOpenRequest, platform};
+use crate::{NewtonOpenRequest, model::*, platform};
 use dioxus::prelude::*;
 use dioxus_html::{FileData, HasFileData};
 use newton_manifest::{
-    CompositeGroup, Resource, ResourceGroup, ResourceManifest, ResourceType, SimpleGroup, Subgroup,
-    ValidationIssue, ValidationProfile, ValidationReport, ValidationSeverity, from_bytes, to_bytes,
+    Resource, ResourceGroup, ResourceManifest, ResourceType, Subgroup, ValidationIssue,
+    ValidationProfile, ValidationReport, ValidationSeverity,
 };
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use toolkit_ui::{
@@ -12,98 +12,6 @@ use toolkit_ui::{
 };
 
 const NEWTON_PAGE_CSS: Asset = asset!("/assets/newton/page.css");
-const MANIFEST_FILE_ACCEPT: &str = ".newton,.json,.yaml,.yml,.toml,application/json,application/yaml,text/yaml,text/plain,application/octet-stream";
-const GROUP_PAGE_SIZE: usize = 120;
-const RECORD_PAGE_SIZE: usize = 160;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum ManifestFormat {
-    #[default]
-    Newton,
-    Json,
-    Yaml,
-    Toml,
-}
-
-impl ManifestFormat {
-    const ALL: [Self; 4] = [Self::Newton, Self::Json, Self::Yaml, Self::Toml];
-    #[cfg(test)]
-    const TEXT: [Self; 3] = [Self::Json, Self::Yaml, Self::Toml];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Newton => "NEWTON",
-            Self::Json => "JSON",
-            Self::Yaml => "YAML",
-            Self::Toml => "TOML",
-        }
-    }
-
-    const fn description(self) -> &'static str {
-        match self {
-            Self::Newton => "官方二进制清单",
-            Self::Json => "格式化 JSON 文本",
-            Self::Yaml => "易读 YAML 文本",
-            Self::Toml => "TOML 配置文本",
-        }
-    }
-
-    const fn extension(self) -> &'static str {
-        match self {
-            Self::Newton => "newton",
-            Self::Json => "json",
-            Self::Yaml => "yaml",
-            Self::Toml => "toml",
-        }
-    }
-
-    const fn filter_name(self) -> &'static str {
-        match self {
-            Self::Newton => "NEWTON manifest",
-            Self::Json => "JSON document",
-            Self::Yaml => "YAML document",
-            Self::Toml => "TOML document",
-        }
-    }
-
-    const fn filter_extensions(self) -> &'static [&'static str] {
-        match self {
-            Self::Newton => &["newton"],
-            Self::Json => &["json"],
-            Self::Yaml => &["yaml", "yml"],
-            Self::Toml => &["toml"],
-        }
-    }
-
-    const fn export_extension(self) -> &'static str {
-        match self {
-            Self::Newton => "NEWTON",
-            _ => self.extension(),
-        }
-    }
-
-    fn from_file_name(name: &str) -> Self {
-        match name.rsplit_once('.').map(|(_, extension)| extension) {
-            Some(extension) if extension.eq_ignore_ascii_case("json") => Self::Json,
-            Some(extension)
-                if extension.eq_ignore_ascii_case("yaml")
-                    || extension.eq_ignore_ascii_case("yml") =>
-            {
-                Self::Yaml
-            }
-            Some(extension) if extension.eq_ignore_ascii_case("toml") => Self::Toml,
-            _ => Self::Newton,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum ManifestSelection {
-    #[default]
-    Group,
-    Record(usize),
-}
-
 #[derive(Clone)]
 struct ManifestTab {
     id: u64,
@@ -2012,31 +1920,7 @@ fn add_group_by_tab(
         return;
     };
     let mut manifest = write_manifest(&tab.manifest);
-    let index = manifest.groups.len();
-    let id = unique_group_id(
-        &manifest,
-        if composite {
-            "NEW_COMPOSITE"
-        } else {
-            "NEW_GROUP"
-        },
-    );
-    let group = if composite {
-        ResourceGroup::Composite(CompositeGroup {
-            id,
-            resolution: None,
-            parent: None,
-            subgroups: Vec::new(),
-        })
-    } else {
-        ResourceGroup::Simple(SimpleGroup {
-            id,
-            resolution: None,
-            parent: None,
-            resources: Vec::new(),
-        })
-    };
-    manifest.groups.push(group);
+    let index = append_group(&mut manifest, composite);
     drop(manifest);
     tab.selected_group = index;
     tab.selection = ManifestSelection::Group;
@@ -2088,42 +1972,13 @@ fn add_record(
         return;
     };
     let mut manifest = write_manifest(&tab.manifest);
-    let next_slot = manifest.slot_count;
-    let Some(group) = manifest.groups.get_mut(group_index) else {
+    let Some((index, composite)) = append_record(&mut manifest, group_index) else {
         return;
     };
-    let (index, message) = match group {
-        ResourceGroup::Composite(group) => {
-            let index = group.subgroups.len();
-            group.subgroups.push(Subgroup {
-                id: format!("NEW_SUBGROUP_{}", index + 1),
-                resolution: None,
-            });
-            (index, "已添加子组引用。")
-        }
-        ResourceGroup::Simple(group) => {
-            let index = group.resources.len();
-            group.resources.push(Resource {
-                resource_type: ResourceType::File,
-                slot: next_slot,
-                id: format!("NEW_RESOURCE_{}", index + 1),
-                path: String::new(),
-                width: None,
-                height: None,
-                x: None,
-                y: None,
-                ax: None,
-                ay: None,
-                aw: None,
-                ah: None,
-                cols: None,
-                rows: None,
-                atlas: false,
-                parent: None,
-            });
-            manifest.slot_count = next_slot.saturating_add(1);
-            (index, "已添加资源记录。")
-        }
+    let message = if composite {
+        "已添加子组引用。"
+    } else {
+        "已添加资源记录。"
     };
     drop(manifest);
     tab.selection = ManifestSelection::Record(index);
@@ -2146,20 +2001,7 @@ fn delete_record(
         return;
     };
     let mut manifest = write_manifest(&tab.manifest);
-    let Some(group) = manifest.groups.get_mut(group_index) else {
-        return;
-    };
-    let deleted = match group {
-        ResourceGroup::Composite(group) if record_index < group.subgroups.len() => {
-            group.subgroups.remove(record_index);
-            true
-        }
-        ResourceGroup::Simple(group) if record_index < group.resources.len() => {
-            group.resources.remove(record_index);
-            true
-        }
-        _ => false,
-    };
+    let deleted = remove_record(&mut manifest, group_index, record_index);
     drop(manifest);
     if deleted {
         tab.selection = ManifestSelection::Group;
@@ -2284,68 +2126,6 @@ fn save_active_tab(
     });
 }
 
-fn decode_manifest(format: ManifestFormat, bytes: &[u8]) -> Result<ResourceManifest, String> {
-    match format {
-        ManifestFormat::Newton => from_bytes(bytes).map_err(|error| error.to_string()),
-        ManifestFormat::Json => {
-            serde_json::from_slice(bytes).map_err(|error| format!("JSON 解析失败：{error}"))
-        }
-        ManifestFormat::Yaml => {
-            yaml_serde::from_slice(bytes).map_err(|error| format!("YAML 解析失败：{error}"))
-        }
-        ManifestFormat::Toml => {
-            let text =
-                std::str::from_utf8(bytes).map_err(|error| format!("TOML 不是 UTF-8：{error}"))?;
-            toml::from_str(text).map_err(|error| format!("TOML 解析失败：{error}"))
-        }
-    }
-}
-
-fn encode_manifest(format: ManifestFormat, manifest: &ResourceManifest) -> Result<Vec<u8>, String> {
-    match format {
-        ManifestFormat::Newton => to_bytes(manifest).map_err(|error| error.to_string()),
-        ManifestFormat::Json => {
-            let mut bytes = serde_json::to_vec_pretty(manifest)
-                .map_err(|error| format!("JSON 序列化失败：{error}"))?;
-            bytes.push(b'\n');
-            Ok(bytes)
-        }
-        ManifestFormat::Yaml => yaml_serde::to_string(manifest)
-            .map(String::into_bytes)
-            .map_err(|error| format!("YAML 序列化失败：{error}")),
-        ManifestFormat::Toml => toml::to_string_pretty(manifest)
-            .map(String::into_bytes)
-            .map_err(|error| format!("TOML 序列化失败：{error}")),
-    }
-}
-
-fn manifest_export_name(source_name: &str, format: ManifestFormat) -> String {
-    let leaf = source_name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(source_name);
-    let stem = leaf
-        .rsplit_once('.')
-        .map(|(stem, _)| stem)
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or("RESOURCES");
-    format!("{stem}.{}", format.export_extension())
-}
-
-fn unique_group_id(manifest: &ResourceManifest, base: &str) -> String {
-    if !manifest.groups.iter().any(|group| group.id() == base) {
-        return base.to_string();
-    }
-    (2..)
-        .map(|index| format!("{base}_{index}"))
-        .find(|candidate| !manifest.groups.iter().any(|group| group.id() == candidate))
-        .unwrap_or_else(|| format!("{base}_NEW"))
-}
-
-fn nonempty(value: String) -> Option<String> {
-    (!value.trim().is_empty()).then_some(value)
-}
-
 fn optional_u32_text(value: Option<u32>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
 }
@@ -2362,145 +2142,11 @@ fn parse_optional_i32(value: &str) -> Option<i32> {
         .flatten()
 }
 
-fn resource_type_label(resource_type: ResourceType) -> &'static str {
-    match resource_type {
-        ResourceType::Image => "Image",
-        ResourceType::PopAnim => "PopAnim",
-        ResourceType::SoundBank => "SoundBank",
-        ResourceType::File => "File",
-        ResourceType::PrimeFont => "PrimeFont",
-        ResourceType::RenderEffect => "RenderEffect",
-        ResourceType::DecodedSoundBank => "DecodedSoundBank",
-    }
-}
-
-fn resource_type_short(resource_type: ResourceType) -> &'static str {
-    match resource_type {
-        ResourceType::Image => "IMG",
-        ResourceType::PopAnim => "PAM",
-        ResourceType::SoundBank => "BNK",
-        ResourceType::File => "FILE",
-        ResourceType::PrimeFont => "FONT",
-        ResourceType::RenderEffect => "FX",
-        ResourceType::DecodedSoundBank => "WEM",
-    }
-}
-
-fn resource_type_key(resource_type: ResourceType) -> &'static str {
-    resource_type_label(resource_type)
-}
-
-fn resource_type_from_key(value: &str) -> Option<ResourceType> {
-    match value {
-        "Image" => Some(ResourceType::Image),
-        "PopAnim" => Some(ResourceType::PopAnim),
-        "SoundBank" => Some(ResourceType::SoundBank),
-        "File" => Some(ResourceType::File),
-        "PrimeFont" => Some(ResourceType::PrimeFont),
-        "RenderEffect" => Some(ResourceType::RenderEffect),
-        "DecodedSoundBank" => Some(ResourceType::DecodedSoundBank),
-        _ => None,
-    }
-}
-
-fn resource_type_options() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("Image", "Image"),
-        ("PopAnim", "PopAnim"),
-        ("SoundBank", "SoundBank"),
-        ("File", "File"),
-        ("PrimeFont", "PrimeFont"),
-        ("RenderEffect", "RenderEffect"),
-        ("DecodedSoundBank", "DecodedSoundBank"),
-    ]
-}
-
 fn manifest_tab_class(active: bool, dirty: bool) -> &'static str {
     match (active, dirty) {
         (true, true) => "newton-tab ui-document-tab is-active is-dirty",
         (true, false) => "newton-tab ui-document-tab is-active",
         (false, true) => "newton-tab ui-document-tab is-dirty",
         (false, false) => "newton-tab ui-document-tab",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_manifest() -> ResourceManifest {
-        ResourceManifest {
-            slot_count: 2,
-            groups: vec![
-                ResourceGroup::Composite(CompositeGroup {
-                    id: "ManifestGroup".into(),
-                    resolution: Some(1536),
-                    parent: None,
-                    subgroups: vec![Subgroup {
-                        id: "ManifestGroup_1536".into(),
-                        resolution: Some(1536),
-                    }],
-                }),
-                ResourceGroup::Simple(SimpleGroup {
-                    id: "ManifestGroup_1536".into(),
-                    resolution: Some(1536),
-                    parent: Some("ManifestGroup".into()),
-                    resources: vec![Resource {
-                        resource_type: ResourceType::Image,
-                        slot: 1,
-                        id: "IMAGE_TEST".into(),
-                        path: "images/test.ptx".into(),
-                        width: Some(64),
-                        height: Some(32),
-                        x: Some(-2),
-                        y: Some(3),
-                        ax: Some(4),
-                        ay: Some(5),
-                        aw: Some(60),
-                        ah: Some(28),
-                        cols: Some(1),
-                        rows: Some(1),
-                        atlas: true,
-                        parent: Some("IMAGE_ATLAS".into()),
-                    }],
-                }),
-            ],
-        }
-    }
-
-    #[test]
-    fn every_export_format_round_trips_the_semantic_manifest() {
-        let expected = sample_manifest();
-        for format in ManifestFormat::TEXT {
-            let encoded = encode_manifest(format, &expected)
-                .unwrap_or_else(|error| panic!("{} encode failed: {error}", format.label()));
-            let decoded = decode_manifest(format, &encoded)
-                .unwrap_or_else(|error| panic!("{} decode failed: {error}", format.label()));
-            assert_eq!(decoded, expected, "{} round trip", format.label());
-        }
-    }
-
-    #[test]
-    fn format_detection_and_export_names_follow_extensions() {
-        assert_eq!(
-            ManifestFormat::from_file_name("RESOURCES.NEWTON"),
-            ManifestFormat::Newton
-        );
-        assert_eq!(
-            ManifestFormat::from_file_name("resources.JSON"),
-            ManifestFormat::Json
-        );
-        assert_eq!(
-            ManifestFormat::from_file_name("resources.yml"),
-            ManifestFormat::Yaml
-        );
-        assert_eq!(
-            ManifestFormat::from_file_name("resources.toml"),
-            ManifestFormat::Toml
-        );
-        assert_eq!(
-            manifest_export_name("folder/RESOURCES.NEWTON", ManifestFormat::Yaml),
-            "RESOURCES.yaml"
-        );
     }
 }

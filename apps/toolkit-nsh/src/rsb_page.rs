@@ -11,7 +11,7 @@ use rsb_tool::{
 
 use crate::{
     rsb_resources,
-    rsb_workspace::{ArchiveSnapshot, RsbTab, RsbWorkspace},
+    rsb_workspace::{ArchiveSnapshot, RsbTab, RsbWorkspace, packet_file_tool},
     ui::{Palette, button, card, icon, label},
 };
 
@@ -639,8 +639,17 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
                             let kind = file_kind(&file.path, file.is_part1);
                             let size = format_bytes(file.data.len() as u64);
                             let saved_name = name.clone();
+                            let open = packet_file_tool(&file.path).map(|(_, title)| {
+                                let packet = packet.clone();
+                                icon_action(palette, title, FOLDER, move || {
+                                    tab.open_packet_file(&packet, file_index);
+                                })
+                                .disabled(move || tab.busy())
+                                .test_id("rsb-open-packet-file")
+                            });
                             let packet = packet.clone();
                             row_layout(palette, 38.0)
+                                .test_id("rsb-packet-file-row")
                                 .child(
                                     view()
                                         .flex_1()
@@ -655,6 +664,7 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
                                 )
                                 .child((!narrow).then(|| column(palette, kind, 116.0)))
                                 .child((!narrow).then(|| column(palette, size, 92.0)))
+                                .child(open)
                                 .child(
                                     action(palette, "导出文件", move || {
                                         tab.export_file(

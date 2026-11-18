@@ -17,6 +17,8 @@ crypt-data-tool = { path = "../../crates/tools/crypt-data-tool", default-feature
 dzip.workspace = true
 dzip-tool = { path = "../../crates/tools/dzip-tool", default-features = false }
 hound.workspace = true
+newton-manifest.workspace = true
+newton-tool = { path = "../../crates/tools/newton-tool", default-features = false }
 nsh-base = { version = "=0.6.0", default-features = false, features = ["editor", "highlight"] }
 nsh-core = { version = "=0.6.0", features = ["svg"] }
 pak-archive.workspace = true

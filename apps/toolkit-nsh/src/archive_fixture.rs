@@ -240,6 +240,62 @@ fn write_audio_fixtures_when_requested() {
 }
 
 #[test]
+fn write_newton_fixtures_when_requested() {
+    let Some(dir) = std::env::var_os("NSH_NEWTON_FIXTURE_DIR").map(PathBuf::from) else {
+        return;
+    };
+    fs::create_dir_all(&dir).unwrap();
+    let manifest: newton_manifest::ResourceManifest = serde_json::from_value(serde_json::json!({
+        "slot_count": 1,
+        "groups": [{
+            "type": "simple",
+            "id": "FIXTURE_COMMON",
+            "resources": [{"type": "File", "slot": 0, "id": "FIXTURE_FILE", "path": "assets/file.txt"}],
+        }],
+    }))
+    .unwrap();
+    let bytes = newton_manifest::to_bytes(&manifest).unwrap();
+    fs::write(dir.join("fixture.NEWTON"), &bytes).unwrap();
+    let archive = PakArchive::new(
+        EncodeOptions::default(),
+        vec![PakEntry::new("PAK_RESOURCES.NEWTON", bytes.clone())],
+    )
+    .unwrap();
+    fs::write(
+        dir.join("newton.pak"),
+        pak_archive::to_bytes(&archive).unwrap(),
+    )
+    .unwrap();
+    if let Some(base) = std::env::var_os("NSH_ARCHIVE_RSB_BASE") {
+        use rsb_archive::{RsbArchiveEdit, RsgPacketAddition, RsgPacketGroup, UnpackedFile};
+        let rebuilt = rsb_archive::rebuild_rsb(
+            &fs::read(base).unwrap(),
+            &RsbArchiveEdit {
+                added_packets: vec![RsgPacketAddition {
+                    name: "Manifest_Newton_Common".into(),
+                    version: 4,
+                    compression_flags: 3,
+                    files: vec![UnpackedFile {
+                        path: "RSB_RESOURCES.NEWTON".into(),
+                        data: bytes,
+                        is_part1: false,
+                        part1_info: None,
+                    }],
+                    group: Some(RsgPacketGroup {
+                        name: "Manifest_Newton_Common".into(),
+                        is_composite: false,
+                        category: ["0".into(), String::new()],
+                    }),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs::write(dir.join("newton.rsb"), rebuilt).unwrap();
+    }
+}
+
+#[test]
 fn directory_edits_leave_similar_prefixes_alone() {
     let mut model = Document::pak("sample.pak".into(), flat());
     model
