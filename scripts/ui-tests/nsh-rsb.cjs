@@ -167,16 +167,16 @@ async function sortResources(page, engine) {
   await page.waitForFunction(() => {
     const rows = [...document.querySelectorAll('[data-testid="rsb-resource-row"]')];
     return rows.length === 2 && rows.every(row =>
-      /^\d+(\.\d+)?\s+(B|KB|MB|GB|TB)$/.test(row.lastElementChild?.textContent.trim() || ''));
+      /^\d+(\.\d+)?\s+(B|KB|MB|GB|TB)$/.test(row.querySelector('[data-testid="rsb-resource-size"]')?.textContent.trim() || ''));
   });
   const read = () => rows.evaluateAll(nodes => nodes.map(node => {
-    const [amount, unit] = node.lastElementChild.textContent.trim().split(/\s+/);
+    const [amount, unit] = node.querySelector('[data-testid="rsb-resource-size"]').textContent.trim().split(/\s+/);
     return {
       id: node.getAttribute('aria-label'),
       bytes: Number(amount) * 1024 ** ['B', 'KB', 'MB', 'GB', 'TB'].indexOf(unit),
     };
   }));
-  const size = button('大小');
+  const size = button('文件大小');
   await size.click();
   await size.getByText(/↑/).waitFor();
   const ascending = await read();
@@ -212,6 +212,168 @@ async function alpha(page, bytes) {
   }, bytes.toString('base64'));
 }
 
+function storedZipEntries(zip) {
+  const entries = new Map();
+  let offset = 0;
+  while (offset + 30 <= zip.length && zip.readUInt32LE(offset) === 0x04034b50) {
+    assert.equal(zip.readUInt16LE(offset + 6) & 8, 0, 'seekable ZIP entries have sizes in their headers');
+    assert.equal(zip.readUInt16LE(offset + 8), 0, 'resources are stored without recompression');
+    const size = zip.readUInt32LE(offset + 18);
+    const nameLength = zip.readUInt16LE(offset + 26);
+    const extraLength = zip.readUInt16LE(offset + 28);
+    const name = zip.subarray(offset + 30, offset + 30 + nameLength).toString();
+    const start = offset + 30 + nameLength + extraLength;
+    assert.ok(!entries.has(name));
+    entries.set(name, zip.subarray(start, start + size));
+    offset = start + size;
+  }
+  assert.equal(zip.readUInt32LE(offset), 0x02014b50, 'ZIP has a central directory');
+  return entries;
+}
+
+async function pauseNextPacket(page) {
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    const gate = window.rsbExportGate = { resume: null };
+    Worker.prototype.postMessage = function(message, ...transfer) {
+      if (message?.request?.kind === 'unpack' && !gate.resume) {
+        gate.resume = () => {
+          Worker.prototype.postMessage = post;
+          post.call(this, message, ...transfer);
+        };
+        return;
+      }
+      return post.call(this, message, ...transfer);
+    };
+  });
+  return {
+    wait: () => page.waitForFunction(() => !!window.rsbExportGate?.resume),
+    resume: () => page.evaluate(() => window.rsbExportGate.resume()),
+  };
+}
+
+async function interactions(page, engine) {
+  await setup(page);
+  const { id, button, tab, row, ready, pick, download } = controls(page);
+  const list = id('rsb-resource-list');
+  const folder = name => list.getByTestId('rsb-resource-folder').and(button(name));
+  const batchButton = count => button(`导出所选 (${count})`);
+  const preview = id('rsb-image-preview');
+  await pick(id('rsb-open'), fixture);
+  await id('rsb-show-resources').click();
+  await ready();
+  await id('rsb-resource-table').waitFor();
+
+  // A browser may keep incrementing click detail at the old coordinates
+  // even though navigation replaced the row. Select, don't open, on press 3.
+  await folder('atlases').dblclick();
+  await row('ATLAS').waitFor();
+  const atlas = await row('ATLAS').boundingBox();
+  await page.mouse.click(atlas.x + atlas.width / 2, atlas.y + atlas.height / 2, { clickCount: 3 });
+  await id('rsb-resource-details').getByText('ATLAS', { exact: true }).waitFor();
+  assert.equal(await preview.count(), 0, 'first press on a replacement row must not open it');
+  await page.mouse.click(atlas.x + atlas.width / 2, atlas.y + atlas.height / 2, { clickCount: 4 });
+  await preview.waitFor();
+  await button('关闭预览').click();
+  await button('上一级').click();
+
+  // Keyboard shortcuts work with focus inside the list. Mouse modifiers
+  // and a checkbox can each change the selection without opening folders.
+  await folder('data').focus();
+  await page.keyboard.press('Control+a');
+  await page.waitForFunction(() => {
+    const label = document.querySelector('[data-testid="rsb-export-selected"]')?.getAttribute('aria-label');
+    return Number(label?.match(/\((\d+)\)$/)?.[1]) >= 3;
+  });
+  await page.keyboard.press('Escape');
+  await batchButton(0).waitFor();
+  await folder('data').click();
+  await folder('images').click({ modifiers: ['Control'] });
+  await batchButton(2).waitFor();
+  const checkImages = folder('images').getByTestId('rsb-resource-check');
+  await checkImages.click();
+  await batchButton(1).waitFor();
+  await checkImages.click();
+  await batchButton(2).waitFor();
+
+  await id('rsb-view-grid').click();
+  await id('rsb-resource-grid').waitFor();
+  await page.waitForFunction(() => {
+    const tiles = Array.from(document.querySelectorAll('[data-testid="rsb-resource-grid"] [data-testid="rsb-resource-folder"]'));
+    if (tiles.length < 2) return false;
+    const [a, b] = tiles.map(tile => tile.getBoundingClientRect());
+    return Math.abs(a.top - b.top) < 1 && b.left > a.right;
+  });
+  await batchButton(2).waitFor();
+  if (screenshots) {
+    fs.mkdirSync(screenshots, { recursive: true });
+    await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-resources-grid-dark.png`) });
+  }
+  const zipName = path.basename(fixture).replace(/\.[^.]+$/, '') + '-resources.zip';
+  const file = await download(batchButton(2), zipName);
+  const entries = storedZipEntries(fs.readFileSync(await file.path()));
+  assert.deepEqual([...entries.keys()].sort(), ['data/config.txt', 'images/leaf.png']);
+  assert.equal(entries.get('data/config.txt').toString(), 'original config');
+  assert.deepEqual(await alpha(page, entries.get('images/leaf.png')), [255, 255, 255, 255]);
+
+  // Freeze only the next packet request, so cancellation is a visible UI
+  // action during a real read. Resume it and prove no second ZIP downloads.
+  const pendingExport = await pauseNextPacket(page);
+  const cancelledDownloads = [];
+  page.on('download', file => cancelledDownloads.push(file.suggestedFilename()));
+  await batchButton(2).click();
+  await pendingExport.wait();
+  await id('rsb-cancel-export').click();
+  await pendingExport.resume();
+  await id('rsb-status').getByText('已取消导出，未保存文件', { exact: true }).waitFor();
+  assert.deepEqual(cancelledDownloads, []);
+
+  // The detail pane opens a folder without a double click. For a child
+  // sprite its physical location is the parent atlas, not a separate PNG.
+  const details = id('rsb-resource-details');
+  await folder('images').click();
+  await details.getByText('包含资源（含子目录）', { exact: true }).waitFor();
+  await details.getByRole('button', { name: '打开文件夹', exact: true }).click();
+  await row('LEAF').click();
+  await details.getByTestId('rsb-locate-file').click();
+  await id('rsb-file-browser').getByText(/Textures_768\s*\/\s*atlases/i).waitFor();
+  const selectedAtlas = id('rsb-packet-file-row').and(page.getByRole('row', { selected: true }));
+  await selectedAtlas.getByText(/test\.ptx/i).waitFor();
+  await id('rsb-show-resources').click();
+  await ready();
+  await row('LEAF').waitFor();
+
+  // A background locate must never jump to the physical view of another
+  // tab. The original tab's close button re-enables when the job completes.
+  const sourceName = path.basename(fixture);
+  const pendingLocate = await pauseNextPacket(page);
+  await details.getByTestId('rsb-locate-file').click();
+  await pendingLocate.wait();
+  const sourceBusy = button(`关闭 ${sourceName}`).and(page.locator('[aria-disabled="true"], [disabled]'));
+  await sourceBusy.waitFor();
+  await pick(id('rsb-new-tab'), {
+    name: 'other-resource.rsb', mimeType: 'application/octet-stream', buffer: fs.readFileSync(fixture),
+  });
+  await tab('other-resource.rsb').waitFor();
+  await pendingLocate.resume();
+  await sourceBusy.waitFor({ state: 'hidden' });
+  await ready();
+  assert.equal(await id('rsb-file-browser').count(), 0);
+  await tab(sourceName).click();
+  await row('LEAF').waitFor();
+  await button('上一级').click();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await folder('images').dblclick();
+  await row('LEAF').waitFor();
+  await id('rsb-view-list').click();
+  await id('rsb-resource-table').waitFor();
+  await row('LEAF').click();
+  await batchButton(1).waitFor();
+  assert.equal(await preview.count(), 0, 'changing views does not carry a press into the new layout');
+  console.log(engine, 'list + grid, matching clicks, selection, recursive ZIP, cancel and physical file location: OK');
+}
+
 async function small(page, engine) {
   await setup(page);
   const { id, button, tab, dialog, search, ready, pick, select, rename, save, download } = controls(page);
@@ -227,7 +389,7 @@ async function small(page, engine) {
   if (screenshots) await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-resources-dark.png`) });
 
   await select('LEAF');
-  const before = await download(button('导出资源'), 'leaf.png');
+  const before = await download(button('导出所选 (1)'), 'leaf.png');
   assert.deepEqual(await alpha(page, fs.readFileSync(await before.path())), [255, 255, 255, 255]);
   await button('编辑定义').click();
   await dialog.getByRole('textbox', { name: '裁剪 X', exact: true }).fill('9');
@@ -256,7 +418,7 @@ async function small(page, engine) {
   await button('预览').click();
   await id('rsb-image-preview').waitFor();
   await button('关闭预览').click();
-  const after = await download(button('导出资源'), 'leaf.png');
+  const after = await download(button('导出所选 (1)'), 'leaf.png');
   assert.deepEqual(await alpha(page, fs.readFileSync(await after.path())), [0, 0, 0, 0]);
 
   await button(`关闭 ${filename}`).click();
@@ -275,7 +437,7 @@ async function small(page, engine) {
   await ready();
   await select('RENAMED_ATLAS');
   await select('LEAF');
-  const reopened = await download(button('导出资源'), 'leaf.png');
+  const reopened = await download(button('导出所选 (1)'), 'leaf.png');
   assert.deepEqual(await alpha(page, fs.readFileSync(await reopened.path())), [0, 0, 0, 0]);
   await search.fill('');
 
@@ -497,9 +659,14 @@ async function check(engine, files, byteLengths) {
       await run(page => real(page, engine.name(), files, byteLengths));
       return;
     }
+    if (scope === 'interaction') {
+      await run(page => interactions(page, engine.name()));
+      return;
+    }
     if (scope !== 'large') {
       await run(page => small(page, engine.name()));
       await run(page => sortResources(page, engine.name()));
+      await run(page => interactions(page, engine.name()));
     }
     if (scope !== 'small') await run(page => large(page, engine.name(), ...files, byteLengths));
   } finally {
@@ -508,7 +675,7 @@ async function check(engine, files, byteLengths) {
 }
 
 (async () => {
-  assert.ok(['all', 'large', 'small', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
+  assert.ok(['all', 'large', 'small', 'interaction', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
   if (scope !== 'real') assert.ok(fs.existsSync(fixture), `Generate the RSB edit fixture first: ${fixture}`);
   const realFiles = [process.env.RSB_REAL_FIRST, process.env.RSB_REAL_SECOND];
   if (scope === 'real') {

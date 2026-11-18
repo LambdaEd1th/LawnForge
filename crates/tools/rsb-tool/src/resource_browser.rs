@@ -71,6 +71,7 @@ pub struct BrowserSelection {
     pub targets: BTreeSet<BrowserTarget>,
     pub focused: Option<BrowserTarget>,
     anchor: Option<usize>,
+    last_press: Option<(BrowserTarget, u32)>,
 }
 
 impl BrowserSelection {
@@ -78,6 +79,7 @@ impl BrowserSelection {
         let Some(item) = items.get(index) else {
             return;
         };
+        self.clear_press();
         self.focused = Some(item.target.clone());
         if range {
             let start = self
@@ -104,11 +106,41 @@ impl BrowserSelection {
         }
     }
 
+    /// Detect a double press on a logical item. A backend's spatial click
+    /// count can outlive the row that used to occupy that screen position.
+    pub fn press(
+        &mut self,
+        items: &[BrowserItem],
+        index: usize,
+        clicks: u32,
+        toggle: bool,
+        range: bool,
+    ) -> bool {
+        let Some(item) = items.get(index) else {
+            return false;
+        };
+        let activate = clicks > 1
+            && self
+                .last_press
+                .as_ref()
+                .is_some_and(|(target, count)| target == &item.target && *count == clicks - 1);
+        self.select(items, index, toggle, range);
+        if !activate {
+            self.last_press = Some((item.target.clone(), clicks));
+        }
+        activate
+    }
+
+    pub fn clear_press(&mut self) {
+        self.last_press = None;
+    }
+
     pub fn all(items: &[BrowserItem]) -> Self {
         Self {
             targets: items.iter().map(|item| item.target.clone()).collect(),
             focused: items.first().map(|item| item.target.clone()),
             anchor: Some(0),
+            last_press: None,
         }
     }
 
@@ -122,16 +154,21 @@ impl BrowserSelection {
                     indices.insert(*index);
                     None
                 }
-                BrowserTarget::Folder(path) => Some(path),
+                BrowserTarget::Folder(path) => Some(path.as_str()),
             })
-            .collect::<Vec<_>>();
+            .collect::<BTreeSet<_>>();
         if !folders.is_empty() {
             for (index, path) in tree.paths.iter().enumerate() {
-                if folders
-                    .iter()
-                    .any(|folder| is_descendant(&path.folder, folder))
-                {
-                    indices.insert(index);
+                let mut folder = path.folder.as_str();
+                loop {
+                    if folders.contains(folder) {
+                        indices.insert(index);
+                        break;
+                    }
+                    if folder.is_empty() {
+                        break;
+                    }
+                    folder = parent_path(folder);
                 }
             }
         }
@@ -493,6 +530,27 @@ pub fn item_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn click_counts_do_not_activate_a_replacement_at_the_same_position() {
+        let folder = BrowserItem {
+            target: BrowserTarget::Folder("atlases".into()),
+            count: 1,
+        };
+        let file = BrowserItem {
+            target: BrowserTarget::Resource(0),
+            count: 1,
+        };
+        let mut selection = BrowserSelection::default();
+        assert!(!selection.press(std::slice::from_ref(&folder), 0, 1, false, false));
+        assert!(selection.press(&[folder], 0, 2, false, false));
+        assert!(!selection.press(std::slice::from_ref(&file), 0, 3, false, false));
+        assert_eq!(selection.focused, Some(file.target.clone()));
+        assert!(selection.press(std::slice::from_ref(&file), 0, 4, false, false));
+        assert!(!selection.press(std::slice::from_ref(&file), 0, 5, false, false));
+        selection.select(std::slice::from_ref(&file), 0, false, false);
+        assert!(!selection.press(&[file], 0, 6, false, false));
+    }
     use crate::resources::{
         FileSizeMap, ManifestData, ResourceEntry, ResourceLocation, build_catalog,
         build_catalog_with_sizes, normalize_path,

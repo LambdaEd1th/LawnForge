@@ -553,6 +553,13 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
         }
     });
     let name = packet.record.info.name.clone();
+    let located = tab.packet_focus.get_untracked().and_then(|file| {
+        items.with_untracked(|items| {
+            items.iter().position(
+                |item| matches!(item, BrowserItem::File { file_index, .. } if *file_index == file),
+            )
+        })
+    });
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -566,6 +573,7 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
                 .child(icon_action(palette, "返回归档", LEFT, move || {
                     batch(|| {
                         tab.packet_query.set(String::new());
+                        tab.packet_focus.set(None);
                         tab.packet.set(None);
                     });
                 }))
@@ -576,6 +584,7 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
                                 path.pop();
                             });
                             tab.packet_query.set(String::new());
+                            tab.packet_focus.set(None);
                         });
                     })
                     .disabled(move || tab.packet_dir.with(Vec::is_empty)),
@@ -591,9 +600,11 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
                     label(path, 12.0, 625, palette.ink).number_of_lines(1)
                 })))
                 .child(
-                    input_field(palette, "搜索文件", tab.packet_query, || {})
-                        .w(px(if narrow { 110.0 } else { 220.0 }))
-                        .role(AccessibilityRole::Search),
+                    input_field(palette, "搜索文件", tab.packet_query, move || {
+                        tab.packet_focus.set(None)
+                    })
+                    .w(px(if narrow { 110.0 } else { 220.0 }))
+                    .role(AccessibilityRole::Search),
                 ),
         )
         .child(table_header(
@@ -620,6 +631,7 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
                                     batch(|| {
                                         tab.packet_dir.set(path.clone());
                                         tab.packet_query.set(String::new());
+                                        tab.packet_focus.set(None);
                                     });
                                 })
                                 .flex_1()
@@ -650,6 +662,19 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
                             let packet = packet.clone();
                             row_layout(palette, 38.0)
                                 .test_id("rsb-packet-file-row")
+                                .role(AccessibilityRole::Row)
+                                .accessibility_state(move || AccessibilityState {
+                                    selected: tab.packet_focus.get() == Some(file_index),
+                                    ..Default::default()
+                                })
+                                .bg(move || {
+                                    rgb(if tab.packet_focus.get() == Some(file_index) {
+                                        palette.accent_soft
+                                    } else {
+                                        palette.card
+                                    })
+                                })
+                                .on_press(move || tab.packet_focus.set(Some(file_index)))
                                 .child(
                                     view()
                                         .flex_1()
@@ -680,6 +705,9 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
                     }
                 },
             )
+            .when(located.is_some(), |list| {
+                list.initial_scroll_index(located.unwrap_or_default())
+            })
             .test_id("rsb-packet-files"),
         )
 }
@@ -799,8 +827,13 @@ pub(super) fn input_field(
         .text_size(px(12.0))
 }
 
-pub(super) fn action(palette: Palette, title: &'static str, run: impl Fn() + 'static) -> View {
-    button(title, run)
+pub(super) fn action(
+    palette: Palette,
+    title: impl Into<SharedString>,
+    run: impl Fn() + 'static,
+) -> View {
+    let title = title.into();
+    button(title.clone(), run)
         .h(px(30.0))
         .px(px(9.0))
         .rounded(px(7.0))

@@ -1,4 +1,11 @@
-use std::{collections::BTreeSet, future::Future, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    future::Future,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use nsh_core::{
     element::{SignalEquals, create_root, signal_with},
@@ -6,14 +13,17 @@ use nsh_core::{
 };
 use rsb_tool::{
     archive_save,
-    domain::{ArchiveDocument, PacketDocument},
+    domain::{ArchiveDocument, PacketDocument, archive_path_components},
     editing::{self, AddedFile, PacketEdits, RemovedPackets},
     preview::PreviewAsset,
     processing,
     resource_actions::{self, ResourceReader},
     resource_browser::{BrowserSelection, BrowserTarget, DirectoryIndex, NavigationHistory},
     resource_edit::{self, ResourceDraft, ResourceEditMode},
-    resources::{MappedResource, MappingState, ResourceCatalog, ResourceEntry},
+    resources::{
+        MappedResource, MappingState, ResourceCatalog, ResourceEntry, ResourceLocation,
+        normalize_path,
+    },
     view_model::BrowserSort,
 };
 use toolkit_ui::{ToolFile, ToolKind};
@@ -112,12 +122,15 @@ pub(crate) struct RsbTab {
     pub open_as: Signal<String>,
     pub sort: Signal<BrowserSort>,
     pub selection: Signal<BrowserSelection>,
+    pub grid: Signal<bool>,
     pub details: Signal<bool>,
     pub packet: Signal<Option<Arc<PacketDocument>>>,
+    pub packet_focus: Signal<Option<usize>>,
     pub packet_dir: Signal<Vec<String>>,
     pub packet_query: Signal<String>,
     pub packet_sort: Signal<BrowserSort>,
     pub operation: Signal<Option<&'static str>>,
+    pub export_cancel: Signal<Option<Arc<AtomicBool>>>,
     pub notice: Signal<Option<(String, bool)>>,
     pub draft: Signal<Option<ResourceDraft>>,
     pub draft_error: Signal<Option<String>>,
@@ -266,6 +279,7 @@ impl RsbTab {
                     Ok(packet) => {
                         self.packet_dir.set(Vec::new());
                         self.packet_query.set(String::new());
+                        self.packet_focus.set(None);
                         self.packet.set(Some(packet));
                     }
                     Err(error) => self.status(error, true),
@@ -367,22 +381,54 @@ impl RsbTab {
         });
     }
 
-    pub fn export_resource(self, row: MappedResource) {
-        if !resource_actions::can_extract(&row) || !self.begin("正在提取资源…") {
+    pub fn export_selected(self, ready: &Arc<CatalogView>, indices: Arc<Vec<usize>>) {
+        if indices.is_empty()
+            || !self.scan.with_untracked(
+                |scan| matches!(scan, Scan::Ready(current) if Arc::ptr_eq(ready, current)),
+            )
+            || !self.begin("正在导出所选资源…")
+        {
             return;
         }
+        let catalog = ready.catalog.clone();
         let snapshot = self.data.get_untracked();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.export_cancel.set(Some(stop.clone()));
         self.task(async move {
-            let result = async {
-                let file = snapshot.reader().extract(&row).await?;
-                let name = file.name.rsplit('/').next().unwrap_or(&file.name);
-                save_small_file(name, file.bytes).await
-            }
+            let result = crate::rsb_export::selected(
+                snapshot.reader(),
+                catalog,
+                indices,
+                &snapshot.document.display_name,
+                stop,
+            )
             .await;
             if self.owner.is_live() {
-                self.finish_export(result);
+                batch(|| {
+                    self.export_cancel.set(None);
+                    self.operation.set(None);
+                    match result {
+                        Ok(result) => self.status(result.message(), false),
+                        Err(error) => self.status(format!("导出失败：{error}"), true),
+                    }
+                });
             }
         });
+    }
+
+    pub fn cancel_export(self) {
+        if self.stop_export() {
+            self.operation.set(Some("正在取消，等待当前解码结束…"));
+        }
+    }
+
+    fn stop_export(self) -> bool {
+        self.export_cancel.with_untracked(|stop| {
+            stop.as_deref().is_some_and(|flag| {
+                flag.store(true, Ordering::Relaxed);
+                true
+            })
+        })
     }
 
     pub fn export_packet(self, index: usize, name: String) {
@@ -582,6 +628,7 @@ impl RsbTab {
                             data.ptx = commit.ptx;
                         });
                         self.packet.set(None);
+                        self.packet_focus.set(None);
                         self.cancel_draft();
                         self.refresh(selection);
                         self.status(commit.message, false);
@@ -631,6 +678,7 @@ impl RsbWorkspace {
         let tabs = signal(Vec::<RsbTab>::new());
         cleanup(move || {
             for tab in tabs.get_untracked() {
+                tab.stop_export();
                 tab.owner.dispose();
             }
         });
@@ -674,12 +722,15 @@ impl RsbWorkspace {
                 open_as: signal(String::new()),
                 sort: signal(BrowserSort::default()),
                 selection: signal(BrowserSelection::default()),
+                grid: signal(false),
                 details: signal(true),
                 packet: signal(None),
+                packet_focus: signal(None),
                 packet_dir: signal(Vec::new()),
                 packet_query: signal(String::new()),
                 packet_sort: signal(BrowserSort::default()),
                 operation: signal(None),
+                export_cancel: signal_with(None, SignalEquals::Never),
                 notice: signal(None),
                 draft: signal_with(None, SignalEquals::Never),
                 draft_error: signal(None),
@@ -710,6 +761,65 @@ impl RsbWorkspace {
             if open && let Some(tab) = self.active.get_untracked() {
                 tab.ensure_scan();
             }
+        });
+    }
+
+    pub fn locate_resource(self, tab: RsbTab, location: ResourceLocation) {
+        if self.active.get_untracked() != Some(tab) || !tab.begin("正在定位资源文件…") {
+            return;
+        }
+        let snapshot = tab.data.get_untracked();
+        tab.task(async move {
+            let result = async {
+                let packet = if let Some(edited) = snapshot.edits.get(&location.packet_index) {
+                    edited.document.clone()
+                } else {
+                    Arc::new(
+                        processing::load_manifest_packet(snapshot.document, location.packet_index)
+                            .await?,
+                    )
+                };
+                let normalized = normalize_path(&location.path);
+                let index = packet
+                    .files
+                    .iter()
+                    .position(|file| file.path == location.path)
+                    .or_else(|| {
+                        packet
+                            .files
+                            .iter()
+                            .position(|file| normalize_path(&file.path) == normalized)
+                    })
+                    .ok_or("索引对应的文件不存在；请重新扫描资源清单")?;
+                let mut directory = archive_path_components(&packet.files[index].path);
+                directory.pop();
+                Ok::<_, String>((packet, index, directory))
+            }
+            .await;
+            if !tab.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                tab.operation.set(None);
+                match result {
+                    Ok((packet, index, directory)) => {
+                        tab.packet_dir.set(directory);
+                        tab.packet_query.set(String::new());
+                        tab.packet_focus.set(Some(index));
+                        tab.packet.set(Some(packet));
+                        // A slow packet load may finish after the user switches
+                        // archive tabs. Don't change that other tab's view.
+                        if self.active.get_untracked() == Some(tab) {
+                            self.show_resources(false);
+                        }
+                        tab.status(
+                            format!("已定位 {} / {}", location.packet_name, location.path),
+                            false,
+                        );
+                    }
+                    Err(error) => tab.status(format!("定位失败：{error}"), true),
+                }
+            });
         });
     }
 
@@ -845,6 +955,7 @@ impl RsbWorkspace {
                     Ok(SaveResult::Saved(document)) => {
                         tab.data.set(ArchiveSnapshot::new(*document));
                         tab.packet.set(None);
+                        tab.packet_focus.set(None);
                         if self.explorer.get_untracked()
                             || !tab.scan.with_untracked(|scan| matches!(scan, Scan::Idle))
                         {
@@ -1018,12 +1129,12 @@ async fn pick_replacement() -> Result<Option<AddedFile>, String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
+pub(super) async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
     crate::browser_files::download(name, &bytes).map(|()| true)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
+pub(super) async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
     let dialog = nsh_core::file_dialog::SaveDialog::new().file_name(name);
     let Some(path) = pick_save_path(dialog).await? else {
         return Ok(false);

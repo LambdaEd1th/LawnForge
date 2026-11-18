@@ -150,7 +150,7 @@ async function check(engine) {
     await id('rsb-resource-search').locator('input').fill('CONFIG');
     await button('CONFIG').click();
     assert.equal(
-      (await download(button('导出资源'), 'config.txt')).toString(),
+      (await download(button('导出所选 (1)'), 'config.txt')).toString(),
       'changed packet contents',
     );
     assert.ok(workers.some(url => /\/rsb-patch-worker\.js/.test(url)), workers);

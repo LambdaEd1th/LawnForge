@@ -31,6 +31,7 @@ mod particle_page;
 mod preferences;
 mod reanim_page;
 mod reanim_workspace;
+mod rsb_export;
 mod rsb_page;
 mod rsb_patch_page;
 mod rsb_patch_workspace;

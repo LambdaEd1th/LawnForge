@@ -245,6 +245,11 @@ UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ RSB_TEST_SCOPE=real \
   npm --prefix scripts/ui-tests run test:nsh-rsb
 ```
 
+Set `RSB_TEST_SCOPE=interaction` to exercise list and icon views, recursive
+selection and ZIP export, cancellation, and locating a sprite's physical
+atlas with the small generated fixture. A single selected resource is
+exported directly; ZIPs for multiple resources preserve their logical paths.
+
 The release workflow packages Linux `.deb`, macOS `.app` ZIP, Windows portable
 ZIP (extract the whole archive), and a Web ZIP. Manually running the workflow
 builds artifacts for the original matrix without publishing a release or Pages.
