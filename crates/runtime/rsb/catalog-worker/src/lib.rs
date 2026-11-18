@@ -37,6 +37,10 @@ impl Scanner {
         self.job.manifest(name, bytes);
     }
 
+    pub fn external_manifest(&mut self, name: &str, bytes: &[u8]) -> Result<usize, JsValue> {
+        Ok(self.job.external_manifest(name, bytes)?)
+    }
+
     pub fn packet(&mut self, index: usize, raw: &[u8], selected: JsValue) -> Result<(), JsValue> {
         let selected: BTreeSet<String> =
             serde_wasm_bindgen::from_value(selected).map_err(|error| error.to_string())?;

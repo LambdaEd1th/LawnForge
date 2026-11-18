@@ -74,7 +74,7 @@ async function dropArchive(page, filename, onExplorer = false) {
 async function setup(page) {
   await page.addInitScript(() => {
     const stats = window.rsbReads = { calls: 0, bytes: 0, max: 0, rejected: 0, downloads: [] };
-    const operations = window.rsbWorkerOperations = { definition_apply: 0, repack: 0 };
+    const operations = window.rsbWorkerOperations = { definition_apply: 0, repack: 0, external_manifest: 0 };
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, ...transfer) {
       const kind = message?.request?.kind;
@@ -452,6 +452,65 @@ async function small(page, engine) {
   console.log(engine, 'definition + atlas pixels + failed edits + reopen + narrow layout: OK');
 }
 
+async function manifestImport(page, engine) {
+  await setup(page);
+  const { id, button, tab, dialog, row, ready, pick, select, search, save, download } = controls(page);
+  await pick(id('rsb-open'), fixture);
+  const original = path.basename(fixture);
+  await id('rsb-show-resources').click();
+  await ready();
+  await select('CONFIG');
+  const importer = id('rsb-import-manifest');
+  const status = id('rsb-status');
+  const json = (name, data) => ({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
+
+  await pick(importer, json('not-a-manifest.json', {}));
+  await status.getByText(/导入失败：.*缺少 groups/).waitFor();
+  await ready();
+  await row('CONFIG').waitFor();
+  await id('rsb-resource-details').getByText('CONFIG', { exact: true }).waitFor();
+
+  const external = 'EXTERNAL_CONFIG';
+  await pick(importer, json('extra.json', { slot_count: 1, groups: [{
+    type: 'simple', id: 'Data_Common', resources: [
+      { type: 'File', slot: 0, id: external, path: 'data/config.txt' },
+    ],
+  }] }));
+  await status.getByText('已导入 extra.json · 1 个资源，仅用于映射', { exact: true }).waitFor();
+  await ready();
+  await select(external);
+  await id('rsb-resource-details').getByText('外部清单 · extra.json', { exact: true }).waitFor();
+  const exported = await download(button('导出所选 (1)'), 'config.txt');
+  assert.equal(fs.readFileSync(await exported.path()).toString(), 'original config');
+
+  await button('编辑定义').click();
+  await dialog.getByRole('textbox', { name: '资源 ID', exact: true }).fill('EXTERNAL_RENAMED');
+  await dialog.getByRole('button', { name: '应用修改', exact: true }).click();
+  await dialog.getByRole('alert').waitFor();
+  await button('取消').click();
+  assert.equal(await id('rsb-unsaved').count(), 0, 'an external definition is not an archive edit');
+
+  const imports = () => page.evaluate(() => window.rsbWorkerOperations.external_manifest);
+  const beforeRescan = await imports();
+  await button('重新扫描').click();
+  await page.waitForFunction(count => window.rsbWorkerOperations.external_manifest > count, beforeRescan);
+  await ready();
+  await row(external).waitFor();
+  assert.ok((await imports()) >= 3, 'including the rejected import, parsing ran off the UI thread');
+
+  const saved = await save(original, true);
+  const bytes = fs.readFileSync(await saved.path());
+  assert.deepEqual(bytes, fs.readFileSync(fixture), 'external overlay is not saved inside the RSB');
+  await pick(id('rsb-new-tab'), { name: 'mapping-check.rsb', mimeType: 'application/octet-stream', buffer: bytes });
+  await tab('mapping-check.rsb').waitFor();
+  await ready();
+  await search.fill(external);
+  await page.getByText('当前目录没有符合条件的资源', { exact: true }).waitFor();
+  await tab(original).click();
+  await row(external).waitFor();
+  console.log(engine, 'external RSB manifest, Worker validation, bounded read, read-only save and per-tab overlay: OK');
+}
+
 function watchCatalogWorkers(page) {
   let count = 0;
   page.on('worker', worker => {
@@ -663,10 +722,15 @@ async function check(engine, files, byteLengths) {
       await run(page => interactions(page, engine.name()));
       return;
     }
+    if (scope === 'import') {
+      await run(page => manifestImport(page, engine.name()));
+      return;
+    }
     if (scope !== 'large') {
       await run(page => small(page, engine.name()));
       await run(page => sortResources(page, engine.name()));
       await run(page => interactions(page, engine.name()));
+      await run(page => manifestImport(page, engine.name()));
     }
     if (scope !== 'small') await run(page => large(page, engine.name(), ...files, byteLengths));
   } finally {
@@ -675,7 +739,7 @@ async function check(engine, files, byteLengths) {
 }
 
 (async () => {
-  assert.ok(['all', 'large', 'small', 'interaction', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
+  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
   if (scope !== 'real') assert.ok(fs.existsSync(fixture), `Generate the RSB edit fixture first: ${fixture}`);
   const realFiles = [process.env.RSB_REAL_FIRST, process.env.RSB_REAL_SECOND];
   if (scope === 'real') {

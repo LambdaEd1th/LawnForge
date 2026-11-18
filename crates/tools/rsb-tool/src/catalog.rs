@@ -58,6 +58,7 @@ pub struct CatalogBatch {
 #[derive(Default)]
 pub struct CatalogJob {
     manifest: ManifestData,
+    imported: ManifestData,
     rows: IntoIter<MappedResource>,
     paths: IntoIter<ResourcePath>,
 }
@@ -75,6 +76,13 @@ impl CatalogJob {
             Ok(data) => self.manifest.merge(data),
             Err(error) => self.warning(format!("{name}：{error}")),
         }
+    }
+
+    pub fn external_manifest(&mut self, name: &str, bytes: &[u8]) -> Result<usize, String> {
+        let data = resources::parse_external_manifest(name, bytes)?;
+        let count = data.resources.len();
+        self.imported.merge(data);
+        Ok(count)
     }
 
     pub fn packet(&mut self, index: usize, raw: &[u8], selected: &BTreeSet<String>) {
@@ -95,7 +103,11 @@ impl CatalogJob {
     }
 
     pub fn finish(&mut self, inputs: CatalogInputs) -> CatalogHeader {
-        let mut data = CatalogData::build(mem::take(&mut self.manifest), inputs);
+        let mut manifest = mem::take(&mut self.manifest);
+        if !self.imported.sources.is_empty() {
+            manifest.merge(mem::take(&mut self.imported));
+        }
+        let mut data = CatalogData::build(manifest, inputs);
         self.rows = mem::take(&mut data.catalog.rows).into_iter();
         self.paths = mem::take(&mut data.tree.paths).into_iter();
         CatalogHeader {
@@ -132,6 +144,48 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_manifests_add_mappings_without_overwriting_embedded_definitions() {
+        let embedded = br#"{"groups":[{"type":"simple","id":"Data","resources":[{"type":"File","id":"CONFIG","path":"data/settings.txt"}]}]}"#;
+        let external = br#"{"groups":[{"type":"simple","id":"Data","resources":[{"type":"File","id":"CONFIG","path":"data/gameplay.txt"}]}]}"#;
+        let mut job = CatalogJob::default();
+        assert_eq!(job.external_manifest("extra.json", external).unwrap(), 1);
+        assert!(job.external_manifest("invalid.json", b"{}").is_err());
+        // Imports may be prepared before the main scan; built-in sources
+        // still lead the merged catalog and conflicts retain both variants.
+        job.manifest("RESOURCES.JSON", embedded);
+        let header = job.finish(CatalogInputs {
+            files: ["data/settings.txt", "data/gameplay.txt"]
+                .into_iter()
+                .map(|path| ResourceLocation {
+                    packet_index: 0,
+                    packet_name: "Data".into(),
+                    path: path.into(),
+                })
+                .collect(),
+            sizes: FileSizeMap::new(),
+        });
+        assert_eq!(header.row_count, 2);
+        assert_eq!(
+            header.data.sources,
+            ["RESOURCES.JSON", "外部清单 · extra.json"]
+        );
+        assert_eq!(header.data.warnings.len(), 1);
+        let rows = job.next_batch().rows;
+        assert!(
+            rows.iter()
+                .all(|row| row.state == resources::MappingState::File)
+        );
+        for (path, source) in [
+            ("data/settings.txt", "RESOURCES.JSON"),
+            ("data/gameplay.txt", "外部清单 · extra.json"),
+        ] {
+            let row = rows.iter().find(|row| row.entry.path == path).unwrap();
+            assert_eq!(row.entry.source, source);
+            assert_eq!(row.locations[0].path, path);
+        }
+    }
 
     #[test]
     fn batch_round_trip_preserves_directory_order_and_mapping() {

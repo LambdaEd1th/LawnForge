@@ -28,7 +28,7 @@ use rsb_tool::{
 };
 use toolkit_ui::{ToolFile, ToolKind};
 
-use crate::{open_in_tool::OpenInTool, tool_drawer::ToolDrawer};
+use crate::{open_in_tool::OpenInTool, rsb_catalog, tool_drawer::ToolDrawer};
 
 #[cfg(not(target_arch = "wasm32"))]
 type ArchiveInput = std::path::PathBuf;
@@ -112,6 +112,7 @@ pub(crate) struct RsbTab {
     handoff: OpenInTool,
     pub data: Signal<ArchiveSnapshot>,
     pub scan: Signal<Scan>,
+    imports: Signal<rsb_catalog::Imports>,
     scan_epoch: Signal<u64>,
     pub history: Signal<NavigationHistory>,
     pub expanded: Signal<BTreeSet<String>>,
@@ -181,6 +182,14 @@ impl RsbTab {
     }
 
     fn refresh(self, selection: Option<ResourceEntry>) {
+        self.refresh_prepared(selection, None);
+    }
+
+    fn refresh_prepared(
+        self,
+        selection: Option<ResourceEntry>,
+        prepared: Option<rsb_catalog::Prepared>,
+    ) {
         let epoch = self.scan_epoch.get_untracked().wrapping_add(1);
         batch(|| {
             self.scan_epoch.set(epoch);
@@ -189,8 +198,9 @@ impl RsbTab {
             self.preview.set(None);
         });
         let snapshot = self.data.get_untracked();
+        let imports = self.imports.get_untracked();
         self.task(async move {
-            let result = scan_catalog(snapshot).await;
+            let result = rsb_catalog::scan(snapshot, imports, prepared).await;
             if !self.owner.is_live() || self.scan_epoch.get_untracked() != epoch {
                 return;
             }
@@ -219,6 +229,43 @@ impl RsbTab {
                     self.scan.set(Scan::Ready(Arc::new(ready)));
                 }
                 Err(error) => self.scan.set(Scan::Failed(error)),
+            });
+        });
+    }
+
+    pub fn can_import(self) -> bool {
+        !self.busy() && !self.scan.with(|scan| matches!(scan, Scan::Loading))
+    }
+
+    pub fn import_manifest(self) {
+        if !self.can_import() || !self.begin("正在导入资源清单…") {
+            return;
+        }
+        let pick = rsb_catalog::pick_manifest(self.imports.get_untracked());
+        self.task(async move {
+            let result = pick.await;
+            if !self.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                self.operation.set(None);
+                match result {
+                    Ok(Some(import)) => {
+                        let selection = self.selected_resource().map(|row| row.entry);
+                        self.imports.set(import.imports);
+                        self.status(
+                            format!(
+                                "已导入 {} · {} 个资源，仅用于映射",
+                                import.name, import.count
+                            ),
+                            false,
+                        );
+                        self.refresh_prepared(selection, import.prepared);
+                    }
+                    Ok(None) => {}
+                    // A failed import never mutates the existing catalog or the archive.
+                    Err(error) => self.status(format!("导入失败：{error}"), true),
+                }
             });
         });
     }
@@ -712,6 +759,7 @@ impl RsbWorkspace {
                 handoff: self.handoff,
                 data: signal_with(ArchiveSnapshot::new(document), SignalEquals::Never),
                 scan: signal_with(Scan::Idle, SignalEquals::Never),
+                imports: signal_with(Default::default(), SignalEquals::Never),
                 scan_epoch: signal(0),
                 history: signal(NavigationHistory::default()),
                 expanded: signal(BTreeSet::from([String::new()])),
@@ -1009,41 +1057,6 @@ impl RsbWorkspace {
                 .map_err(|error| error.to_string())??;
         Ok(SaveResult::Saved(Box::new(document)))
     }
-}
-
-async fn scan_catalog(snapshot: ArchiveSnapshot) -> Result<CatalogView, String> {
-    let ArchiveSnapshot {
-        document,
-        edits,
-        removed,
-        ..
-    } = snapshot;
-    #[cfg(target_arch = "wasm32")]
-    let data = rsb_tool::web_catalog::scan(document, edits, removed).await?;
-    #[cfg(not(target_arch = "wasm32"))]
-    let data = {
-        use rsb_tool::{
-            catalog::{CatalogData, CatalogInputs},
-            resource_sizes, resources,
-        };
-
-        let manifest =
-            resources::load_manifests(document.clone(), edits.clone(), removed.clone()).await;
-        blocking(move || {
-            let files = resources::physical_files(&document, &edits, &removed);
-            let sizes =
-                pollster::block_on(resource_sizes::load_file_sizes(document, edits, removed));
-            CatalogData::build(manifest, CatalogInputs { files, sizes })
-        })
-        .await
-        .map_err(|error| error.to_string())?
-    };
-    Ok(CatalogView {
-        catalog: Arc::new(data.catalog),
-        tree: data.tree,
-        sources: data.sources,
-        warnings: data.warnings,
-    })
 }
 
 enum SaveResult {

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Cursor;
 use std::sync::Arc;
 
-const MAX_MANIFEST_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ResourceLocation {
@@ -372,6 +372,17 @@ pub fn parse_manifest(name: &str, bytes: &[u8]) -> Result<ManifestData, String> 
             .map_err(|error| format!("清单不是可识别的 RTON / NEWTON / JSON：{error}"))?
     };
     parse_manifest_json(name, value)
+}
+
+/// An external manifest augments the catalog; it is never an archive edit.
+pub fn parse_external_manifest(name: &str, bytes: &[u8]) -> Result<ManifestData, String> {
+    let mut data = parse_manifest(name, bytes)?;
+    let source = format!("外部清单 · {name}");
+    data.sources = vec![source.clone()];
+    for entry in &mut data.resources {
+        entry.source.clone_from(&source);
+    }
+    Ok(data)
 }
 
 pub(crate) fn parse_manifest_json(name: &str, value: Value) -> Result<ManifestData, String> {

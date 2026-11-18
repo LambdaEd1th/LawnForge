@@ -52,8 +52,19 @@ pub(super) fn explorer(state: RsbWorkspace, tab: RsbTab, palette: Palette, width
             "资源管理器",
             format!("RSB v{version} · 逻辑资源路径"),
             narrow,
-            action(palette, "文件浏览", move || state.show_resources(false))
-                .test_id("rsb-show-files"),
+            view()
+                .flex_row()
+                .gap(px(6.0))
+                .flex_shrink_0()
+                .child(
+                    action(palette, "导入清单", move || tab.import_manifest())
+                        .test_id("rsb-import-manifest")
+                        .disabled(move || !tab.can_import()),
+                )
+                .child(
+                    action(palette, "文件浏览", move || state.show_resources(false))
+                        .test_id("rsb-show-files"),
+                ),
         ))
         .child(
             view()

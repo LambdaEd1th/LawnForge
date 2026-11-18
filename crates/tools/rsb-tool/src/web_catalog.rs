@@ -8,7 +8,7 @@ use crate::{
     loader::ArchiveSource,
     processing::{WorkerClient, web_worker_response},
     resource_sizes::load_sizes_for,
-    resources,
+    resources::{self, MAX_MANIFEST_BYTES},
     web_file::{check_read_size, read_slice},
 };
 use js_sys::{Array, Uint8Array};
@@ -16,16 +16,70 @@ use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue};
 
-pub(crate) const WORKER: &str = "./assets/rsb/worker/rsb-catalog-worker.js?v=2";
+pub(crate) const WORKER: &str = "./assets/rsb/worker/rsb-catalog-worker.js?v=3";
 
-pub async fn scan(
+/// Keep an immutable browser-owned copy of each selected manifest, not a
+/// potentially stale path and not another copy in the UI's Wasm heap.
+#[derive(Clone)]
+pub struct ExternalManifest {
+    pub name: String,
+    bytes: web_sys::Blob,
+}
+
+impl ExternalManifest {
+    pub async fn from_file(file: web_sys::File) -> Result<Self, String> {
+        let length = file.size();
+        if length > MAX_MANIFEST_BYTES as f64 {
+            return Err("资源清单超过 128 MiB 限制".into());
+        }
+        let array = read_slice(&file, 0, length as usize).await?;
+        let bytes = web_sys::Blob::new_with_u8_array_sequence(&Array::of1(array.as_ref()))
+            .map_err(|error| format!("无法保留导入的资源清单：{error:?}"))?;
+        Ok(Self {
+            name: file.name(),
+            bytes,
+        })
+    }
+}
+
+/// Each scan, including a scan prepared by validating an import, owns its
+/// Worker. It can be dropped independently while another archive is opened.
+pub struct PreparedScan(WorkerClient);
+
+impl PreparedScan {
+    pub async fn new(imports: &[ExternalManifest]) -> Result<Self, String> {
+        let mut stage = Self(WorkerClient::at(WORKER)?);
+        for file in imports {
+            stage.add_import(file).await?;
+        }
+        Ok(stage)
+    }
+
+    pub async fn add_import(&mut self, file: &ExternalManifest) -> Result<usize, String> {
+        let args = Array::of2(&JsValue::from_str(&file.name), file.bytes.as_ref());
+        dispatch(&mut self.0, "external_manifest", args.into())
+            .await?
+            .as_f64()
+            .map(|count| count as usize)
+            .ok_or_else(|| "资源目录 Worker 未返回导入数量".to_string())
+    }
+
+    pub async fn finish(
+        self,
+        archive: Arc<ArchiveDocument>,
+        edits: PacketEdits,
+        removed: RemovedPackets,
+    ) -> Result<CatalogData, String> {
+        scan(self.0, archive, edits, removed).await
+    }
+}
+
+async fn scan(
+    mut worker: WorkerClient,
     archive: Arc<ArchiveDocument>,
     edits: PacketEdits,
     removed: RemovedPackets,
 ) -> Result<CatalogData, String> {
-    // One job per scan: concurrent tabs have independent manifests, and
-    // disposing the scan future terminates just its worker.
-    let mut worker = WorkerClient::at(WORKER)?;
     if archive.metadata_override.is_some()
         || archive.header.part1_begin_offset != 0
         || archive.header.part2_begin_offset != 0

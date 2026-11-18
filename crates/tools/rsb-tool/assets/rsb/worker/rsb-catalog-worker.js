@@ -1,7 +1,7 @@
 const scanner = (async () => {
-    const runtime = await import("./pkg/rsb_catalog_worker.js?v=2");
+    const runtime = await import("./pkg/rsb_catalog_worker.js?v=3");
     await runtime.default({
-        module_or_path: new URL("./pkg/rsb_catalog_worker_bg.wasm?v=2", import.meta.url),
+        module_or_path: new URL("./pkg/rsb_catalog_worker_bg.wasm?v=3", import.meta.url),
     });
     return new runtime.Scanner();
 })();
@@ -14,6 +14,9 @@ self.onmessage = async ({ data: { id, request } }) => {
         switch (kind) {
             case "embedded": job.embedded(payload); break;
             case "manifest": job.manifest(...payload); break;
+            case "external_manifest":
+                response = job.external_manifest(payload[0], new Uint8Array(await payload[1].arrayBuffer()));
+                break;
             case "packet": job.packet(...payload); break;
             case "warning": job.warning(payload); break;
             case "finish": response = job.finish(payload); break;

@@ -250,6 +250,11 @@ selection and ZIP export, cancellation, and locating a sprite's physical
 atlas with the small generated fixture. A single selected resource is
 exported directly; ZIPs for multiple resources preserve their logical paths.
 
+In the Resource Manager, **导入清单** accepts RTON, NEWTON, or JSON. The
+import applies only to that archive tab's resource mapping; it does not change
+the RSB or its built-in manifests. `RSB_TEST_SCOPE=import` checks the mapping,
+invalid files, tab isolation, and byte-exact Save As.
+
 The release workflow packages Linux `.deb`, macOS `.app` ZIP, Windows portable
 ZIP (extract the whole archive), and a Web ZIP. Manually running the workflow
 builds artifacts for the original matrix without publishing a release or Pages.
