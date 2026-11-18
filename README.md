@@ -259,6 +259,10 @@ Simplified Chinese, French, Russian, and Spanish are included. The app detects
 the system language on first launch, falls back to English for missing
 messages, and persists the language selected in Settings.
 
+On desktop, the Toolkit reuses its existing language and window-size files.
+If no native appearance choice exists yet, it imports the old app's local
+appearance setting once without starting a WebView or modifying its database.
+
 ## License
 
 The application, internal tool crates, and reusable format crates are licensed

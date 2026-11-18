@@ -1,5 +1,8 @@
 use nsh_core::platform::Appearance;
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod legacy_appearance;
+
 #[derive(Clone, Copy)]
 pub(crate) enum Preference {
     Locale,
@@ -76,7 +79,17 @@ pub(crate) fn save(preference: Preference, value: &str) {
 }
 
 pub(crate) fn appearance() -> Appearance {
-    match read(Preference::Appearance).as_deref() {
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let code = if std::env::var_os("PVZ_TOOLKIT_CONFIG_DIR").is_none() {
+        Preference::Appearance.path().and_then(|path| {
+            legacy_appearance::read_or_import(&path, legacy_appearance::from_system_profile)
+        })
+    } else {
+        read(Preference::Appearance)
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    let code = read(Preference::Appearance);
+    match code.as_deref() {
         Some("light") => Appearance::Light,
         Some("dark") => Appearance::Dark,
         _ => Appearance::System,
