@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-#[cfg(feature = "dioxus-ui")]
-use pam_editor_core::LoadedPamPayload;
 use pam_editor_core::{
     FrameLabel, PamDocument, PamInfo, SpecialLayerIndices, SpriteInfo, SpriteKey,
 };
@@ -68,35 +66,6 @@ fn apply_default_sprite_visibility(
 }
 
 impl EditorTab {
-    #[cfg(feature = "dioxus-ui")]
-    pub fn new(
-        id: u64,
-        loaded: LoadedPamPayload,
-        preferences: &Preferences,
-    ) -> Result<Self, String> {
-        let document = loaded
-            .document
-            .into_document()
-            .map_err(|error| error.to_string())?;
-        let thumbnails = document
-            .images
-            .iter()
-            .map(|asset| {
-                asset
-                    .as_ref()
-                    .and_then(|asset| crate::platform::thumbnail_url(&asset.encoded))
-            })
-            .collect();
-        Ok(Self::from_document(
-            id,
-            document,
-            loaded.loaded_images,
-            (!loaded.original_pam_bytes.is_empty()).then_some(loaded.original_pam_bytes),
-            preferences,
-            thumbnails,
-        ))
-    }
-
     pub fn from_document(
         id: u64,
         document: PamDocument,

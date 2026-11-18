@@ -630,9 +630,6 @@ fn worker_url() -> String {
     if let Some(url) = WORKER_URL.with(|url| url.borrow().clone()) {
         return url;
     }
-    #[cfg(feature = "dioxus-ui")]
-    let root = crate::RSB_ASSETS.to_string();
-    #[cfg(not(feature = "dioxus-ui"))]
     let root = "./assets/rsb";
     format!(
         "{}/worker/rsb-worker.js?v=20260728-rgba8-only-api-1",

@@ -147,6 +147,46 @@ async function png(page, width) {
   return Buffer.from(encoded, 'base64');
 }
 
+async function sortResources(page, engine) {
+  await setup(page);
+  const { id, button, search, ready, pick } = controls(page);
+  const sample = path.join(__dirname, 'fixtures/rsb-sort.rsb');
+  await pick(id('rsb-open'), sample);
+  await id('rsb-show-resources').click();
+  await ready();
+  await search.fill('resources');
+  const rows = id('rsb-resource-list').getByTestId('rsb-resource-row');
+  await page.waitForFunction(() => {
+    const rows = [...document.querySelectorAll('[data-testid="rsb-resource-row"]')];
+    return rows.length === 2 && rows.every(row =>
+      /^\d+(\.\d+)?\s+(B|KB|MB|GB|TB)$/.test(row.lastElementChild?.textContent.trim() || ''));
+  });
+  const read = () => rows.evaluateAll(nodes => nodes.map(node => {
+    const [amount, unit] = node.lastElementChild.textContent.trim().split(/\s+/);
+    return {
+      id: node.getAttribute('aria-label'),
+      bytes: Number(amount) * 1024 ** ['B', 'KB', 'MB', 'GB', 'TB'].indexOf(unit),
+    };
+  }));
+  const size = button('大小');
+  await size.click();
+  await size.getByText(/↑/).waitFor();
+  const ascending = await read();
+  assert.ok(ascending[0].bytes < ascending[1].bytes, 'fixture must show distinct sizes in ascending order');
+  await size.click();
+  await size.getByText(/↓/).waitFor();
+  assert.deepEqual(await read(), [...ascending].reverse(), 'descending size order');
+
+  const name = button('名称');
+  await name.click();
+  await name.getByText(/↑/).waitFor();
+  const names = await read();
+  await name.click();
+  await name.getByText(/↓/).waitFor();
+  assert.deepEqual(await read(), [...names].reverse(), 'descending name order');
+  console.log(engine, 'resource name and size sorting: OK');
+}
+
 async function alpha(page, bytes) {
   return page.evaluate(async encoded => {
     const bitmap = await new Promise((resolve, reject) => {
@@ -307,7 +347,10 @@ async function check(engine, files, byteLengths) {
       assert.deepEqual(errors, []);
       await page.close();
     };
-    if (process.env.RSB_TEST_SCOPE !== 'large') await run(page => small(page, engine.name()));
+    if (process.env.RSB_TEST_SCOPE !== 'large') {
+      await run(page => small(page, engine.name()));
+      await run(page => sortResources(page, engine.name()));
+    }
     if (process.env.RSB_TEST_SCOPE !== 'small') await run(page => large(page, engine.name(), ...files, byteLengths));
   } finally {
     await browser.close();

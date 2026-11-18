@@ -10,42 +10,42 @@ description = "Native Shell application for Ed1th's PvZ Toolkit"
 [dependencies]
 base64.workspace = true
 bnk-archive.workspace = true
-bnk-tool = { path = "../../crates/tools/bnk-tool", default-features = false }
-compiled-text-tool = { path = "../../crates/tools/compiled-text-tool", default-features = false }
+bnk-tool.workspace = true
+compiled-text-tool.workspace = true
 compiled_text_worker.workspace = true
-crypt-data-tool = { path = "../../crates/tools/crypt-data-tool", default-features = false }
+crypt-data-tool.workspace = true
 dzip.workspace = true
-dzip-tool = { path = "../../crates/tools/dzip-tool", default-features = false }
+dzip-tool.workspace = true
 hound.workspace = true
 newton-manifest.workspace = true
-newton-tool = { path = "../../crates/tools/newton-tool", default-features = false }
+newton-tool.workspace = true
 nsh-base = { version = "=0.6.0", default-features = false, features = ["editor", "highlight"] }
 nsh-core = { version = "=0.6.0", features = ["svg"] }
 pak-archive.workspace = true
-pak-tool = { path = "../../crates/tools/pak-tool", default-features = false }
+pak-tool.workspace = true
 particle-codec.workspace = true
-particle-tool = { path = "../../crates/tools/particle-tool", default-features = false }
-pam-tool = { path = "../../crates/tools/pam-tool", default-features = false }
+particle-tool.workspace = true
+pam-tool.workspace = true
 pam_editor_core.workspace = true
 pam_editor_formats.workspace = true
 pam_editor_renderer.workspace = true
 pam_editor_worker.workspace = true
 reanim-codec.workspace = true
-reanim-tool = { path = "../../crates/tools/reanim-tool", default-features = false }
-rton-tool = { path = "../../crates/tools/rton-tool", default-features = false }
+reanim-tool.workspace = true
+rton-tool.workspace = true
 rton_editor_core.workspace = true
-rsb-tool = { path = "../../crates/tools/rsb-tool", default-features = false }
+rsb-tool.workspace = true
 rsb-archive.workspace = true
 rsb_patch_worker.workspace = true
-rsb-patch-tool = { path = "../../crates/tools/rsb-patch-tool", default-features = false }
+rsb-patch-tool.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-smf-tool = { path = "../../crates/tools/smf-tool", default-features = false }
+smf-tool.workspace = true
 smf_worker.workspace = true
-toolkit-ui = { path = "../../crates/ui/toolkit-ui", default-features = false }
+toolkit-ui.workspace = true
 wem_audio_worker.workspace = true
-wem-tool = { path = "../../crates/tools/wem-tool", default-features = false }
+wem-tool.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 directories.workspace = true

@@ -201,6 +201,19 @@ mod window_size {
         use super::*;
 
         #[test]
+        fn packaged_desktop_uses_the_legacy_default_size() {
+            let config: serde_json::Value =
+                serde_json::from_str(include_str!("../nsh.json")).unwrap();
+            let options = nsh_core::desktop::MainWindowOptions::from_json(&config["window"])
+                .expect("valid NSH window configuration");
+            let size = options.default_size.unwrap();
+            assert_eq!(
+                WindowSize::viewport(size.width.0, size.height.0),
+                Some(WindowSize::DEFAULT)
+            );
+        }
+
+        #[test]
         fn window_size_uses_the_existing_format_and_rejects_unsettled_dimensions() {
             assert_eq!(
                 WindowSize::parse(" 1280, 760 "),

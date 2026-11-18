@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const root = path.join(__dirname, '..');
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
-const appLocales = 'apps/toolkit/assets/i18n';
+const appLocales = 'apps/toolkit-nsh/fluent';
 const rtonLocales = 'crates/tools/rton-tool/assets/rton/i18n';
 const pamSource = 'crates/tools/pam-tool/src/i18n.rs';
 const destination = path.join(root, 'apps/toolkit-nsh/locales/toolkit.json');

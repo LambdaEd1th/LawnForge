@@ -244,49 +244,6 @@ pub async fn copy_preview_image(url: &str) -> Result<(), String> {
         .map_err(|error| format!("无法复制图像：{error}"))
 }
 
-#[cfg(all(target_arch = "wasm32", feature = "dioxus-ui"))]
-pub async fn copy_preview_image(url: &str) -> Result<(), String> {
-    use base64::Engine;
-
-    let encoded_url = base64::engine::general_purpose::STANDARD.encode(url.as_bytes());
-    let script = format!(
-        r#"
-        (async () => {{
-            try {{
-                if (!navigator.clipboard?.write || typeof ClipboardItem !== "function") {{
-                    throw new Error("当前浏览器不支持复制 PNG 图像");
-                }}
-                const url = atob("{encoded_url}");
-                const response = await fetch(url);
-                if (!response.ok) {{
-                    throw new Error(`无法读取预览图像：${{response.status}}`);
-                }}
-                const source = await response.blob();
-                const png = source.type === "image/png"
-                    ? source
-                    : new Blob([await source.arrayBuffer()], {{ type: "image/png" }});
-                await navigator.clipboard.write([
-                    new ClipboardItem({{ "image/png": png }})
-                ]);
-                dioxus.send("ok");
-            }} catch (error) {{
-                dioxus.send(`error:${{error?.message ?? String(error)}}`);
-            }}
-        }})();
-        "#
-    );
-    let mut evaluator = dioxus::document::eval(&script);
-    let result = evaluator
-        .recv::<String>()
-        .await
-        .map_err(|error| format!("无法读取剪贴板操作结果：{error}"))?;
-    match result.strip_prefix("error:") {
-        Some(error) => Err(error.to_string()),
-        None if result == "ok" => Ok(()),
-        None => Err("浏览器没有确认图像复制结果".to_string()),
-    }
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn extract_entries(entries: &[(String, Vec<u8>)]) -> Result<Option<usize>, String> {
     let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else {

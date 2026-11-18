@@ -5,22 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Internal Dioxus design system for Ed1th's PvZ Toolkit"
+description = "Shared tool handoff and application logs for Ed1th's PvZ Toolkit"
 
 [lib]
 path = "src/lib.rs"
 
-[features]
-default = ["dioxus-ui"]
-dioxus-ui = ["dep:dioxus", "dep:dioxus-html", "dep:serde_json"]
-
-[dependencies]
-dioxus = { workspace = true, features = ["lib"], optional = true }
-dioxus-html = { workspace = true, features = ["serialize"], optional = true }
-serde_json = { workspace = true, optional = true }
-
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-pollster.workspace = true

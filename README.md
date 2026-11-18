@@ -24,9 +24,9 @@ authoring and drawing new artwork are not implemented.
 
 ```text
 apps/toolkit-nsh/         Native Shell application for desktop and Web
+  fluent/                Canonical Toolkit Fluent strings
   locales/               Generated NSH translation catalog
   src/                   Application shell, preferences, and tool workspaces
-apps/toolkit/             Legacy UI baseline and Fluent source files
 crates/formats/
   bnk-archive/            Public Wwise BNK reader/writer and embedded media API
   compiled-text/          Public Compiled Text reader/writer
@@ -44,14 +44,14 @@ crates/formats/
   wem-audio/              Public Wwise WEM reader, writer, and transcoders
 crates/runtime/           Private application runtime crates
   compiled-text/worker/   Compiled Text Web worker
-  pam/                    PAM core, formats, renderer, native window, and worker
+  pam/                    PAM core, formats, renderer, and worker
   rsb/worker/             RSB/PTX preview worker
   rsb-patch/worker/       RSB patch worker
   rton/                   RTON editor core and worker
   smf/worker/             SMF processing worker
   wem/worker/             WEM conversion worker
 crates/ui/
-  toolkit-ui/             Internal design system and appearance runtime
+  toolkit-ui/             Shared application logs and cross-tool file handoff
 crates/tools/
   bnk-tool/               Experimental BNK/HIRC/media editor and rebuilder
   compiled-text-tool/     Compiled Text editor, encoder, and decoder
@@ -91,17 +91,10 @@ operation status. PTX entries can be decoded from their archive metadata and
 previewed without extracting them first. None of the tools creates a second app
 navigation shell.
 
-Tool-drawer actions share typography tokens in `crates/ui/toolkit-ui/assets/tokens.css`.
-Text buttons, file-input labels, and generated icon captions use the same font,
-size, weight, spacing, and line height. Broad control resets must use zero-
-specificity `:where(...)` selectors, so they cannot override component typography.
-Do not repair a reset conflict with a one-off button font override.
-
-Hover hints share an application-owned tooltip layer. Native `title` strings are
-normalized to `data-ui-tooltip`, retaining icon captions and accessible names.
-Hints close on pointer exit, activation, Escape, scrolling, focus loss, window
-changes, hidden/removed targets, and overlays; pending delayed hints are cancelled
-too. The same lifecycle tests run on Chromium and WebKit.
+The shell and workspaces share the color, typography, button and drawer
+components in `apps/toolkit-nsh/src/`. Both desktop and Web use these Rust
+views; the legacy interface and its CSS remain available in Git history for
+comparisons.
 
 The PAM editor's **Export all Sprites** button (left of **Save PAM**) exports the
 document's loaded image assets as `<name>_sprites.zip`. PNGs retain their original
@@ -169,19 +162,9 @@ locale, resolution and dimensions, crops its atlas children, and passes all
 images to the PAM editor in memory. Equally ranked matches and missing images
 are reported instead of guessed. Each batch reuses a bounded RSG/atlas cache.
 
-The NSH regression suite below uses synthetic RSBs to exercise an archive
-switch from approximately 1.27 GB to 1 GB, with the explorer open. Additional
-real-sample tests against the legacy baseline are also available:
-
-```sh
-RSB_RESOURCE_REAL_SAMPLE=/path/to/main.rsb UI_TEST_URL=http://127.0.0.1:8097 \
-  npm --prefix scripts/ui-tests run test:resources
-
-# Two large sparse copies (1.27 GB / 1 GB); source files remain unchanged.
-RSB_RESOURCE_REAL_SAMPLE=/path/to/main.rsb RSB_SECOND_SAMPLE=/path/to/another.rsb \
-  RSB_LARGE_TEST=1 UI_TEST_URL=http://127.0.0.1:8097 \
-  npm --prefix scripts/ui-tests run test:rsb-tabs
-```
+The Web regression suite below uses synthetic RSBs to exercise an archive
+switch from approximately 1.27 GB to 1 GB, with the explorer open. It checks
+the size of individual reads and the resulting saved archive.
 
 Public libraries are intentionally independent:
 
@@ -208,10 +191,10 @@ payloads are required.
 
 ## Run
 
-Clone with submodules and use stable Rust. On Linux, install GTK 4 development
-headers and `pkg-config` to build the desktop application. Then install the
-pinned Native Shell CLI for your host (`macos`, `linux`, or `windows`; `arm64`
-or `x86_64`):
+Clone with submodules and use stable Rust. On Linux, install GTK 4 and GStreamer
+development headers and `pkg-config` to build the standalone desktop application.
+Then install the pinned Native Shell CLI for your host (`macos`, `linux`, or
+`windows`; `arm64` or `x86_64`):
 
 ```bash
 # Example: Apple silicon
@@ -252,7 +235,7 @@ builds artifacts for the original matrix without publishing a release or Pages.
 ## Localization
 
 The NSH shell bundles the Toolkit's existing Fluent messages in its own i18n
-runtime. Edit the Fluent sources under `apps/toolkit/assets/i18n/` and
+runtime. Edit the Fluent sources under `apps/toolkit-nsh/fluent/` and
 `crates/tools/rton-tool/assets/rton/i18n/`, then run
 `node scripts/sync-nsh-locales.cjs` to regenerate the catalog. English,
 Simplified Chinese, French, Russian, and Spanish are included. The app detects

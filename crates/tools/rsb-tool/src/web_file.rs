@@ -15,13 +15,6 @@ pub fn check_read_size(length: usize) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(feature = "dioxus-ui")]
-fn browser_file(file: &dioxus_html::FileData) -> Result<&web_sys::File, String> {
-    file.inner()
-        .downcast_ref::<web_sys::File>()
-        .ok_or_else(|| "无法获取浏览器文件引用，请重新选择或拖入文件".into())
-}
-
 pub async fn read_range(
     file: &web_sys::Blob,
     offset: u64,
@@ -49,11 +42,6 @@ pub async fn read_range(
     bytes.resize(length, 0);
     array.copy_to(&mut bytes);
     Ok(bytes)
-}
-
-#[cfg(feature = "dioxus-ui")]
-pub async fn open(file: dioxus_html::FileData) -> Result<ArchiveDocument, String> {
-    open_browser(browser_file(&file)?.clone()).await
 }
 
 pub async fn open_browser(file: web_sys::File) -> Result<ArchiveDocument, String> {

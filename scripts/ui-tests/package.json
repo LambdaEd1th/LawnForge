@@ -2,20 +2,14 @@
   "name": "toolkit-ui-regressions",
   "private": true,
   "scripts": {
-    "test": "node typography.cjs && node tooltips.cjs",
-    "test:rton-text": "node rton-text.cjs",
+    "test": "bash test-nsh-web.sh",
     "test:nsh-crypt-data": "node nsh-crypt-data.cjs",
     "test:nsh-converters": "node nsh-converters.cjs",
     "test:nsh-i18n": "node nsh-i18n.cjs",
     "test:nsh-pam": "node nsh-pam.cjs",
     "test:nsh-rsb": "node nsh-rsb.cjs",
     "test:nsh-rton": "node nsh-rton.cjs",
-    "test:resources": "node resource-actions.cjs",
-    "test:resource-edit": "node resource-edit.cjs",
-    "test:rsb-tabs": "node rsb-tabs.cjs",
-    "test:pam-images": "node pam-images.cjs",
-    "test:shell": "node shell-focus.cjs",
-    "test:rsb-sort": "node rsb-sort.cjs"
+    "test:nsh-shell": "node nsh-shell.cjs"
   },
   "devDependencies": {
     "playwright": "1.64.1"

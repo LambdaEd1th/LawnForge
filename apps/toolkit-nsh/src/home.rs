@@ -262,7 +262,7 @@ fn welcome_preview(palette: Palette, width: f32, stacked: bool) -> View {
 fn preview_window(palette: Palette, narrow: bool) -> View {
     static SUNFLOWER: OnceLock<String> = OnceLock::new();
     let src = SUNFLOWER.get_or_init(|| {
-        let bytes = include_bytes!("../../toolkit/assets/home/sunflower-pam.webp");
+        let bytes = include_bytes!("../assets/home/sunflower-pam.webp");
         format!("data:image/webp;base64,{}", STANDARD.encode(bytes))
     });
     let stage = if palette.dark { 0x1b2926 } else { 0xe5efeb };

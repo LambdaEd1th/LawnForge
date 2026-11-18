@@ -1,7 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nsh_core::prelude::*;
 
-/// M3 semantic colors from toolkit-ui's tokens.css.
+/// Semantic colors matched to the legacy toolkit palette on each platform.
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
     pub dark: bool,

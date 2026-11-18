@@ -18,6 +18,8 @@ mod converter;
 mod crypt_page;
 mod home;
 mod i18n;
+mod library_registry;
+mod navigation;
 mod newton_inspector;
 mod newton_page;
 mod newton_workspace;
@@ -41,17 +43,11 @@ mod settings;
 mod shell;
 mod smf_page;
 mod tool_drawer;
+mod tool_registry;
 mod ui;
 mod wem_page;
 mod wem_playback;
 mod wem_workspace;
-
-#[path = "../../toolkit/src/library_registry.rs"]
-mod library_registry;
-#[path = "../../toolkit/src/routes.rs"]
-mod navigation;
-#[path = "../../toolkit/src/tool_registry.rs"]
-mod tool_registry;
 
 use nsh_core::prelude::*;
 

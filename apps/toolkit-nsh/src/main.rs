@@ -16,7 +16,7 @@ fn main() -> impl std::process::Termination {
         platform::AppOptions {
             title: "Ed1th's PvZ Toolkit".to_owned(),
             app_id: "io.github.lambdaed1th.pvz-toolkit".to_owned(),
-            size: (1440, 960),
+            size: (1440, 900),
             ..Default::default()
         },
     )

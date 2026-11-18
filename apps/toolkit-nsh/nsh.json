@@ -5,6 +5,7 @@
   "build": 1,
   "rust": ".",
   "root": "App",
+  "window": { "defaultSize": { "width": 1440, "height": 900 } },
   "capabilities": {
     "application": true,
     "audio": true,
