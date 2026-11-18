@@ -1,15 +1,25 @@
+#[cfg(feature = "dioxus-ui")]
 mod actions;
+#[cfg(feature = "dioxus-ui")]
 mod components;
-mod i18n;
+pub mod i18n;
+pub mod model;
+#[cfg(feature = "dioxus-ui")]
 mod platform;
+#[cfg(feature = "dioxus-ui")]
 mod state;
 
+#[cfg(feature = "dioxus-ui")]
 use dioxus::prelude::*;
+#[cfg(feature = "dioxus-ui")]
 use toolkit_ui::{Appearance, ToolSurface, use_appearance};
 
+#[cfg(feature = "dioxus-ui")]
 use crate::components::PamPage;
+#[cfg(feature = "dioxus-ui")]
 use crate::state::{AppContext, Locale, Theme};
 
+#[cfg(feature = "dioxus-ui")]
 fn pam_theme(appearance: Appearance) -> Theme {
     match appearance {
         Appearance::System => Theme::System,
@@ -19,6 +29,7 @@ fn pam_theme(appearance: Appearance) -> Theme {
 }
 
 /// Mount the PAM editor/exporter inside the Toolkit shell.
+#[cfg(feature = "dioxus-ui")]
 #[component]
 pub fn PamTool(
     #[props(default = true)] active: bool,

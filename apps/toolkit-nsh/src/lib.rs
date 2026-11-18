@@ -3,7 +3,15 @@ mod browser_files;
 mod crypt_page;
 mod home;
 mod i18n;
+#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+mod pam_page;
+#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+mod pam_stage;
+#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+mod pam_workspace;
 mod shell;
+#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+mod tool_drawer;
 mod ui;
 
 #[path = "../../toolkit/src/library_registry.rs"]
@@ -18,6 +26,11 @@ use nsh_core::prelude::*;
 #[native_module("pvz-toolkit/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
+}
+
+#[native_components(macos)]
+fn register_components(components: &nsh_platform_macos::Components) {
+    pam_stage::register(components);
 }
 
 #[component]

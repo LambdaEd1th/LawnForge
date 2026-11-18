@@ -1,4 +1,4 @@
-use crate::state::Locale;
+use crate::model::Locale;
 
 pub fn tr(locale: Locale, key: &str) -> &'static str {
     match (locale, key) {

@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
+#[cfg(feature = "dioxus-ui")]
+use pam_editor_core::LoadedPamPayload;
 use pam_editor_core::{
-    FrameLabel, LoadedPamPayload, PamDocument, PamInfo, SpecialLayerIndices, SpriteInfo, SpriteKey,
+    FrameLabel, PamDocument, PamInfo, SpecialLayerIndices, SpriteInfo, SpriteKey,
 };
 #[cfg(target_arch = "wasm32")]
 use pam_editor_core::{RenderDocumentGeometryPayload, RenderViewPayload};
-#[cfg(not(target_arch = "wasm32"))]
 use pam_editor_renderer::StageScene;
 
 use super::Preferences;
@@ -67,20 +68,46 @@ fn apply_default_sprite_visibility(
 }
 
 impl EditorTab {
+    #[cfg(feature = "dioxus-ui")]
     pub fn new(
         id: u64,
         loaded: LoadedPamPayload,
         preferences: &Preferences,
     ) -> Result<Self, String> {
-        let document = Arc::new(
-            loaded
-                .document
-                .into_document()
-                .map_err(|error| error.to_string())?,
-        );
+        let document = loaded
+            .document
+            .into_document()
+            .map_err(|error| error.to_string())?;
+        let thumbnails = document
+            .images
+            .iter()
+            .map(|asset| {
+                asset
+                    .as_ref()
+                    .and_then(|asset| crate::platform::thumbnail_url(&asset.encoded))
+            })
+            .collect();
+        Ok(Self::from_document(
+            id,
+            document,
+            loaded.loaded_images,
+            (!loaded.original_pam_bytes.is_empty()).then_some(loaded.original_pam_bytes),
+            preferences,
+            thumbnails,
+        ))
+    }
+
+    pub fn from_document(
+        id: u64,
+        document: PamDocument,
+        loaded_images: usize,
+        original_pam_bytes: Option<Vec<u8>>,
+        preferences: &Preferences,
+        image_thumbnails: Vec<Option<String>>,
+    ) -> Self {
+        let document = Arc::new(document);
         let saved_pam = document.pam.clone();
-        let original_pam_bytes = (!loaded.original_pam_bytes.is_empty())
-            .then(|| Arc::<[u8]>::from(loaded.original_pam_bytes));
+        let original_pam_bytes = original_pam_bytes.map(Arc::<[u8]>::from);
         let active_sprite = if document.pam.main_sprite.is_some() {
             SpriteKey::Main
         } else {
@@ -109,20 +136,11 @@ impl EditorTab {
             document.pam.size[1].round().max(1.0) as u32,
         ];
         let image_count = document.pam.image.len();
-        let image_thumbnails = document
-            .images
-            .iter()
-            .map(|asset| {
-                asset
-                    .as_ref()
-                    .and_then(|asset| crate::platform::thumbnail_url(&asset.encoded))
-            })
-            .collect();
         let range = FrameRange {
             begin: 0,
             end: frame_count.saturating_sub(1),
         };
-        Ok(Self {
+        Self {
             id,
             processing_id: id,
             document,
@@ -147,7 +165,7 @@ impl EditorTab {
             image_regex: String::new(),
             sprite_regex: String::new(),
             selected_label: None,
-            loaded_images: loaded.loaded_images,
+            loaded_images,
             image_thumbnails,
             selected_image: (image_count > 0).then_some(0),
             document_revision: 0,
@@ -157,7 +175,7 @@ impl EditorTab {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             pending_edit: None,
-        })
+        }
     }
 
     pub fn restore_default_sprite_visibility(&mut self) {
@@ -211,7 +229,6 @@ impl EditorTab {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn stage_scene(&self, boundary: bool, dark_background: bool) -> StageScene {
         StageScene {
             document: Some(self.document.clone()),

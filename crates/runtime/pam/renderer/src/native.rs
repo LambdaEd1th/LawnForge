@@ -74,6 +74,35 @@ impl NativeStageRenderer {
         let surface = instance
             .create_surface(target)
             .map_err(|error| RendererError::NativeSurface(error.to_string()))?;
+        Self::from_surface(instance, surface, width, height, stage)
+    }
+
+    /// Attaches the renderer to a view owned by a native UI host.
+    ///
+    /// # Safety
+    ///
+    /// The caller must uphold the requirements of the chosen surface target,
+    /// including keeping its native handles valid until this renderer is dropped.
+    pub unsafe fn new_from_raw_target(
+        target: wgpu::SurfaceTargetUnsafe,
+        width: u32,
+        height: u32,
+        stage: SharedStage,
+    ) -> Result<Self> {
+        let instance = wgpu::Instance::default();
+        // SAFETY: the host owns the native view and guarantees its lifetime.
+        let surface = unsafe { instance.create_surface_unsafe(target) }
+            .map_err(|error| RendererError::NativeSurface(error.to_string()))?;
+        Self::from_surface(instance, surface, width, height, stage)
+    }
+
+    fn from_surface(
+        instance: wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        width: u32,
+        height: u32,
+        stage: SharedStage,
+    ) -> Result<Self> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),

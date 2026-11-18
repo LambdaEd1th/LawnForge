@@ -1,8 +1,4 @@
-mod preferences;
-mod workspace;
-
-pub use preferences::{Locale, Preferences, Theme};
-pub use workspace::EditorTab;
+pub use crate::model::{EditorTab, Locale, Preferences, Theme};
 
 use dioxus::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]

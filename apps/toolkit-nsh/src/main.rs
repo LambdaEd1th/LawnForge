@@ -9,6 +9,8 @@ use nsh_platform_windows as platform;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn main() -> impl std::process::Termination {
+    #[cfg(target_os = "macos")]
+    platform::set_components(toolkit_nsh::__nsh_native_components_macos);
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<toolkit_nsh::App>()),
         platform::AppOptions {

@@ -1,0 +1,660 @@
+use std::{
+    future::Future,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+
+use nsh_core::{element::create_root, prelude::*};
+use pam_editor_core::{PamInfo, SpriteKey};
+use pam_editor_formats::{InputFile, LoadedPam, load_pam_document};
+use pam_editor_renderer::StageScene;
+use pam_tool::{
+    i18n::tr,
+    model::{EditorTab, FrameRange, Locale},
+};
+
+use crate::tool_drawer::ToolDrawer;
+
+const PAM_EXTENSIONS: &[&str] = &["pam", "json", "yaml", "yml", "toml", "png"];
+const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) struct PamTab {
+    pub id: u64,
+    owner: Owner,
+    pub model: Signal<EditorTab>,
+    pub frame: Signal<usize>,
+}
+
+impl PartialEq for PamTab {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PamWorkspace {
+    owner: Owner,
+    pub tabs: Signal<Vec<PamTab>>,
+    pub active: Signal<Option<PamTab>>,
+    pub pending_close: Signal<Option<PamTab>>,
+    next_id: Signal<u64>,
+    pub busy: Signal<bool>,
+    pub status: Signal<Option<(String, bool)>>,
+    pub drag_over: Signal<bool>,
+    pub drawer: ToolDrawer,
+    pub properties: Signal<bool>,
+    pub playing: Signal<bool>,
+    play_generation: Signal<u64>,
+    pub loop_playback: Signal<bool>,
+    pub reverse: Signal<bool>,
+    pub autoplay: Signal<bool>,
+    pub keep_speed: Signal<bool>,
+    pub boundary: Signal<bool>,
+    speed_fps: Signal<Option<u32>>,
+}
+
+impl PamWorkspace {
+    pub(crate) fn new() -> Self {
+        let tabs = signal(Vec::<PamTab>::new());
+        cleanup(move || {
+            for tab in tabs.get() {
+                tab.owner.dispose();
+            }
+        });
+        Self {
+            owner: Owner::current(),
+            tabs,
+            active: signal(None),
+            pending_close: signal(None),
+            next_id: signal(1),
+            busy: signal(false),
+            status: signal(None),
+            drag_over: signal(false),
+            drawer: ToolDrawer::new(),
+            properties: signal(false),
+            playing: signal(false),
+            play_generation: signal(0),
+            loop_playback: signal(true),
+            reverse: signal(false),
+            autoplay: signal(false),
+            keep_speed: signal(false),
+            boundary: signal(true),
+            speed_fps: signal(None),
+        }
+    }
+
+    fn preferences(self) -> pam_tool::model::Preferences {
+        pam_tool::model::Preferences {
+            loop_playback: self.loop_playback.get(),
+            reverse: self.reverse.get(),
+            autoplay: self.autoplay.get(),
+            keep_speed: self.keep_speed.get(),
+            boundary: self.boundary.get(),
+            speed_fps: self.speed_fps.get(),
+            ..Default::default()
+        }
+    }
+
+    fn task(self, task: impl Future<Output = ()> + 'static) {
+        self.owner.run(move || drop(spawn(task)));
+    }
+
+    fn append(self, tab: EditorTab) {
+        let id = tab.id;
+        let frame = tab.current_frame;
+        let (owner, (model, frame)) = self
+            .owner
+            .run(|| create_root(|| (signal_with(tab, SignalEquals::Never), signal(frame))));
+        let tab = PamTab {
+            id,
+            owner,
+            model,
+            frame,
+        };
+        self.next_id.set(id.wrapping_add(1).max(1));
+        batch(|| {
+            self.tabs.update(|tabs| tabs.push(tab));
+            self.activate(tab);
+        });
+    }
+
+    pub(crate) fn new_document(self) {
+        match EditorTab::new_document(self.next_id.get(), &self.preferences()) {
+            Ok(tab) => self.append(tab),
+            Err(error) => self.error(error),
+        }
+    }
+
+    fn loaded(self, result: Result<Option<LoadedPam>, String>) {
+        batch(|| {
+            self.busy.set(false);
+            match result {
+                Ok(Some(loaded)) => {
+                    self.append(EditorTab::from_document(
+                        self.next_id.get(),
+                        loaded.document,
+                        loaded.loaded_images,
+                        loaded.original_pam_bytes,
+                        &self.preferences(),
+                        Vec::new(),
+                    ));
+                }
+                Ok(None) => {}
+                Err(error) => self.error(error),
+            }
+        });
+    }
+
+    pub(crate) fn activate(self, tab: PamTab) {
+        self.stop();
+        self.active.set(Some(tab));
+        self.status.set(None);
+        if self.autoplay.get() {
+            self.toggle_play();
+        }
+    }
+
+    pub(crate) fn request_close(self, tab: PamTab) {
+        if tab.model.with(EditorTab::is_dirty) {
+            self.pending_close.set(Some(tab));
+        } else {
+            self.close(tab);
+        }
+    }
+
+    pub(crate) fn close(self, tab: PamTab) {
+        self.pending_close.set(None);
+        let next = self.tabs.with(|tabs| {
+            let index = tabs.iter().position(|current| *current == tab)?;
+            tabs.get(index + 1)
+                .copied()
+                .or_else(|| index.checked_sub(1).map(|i| tabs[i]))
+        });
+        batch(|| {
+            if self.active.get() == Some(tab) {
+                self.stop();
+                self.active.set(next);
+            }
+            self.tabs
+                .update(|tabs| tabs.retain(|current| *current != tab));
+        });
+        // Dispose the model after its last tab/stage bindings have unmounted.
+        after_answer(move || tab.owner.dispose());
+    }
+
+    fn error(self, error: String) {
+        self.status.set(Some((error, true)));
+    }
+
+    pub(crate) fn open(self, directory: bool) {
+        if self.busy.get() {
+            return;
+        }
+        self.busy.set(true);
+        #[cfg(target_arch = "wasm32")]
+        match crate::browser_files::pick_filtered(".pam,.json,.yaml,.yml,.toml,.png", directory) {
+            Ok(pick) => self.task(async move {
+                let files = pick
+                    .await
+                    .into_iter()
+                    .map(crate::browser_files::named_file)
+                    .collect();
+                self.loaded(read_browser(files).await);
+            }),
+            Err(error) => self.loaded(Err(error)),
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use nsh_core::file_dialog::{FileFilter, OpenDialog};
+            let dialog = if directory {
+                OpenDialog::folders()
+            } else {
+                OpenDialog::files()
+            };
+            let pick = pick_paths(dialog.multiple(true).filter(FileFilter::new(
+                "PAM / JSON / YAML / TOML / PNG",
+                PAM_EXTENSIONS.iter().copied(),
+            )));
+            self.task(async move {
+                let result = match pick.await {
+                    Ok(Some(paths)) => read_native(paths).await,
+                    Ok(None) => Ok(None),
+                    Err(error) => Err(error),
+                };
+                self.loaded(result);
+            });
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn drop_browser(self, files: crate::browser_files::DroppedFiles) {
+        if !self.busy.get() {
+            self.busy.set(true);
+            self.task(async move {
+                let result = match files.named().await {
+                    Ok(files) => read_browser(files).await,
+                    Err(error) => Err(error),
+                };
+                self.loaded(result);
+            });
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn drop_native(self, event: &FileDropEvent) {
+        self.drag_over.set(false);
+        if self.busy.get() {
+            return;
+        }
+        let paths = event
+            .uris
+            .iter()
+            .filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
+            .collect::<Vec<_>>();
+        if !paths.is_empty() {
+            self.busy.set(true);
+            self.task(async move {
+                self.loaded(read_native(paths).await);
+            });
+        }
+    }
+
+    pub(crate) fn save(self, images: bool, locale: Locale) {
+        if self.busy.get() {
+            return;
+        }
+        let Some(tab) = self.active.get() else {
+            return;
+        };
+        let (document, base, unchanged, loaded_images) = tab.model.with(|tab| {
+            let name = tab.display_name();
+            let base = name.split('.').next().unwrap_or(&name).to_owned();
+            let saved = tab.unchanged_pam_bytes();
+            (tab.document.clone(), base, saved, tab.loaded_images)
+        });
+        if images && loaded_images == 0 {
+            self.error(tr(locale, "export_images_empty").into());
+            return;
+        }
+        let name = if images {
+            format!("{base}_sprites.zip")
+        } else {
+            format!("{base}.pam")
+        };
+        self.busy.set(true);
+        self.task(async move {
+            let pam = document.clone();
+            let encode = async move {
+                if images {
+                    pam_editor_worker::export_images(&pam, &AtomicBool::new(false))
+                        .await
+                        .map(Arc::<[u8]>::from)
+                } else if let Some(unchanged) = unchanged {
+                    Ok(unchanged)
+                } else {
+                    pam_editor_core::encode_pam_bytes(&pam.pam)
+                        .map(Arc::<[u8]>::from)
+                        .map_err(|err| err.to_string())
+                }
+            };
+            #[cfg(target_arch = "wasm32")]
+            let bytes = encode.await;
+            #[cfg(not(target_arch = "wasm32"))]
+            let bytes = blocking(move || pollster::block_on(encode))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|output| output);
+            let result = match bytes {
+                Ok(bytes) => save_bytes(&name, images, bytes.clone())
+                    .await
+                    .map(|saved| (saved, bytes)),
+                Err(error) => Err(error),
+            };
+            batch(|| {
+                self.busy.set(false);
+                match result {
+                    Ok((true, bytes)) => {
+                        if !images && tab.owner.is_live() {
+                            tab.model.update(|tab| {
+                                tab.saved_pam = document.pam.clone();
+                                tab.original_pam_bytes = Some(bytes);
+                                tab.never_saved = false;
+                            });
+                        }
+                        let key = if images {
+                            "export_images_complete"
+                        } else {
+                            "saved"
+                        };
+                        self.status
+                            .set(Some((format!("{} · {name}", tr(locale, key)), false)));
+                    }
+                    Ok((false, _)) => {}
+                    Err(error) => self.error(error),
+                }
+            });
+        });
+    }
+
+    pub(crate) fn stop(self) {
+        self.playing.set(false);
+        self.play_generation
+            .update(|current| *current = current.wrapping_add(1));
+    }
+
+    pub(crate) fn toggle_play(self) {
+        if self.playing.get() {
+            self.stop();
+            return;
+        }
+        let Some(tab) = self
+            .active
+            .get()
+            .filter(|tab| tab.model.with(EditorTab::frame_count) > 0)
+        else {
+            return;
+        };
+        let generation = self.play_generation.get();
+        self.playing.set(true);
+        self.task(async move {
+            loop {
+                let fps = tab.model.with(|tab| tab.speed_fps).clamp(1, 120);
+                timer(Duration::from_secs_f64(1.0 / f64::from(fps))).await;
+                if self.play_generation.get() != generation || self.active.get() != Some(tab) {
+                    break;
+                }
+                self.advance(1, false);
+            }
+        });
+    }
+
+    pub(crate) fn seek(self, frame: usize) {
+        self.stop();
+        if let Some(tab) = self.active.get() {
+            let range = tab.model.with(|tab| tab.frame_range);
+            tab.frame.set(frame.clamp(range.begin, range.end));
+        }
+    }
+
+    pub(crate) fn advance(self, amount: isize, manual: bool) {
+        if manual {
+            self.stop();
+        }
+        let Some(tab) = self.active.get() else {
+            return;
+        };
+        let range = tab.model.with(|tab| tab.frame_range);
+        let direction = if self.reverse.get() { -amount } else { amount };
+        let next = tab.frame.get() as isize + direction;
+        let loop_playback = manual || self.loop_playback.get();
+        let frame = if next > range.end as isize {
+            if loop_playback {
+                range.begin
+            } else {
+                self.stop();
+                range.end
+            }
+        } else if next < range.begin as isize {
+            if loop_playback {
+                range.end
+            } else {
+                self.stop();
+                range.begin
+            }
+        } else {
+            next as usize
+        };
+        tab.frame.set(frame);
+    }
+
+    pub(crate) fn set_range(self, begin: bool, value: usize) {
+        self.stop();
+        let Some(tab) = self.active.get() else {
+            return;
+        };
+        batch(|| {
+            tab.model.update(|tab| {
+                let value = value.min(tab.frame_count().saturating_sub(1));
+                if begin {
+                    tab.frame_range.begin = value;
+                    tab.frame_range.end = tab.frame_range.end.max(value);
+                } else {
+                    tab.frame_range.end = value;
+                    tab.frame_range.begin = tab.frame_range.begin.min(value);
+                }
+                tab.selected_label = None;
+            });
+            let FrameRange { begin, end } = tab.model.with(|tab| tab.frame_range);
+            tab.frame.set(tab.frame.get().clamp(begin, end));
+        });
+    }
+
+    pub(crate) fn set_speed(self, value: u32) {
+        let value = value.clamp(1, 120);
+        if let Some(tab) = self.active.get() {
+            tab.model.update(|tab| tab.speed_fps = value);
+            if self.keep_speed.get() {
+                self.speed_fps.set(Some(value));
+            }
+        }
+    }
+
+    pub(crate) fn select_sprite(self, key: SpriteKey) {
+        self.stop();
+        if let Some(tab) = self.active.get() {
+            batch(|| {
+                tab.model.update(|tab| {
+                    tab.active_sprite = key;
+                    tab.selected_label = None;
+                    tab.frame_range = FrameRange {
+                        begin: 0,
+                        end: tab.frame_count().saturating_sub(1),
+                    };
+                    if !self.keep_speed.get() {
+                        tab.speed_fps = tab
+                            .active_sprite_info()
+                            .and_then(|sprite| sprite.frame_rate)
+                            .unwrap_or(tab.document.pam.frame_rate as f64)
+                            .round()
+                            .clamp(1.0, 120.0) as u32;
+                    }
+                });
+                tab.frame.set(if self.reverse.get() {
+                    tab.model.with(|tab| tab.frame_range.end)
+                } else {
+                    0
+                });
+            });
+        }
+    }
+
+    pub(crate) fn edit(self, change: impl FnOnce(&mut EditorTab) -> Result<bool, String>) {
+        if self.busy.get() {
+            return;
+        }
+        self.stop();
+        let Some(tab) = self.active.get() else {
+            return;
+        };
+        batch(|| {
+            let frame = tab.frame.get();
+            let mut next = frame;
+            let mut error = None;
+            tab.model.update(|model| {
+                model.current_frame = frame;
+                if let Err(failure) = change(model) {
+                    error = Some(failure);
+                }
+                next = model.current_frame;
+            });
+            tab.frame.set(next);
+            if let Some(error) = error {
+                self.error(error);
+            }
+        });
+    }
+
+    pub(crate) fn edit_pam(self, edit: impl FnOnce(&mut PamInfo, SpriteKey, usize)) {
+        self.edit(|tab| tab.edit(false, edit));
+    }
+
+    pub(crate) fn reset_view(self) {
+        if let Some(tab) = self.active.get() {
+            tab.model.update(|tab| {
+                let bounds = tab.document.stage_bounds();
+                tab.zoom = 1.0;
+                tab.pan = [
+                    -bounds.x - bounds.width / 2.0,
+                    -bounds.y - bounds.height / 2.0,
+                ];
+            });
+        }
+    }
+
+    pub(crate) fn zoom(self, size: [f32; 2], point: [f32; 2], factor: f32) {
+        if let Some(tab) = self.active.get() {
+            tab.model.update(|tab| {
+                let scale = camera_scale(tab, size);
+                let offset = [point[0] - size[0] / 2.0, point[1] - size[1] / 2.0];
+                tab.zoom = (tab.zoom * factor).clamp(0.05, 64.0);
+                let next = camera_scale(tab, size);
+                for (i, offset) in offset.into_iter().enumerate() {
+                    tab.pan[i] += offset / next - offset / scale;
+                }
+            });
+        }
+    }
+
+    pub(crate) fn pan(self, size: [f32; 2], delta: [f32; 2]) {
+        if let Some(tab) = self.active.get() {
+            tab.model.update(|tab| {
+                let scale = camera_scale(tab, size);
+                for (i, delta) in delta.into_iter().enumerate() {
+                    tab.pan[i] += delta / scale;
+                }
+            });
+        }
+    }
+
+    pub(crate) fn scene(self, dark: bool) -> StageScene {
+        let boundary = self.boundary.get();
+        if let Some(tab) = self.active.get() {
+            let mut scene = tab.model.with(|tab| tab.stage_scene(boundary, dark));
+            scene.frame = tab.frame.get();
+            scene
+        } else {
+            StageScene {
+                dark_background: dark,
+                ..StageScene::default()
+            }
+        }
+    }
+}
+
+fn camera_scale(tab: &EditorTab, size: [f32; 2]) -> f32 {
+    let bounds = tab.document.stage_bounds();
+    ((size[0] - 72.0).max(1.0) / bounds.width.max(1.0))
+        .min((size[1] - 72.0).max(1.0) / bounds.height.max(1.0))
+        .max(0.0001)
+        * tab.zoom
+}
+
+fn supported(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        PAM_EXTENSIONS
+            .iter()
+            .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+    })
+}
+
+fn file_budget(total: &mut u64, next: u64) -> Result<(), String> {
+    *total = total.saturating_add(next);
+    if *total > MAX_INPUT_BYTES {
+        Err("PAM and its assets exceed the 512 MiB input limit".into())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn read_browser(files: Vec<(String, web_sys::File)>) -> Result<Option<LoadedPam>, String> {
+    use wasm_bindgen_futures::JsFuture;
+
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut bytes = 0;
+    let mut inputs = Vec::new();
+    for (path, file) in files {
+        if !supported(&path) {
+            continue;
+        }
+        file_budget(&mut bytes, file.size() as u64)?;
+        let array = JsFuture::from(file.array_buffer())
+            .await
+            .map_err(crate::browser_files::js_error)?;
+        inputs.push(InputFile::new(
+            path,
+            js_sys::Uint8Array::new(&array).to_vec(),
+        ));
+    }
+    inputs.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    load_pam_document(&inputs)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn read_native(paths: Vec<std::path::PathBuf>) -> Result<Option<LoadedPam>, String> {
+    blocking(move || {
+        let mut queue = paths;
+        let mut inputs = Vec::new();
+        let mut bytes = 0;
+        while let Some(path) = queue.pop() {
+            let error = |error: std::io::Error| format!("{}: {error}", path.display());
+            let metadata = std::fs::symlink_metadata(&path).map_err(error)?;
+            if metadata.is_dir() {
+                for entry in std::fs::read_dir(&path).map_err(error)? {
+                    queue.push(entry.map_err(error)?.path());
+                }
+            } else if metadata.is_file() && supported(&path.to_string_lossy()) {
+                file_budget(&mut bytes, metadata.len())?;
+                inputs.push(InputFile::new(
+                    path.to_string_lossy(),
+                    std::fs::read(&path).map_err(error)?,
+                ));
+            }
+        }
+        inputs.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        load_pam_document(&inputs)
+            .map(Some)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn save_bytes(name: &str, images: bool, bytes: Arc<[u8]>) -> Result<bool, String> {
+    use nsh_core::file_dialog::{FileFilter, SaveDialog};
+
+    let filter = if images {
+        FileFilter::new("PNG ZIP", ["zip"])
+    } else {
+        FileFilter::new("PAM", ["pam"])
+    };
+    let Some(path) = pick_save_path(SaveDialog::new().file_name(name).filter(filter)).await? else {
+        return Ok(false);
+    };
+    blocking(move || std::fs::write(path, bytes))
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|()| true)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn save_bytes(name: &str, _images: bool, bytes: Arc<[u8]>) -> Result<bool, String> {
+    crate::browser_files::download(name, &bytes).map(|()| true)
+}

@@ -1,0 +1,337 @@
+//! WGPU presentation for the NSH PAM workspace. The view and its surface
+//! are owned together; a frame change updates the scene, not the mount.
+use nsh_core::prelude::*;
+use pam_editor_renderer::StageScene;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Status {
+    Starting,
+    Ready,
+    Failed(String),
+}
+
+pub(crate) fn surface(
+    scene: impl Fn([f32; 2]) -> StageScene + 'static,
+    size: Signal<[f32; 2]>,
+    status: Signal<Status>,
+) -> impl IntoElement {
+    status.set(Status::Starting);
+    platform::surface(scene, size, status)
+}
+
+#[cfg(target_arch = "wasm32")]
+mod platform {
+    use pam_editor_renderer::RendererHandle;
+    use wasm_bindgen::JsCast;
+    use web_sys::{HtmlCanvasElement, HtmlElement};
+
+    use super::*;
+    use crate::browser_files::js_error;
+
+    struct CanvasSurface {
+        renderer: RendererHandle,
+        canvas: HtmlCanvasElement,
+        host: HtmlElement,
+    }
+
+    impl Drop for CanvasSurface {
+        fn drop(&mut self) {
+            self.renderer.destroy();
+            self.canvas.remove();
+        }
+    }
+
+    impl CanvasSurface {
+        fn new(host: HtmlElement) -> Result<Self, String> {
+            let canvas = host
+                .owner_document()
+                .ok_or("PAM stage is not mounted")?
+                .create_element("canvas")
+                .map_err(js_error)?
+                .dyn_into::<HtmlCanvasElement>()
+                .map_err(|_| "Cannot create the PAM canvas")?;
+            canvas
+                .set_attribute(
+                    "style",
+                    "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;",
+                )
+                .map_err(js_error)?;
+            canvas
+                .set_attribute("data-renderer", "pam-wgpu")
+                .map_err(js_error)?;
+            host.append_child(&canvas).map_err(js_error)?;
+            Ok(Self {
+                renderer: RendererHandle::new(),
+                canvas,
+                host,
+            })
+        }
+
+        fn metrics(&self) -> ([f32; 2], [u32; 2], f32) {
+            let scale = web_sys::window().map_or(1.0, |window| window.device_pixel_ratio()) as f32;
+            let logical = [
+                self.host.client_width() as f32,
+                self.host.client_height() as f32,
+            ];
+            let physical = logical.map(|size| (size * scale).round().max(1.0) as u32);
+            (logical, physical, scale)
+        }
+    }
+
+    pub(super) fn surface(
+        scene: impl Fn([f32; 2]) -> StageScene + 'static,
+        size: Signal<[f32; 2]>,
+        status: Signal<Status>,
+    ) -> View {
+        let runtime = stored(None::<CanvasSurface>);
+        let attached = signal(false);
+        drop(spawn(async move {
+            let result = attach().await;
+            match result {
+                Ok(surface) => {
+                    runtime.with(|slot| *slot = Some(surface));
+                    attached.set(true);
+                }
+                Err(error) => status.set(Status::Failed(error)),
+            }
+        }));
+        effect(move || {
+            let _ = size.get();
+            if !attached.get() {
+                return;
+            }
+            runtime.with(|runtime| {
+                if let Some(surface) = runtime {
+                    let (logical, [width, height], scale) = surface.metrics();
+                    if logical[0] <= 0.0 || logical[1] <= 0.0 {
+                        return;
+                    }
+                    surface.renderer.resize(width, height, scale);
+                    let result = surface
+                        .renderer
+                        .sync_scene(scene(logical))
+                        .and_then(|()| surface.renderer.frame());
+                    status.set(match result {
+                        Ok(()) => Status::Ready,
+                        Err(error) => Status::Failed(js_error(error)),
+                    });
+                }
+            });
+        });
+        view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::None)
+            .test_id("pam-gpu-surface")
+    }
+
+    async fn attach() -> Result<CanvasSurface, String> {
+        let document = web_sys::window()
+            .and_then(|window| window.document())
+            .ok_or("Cannot access the browser document")?;
+        for _ in 0..30 {
+            let _ = next_frame().await;
+            if let Some(host) = document
+                .query_selector("[data-testid='pam-gpu-surface']")
+                .map_err(js_error)?
+                .and_then(|element| element.dyn_into::<HtmlElement>().ok())
+                .filter(|host| host.client_width() > 0 && host.client_height() > 0)
+            {
+                let surface = CanvasSurface::new(host.clone())?;
+                let (_, [width, height], scale) = surface.metrics();
+                if surface
+                    .renderer
+                    .start(surface.canvas.clone(), width, height, scale)
+                    .await
+                    .is_ok()
+                {
+                    return Ok(surface);
+                }
+                // Once a browser canvas has acquired a context, it cannot
+                // switch context types. Retry WebGL on a fresh canvas.
+                drop(surface);
+                let fallback = CanvasSurface::new(host)?;
+                fallback
+                    .renderer
+                    .start_webgl(fallback.canvas.clone(), width, height, scale)
+                    .await
+                    .map_err(js_error)?;
+                return Ok(fallback);
+            }
+        }
+        Err("Cannot find the mounted PAM canvas".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) use platform::register;
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::collections::HashMap;
+    use std::ptr::NonNull;
+    use std::rc::Rc;
+    use std::sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    use nsh_platform_macos::{ComponentContext, Components, NativeComponent};
+    use objc2::{MainThreadMarker, rc::Retained};
+    use objc2_app_kit::NSView;
+    use pam_editor_renderer::{NativeStageRenderer, NativeViewport, SharedStage};
+    use serde_json::{Value, json};
+    use wgpu::rwh::{AppKitDisplayHandle, AppKitWindowHandle};
+
+    use super::*;
+
+    const COMPONENT: &str = "pvz-toolkit/pam-stage";
+    static STAGES: LazyLock<Mutex<HashMap<u64, SharedStage>>> = LazyLock::new(Mutex::default);
+    static NEXT_STAGE: AtomicU64 = AtomicU64::new(1);
+
+    pub(super) fn surface(
+        scene: impl Fn([f32; 2]) -> StageScene + 'static,
+        size: Signal<[f32; 2]>,
+        status: Signal<Status>,
+    ) -> NativeView {
+        let id = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+        let stage = SharedStage::default();
+        STAGES
+            .lock()
+            .expect("PAM stage registry")
+            .insert(id, stage.clone());
+        cleanup(move || {
+            STAGES.lock().expect("PAM stage registry").remove(&id);
+        });
+        let paint_revision = std::cell::Cell::new(0_u64);
+        native(COMPONENT)
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::None)
+            .prop("paint", move || {
+                let size = size.get();
+                stage.update(|stage| stage.replace(scene(size)));
+                let revision = paint_revision.get().wrapping_add(1);
+                paint_revision.set(revision);
+                json!([id, revision, size[0], size[1]])
+            })
+            .on_native_event(move |event: &NativeEvent| match event.name.as_ref() {
+                "ready" => status.set(Status::Ready),
+                "error" => status.set(Status::Failed(
+                    event
+                        .data
+                        .as_str()
+                        .unwrap_or("WGPU stage failed")
+                        .to_owned(),
+                )),
+                _ => {}
+            })
+    }
+
+    pub(crate) fn register(components: &Components) {
+        components.register(
+            COMPONENT,
+            Rc::new(|ctx| {
+                let main =
+                    MainThreadMarker::new().expect("NSH mounts AppKit controls on the main thread");
+                Box::new(Host {
+                    renderer: None,
+                    view: NSView::new(main),
+                    ctx,
+                    ready: false,
+                    inactive: false,
+                })
+            }),
+        );
+    }
+
+    struct Host {
+        // Must drop the surface before it can lose this retained NSView.
+        renderer: Option<(NativeStageRenderer, SharedStage)>,
+        view: Retained<NSView>,
+        ctx: ComponentContext,
+        ready: bool,
+        inactive: bool,
+    }
+
+    impl NativeComponent for Host {
+        fn view(&self) -> Retained<NSView> {
+            self.view.clone()
+        }
+
+        fn set_prop(&mut self, name: &str, value: Option<&Value>) {
+            if name != "paint" || self.inactive {
+                return;
+            }
+            let Some(value) = value.and_then(Value::as_array) else {
+                return;
+            };
+            let (Some(id), Some(width), Some(height)) = (
+                value.first().and_then(Value::as_u64),
+                value.get(2).and_then(Value::as_f64),
+                value.get(3).and_then(Value::as_f64),
+            ) else {
+                return;
+            };
+            if width <= 0.0 || height <= 0.0 {
+                return;
+            }
+            match self.paint(id, width as f32, height as f32) {
+                Ok(true) if !self.ready => {
+                    self.ready = true;
+                    self.ctx.emit("ready", Value::Null);
+                }
+                Err(error) => {
+                    self.inactive = true;
+                    self.ctx.emit("error", Value::String(error));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    impl Host {
+        fn paint(&mut self, id: u64, width: f32, height: f32) -> Result<bool, String> {
+            let Some(window) = self.view.window() else {
+                return Ok(false);
+            };
+            let scale = window.backingScaleFactor() as f32;
+            let physical = [width, height].map(|value| (value * scale).round().max(1.0) as u32);
+            if self.renderer.is_none() {
+                let Some(stage) = STAGES.lock().expect("PAM stage registry").get(&id).cloned()
+                else {
+                    return Ok(false);
+                };
+                let handle = AppKitWindowHandle::new(NonNull::from(&*self.view).cast());
+                // SAFETY: all calls are made by NSH on the main thread, and
+                // the retained NSView outlives the surface (field drop order).
+                let renderer = unsafe {
+                    NativeStageRenderer::new_from_raw_target(
+                        wgpu::SurfaceTargetUnsafe::RawHandle {
+                            raw_display_handle: Some(AppKitDisplayHandle::new().into()),
+                            raw_window_handle: handle.into(),
+                        },
+                        physical[0],
+                        physical[1],
+                        stage.clone(),
+                    )
+                }
+                .map_err(|error| error.to_string())?;
+                self.renderer = Some((renderer, stage));
+            }
+            if let Some((renderer, stage)) = &mut self.renderer {
+                renderer.set_viewport(NativeViewport {
+                    width,
+                    height,
+                    window_width: width,
+                    window_height: height,
+                    ..NativeViewport::default()
+                });
+                renderer.resize_surface(physical[0], physical[1]);
+                renderer.set_dark_background(stage.snapshot().dark_background);
+                renderer.frame().map_err(|error| error.to_string())?;
+            }
+            Ok(true)
+        }
+    }
+}

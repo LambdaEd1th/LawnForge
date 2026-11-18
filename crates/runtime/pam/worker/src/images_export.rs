@@ -8,7 +8,7 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const MAX_EXPORT_BYTES: usize = 512 * 1024 * 1024;
 
-pub(super) async fn export_images(
+pub async fn export_images(
     document: &PamDocument,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, String> {

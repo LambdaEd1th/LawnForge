@@ -10,6 +10,8 @@ use pam_editor_formats::{InputFile, TextFormat};
 
 mod images_export;
 
+pub use images_export::export_images;
+
 static DOCUMENTS: OnceLock<Mutex<HashMap<u64, Arc<PamDocument>>>> = OnceLock::new();
 static EXPORTS: OnceLock<Mutex<HashMap<u64, Arc<AtomicBool>>>> = OnceLock::new();
 

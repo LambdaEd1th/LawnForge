@@ -1,5 +1,8 @@
 use nsh_core::prelude::*;
 
+#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+use crate::{pam_page::pam_page, pam_workspace::PamWorkspace};
+
 use crate::{
     crypt_page::{CryptWorkspace, crypt_page},
     home::{dashboard, libraries},
@@ -20,10 +23,16 @@ pub(crate) struct Shell {
     appearance: Signal<Appearance>,
     locale: Signal<&'static str>,
     crypt: CryptWorkspace,
+    #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+    pam: PamWorkspace,
 }
 
 impl Shell {
     pub(crate) fn open(self, route: AppRoute) {
+        #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+        if route != AppRoute::Pam {
+            self.pam.stop();
+        }
         self.route.set(route);
         if window().width.0 <= 1200.0 || TOOLS.iter().any(|tool| tool.route == route) {
             self.sidebar.set(Some(false));
@@ -32,6 +41,10 @@ impl Shell {
 }
 
 pub(crate) fn available(route: AppRoute) -> bool {
+    #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+    if route == AppRoute::Pam {
+        return true;
+    }
     matches!(
         route,
         AppRoute::Home | AppRoute::Libraries | AppRoute::CryptData
@@ -46,6 +59,8 @@ pub(crate) fn shell() -> impl IntoElement {
         appearance: signal(Appearance::System),
         locale: signal(language(locale().as_str())),
         crypt: CryptWorkspace::new(),
+        #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+        pam: PamWorkspace::new(),
     };
     #[cfg(target_arch = "wasm32")]
     let viewport_width = {
@@ -84,6 +99,10 @@ pub(crate) fn shell() -> impl IntoElement {
             }
             AppRoute::Libraries => libraries(palette, &i18n).into_element(),
             AppRoute::CryptData => crypt_page(shell.crypt, palette, content_width).into_element(),
+            #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+            AppRoute::Pam => {
+                pam_page(shell.pam, palette, content_width, shell.locale.get()).into_element()
+            }
             _ => view().into_element(),
         };
 
@@ -182,12 +201,9 @@ fn topbar(shell: Shell, palette: Palette, i18n: &I18n, open: bool, narrow: bool)
                     .child(icon(MENU_ICON, palette.muted, 18.0)),
                 )
                 .child(
-                    button(i18n.t("app-name"), move || shell.open(AppRoute::Home)).child(label(
-                        i18n.t("app-name"),
-                        13.0,
-                        700,
-                        palette.ink,
-                    )),
+                    button(i18n.t("app-name"), move || shell.open(AppRoute::Home))
+                        .test_id("toolkit-home")
+                        .child(label(i18n.t("app-name"), 13.0, 700, palette.ink)),
                 )
                 .child((!narrow).then(|| view().h(px(24.0)).w(px(1.0)).bg(rgb(palette.border))))
                 .child((!narrow).then(|| label("Toolkit  /", 12.0, 500, palette.muted)))

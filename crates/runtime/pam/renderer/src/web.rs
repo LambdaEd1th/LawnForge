@@ -103,6 +103,19 @@ impl Default for RendererHandle {
     }
 }
 
+impl RendererHandle {
+    /// Updates a stage hosted in the same Rust instance without serializing
+    /// its document, compiled geometry or image assets through JavaScript.
+    pub fn sync_scene(&self, scene: StageScene) -> Result<(), JsValue> {
+        let mut runtime = self.runtime.borrow_mut();
+        let runtime = runtime
+            .as_mut()
+            .ok_or_else(|| JsValue::from_str("renderer is not running"))?;
+        runtime.stage.replace(scene);
+        Ok(())
+    }
+}
+
 #[wasm_bindgen]
 impl RendererHandle {
     #[wasm_bindgen(constructor)]
@@ -183,12 +196,8 @@ impl RendererHandle {
             .document
             .map(|document| document.into_document())
             .map(Arc::new);
-        let runtime = &mut *self.runtime.borrow_mut();
-        let runtime = runtime
-            .as_mut()
-            .ok_or_else(|| JsValue::from_str("renderer is not running"))?;
         let view = scene.view;
-        runtime.stage.replace(StageScene {
+        self.sync_scene(StageScene {
             document,
             document_revision: 0,
             sprite: view.sprite,
@@ -199,8 +208,7 @@ impl RendererHandle {
             pan: view.pan,
             boundary: view.boundary,
             dark_background: view.dark_background,
-        });
-        Ok(())
+        })
     }
 
     pub fn set_view(&self, view: JsValue) -> Result<(), JsValue> {

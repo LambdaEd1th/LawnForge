@@ -257,7 +257,7 @@ fn listen_to_browser_drops(state: CryptWorkspace) {
     use crate::browser_files::{FileDrag, drops};
     use futures_util::StreamExt;
 
-    let Ok(mut messages) = drops("[data-testid='crypt-workspace']") else {
+    let Ok(mut messages) = drops("[data-testid='crypt-workspace']", false) else {
         return;
     };
     drop(spawn(async move {
@@ -267,7 +267,7 @@ fn listen_to_browser_drops(state: CryptWorkspace) {
                 FileDrag::Dropped(files) if !state.busy.get() => {
                     state.busy.set(true);
                     state.task(async move {
-                        state.append(read_browser_files(files).await);
+                        state.append(read_browser_files(files.files).await);
                     });
                 }
                 FileDrag::Dropped(_) => {}

@@ -8124,11 +8124,21 @@ dependencies = [
  "nsh-platform-linux",
  "nsh-platform-macos",
  "nsh-platform-windows",
+ "objc2",
+ "objc2-app-kit",
+ "pam-tool",
+ "pam_editor_core",
+ "pam_editor_formats",
+ "pam_editor_renderer",
+ "pam_editor_worker",
+ "pollster 1.0.1",
+ "serde_json",
  "unic-langid",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "wgpu",
 ]
 
 [[package]]

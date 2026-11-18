@@ -1,0 +1,1140 @@
+use nsh_base::{SliderValue, input, slider};
+use nsh_core::prelude::*;
+use pam_editor_core::SpriteKey;
+use pam_tool::{
+    i18n::tr,
+    model::{EditorTab, Locale},
+};
+
+use crate::{
+    pam_stage,
+    pam_workspace::{PamTab, PamWorkspace},
+    ui::{Palette, button, card, icon, label},
+};
+
+const PLUS: &str = "M12 5v14m-7-7h14";
+const MINUS: &str = "M5 12h14";
+const X: &str = "m6 6 12 12M18 6 6 18";
+const FOLDER: &str =
+    "M3 19h15a2 2 0 0 0 2-1.5l2-7H7l-2 7M3 19V6a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2";
+const UNDO: &str = "M3 9h12a5 5 0 1 1 0 10h-2M7 5 3 9l4 4";
+const REDO: &str = "M21 9H9a5 5 0 1 0 0 10h2m6-14 4 4-4 4";
+const SAVE: &str = "M4 3h13l4 4v13H3V3h1Zm3 0v6h9V3M7 20v-6h10v6";
+const IMAGES: &str = "M7 3h14v14H7Zm-4 4v14h14m-7-8 3-4 4 5 2-2 2 2";
+const PLAY: &str = "M8 5v14l11-7Z";
+const PAUSE: &str = "M8 5v14M16 5v14";
+const PREV: &str = "M7 5v14m11-14-8 7 8 7Z";
+const NEXT: &str = "M17 5v14M6 5l8 7-8 7Z";
+const ADJUST: &str = "M4 6h16m-16 6h16m-16 6h16M8 4v4m8 2v4m-6 2v4";
+
+pub(crate) fn pam_page(state: PamWorkspace, palette: Palette, width: f32, language: &str) -> View {
+    let locale = if language.starts_with("zh") {
+        Locale::ZhCn
+    } else {
+        Locale::En
+    };
+    let size = signal([0.0, 0.0]);
+    let loaded = computed(move || state.active.get().is_some());
+    let narrow = width <= 720.0;
+    #[cfg(target_arch = "wasm32")]
+    watch_drops(state);
+
+    let page = view()
+        .test_id("pam-workspace")
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .mx(px(if narrow { 0.0 } else { -12.0 }))
+        .p(px(if narrow { 8.0 } else { 22.0 }))
+        .pt(px(0.0))
+        .pb(px(10.0))
+        .gap(px(8.0))
+        .on_key_down(move |event: &KeyEvent| {
+            if event.key.as_str() == "Escape" {
+                if state.pending_close.get().is_some() {
+                    state.pending_close.set(None);
+                } else if state.drawer.open.get() {
+                    state.drawer.open.set(false);
+                } else {
+                    state.properties.set(false);
+                }
+            }
+        })
+        .child(dynamic(move || tabs(state, palette, locale)))
+        .child(action_bar(state, palette, locale, narrow))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .min_w(px(0.0))
+                .gap(px(8.0))
+                .flex_row()
+                .child(
+                    card(palette, 17.0)
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_hidden()
+                        .child(when(
+                            move || loaded.get(),
+                            move || stage_heading(state, palette, locale),
+                        ))
+                        .child(stage(state, palette, locale, size, loaded))
+                        .child(status_bar(state, palette, locale)),
+                )
+                .child(when(
+                    move || loaded.get() && state.properties.get(),
+                    move || properties_panel(state, palette, locale, narrow),
+                )),
+        )
+        .child(when(
+            move || loaded.get(),
+            move || timeline(state, palette, locale),
+        ))
+        .child(playback(state, palette, locale, narrow))
+        .child(state.drawer.overlay(
+            palette,
+            width,
+            if locale == Locale::ZhCn {
+                "工具"
+            } else {
+                "Tools"
+            },
+            move || drawer_content(state, palette, locale, size),
+        ))
+        .child(dynamic(move || {
+            state
+                .pending_close
+                .get()
+                .map(|tab| confirm_close(state, tab, palette, locale))
+        }));
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let page = page
+        .on_file_drag_enter(move || state.drag_over.set(!state.busy.get()))
+        .on_file_drag_leave(move || state.drag_over.set(false))
+        .on_file_drop(move |event: &FileDropEvent| state.drop_native(event));
+    page
+}
+
+#[cfg(target_arch = "wasm32")]
+fn watch_drops(state: PamWorkspace) {
+    use crate::browser_files::{FileDrag, drops};
+    use futures_util::StreamExt;
+    state.drag_over.set(false);
+    if let Ok(mut incoming) = drops("[data-testid='pam-workspace']", true) {
+        drop(spawn(async move {
+            while let Some(event) = incoming.next().await {
+                match event {
+                    FileDrag::Hovered(value) => state.drag_over.set(value && !state.busy.get()),
+                    FileDrag::Dropped(files) => state.drop_browser(files),
+                }
+            }
+        }));
+    }
+}
+
+fn tabs(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
+    let active = state.active.get();
+    view()
+        .h(px(38.0))
+        .flex_shrink_0()
+        .border_b_1()
+        .border_color(rgb(palette.border))
+        .child(
+            scroll()
+                .horizontal()
+                .h_full()
+                .role(AccessibilityRole::Tablist)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .children(state.tabs.get().into_iter().map(|tab| {
+                            let name = tab.model.with(EditorTab::display_name);
+                            card(palette, 10.0)
+                                .bg(rgb(if Some(tab) == active {
+                                    palette.accent_soft
+                                } else {
+                                    palette.control
+                                }))
+                                .h(px(32.0))
+                                .flex_row()
+                                .items_center()
+                                .px(px(8.0))
+                                .child(
+                                    button(name.clone(), move || state.activate(tab))
+                                        .role(AccessibilityRole::Tab)
+                                        .h_full()
+                                        .px(px(3.0))
+                                        .child(
+                                            label(name.clone(), 12.0, 600, palette.ink)
+                                                .number_of_lines(1),
+                                        )
+                                        .child(when(
+                                            move || tab.model.with(EditorTab::is_dirty),
+                                            move || label("•", 14.0, 800, palette.accent_text),
+                                        )),
+                                )
+                                .child(
+                                    button(
+                                        format!("{} {name}", tr(locale, "close_tab")),
+                                        move || state.request_close(tab),
+                                    )
+                                    .w(px(22.0))
+                                    .h(px(28.0))
+                                    .child(icon(
+                                        X,
+                                        palette.muted,
+                                        12.0,
+                                    )),
+                                )
+                        }))
+                        .child(
+                            button(tr(locale, "load"), move || state.open(true))
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .child(icon(PLUS, palette.muted, 14.0)),
+                        ),
+                ),
+        )
+}
+
+fn action_bar(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool) -> View {
+    view()
+        .flex_row()
+        .h(px(37.0))
+        .gap(px(5.0))
+        .flex_shrink_0()
+        .items_center()
+        .child(view().flex_1().min_w(px(0.0)).child(dynamic(move || {
+            state.active.get().map(|tab| {
+                let dirty = tab.model.with(EditorTab::is_dirty);
+                label(
+                    tr(locale, if dirty { "unsaved" } else { "saved" }),
+                    11.0,
+                    600,
+                    if dirty {
+                        palette.warning
+                    } else {
+                        palette.muted
+                    },
+                )
+            })
+        })))
+        .child(
+            action(
+                palette,
+                tr(locale, "new_animation"),
+                PLUS,
+                false,
+                true,
+                move || state.new_document(),
+            )
+            .test_id("pam-new"),
+        )
+        .child(dynamic(move || {
+            state.active.get().map(|tab| {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        action(palette, tr(locale, "undo"), UNDO, false, true, move || {
+                            state.edit(EditorTab::undo)
+                        })
+                        .disabled(move || {
+                            state.busy.get() || tab.model.with(|model| model.undo_stack.is_empty())
+                        }),
+                    )
+                    .child(
+                        action(palette, tr(locale, "redo"), REDO, false, true, move || {
+                            state.edit(EditorTab::redo)
+                        })
+                        .disabled(move || {
+                            state.busy.get() || tab.model.with(|model| model.redo_stack.is_empty())
+                        }),
+                    )
+                    .child(action(
+                        palette,
+                        tr(locale, "properties"),
+                        ADJUST,
+                        false,
+                        true,
+                        move || state.properties.update(|open| *open = !*open),
+                    ))
+                    .child(
+                        action(
+                            palette,
+                            tr(locale, "export_all_sprites"),
+                            IMAGES,
+                            false,
+                            narrow,
+                            move || state.save(true, locale),
+                        )
+                        .disabled(move || {
+                            state.busy.get() || tab.model.with(|tab| tab.loaded_images == 0)
+                        })
+                        .test_id("pam-sprites-export"),
+                    )
+                    .child(
+                        action(
+                            palette,
+                            tr(locale, "save_pam"),
+                            SAVE,
+                            true,
+                            narrow,
+                            move || state.save(false, locale),
+                        )
+                        .disabled(move || state.busy.get())
+                        .test_id("pam-save"),
+                    )
+            })
+        }))
+}
+
+fn action(
+    palette: Palette,
+    title: &'static str,
+    glyph: &str,
+    primary: bool,
+    icon_only: bool,
+    f: impl Fn() + 'static,
+) -> View {
+    let foreground = if primary { 0x062d2a } else { palette.ink };
+    button(title, f)
+        .focusable(true)
+        .h(px(32.0))
+        .min_w(px(32.0))
+        .flex_shrink_0()
+        .px(px(if icon_only { 6.0 } else { 12.0 }))
+        .rounded(px(if primary { 9.0 } else { 8.0 }))
+        .border_1()
+        .border_color(rgb(if primary {
+            palette.accent
+        } else {
+            palette.border
+        }))
+        .bg(rgb(if primary {
+            palette.accent
+        } else {
+            palette.control
+        }))
+        .hover(|style| style.opacity(0.87))
+        .child(icon(glyph, foreground, 14.0))
+        .child((!icon_only).then(|| label(title, 12.0, 660, foreground).number_of_lines(1)))
+}
+
+fn stage_heading(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
+    view()
+        .flex_row()
+        .h(px(28.0))
+        .flex_shrink_0()
+        .px(px(12.0))
+        .items_center()
+        .justify_between()
+        .child(label(tr(locale, "stage"), 11.0, 700, palette.ink))
+        .child(dynamic(move || {
+            state.active.get().map(|tab| {
+                let (size, fps) = tab
+                    .model
+                    .with(|tab| (tab.document.pam.size, tab.document.pam.frame_rate));
+                label(
+                    format!("{} × {} · {fps} FPS", size[0], size[1]),
+                    11.0,
+                    500,
+                    palette.muted,
+                )
+            })
+        }))
+}
+
+fn stage(
+    state: PamWorkspace,
+    palette: Palette,
+    locale: Locale,
+    size: Signal<[f32; 2]>,
+    loaded: Memo<bool>,
+) -> View {
+    let gpu_status = signal(pam_stage::Status::Starting);
+    let drag_origin = signal(None::<[f32; 2]>);
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .test_id("pam-stage")
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let next = [bounds.size.width.0, bounds.size.height.0];
+            #[cfg(target_arch = "wasm32")]
+            if next != size.get() {
+                drop(request_animation_frame(move |_| size.set(next)));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            size.set(next);
+        })
+        .child(when(
+            move || !loaded.get(),
+            move || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(9.0))
+                    .child(
+                        canvas(move || checkerboard(palette, size.get()))
+                            .absolute()
+                            .inset_0()
+                            .pointer_events(PointerEvents::None),
+                    )
+                    .child(
+                        card(palette, 19.0)
+                            .w(px(56.0))
+                            .h(px(56.0))
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(palette.accent_soft))
+                            .child(icon(FOLDER, palette.accent_text, 22.0)),
+                    )
+                    .child(label(tr(locale, "drop_title"), 17.0, 720, palette.ink).text_center())
+                    .child(
+                        label(tr(locale, "drop_subtitle"), 12.0, 500, palette.muted).text_center(),
+                    )
+                    .child(view().flex_row().gap(px(5.0)).children(
+                        ["PAM", "JSON", "YAML", "TOML"].map(|name| {
+                            card(palette, 9.0)
+                                .px(px(11.0))
+                                .py(px(6.0))
+                                .bg(rgb(palette.control))
+                                .child(label(name, 11.0, 660, palette.muted))
+                        }),
+                    ))
+                    .child(
+                        button(tr(locale, "load"), move || state.open(true))
+                            .h(px(42.0))
+                            .w(px(88.0))
+                            .mt(px(3.0))
+                            .rounded(px(14.0))
+                            .bg(rgb(if palette.dark {
+                                0x4dd2c5
+                            } else {
+                                palette.accent_text
+                            }))
+                            .shadow_sm()
+                            .focusable(true)
+                            .disabled(move || state.busy.get())
+                            .test_id("pam-load-folder")
+                            .child(icon(FOLDER, 0xffffff, 15.0))
+                            .child(label(tr(locale, "load"), 12.0, 660, 0xffffff)),
+                    )
+            },
+        ))
+        .child(when(
+            move || loaded.get(),
+            move || pam_stage::surface(move |_| state.scene(palette.dark), size, gpu_status),
+        ))
+        .child(when(
+            move || loaded.get(),
+            move || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .on_wheel(move |event: &WheelEvent| {
+                        let delta = event.delta.points(Points(16.0)).y.0;
+                        let point = [event.position.x.0, event.position.y.0];
+                        state.zoom(size.get(), point, (-delta * 0.0015).exp().clamp(0.8, 1.25));
+                    })
+                    .on_press_down(move |event: &PressEvent| {
+                        drag_origin.set(Some([event.position.x.0, event.position.y.0]))
+                    })
+                    .on_press_up(move || drag_origin.set(None))
+                    .on_mouse_leave(move |_: &MouseEvent| drag_origin.set(None))
+                    .on_mouse_move(move |event: &MouseEvent| {
+                        if let Some(last) = drag_origin.get() {
+                            let next = [event.position.x.0, event.position.y.0];
+                            state.pan(size.get(), [next[0] - last[0], next[1] - last[1]]);
+                            drag_origin.set(Some(next));
+                        }
+                    })
+                    .child(dynamic(move || match gpu_status.get() {
+                        pam_stage::Status::Starting => {
+                            Some(label("WGPU…", 12.0, 600, palette.muted))
+                        }
+                        pam_stage::Status::Ready => None,
+                        pam_stage::Status::Failed(error) => {
+                            Some(label(error, 12.0, 600, palette.error))
+                        }
+                    }))
+                    .child(when(
+                        move || gpu_status.get() == pam_stage::Status::Ready,
+                        move || {
+                            view()
+                                .test_id("pam-gpu-ready")
+                                .w(px(1.0))
+                                .h(px(1.0))
+                                .pointer_events(PointerEvents::None)
+                        },
+                    ))
+            },
+        ))
+        .child(when(
+            move || state.drag_over.get(),
+            move || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba((palette.accent_soft << 8) | 0xee))
+                    .pointer_events(PointerEvents::None)
+                    .items_center()
+                    .justify_center()
+                    .child(label(
+                        tr(locale, "drop_title"),
+                        17.0,
+                        720,
+                        palette.accent_text,
+                    ))
+            },
+        ))
+}
+
+fn checkerboard(palette: Palette, [width, height]: [f32; 2]) -> Painter {
+    let (a, b) = if palette.dark {
+        (0x17191d, 0x202328)
+    } else {
+        (0xf8fafc, 0xe9eef1)
+    };
+    let step = 10;
+    let columns = (width as u32).div_ceil(step);
+    let rows = (height as u32).div_ceil(step);
+    let mut painter = Painter::new()
+        .fill_color(rgb(a))
+        .fill_rect(0.0, 0.0, width, height)
+        .fill_color(rgb(b));
+    for row in 0..rows {
+        for column in (row % 2..columns).step_by(2) {
+            painter = painter.fill_rect((column * step) as f32, (row * step) as f32, 10.0, 10.0);
+        }
+    }
+    painter
+}
+
+fn status_bar(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
+    view()
+        .h(px(29.0))
+        .flex_shrink_0()
+        .px(px(10.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .border_t_1()
+        .border_color(rgb(palette.border))
+        .test_id("pam-status")
+        .child(dynamic(move || {
+            let (message, error) = match state.status.get() {
+                _ if state.busy.get() => (tr(locale, "loading").to_owned(), false),
+                Some(status) => status,
+                None => (
+                    state.active.get().map_or_else(
+                        || tr(locale, "status_hint").to_owned(),
+                        |tab| {
+                            tab.model.with(|tab| {
+                                let name = tab.display_name();
+                                let loaded = tab.loaded_images;
+                                let count = tab.document.images.len();
+                                format!("{name} · {} {loaded}/{count}", tr(locale, "images"))
+                            })
+                        },
+                    ),
+                    false,
+                ),
+            };
+            label(
+                message,
+                11.0,
+                550,
+                if error { palette.error } else { palette.muted },
+            )
+            .number_of_lines(1)
+        }))
+        .child(dynamic(move || {
+            state.active.get().map(|tab| {
+                let zoom = tab.model.with(|tab| tab.zoom);
+                label(format!("{:.0}%", zoom * 100.0), 11.0, 500, palette.muted)
+                    .flex_shrink_0()
+                    .test_id("pam-zoom-percentage")
+            })
+        }))
+}
+
+fn playback(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool) -> View {
+    let range = move || {
+        state
+            .active
+            .get()
+            .map(|tab| tab.model.with(|tab| tab.frame_range))
+    };
+    let frame = move || state.active.get().map_or(0, |tab| tab.frame.get());
+    card(palette, 19.0)
+        .flex_shrink_0()
+        .p(px(7.0))
+        .gap(px(6.0))
+        .bg(rgb(palette.surface))
+        .when(!narrow, |view| view.flex_row().items_center().h(px(56.0)))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .min_w(px(0.0))
+                .flex_1()
+                .child(
+                    action(
+                        palette,
+                        tr(locale, "previous_frame"),
+                        PREV,
+                        false,
+                        true,
+                        move || state.advance(-1, true),
+                    )
+                    .disabled(move || state.active.get().is_none()),
+                )
+                .child(dynamic(move || {
+                    action(
+                        palette,
+                        tr(locale, "play_pause"),
+                        if state.playing.get() { PAUSE } else { PLAY },
+                        true,
+                        true,
+                        move || state.toggle_play(),
+                    )
+                    .disabled(move || state.active.get().is_none())
+                    .test_id("pam-play")
+                }))
+                .child(
+                    action(
+                        palette,
+                        tr(locale, "next_frame"),
+                        NEXT,
+                        false,
+                        true,
+                        move || state.advance(1, true),
+                    )
+                    .disabled(move || state.active.get().is_none()),
+                )
+                .child(dynamic(move || {
+                    let max = state
+                        .active
+                        .get()
+                        .map_or(0, |tab| tab.model.with(EditorTab::frame_count));
+                    label(
+                        format!("{}/{max}", if max > 0 { frame() + 1 } else { 0 }),
+                        11.0,
+                        600,
+                        palette.muted,
+                    )
+                    .min_w(px(44.0))
+                    .text_center()
+                    .test_id("pam-frame-number")
+                }))
+                .child(
+                    view().flex_1().min_w(px(40.0)).child(
+                        slider()
+                            .value(move || Some(SliderValue::Single(frame() as f64)))
+                            .min(move || range().map_or(0.0, |range| range.begin as f64))
+                            .max(move || range().map_or(0.0, |range| range.end as f64))
+                            .disabled(move || state.active.get().is_none())
+                            .accessibility_label(Some(SharedString::from(tr(locale, "timeline"))))
+                            .track_style(|style| style.h(px(32.0)).px(px(8.0)).justify_center())
+                            .indicator_style(|style| {
+                                style
+                                    .h(px(7.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(rgb(palette.border))
+                                    .bg(rgb(palette.control_hover))
+                            })
+                            .range_style(|style| style.rounded(px(4.0)).bg(rgb(palette.accent)))
+                            .thumb_style(|style| {
+                                style
+                                    .w(px(14.0))
+                                    .h(px(14.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgb(palette.faint))
+                            })
+                            .on_change(move |value: &SliderValue| {
+                                state.seek(value.start() as usize)
+                            }),
+                    ),
+                ),
+        )
+        .child(
+            scroll().horizontal().h(px(36.0)).scrollbar(false).child(
+                view()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .items_center()
+                    .child(number_field(
+                        palette,
+                        if locale == Locale::ZhCn {
+                            "起始帧"
+                        } else {
+                            "First frame"
+                        },
+                        move || range().map_or(0, |r| r.begin).to_string(),
+                        move |value| {
+                            if let Ok(value) = value.parse() {
+                                state.set_range(true, value)
+                            }
+                        },
+                    ))
+                    .child(label("–", 11.0, 500, palette.muted))
+                    .child(number_field(
+                        palette,
+                        if locale == Locale::ZhCn {
+                            "结束帧"
+                        } else {
+                            "Last frame"
+                        },
+                        move || range().map_or(0, |r| r.end).to_string(),
+                        move |value| {
+                            if let Ok(value) = value.parse() {
+                                state.set_range(false, value)
+                            }
+                        },
+                    ))
+                    .child(label(tr(locale, "speed"), 11.0, 500, palette.muted))
+                    .child(number_field(
+                        palette,
+                        "FPS",
+                        move || {
+                            state
+                                .active
+                                .get()
+                                .map_or(30, |tab| tab.model.with(|model| model.speed_fps))
+                                .to_string()
+                        },
+                        move |value| {
+                            if let Ok(value) = value.parse() {
+                                state.set_speed(value)
+                            }
+                        },
+                    ))
+                    .child(label("FPS", 11.0, 500, palette.muted))
+                    .child(toggle(palette, tr(locale, "loop"), state.loop_playback))
+                    .child(toggle(palette, tr(locale, "reverse"), state.reverse))
+                    .child(toggle(palette, tr(locale, "autoplay"), state.autoplay))
+                    .child(toggle(palette, tr(locale, "keep_speed"), state.keep_speed))
+                    .child(toggle(palette, tr(locale, "boundary"), state.boundary)),
+            ),
+        )
+}
+
+fn toggle(palette: Palette, title: &'static str, value: Signal<bool>) -> View {
+    button(title, move || value.update(|value| *value = !*value))
+        .focusable(true)
+        .h(px(28.0))
+        .px(px(7.0))
+        .gap(px(5.0))
+        .rounded(px(20.0))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.control))
+        .child(label(title, 11.0, 550, palette.ink).number_of_lines(1))
+        .child(
+            view()
+                .w(px(28.0))
+                .h(px(16.0))
+                .rounded(px(8.0))
+                .p(px(2.0))
+                .flex_row()
+                .bg(move || {
+                    rgb(if value.get() {
+                        palette.accent
+                    } else {
+                        palette.border
+                    })
+                })
+                .child(
+                    view()
+                        .w(px(12.0))
+                        .h(px(12.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(0xffffff))
+                        .ml(move || px(if value.get() { 12.0 } else { 0.0 })),
+                ),
+        )
+}
+
+fn number_field(
+    palette: Palette,
+    title: &'static str,
+    value: impl Fn() -> String + 'static,
+    commit: impl Fn(&str) + 'static,
+) -> Input {
+    input()
+        .value(value)
+        .label(title)
+        .w(px(48.0))
+        .h(px(32.0))
+        .rounded(px(10.0))
+        .px(px(6.0))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.card))
+        .text_color(rgb(palette.ink))
+        .text_size(px(11.0))
+        .on_submit(commit)
+}
+
+fn timeline(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
+    card(palette, 15.0)
+        .flex_shrink_0()
+        .p(px(6.0))
+        .gap(px(6.0))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(5.0))
+                .items_center()
+                .child(
+                    view()
+                        .flex_1()
+                        .child(label(tr(locale, "frames"), 11.0, 650, palette.muted)),
+                )
+                .child(
+                    action(
+                        palette,
+                        tr(locale, "add_frame"),
+                        PLUS,
+                        false,
+                        true,
+                        move || state.edit(|tab| tab.insert_frame(false)),
+                    )
+                    .test_id("pam-insert-frame")
+                    .disabled(move || state.busy.get()),
+                )
+                .child(
+                    action(
+                        palette,
+                        tr(locale, "delete_frame"),
+                        MINUS,
+                        false,
+                        true,
+                        move || state.edit(EditorTab::delete_frame),
+                    )
+                    .test_id("pam-delete-frame")
+                    .disabled(move || {
+                        state.busy.get()
+                            || state
+                                .active
+                                .get()
+                                .is_none_or(|tab| tab.model.with(EditorTab::frame_count) <= 1)
+                    }),
+                ),
+        )
+        .child(dynamic(move || {
+            state.active.get().map(|tab| {
+                let count = computed(move || tab.model.with(EditorTab::frame_count));
+                let page = computed(move || tab.frame.get() / 64);
+                scroll()
+                    .horizontal()
+                    .h(px(28.0))
+                    .test_id("pam-timeline")
+                    .child(dynamic(move || {
+                        let begin = page.get() * 64;
+                        let end = (begin + 64).min(count.get());
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(3.0))
+                            .children((begin..end).map(|index| {
+                                let name = format!("{}", index + 1);
+                                button(name.clone(), move || state.seek(index))
+                                    .w(px(28.0))
+                                    .h(px(25.0))
+                                    .rounded(px(6.0))
+                                    .bg(move || {
+                                        rgb(if tab.frame.get() == index {
+                                            palette.accent_soft
+                                        } else {
+                                            palette.control
+                                        })
+                                    })
+                                    .child(label(name, 10.0, 650, palette.ink))
+                            }))
+                    }))
+            })
+        }))
+}
+
+fn drawer_content(
+    state: PamWorkspace,
+    palette: Palette,
+    locale: Locale,
+    size: Signal<[f32; 2]>,
+) -> View {
+    let files = if locale == Locale::ZhCn {
+        "加载文件"
+    } else {
+        "Load files"
+    };
+    let folder = if locale == Locale::ZhCn {
+        "加载文件夹"
+    } else {
+        "Load folder"
+    };
+    view()
+        .gap(px(8.0))
+        .child(label(tr(locale, "animations"), 13.0, 700, palette.ink))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.0))
+                .child(
+                    action(palette, files, FOLDER, true, false, move || {
+                        state.open(false)
+                    })
+                    .disabled(move || state.busy.get())
+                    .test_id("pam-load-files"),
+                )
+                .child(
+                    action(palette, folder, FOLDER, false, false, move || {
+                        state.open(true)
+                    })
+                    .disabled(move || state.busy.get()),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap(px(6.0))
+                .child(action(
+                    palette,
+                    tr(locale, "reset_view"),
+                    ADJUST,
+                    false,
+                    false,
+                    move || state.reset_view(),
+                ))
+                .child(action(
+                    palette,
+                    if locale == Locale::ZhCn {
+                        "缩小"
+                    } else {
+                        "Zoom out"
+                    },
+                    MINUS,
+                    false,
+                    true,
+                    move || {
+                        let size = size.get();
+                        state.zoom(size, size.map(|side| side / 2.0), 0.8);
+                    },
+                ))
+                .child(action(
+                    palette,
+                    if locale == Locale::ZhCn {
+                        "放大"
+                    } else {
+                        "Zoom in"
+                    },
+                    PLUS,
+                    false,
+                    true,
+                    move || {
+                        let size = size.get();
+                        state.zoom(size, size.map(|side| side / 2.0), 1.25);
+                    },
+                )),
+        )
+        .child(dynamic(move || {
+            state.active.get().map(|tab| {
+                let (main, sprites) = tab.model.with(|tab| {
+                    (
+                        tab.document.pam.main_sprite.is_some(),
+                        tab.document
+                            .pam
+                            .sprite
+                            .iter()
+                            .enumerate()
+                            .map(|(i, sprite)| {
+                                (
+                                    SpriteKey::Sprite(i),
+                                    sprite.name.clone().unwrap_or_else(|| format!("sprite_{i}")),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                });
+                view()
+                    .gap(px(4.0))
+                    .child(label(tr(locale, "sprites"), 12.0, 700, palette.ink))
+                    .children(
+                        main.then(|| (SpriteKey::Main, tr(locale, "main_timeline").to_owned()))
+                            .into_iter()
+                            .chain(sprites)
+                            .map(|(key, name)| {
+                                button(name.clone(), move || state.select_sprite(key))
+                                    .h(px(28.0))
+                                    .px(px(8.0))
+                                    .justify_start()
+                                    .rounded(px(8.0))
+                                    .bg(move || {
+                                        rgb(if tab.model.with(|tab| tab.active_sprite) == key {
+                                            palette.accent_soft
+                                        } else {
+                                            palette.control
+                                        })
+                                    })
+                                    .child(label(name, 11.0, 600, palette.ink).number_of_lines(1))
+                            }),
+                    )
+            })
+        }))
+}
+
+fn properties_panel(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool) -> View {
+    let field = move |title: &'static str, index: usize| {
+        view()
+            .gap(px(4.0))
+            .child(label(title, 11.0, 600, palette.muted))
+            .child(number_field(
+                palette,
+                title,
+                move || {
+                    state.active.get().map_or_else(String::new, |tab| {
+                        tab.model
+                            .with(|tab| tab.document.pam.size[index])
+                            .to_string()
+                    })
+                },
+                move |value| {
+                    if let Ok(value) = value.parse() {
+                        state.edit_pam(move |pam, _, _| pam.size[index] = value);
+                    }
+                },
+            ))
+    };
+    card(palette, 17.0)
+        .w(px(if narrow { 178.0 } else { 268.0 }))
+        .p(px(10.0))
+        .min_h(px(0.0))
+        .child(
+            view()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(label(tr(locale, "properties"), 14.0, 700, palette.ink))
+                .child(action(
+                    palette,
+                    tr(locale, "close_menu"),
+                    X,
+                    false,
+                    true,
+                    move || state.properties.set(false),
+                )),
+        )
+        .child(
+            scroll().flex_1().min_h(px(0.0)).child(
+                view()
+                    .gap(px(8.0))
+                    .child(label(
+                        tr(locale, "document_settings"),
+                        12.0,
+                        700,
+                        palette.ink,
+                    ))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap(px(8.0))
+                            .child(field(tr(locale, "width"), 0))
+                            .child(field(tr(locale, "height"), 1)),
+                    )
+                    .child(label(tr(locale, "frame_settings"), 12.0, 700, palette.ink))
+                    .child(
+                        input()
+                            .label(tr(locale, "label"))
+                            .placeholder(tr(locale, "no_label"))
+                            .value(move || {
+                                state
+                                    .active
+                                    .get()
+                                    .and_then(|tab| {
+                                        let frame = tab.frame.get();
+                                        tab.model.with(|tab| {
+                                            tab.active_sprite_info()?
+                                                .frame
+                                                .get(frame)?
+                                                .label
+                                                .clone()
+                                        })
+                                    })
+                                    .unwrap_or_default()
+                            })
+                            .h(px(34.0))
+                            .px(px(6.0))
+                            .rounded(px(9.0))
+                            .bg(rgb(palette.control))
+                            .text_color(rgb(palette.ink))
+                            .text_size(px(12.0))
+                            .on_submit(move |name: &str| {
+                                state.edit_pam(|pam, key, index| {
+                                    if let Some(frame) =
+                                        pam_tool::model::active_sprite_mut(pam, key)
+                                            .and_then(|sprite| sprite.frame.get_mut(index))
+                                    {
+                                        frame.label = (!name.is_empty()).then(|| name.to_owned());
+                                    }
+                                });
+                            }),
+                    ),
+            ),
+        )
+}
+
+fn confirm_close(state: PamWorkspace, tab: PamTab, palette: Palette, locale: Locale) -> View {
+    view()
+        .absolute()
+        .inset_0()
+        .items_center()
+        .justify_center()
+        .px(px(14.0))
+        .bg(rgba(0x00000066))
+        .child(
+            card(palette, 22.0)
+                .max_w(px(420.0))
+                .p(px(20.0))
+                .gap(px(14.0))
+                .child(label(
+                    tr(locale, "discard_question"),
+                    15.0,
+                    650,
+                    palette.ink,
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .justify_end()
+                        .child(action(
+                            palette,
+                            tr(locale, "cancel"),
+                            X,
+                            false,
+                            false,
+                            move || state.pending_close.set(None),
+                        ))
+                        .child(action(
+                            palette,
+                            tr(locale, "discard"),
+                            X,
+                            true,
+                            false,
+                            move || state.close(tab),
+                        )),
+                ),
+        )
+}
