@@ -7,9 +7,9 @@ use rton_editor_core::{
     ValueStats, WorkerDocumentSource, WorkerEditorMode, WorkerModeSwitchRequest,
     WorkerParseRequest, WorkerSurface,
 };
-use rton_tool::{file_paths, i18n::I18n};
+use rton_tool::file_paths;
 
-use crate::{rton_processing, tool_drawer::ToolDrawer};
+use crate::{i18n::RtonI18n as I18n, rton_processing, tool_drawer::ToolDrawer};
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Surface {

@@ -1,12 +1,10 @@
 use nsh_base::{SliderValue, input, slider};
 use nsh_core::prelude::*;
 use pam_editor_core::SpriteKey;
-use pam_tool::{
-    i18n::tr,
-    model::{EditorTab, Locale},
-};
+use pam_tool::model::{EditorTab, Locale};
 
 use crate::{
+    i18n::pam as tr,
     pam_stage,
     pam_workspace::{PamTab, PamWorkspace},
     ui::{Palette, button, card, icon, label},
@@ -91,16 +89,9 @@ pub(crate) fn pam_page(state: PamWorkspace, palette: Palette, width: f32, langua
             move || timeline(state, palette, locale),
         ))
         .child(playback(state, palette, locale, narrow))
-        .child(state.drawer.overlay(
-            palette,
-            width,
-            if locale == Locale::ZhCn {
-                "工具"
-            } else {
-                "Tools"
-            },
-            move || drawer_content(state, palette, locale, size),
-        ))
+        .child(state.drawer.overlay(palette, width, move || {
+            drawer_content(state, palette, locale, size)
+        }))
         .child(dynamic(move || {
             state
                 .pending_close
@@ -295,14 +286,15 @@ fn action_bar(state: PamWorkspace, palette: Palette, locale: Locale, narrow: boo
 
 fn action(
     palette: Palette,
-    title: &'static str,
+    title: impl Into<SharedString>,
     glyph: &str,
     primary: bool,
     icon_only: bool,
     f: impl Fn() + 'static,
 ) -> View {
     let foreground = if primary { 0x062d2a } else { palette.ink };
-    button(title, f)
+    let title = title.into();
+    button(title.clone(), f)
         .focusable(true)
         .h(px(32.0))
         .min_w(px(32.0))
@@ -730,51 +722,53 @@ fn playback(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool)
         )
 }
 
-fn toggle(palette: Palette, title: &'static str, value: Signal<bool>) -> View {
-    button(title, move || value.update(|value| *value = !*value))
-        .focusable(true)
-        .h(px(28.0))
-        .px(px(7.0))
-        .gap(px(5.0))
-        .rounded(px(20.0))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.control))
-        .child(label(title, 11.0, 550, palette.ink).number_of_lines(1))
-        .child(
-            view()
-                .w(px(28.0))
-                .h(px(16.0))
-                .rounded(px(8.0))
-                .p(px(2.0))
-                .flex_row()
-                .bg(move || {
-                    rgb(if value.get() {
-                        palette.accent
-                    } else {
-                        palette.border
-                    })
+fn toggle(palette: Palette, title: String, value: Signal<bool>) -> View {
+    button(title.clone(), move || {
+        value.update(|value| *value = !*value)
+    })
+    .focusable(true)
+    .h(px(28.0))
+    .px(px(7.0))
+    .gap(px(5.0))
+    .rounded(px(20.0))
+    .border_1()
+    .border_color(rgb(palette.border))
+    .bg(rgb(palette.control))
+    .child(label(title, 11.0, 550, palette.ink).number_of_lines(1))
+    .child(
+        view()
+            .w(px(28.0))
+            .h(px(16.0))
+            .rounded(px(8.0))
+            .p(px(2.0))
+            .flex_row()
+            .bg(move || {
+                rgb(if value.get() {
+                    palette.accent
+                } else {
+                    palette.border
                 })
-                .child(
-                    view()
-                        .w(px(12.0))
-                        .h(px(12.0))
-                        .rounded(px(6.0))
-                        .bg(rgb(0xffffff))
-                        .ml(move || px(if value.get() { 12.0 } else { 0.0 })),
-                ),
-        )
+            })
+            .child(
+                view()
+                    .w(px(12.0))
+                    .h(px(12.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(0xffffff))
+                    .ml(move || px(if value.get() { 12.0 } else { 0.0 })),
+            ),
+    )
 }
 
 fn number_field(
     palette: Palette,
-    title: &'static str,
+    title: impl Into<SharedString>,
     value: impl Fn() -> String + 'static,
     commit: impl Fn(&str) + 'static,
 ) -> Input {
     input()
         .value(value)
-        .label(title)
+        .label(title.into())
         .w(px(48.0))
         .h(px(32.0))
         .rounded(px(10.0))
@@ -996,10 +990,10 @@ fn drawer_content(
 }
 
 fn properties_panel(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool) -> View {
-    let field = move |title: &'static str, index: usize| {
+    let field = move |title: String, index: usize| {
         view()
             .gap(px(4.0))
-            .child(label(title, 11.0, 600, palette.muted))
+            .child(label(title.clone(), 11.0, 600, palette.muted))
             .child(number_field(
                 palette,
                 title,

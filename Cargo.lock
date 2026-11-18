@@ -4769,6 +4769,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nsh-i18n"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01fb5dd304d3e5818b7252bdd80c36c59433f6b3086829d39312263dc6adacd3"
+dependencies = [
+ "rust-i18n-support",
+ "serde_json",
+]
+
+[[package]]
 name = "nsh-macros"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8219,12 +8229,13 @@ version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "crypt-data-tool",
- "fluent-bundle",
+ "directories",
  "futures-channel",
  "futures-util",
  "js-sys",
  "nsh-base",
  "nsh-core",
+ "nsh-i18n",
  "nsh-platform-linux",
  "nsh-platform-macos",
  "nsh-platform-windows",
@@ -8243,7 +8254,6 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
- "unic-langid",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",

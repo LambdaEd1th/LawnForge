@@ -19,6 +19,7 @@ mod domain;
 #[cfg(feature = "dioxus-ui")]
 mod file_import;
 pub mod file_paths;
+#[cfg(feature = "dioxus-ui")]
 pub mod i18n;
 #[cfg(feature = "dioxus-ui")]
 mod platform;

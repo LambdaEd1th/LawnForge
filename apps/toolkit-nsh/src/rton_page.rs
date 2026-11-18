@@ -8,9 +8,10 @@ use nsh_core::{
     prelude::*,
 };
 use rton_editor_core::{TextFormat, WorkerEditorMode, format_bytes};
-use rton_tool::{file_paths, i18n::I18n};
+use rton_tool::file_paths;
 
 use crate::{
+    i18n::RtonI18n as I18n,
     rton_workspace::{RtonTab, RtonWorkspace, Surface, mode_name, text_mode},
     ui::{Palette, button, card, icon, island, label},
 };
@@ -27,7 +28,7 @@ pub(crate) fn rton_page(
     width: Memo<f32>,
     locale: Signal<&'static str>,
 ) -> View {
-    let localize = move || I18n::builtin(locale.get());
+    let localize = move || I18n::new(locale.get());
     effect(move || {
         if shown.get()
             && !state.files_open.get()
@@ -172,19 +173,12 @@ pub(crate) fn rton_page(
                 )),
         )
         .child(dynamic(move || {
-            state.drawer.overlay(
-                Palette::current(),
-                width.get(),
-                if locale.get().starts_with("zh") {
-                    "工具"
-                } else {
-                    "Tools"
-                },
-                move || {
+            state
+                .drawer
+                .overlay(Palette::current(), width.get(), move || {
                     tool_controls(state, Palette::current(), localize())
                         .child(status_bar(state, locale))
-                },
-            )
+                })
         }))
         .child(when(
             move || state.new_open.get(),
@@ -244,9 +238,7 @@ fn watch_drops(state: RtonWorkspace, locale: Signal<&'static str>) {
             while let Some(event) = incoming.next().await {
                 match event {
                     FileDrag::Hovered(value) => state.hover_drop.set(value && !state.busy.get()),
-                    FileDrag::Dropped(files) => {
-                        state.drop_browser(files, I18n::builtin(locale.get()))
-                    }
+                    FileDrag::Dropped(files) => state.drop_browser(files, I18n::new(locale.get())),
                 }
             }
         }));
@@ -423,7 +415,7 @@ fn text_editor(
 ) -> View {
     let label_ = move || {
         Some(SharedString::from(
-            I18n::builtin(locale.get()).t("editor-code-label"),
+            I18n::new(locale.get()).t("editor-code-label"),
         ))
     };
     view()
@@ -470,7 +462,7 @@ fn text_editor(
         )
 }
 
-fn editor_styles(palette: Palette) -> EditorStyles {
+pub(super) fn editor_styles(palette: Palette) -> EditorStyles {
     let mut styles = EditorStyles::default();
     styles.gutter = Some(Style::from(StyleRefinement::default().bg(rgb(palette.card))).into());
     styles.line_number =
@@ -543,7 +535,7 @@ fn status_bar(state: RtonWorkspace, locale: Signal<&'static str>) -> View {
         .border_color(move || rgb(Palette::current().border))
         .child(dynamic(move || {
             let palette = Palette::current();
-            let i18n = I18n::builtin(locale.get());
+            let i18n = I18n::new(locale.get());
             let (message, error) = state
                 .status
                 .get()
@@ -565,7 +557,7 @@ fn status_bar(state: RtonWorkspace, locale: Signal<&'static str>) -> View {
                 .map(|selection| {
                     let point = selection.head;
                     label(
-                        I18n::builtin(locale.get()).t_args(
+                        I18n::new(locale.get()).t_args(
                             "editor-caret-position",
                             &[
                                 ("line", (point.line + 1).to_string()),
@@ -1050,7 +1042,7 @@ fn file_sheet(
     });
     dynamic(move || {
         let palette = Palette::current();
-        let i18n = I18n::builtin(locale.get());
+        let i18n = I18n::new(locale.get());
         let body = view()
             .flex_1()
             .min_h(px(0.0))

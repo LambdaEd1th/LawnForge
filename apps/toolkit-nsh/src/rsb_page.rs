@@ -100,9 +100,11 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
                     },
                 )),
         )
-        .child(state.drawer.overlay(palette, width, "工具", move || {
-            drawer_content(state, palette)
-        }))
+        .child(
+            state
+                .drawer
+                .overlay(palette, width, move || drawer_content(state, palette)),
+        )
         .child(dynamic(move || {
             state
                 .pending_close

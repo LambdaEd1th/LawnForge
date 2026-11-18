@@ -25,7 +25,6 @@ impl ToolDrawer {
         self,
         palette: Palette,
         width: f32,
-        title: &'static str,
         actions: impl Fn() -> E + 'static,
     ) -> impl IntoElement {
         let pane_width = (width - 76.0).clamp(120.0, 320.0);
@@ -46,7 +45,7 @@ impl ToolDrawer {
                             view()
                                 .absolute()
                                 .inset_0()
-                                .label(title)
+                                .label(move || SharedString::from(nsh_core::t!("toolbar-collapse")))
                                 .on_press(move || self.open.set(false)),
                         )
                         .child(
@@ -63,7 +62,14 @@ impl ToolDrawer {
                 },
             ))
             .child(
-                button(title, move || self.open.update(|open| *open = !*open))
+                button("", move || self.open.update(|open| *open = !*open))
+                    .label(move || {
+                        SharedString::from(nsh_core::t!(if self.open.get() {
+                            "toolbar-collapse"
+                        } else {
+                            "toolbar-expand"
+                        }))
+                    })
                     .absolute()
                     .left(move || {
                         px(if self.open.get() {
@@ -100,9 +106,32 @@ impl ToolDrawer {
                         }
                     })
                     .child(icon(SLIDERS, palette.accent_text, 14.0))
-                    .child(view().items_center().children(title.chars().map(move |ch| {
-                        label(ch.to_string(), 10.0, 600, palette.muted).line_height(px(11.0))
-                    })))
+                    .child(dynamic(move || {
+                        let title = nsh_core::t!("toolbar-label");
+                        if title
+                            .chars()
+                            .all(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
+                        {
+                            view().items_center().children(title.chars().map(|ch| {
+                                label(ch.to_string(), 10.0, 600, palette.muted)
+                                    .line_height(px(11.0))
+                            }))
+                        } else {
+                            view().w(px(14.0)).h(px(82.0)).child(
+                                label(title, 10.0, 650, palette.muted)
+                                    .absolute()
+                                    .left(px(-34.0))
+                                    .top(px(34.0))
+                                    .w(px(82.0))
+                                    .h(px(14.0))
+                                    .text_center()
+                                    .number_of_lines(1)
+                                    .rotate(nsh_core::geometry::Radians(
+                                        std::f32::consts::FRAC_PI_2,
+                                    )),
+                            )
+                        }
+                    }))
                     .child(dynamic(move || {
                         icon(
                             if self.open.get() { PREVIOUS } else { NEXT },

@@ -1,0 +1,87 @@
+// Run against an NSH Web bundle served at UI_TEST_URL.
+const assert = require('node:assert/strict');
+const { chromium, webkit } = require('playwright');
+
+const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
+
+async function check(engine) {
+  const browser = await engine.launch({
+    headless: true,
+    ...(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
+      ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {}),
+  });
+  try {
+    const page = await browser.newPage({
+      colorScheme: 'dark', locale: 'fr-CA', viewport: { width: 1440, height: 960 },
+    });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.setDefaultTimeout(20_000);
+    const id = name => page.getByTestId(name);
+    const text = name => page.getByText(name, { exact: true });
+    const button = name => page.getByRole('button', { name, exact: true });
+    const editor = id('rton-code-editor-1');
+    const choose = async (language, title) => {
+      await id('toolkit-settings-open').click();
+      await id('toolkit-settings').getByRole('button', { name: language, exact: true }).click();
+      await id('toolkit-settings').getByText(title, { exact: true }).waitFor();
+      await id('toolkit-settings-close').click();
+    };
+
+    // System French region fallback without an app preference.
+    await page.goto(url);
+    await text('Réunissez le traitement des ressources PvZ dans un seul espace.').waitFor();
+    // Preserve the original Web app's localStorage values on upgrade.
+    await page.evaluate(() => {
+      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'es-ES');
+      localStorage.setItem('ed1ths-pvz-toolkit-appearance', 'light');
+    });
+    await page.reload();
+    await text('Reúne el trabajo con recursos de PvZ en un solo espacio.').waitFor();
+    const hero = id('toolkit-topbar');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-testid="toolkit-topbar"]')).backgroundColor.startsWith('rgba(255, 255, 255'));
+    const lightBackground = await hero.evaluate(el => getComputedStyle(el).backgroundColor);
+
+    await choose('中文', '设置');
+    await text('让 PvZ 资源处理回到一个工作区。').waitFor();
+    await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+    await id('rton-new').click();
+    await button('新建空白 YAML 文件').click();
+    await editor.waitFor();
+    await editor.evaluate(el => { el.localeTestInstance = true; });
+
+    await choose('Français', 'Paramètres');
+    await page.getByLabel('Éditeur de code RTON', { exact: true }).waitFor();
+    assert.equal(await editor.evaluate(el => el.localeTestInstance), true, 'keep the native editor instance');
+    const drawer = id('rton-workspace').getByTestId('tool-drawer-handle');
+    await drawer.waitFor();
+    assert.equal(await drawer.getAttribute('aria-label'), 'Développer la barre d’outils');
+    await id('toolkit-settings-open').click();
+    await button('Sombre').click();
+    await id('toolkit-settings-close').click();
+    await page.waitForFunction(light => {
+      const node = document.querySelector('[data-testid="toolkit-topbar"]');
+      return getComputedStyle(node).backgroundColor !== light;
+    }, lightBackground);
+    assert.deepEqual(await page.evaluate(() => [
+      localStorage.getItem('ed1ths-pvz-toolkit-locale'),
+      localStorage.getItem('ed1ths-pvz-toolkit-appearance'),
+    ]), ['fr-FR', 'dark']);
+    await page.reload();
+    await text('Réunissez le traitement des ressources PvZ dans un seul espace.').waitFor();
+    await page.waitForFunction(light => {
+      const node = document.querySelector('[data-testid="toolkit-topbar"]');
+      return getComputedStyle(node).backgroundColor !== light;
+    }, lightBackground);
+    assert.deepEqual(errors, []);
+    console.log(engine.name(), 'NSH locale catalog + legacy preferences + stable RTON editor: OK');
+  } finally {
+    await browser.close();
+  }
+}
+
+(async () => {
+  for (const engine of [chromium, webkit]) {
+    if (!process.env.NSH_TEST_BROWSER || process.env.NSH_TEST_BROWSER === engine.name()) await check(engine);
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

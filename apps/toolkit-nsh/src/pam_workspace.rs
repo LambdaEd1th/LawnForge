@@ -8,12 +8,9 @@ use nsh_core::{element::create_root, prelude::*};
 use pam_editor_core::{PamInfo, SpriteKey};
 use pam_editor_formats::{InputFile, LoadedPam, load_pam_document};
 use pam_editor_renderer::StageScene;
-use pam_tool::{
-    i18n::tr,
-    model::{EditorTab, FrameRange, Locale},
-};
+use pam_tool::model::{EditorTab, FrameRange, Locale};
 
-use crate::tool_drawer::ToolDrawer;
+use crate::{i18n::pam as tr, tool_drawer::ToolDrawer};
 
 const PAM_EXTENSIONS: &[&str] = &["pam", "json", "yaml", "yml", "toml", "png"];
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
@@ -274,7 +271,7 @@ impl PamWorkspace {
             (tab.document.clone(), base, saved, tab.loaded_images)
         });
         if images && loaded_images == 0 {
-            self.error(tr(locale, "export_images_empty").into());
+            self.error(tr(locale, "export_images_empty"));
             return;
         }
         let name = if images {

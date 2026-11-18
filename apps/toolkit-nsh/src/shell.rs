@@ -6,8 +6,9 @@ use crate::{pam_page::pam_page, pam_workspace::PamWorkspace};
 use crate::{
     crypt_page::{CryptWorkspace, crypt_page},
     home::{dashboard, libraries},
-    i18n::{I18n, LANGUAGES, language},
+    i18n::{self, I18n, LANGUAGES},
     navigation::AppRoute,
+    preferences::{self, Preference},
     rsb_page::rsb_page,
     rsb_workspace::RsbWorkspace,
     rton_page::rton_page,
@@ -58,12 +59,17 @@ pub(crate) fn available(route: AppRoute) -> bool {
 }
 
 pub(crate) fn shell() -> impl IntoElement {
+    let language = i18n::initialize();
+    let appearance = preferences::appearance();
+    if appearance != Appearance::System {
+        set_color_scheme(appearance);
+    }
     let shell = Shell {
         route: signal(AppRoute::Home),
         sidebar: signal(None),
         settings: signal(false),
-        appearance: signal(Appearance::System),
-        locale: signal(language(locale().as_str())),
+        appearance: signal(appearance),
+        locale: signal(language),
         crypt: CryptWorkspace::new(),
         rton: RtonWorkspace::new(),
         rsb: RsbWorkspace::new(),
@@ -272,6 +278,7 @@ fn topbar(shell: Shell, palette: Palette, i18n: &I18n, open: bool, narrow: bool)
             button(i18n.t("topbar-open-settings"), move || {
                 shell.settings.set(true)
             })
+            .test_id("toolkit-settings-open")
             .w(px(40.0))
             .h(px(40.0))
             .rounded(px(16.0))
@@ -396,6 +403,7 @@ fn settings_panel(shell: Shell, palette: Palette, i18n: &I18n) -> View {
         )
         .child(
             card(palette, 28.0)
+                .test_id("toolkit-settings")
                 .w(px((window().width.0 - 24.0).min(480.0)))
                 .p(px(22.0))
                 .gap(px(14.0))
@@ -407,6 +415,7 @@ fn settings_panel(shell: Shell, palette: Palette, i18n: &I18n) -> View {
                         .child(label(i18n.t("settings-title"), 20.0, 750, palette.ink))
                         .child(
                             button(i18n.t("settings-close"), move || shell.settings.set(false))
+                                .test_id("toolkit-settings-close")
                                 .w(px(32.0))
                                 .h(px(32.0))
                                 .child(label("×", 21.0, 600, palette.muted)),
@@ -423,7 +432,11 @@ fn settings_panel(shell: Shell, palette: Palette, i18n: &I18n) -> View {
                                 palette,
                                 name.to_owned(),
                                 shell.locale.get() == code,
-                                move || shell.locale.set(code),
+                                move || {
+                                    preferences::save(Preference::Locale, code);
+                                    i18n::set(code);
+                                    shell.locale.set(code);
+                                },
                             )
                         })),
                 )
@@ -448,6 +461,7 @@ fn settings_panel(shell: Shell, palette: Palette, i18n: &I18n) -> View {
                                 move || {
                                     shell.appearance.set(appearance);
                                     set_color_scheme(appearance);
+                                    preferences::save_appearance(appearance);
                                 },
                             )
                         }),

@@ -13,19 +13,22 @@ path = "src/lib.rs"
 
 [features]
 default = ["dioxus-ui"]
-dioxus-ui = ["dep:dioxus", "dep:dioxus-free-icons", "dep:dioxus-html", "dep:toolkit-ui", "dep:rfd"]
+dioxus-ui = [
+    "dep:dioxus", "dep:dioxus-free-icons", "dep:dioxus-html", "dep:toolkit-ui",
+    "dep:rfd", "dep:fluent-bundle", "dep:unic-langid",
+]
 
 [dependencies]
 dioxus-free-icons = { workspace = true, optional = true }
 dioxus-html = { workspace = true, optional = true }
-fluent-bundle.workspace = true
+fluent-bundle = { workspace = true, optional = true }
 log.workspace = true
 ropey.workspace = true
 rton_editor_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toolkit-ui = { workspace = true, optional = true }
-unic-langid.workspace = true
+unic-langid = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 dioxus = { workspace = true, features = ["desktop"], optional = true }
