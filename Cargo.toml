@@ -2,6 +2,7 @@
 members = [
     # Application shell.
     "apps/toolkit",
+    "apps/toolkit-nsh",
 
     # Public format libraries maintained in independent repositories.
     "crates/formats/bnk-archive",

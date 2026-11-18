@@ -6,6 +6,7 @@ mod navigation;
 mod pages;
 #[cfg(not(target_arch = "wasm32"))]
 mod preferences;
+mod routes;
 mod shell;
 mod startup;
 mod tool_registry;

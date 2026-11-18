@@ -1,28 +1,7 @@
 use dioxus::prelude::*;
 
 use crate::i18n::I18n;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum AppRoute {
-    #[default]
-    Home,
-    Libraries,
-    About,
-    Rsb,
-    RsbPatch,
-    Pak,
-    Dzip,
-    Smf,
-    CompiledText,
-    CryptData,
-    Rton,
-    Pam,
-    Particle,
-    Reanim,
-    Wem,
-    Bnk,
-    Newton,
-}
+pub(crate) use crate::routes::AppRoute;
 
 impl AppRoute {
     pub(crate) fn label(self, i18n: I18n) -> String {

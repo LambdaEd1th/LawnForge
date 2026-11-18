@@ -1,0 +1,395 @@
+use nsh_core::prelude::*;
+
+use crate::{
+    crypt_page::{CryptWorkspace, crypt_page},
+    home::{dashboard, libraries},
+    i18n::{I18n, LANGUAGES, language},
+    navigation::AppRoute,
+    tool_registry::TOOLS,
+    ui::{Palette, button, card, icon, island, label},
+};
+
+const MENU_ICON: &str = "M3 6h18M3 12h12M3 18h18";
+const SETTINGS_ICON: &str = "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z M10 2h4l1 3 3 1 3-1 2 4-2 2v3l2 2-2 4-3-1-3 1-1 3h-4l-1-3-3-1-3 1-2-4 2-2v-3L1 9l2-4 3 1 3-1Z";
+
+#[derive(Clone, Copy)]
+pub(crate) struct Shell {
+    route: Signal<AppRoute>,
+    sidebar: Signal<Option<bool>>,
+    settings: Signal<bool>,
+    appearance: Signal<Appearance>,
+    locale: Signal<&'static str>,
+    crypt: CryptWorkspace,
+}
+
+impl Shell {
+    pub(crate) fn open(self, route: AppRoute) {
+        self.route.set(route);
+        if window().width.0 <= 1200.0 || TOOLS.iter().any(|tool| tool.route == route) {
+            self.sidebar.set(Some(false));
+        }
+    }
+}
+
+pub(crate) fn available(route: AppRoute) -> bool {
+    matches!(
+        route,
+        AppRoute::Home | AppRoute::Libraries | AppRoute::CryptData
+    )
+}
+
+pub(crate) fn shell() -> impl IntoElement {
+    let shell = Shell {
+        route: signal(AppRoute::Home),
+        sidebar: signal(None),
+        settings: signal(false),
+        appearance: signal(Appearance::System),
+        locale: signal(language(locale().as_str())),
+        crypt: CryptWorkspace::new(),
+    };
+    #[cfg(target_arch = "wasm32")]
+    let viewport_width = {
+        let width = signal(window().width.0);
+        // The Web host reports viewport changes from ResizeObserver. Remounting
+        // the workspace's inputs inside that callback interrupts WebKit's
+        // delivery of their own ResizeObserver notifications.
+        effect(move || {
+            let next = window().width.0;
+            if next != untracked(|| width.get()) {
+                drop(request_animation_frame(move |_| width.set(next)));
+            }
+        });
+        width
+    };
+    dynamic(move || {
+        let palette = Palette::current();
+        #[cfg(target_arch = "wasm32")]
+        let width = viewport_width.get();
+        #[cfg(not(target_arch = "wasm32"))]
+        let width = window().width.0;
+        let compact = width <= 1200.0;
+        let narrow = width <= 720.0;
+        let open = shell.sidebar.get().unwrap_or(!compact);
+        let i18n = I18n::new(shell.locale.get());
+        let route = shell.route.get();
+        let settings = shell.settings.get();
+        let content_width = if narrow {
+            width
+        } else {
+            width - if open && !compact { 292.0 } else { 24.0 }
+        };
+        let content = match route {
+            AppRoute::Home => {
+                dashboard(shell, palette, &i18n, content_width, narrow).into_element()
+            }
+            AppRoute::Libraries => libraries(palette, &i18n).into_element(),
+            AppRoute::CryptData => crypt_page(shell.crypt, palette, content_width).into_element(),
+            _ => view().into_element(),
+        };
+
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .bg(rgb(palette.background))
+            .p(px(12.0))
+            .gap(px(12.0))
+            .child(
+                view()
+                    .absolute()
+                    .top(px(-220.0))
+                    .left(px(-20.0))
+                    .w(px(820.0))
+                    .h(px(630.0))
+                    .bg_radial()
+                    .gradient_from(rgba(0x33ccbb17))
+                    .gradient_to(rgba(0x33ccbb00))
+                    .gradient_to_position(percentage(0.65)),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .bottom(px(-360.0))
+                    .right(px(-160.0))
+                    .w(px(900.0))
+                    .h(px(850.0))
+                    .bg_radial()
+                    .gradient_from(rgba(0x6dbeff13))
+                    .gradient_to(rgba(0x6dbeff00))
+                    .gradient_to_position(percentage(0.65)),
+            )
+            .child(topbar(shell, palette, &i18n, open, narrow))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex_row()
+                    .gap(px(12.0))
+                    .when(narrow, |s| s.mx(px(-12.0)))
+                    .child((open && !compact).then(|| sidebar(shell, palette, &i18n, 256.0)))
+                    .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(content)),
+            )
+            .child((open && compact).then(|| {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .child(
+                        view()
+                            .absolute()
+                            .inset_0()
+                            .bg(rgba(0x00000045))
+                            .role(AccessibilityRole::Button)
+                            .label(i18n.t("sidebar-close-navigation"))
+                            .on_press(move || shell.sidebar.set(Some(false))),
+                    )
+                    .child(
+                        sidebar(shell, palette, &i18n, 280.0)
+                            .absolute()
+                            .top(px(88.0))
+                            .bottom(px(12.0))
+                            .left(px(12.0)),
+                    )
+            }))
+            .child(settings.then(|| settings_panel(shell, palette, &i18n)))
+    })
+}
+
+fn topbar(shell: Shell, palette: Palette, i18n: &I18n, open: bool, narrow: bool) -> View {
+    let route = shell.route.get();
+    island(palette)
+        .test_id("toolkit-topbar")
+        .h(px(if narrow { 58.0 } else { 64.0 }))
+        .flex_shrink_0()
+        .px(px(13.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(
+            view()
+                .flex_row()
+                .min_w(px(0.0))
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    button(i18n.t("topbar-toggle-navigation"), move || {
+                        shell.sidebar.set(Some(!open));
+                    })
+                    .test_id("toolkit-nav-toggle")
+                    .w(px(40.0))
+                    .h(px(40.0))
+                    .rounded(px(16.0))
+                    .hover(|s| s.bg(rgb(palette.control)))
+                    .child(icon(MENU_ICON, palette.muted, 18.0)),
+                )
+                .child(
+                    button(i18n.t("app-name"), move || shell.open(AppRoute::Home)).child(label(
+                        i18n.t("app-name"),
+                        13.0,
+                        700,
+                        palette.ink,
+                    )),
+                )
+                .child((!narrow).then(|| view().h(px(24.0)).w(px(1.0)).bg(rgb(palette.border))))
+                .child((!narrow).then(|| label("Toolkit  /", 12.0, 500, palette.muted)))
+                .child((!narrow).then(|| label(route_label(route, i18n), 12.0, 650, palette.ink))),
+        )
+        .child(
+            button(i18n.t("topbar-open-settings"), move || {
+                shell.settings.set(true)
+            })
+            .w(px(40.0))
+            .h(px(40.0))
+            .rounded(px(16.0))
+            .hover(|s| s.bg(rgb(palette.control)))
+            .child(icon(SETTINGS_ICON, palette.muted, 17.0)),
+        )
+}
+
+fn route_label(route: AppRoute, i18n: &I18n) -> String {
+    match route {
+        AppRoute::Home => i18n.t("nav-home"),
+        AppRoute::Libraries => i18n.t("nav-libraries"),
+        AppRoute::About => i18n.t("nav-about"),
+        _ => TOOLS
+            .iter()
+            .find(|tool| tool.route == route)
+            .map_or_else(String::new, |tool| tool.label.to_owned()),
+    }
+}
+
+fn sidebar(shell: Shell, palette: Palette, i18n: &I18n, width: f32) -> View {
+    let group = |key| {
+        label(i18n.t(key), 10.0, 700, palette.faint)
+            .ml(px(12.0))
+            .mt(px(5.0))
+            .mb(px(8.0))
+    };
+    island(palette)
+        .test_id("toolkit-sidebar")
+        .w(px(width))
+        .flex_shrink_0()
+        .min_h(px(0.0))
+        .p(px(10.0))
+        .child(
+            scroll()
+                .flex_1()
+                .gap(px(4.0))
+                .child(group("nav-overview"))
+                .child(nav_item(
+                    shell,
+                    palette,
+                    AppRoute::Home,
+                    "⌂",
+                    i18n.t("nav-home"),
+                    false,
+                ))
+                .child(group("nav-workspaces").mt(px(15.0)))
+                .children(TOOLS.iter().map(|tool| {
+                    nav_item(
+                        shell,
+                        palette,
+                        tool.route,
+                        tool.nav_glyph,
+                        tool.label.to_owned(),
+                        tool.experimental,
+                    )
+                }))
+                .child(group("nav-developer").mt(px(15.0)))
+                .child(nav_item(
+                    shell,
+                    palette,
+                    AppRoute::Libraries,
+                    "◇",
+                    i18n.t("nav-libraries"),
+                    false,
+                ))
+                .child(nav_item(
+                    shell,
+                    palette,
+                    AppRoute::About,
+                    "ⓘ",
+                    i18n.t("nav-about"),
+                    false,
+                )),
+        )
+}
+
+fn nav_item(
+    shell: Shell,
+    palette: Palette,
+    route: AppRoute,
+    glyph: &'static str,
+    title: String,
+    experimental: bool,
+) -> View {
+    let active = shell.route.get() == route;
+    let color = if active {
+        palette.accent_text
+    } else {
+        palette.muted
+    };
+    button(title.clone(), move || shell.open(route))
+        .disabled(!available(route))
+        .justify_start()
+        .gap(px(16.0))
+        .h(px(42.0))
+        .rounded(px(12.0))
+        .px(px(12.0))
+        .bg(if active {
+            rgb(palette.accent_soft)
+        } else {
+            rgba(0)
+        })
+        .hover(|s| s.bg(rgb(palette.control_hover)))
+        .child(label(glyph, 12.0, 750, color).w(px(18.0)).text_center())
+        .child(label(title, 12.0, 650, color).flex_1())
+        .child(experimental.then(|| label("EXP", 8.0, 850, palette.warning)))
+}
+
+fn settings_panel(shell: Shell, palette: Palette, i18n: &I18n) -> View {
+    view()
+        .absolute()
+        .inset_0()
+        .justify_center()
+        .items_center()
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x00000060))
+                .on_press(move || shell.settings.set(false)),
+        )
+        .child(
+            card(palette, 28.0)
+                .w(px((window().width.0 - 24.0).min(480.0)))
+                .p(px(22.0))
+                .gap(px(14.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(label(i18n.t("settings-title"), 20.0, 750, palette.ink))
+                        .child(
+                            button(i18n.t("settings-close"), move || shell.settings.set(false))
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .child(label("×", 21.0, 600, palette.muted)),
+                        ),
+                )
+                .child(label(i18n.t("settings-language"), 12.0, 650, palette.muted))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .children(LANGUAGES.map(|(code, name)| {
+                            choice(
+                                palette,
+                                name.to_owned(),
+                                shell.locale.get() == code,
+                                move || shell.locale.set(code),
+                            )
+                        })),
+                )
+                .child(label(
+                    i18n.t("settings-appearance"),
+                    12.0,
+                    650,
+                    palette.muted,
+                ))
+                .child(
+                    view().flex_row().flex_wrap().gap(px(8.0)).children(
+                        [
+                            (Appearance::System, "appearance-system"),
+                            (Appearance::Light, "appearance-light"),
+                            (Appearance::Dark, "appearance-dark"),
+                        ]
+                        .map(|(appearance, key)| {
+                            choice(
+                                palette,
+                                i18n.t(key),
+                                shell.appearance.get() == appearance,
+                                move || {
+                                    shell.appearance.set(appearance);
+                                    set_color_scheme(appearance);
+                                },
+                            )
+                        }),
+                    ),
+                ),
+        )
+}
+
+fn choice(palette: Palette, title: String, chosen: bool, action: impl Fn() + 'static) -> View {
+    button(title.clone(), action)
+        .px(px(12.0))
+        .h(px(32.0))
+        .rounded(px(8.0))
+        .bg(rgb(if chosen {
+            palette.accent_soft
+        } else {
+            palette.control
+        }))
+        .child(label(title, 12.0, 650, palette.ink))
+}

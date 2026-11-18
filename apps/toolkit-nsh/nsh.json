@@ -1,0 +1,8 @@
+{
+  "name": "Ed1th's PvZ Toolkit",
+  "id": "io.github.lambdaed1th.pvz-toolkit",
+  "version": "0.2.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App"
+}
