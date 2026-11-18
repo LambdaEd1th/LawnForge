@@ -25,7 +25,7 @@ authoring and drawing new artwork are not implemented.
 ```text
 apps/toolkit-nsh/         Native Shell application for desktop and Web
   fluent/                Canonical Toolkit Fluent strings
-  locales/               Generated NSH translation catalog
+  locales/toolkit.toml   Generated NSH translation catalog
   src/                   Application shell, preferences, and tool workspaces
 crates/formats/
   bnk-archive/            Public Wwise BNK reader/writer and embedded media API
@@ -256,10 +256,11 @@ builds artifacts for the original matrix without publishing a release or Pages.
 
 ## Localization
 
-The NSH shell bundles the Toolkit's existing Fluent messages in its own i18n
-runtime. Edit the Fluent sources under `apps/toolkit-nsh/fluent/` and
-`crates/tools/rton-tool/assets/rton/i18n/`, then run
-`node scripts/sync-nsh-locales.cjs` to regenerate the catalog. English,
+NSH bundles `apps/toolkit-nsh/locales/toolkit.toml` at build time on desktop
+and Web. Edit the Fluent sources under `apps/toolkit-nsh/fluent/` and
+`crates/tools/rton-tool/assets/rton/i18n/`, or the PAM strings in
+`crates/tools/pam-tool/src/i18n.rs`, then run
+`node scripts/sync-nsh-locales.cjs` to regenerate the TOML catalog. English,
 Simplified Chinese, French, Russian, and Spanish are included. The app detects
 the system language on first launch, falls back to English for missing
 messages, and persists the language selected in Settings.

@@ -50,25 +50,11 @@ pub(crate) fn set(code: &str) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn embedded() -> Translations {
-    use std::collections::HashMap;
-    #[derive(serde::Deserialize)]
-    struct Resource {
-        _version: u32,
-        #[serde(flatten)]
-        keys: HashMap<String, HashMap<String, String>>,
-    }
-    let source: Resource = serde_json::from_str(include_str!("../locales/toolkit.json"))
-        .expect("embedded NSH locale catalog");
-    let mut locales = HashMap::<String, HashMap<String, String>>::new();
-    for (key, messages) in source.keys {
-        for (code, message) in messages {
-            locales
-                .entry(code)
-                .or_default()
-                .insert(key.clone(), message);
-        }
-    }
-    Translations::from_map(locales)
+    Translations::from_json(include_str!(concat!(
+        env!("OUT_DIR"),
+        "/nsh-translations.json"
+    )))
+    .expect("embedded NSH locale catalog")
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +115,14 @@ mod tests {
         let embedded = super::embedded();
         assert_eq!(embedded.locales(), &["en", "es", "fr", "ru", "zh"]);
         assert_eq!(map.len(), embedded.locales().len());
+        assert_eq!(
+            embedded.lookup("zh-CN", "pam.add_sprite").as_deref(),
+            Some("新增 Sprite")
+        );
+        assert_eq!(
+            embedded.translate("fr-CA", "home-open-tool", &[("tool", "PAM Editor".into())]),
+            "Ouvrir PAM Editor",
+        );
         for (locale, messages) in map {
             assert!(messages.len() >= 300, "{locale}");
             for (key, message) in messages {
