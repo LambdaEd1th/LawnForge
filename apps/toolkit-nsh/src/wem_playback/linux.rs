@@ -2,7 +2,12 @@
 //! `scaletempo` for WEM previews, keeping position in the original sample time.
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -13,20 +18,190 @@ use gstreamer::{self as gst, glib, prelude::*};
 use nsh_core::audio::{AudioError, AudioEvent, PROGRESS_INTERVAL, PlayerSettings};
 
 pub(super) struct Player {
-    _bus_watch: gst::bus::BusWatchGuard,
-    transport: Rc<Transport>,
+    id: u64,
+    settings: Cell<PlayerSettings>,
+    send: &'static mpsc::UnboundedSender<Request>,
     events: mpsc::UnboundedReceiver<AudioEvent>,
 }
 
 impl Player {
-    pub(super) fn new(uri: &str, settings: PlayerSettings) -> Result<Self, String> {
-        gst::init().map_err(|error| error.to_string())?;
-        Self::build(uri, settings, None)
+    pub(super) fn new(
+        uri: &str,
+        source: Arc<tempfile::TempPath>,
+        settings: PlayerSettings,
+    ) -> Result<Self, String> {
+        Self::open(uri, source, settings, false)
     }
 
+    fn open(
+        uri: &str,
+        source: Arc<tempfile::TempPath>,
+        settings: PlayerSettings,
+        discard_output: bool,
+    ) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let send = audio_thread()?;
+        let (events, receiver) = mpsc::unbounded();
+        send.unbounded_send(Request::Open {
+            id,
+            uri: uri.into(),
+            source,
+            settings,
+            events,
+            discard_output,
+        })
+        .map_err(|_| "GStreamer audio thread stopped".to_owned())?;
+        Ok(Self {
+            id,
+            settings: Cell::new(settings),
+            send,
+            events: receiver,
+        })
+    }
+
+    fn command(&self, command: Control) {
+        let _ = self.send.unbounded_send(Request::Control(self.id, command));
+    }
+
+    pub(super) fn preload(&self) {
+        self.command(Control::Preload);
+    }
+    pub(super) fn play(&self) {
+        self.command(Control::Play);
+    }
+    pub(super) fn pause(&self) {
+        self.command(Control::Pause);
+    }
+    pub(super) fn seek(&self, position: Duration) {
+        self.command(Control::Seek(position));
+    }
+    pub(super) fn settings(&self) -> PlayerSettings {
+        self.settings.get()
+    }
+    pub(super) fn set_settings(&self, settings: PlayerSettings) {
+        self.settings.set(settings);
+        self.command(Control::Settings(settings));
+    }
+    pub(super) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<AudioEvent>> {
+        self.events.poll_next_unpin(cx)
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        let _ = self.send.unbounded_send(Request::Close(self.id));
+    }
+}
+
+enum Control {
+    Preload,
+    Play,
+    Pause,
+    Seek(Duration),
+    Settings(PlayerSettings),
+}
+
+enum Request {
+    Open {
+        id: u64,
+        uri: String,
+        source: Arc<tempfile::TempPath>,
+        settings: PlayerSettings,
+        events: mpsc::UnboundedSender<AudioEvent>,
+        discard_output: bool,
+    },
+    Control(u64, Control),
+    Close(u64),
+}
+
+fn audio_thread() -> Result<&'static mpsc::UnboundedSender<Request>, String> {
+    static THREAD: OnceLock<Result<mpsc::UnboundedSender<Request>, String>> = OnceLock::new();
+    THREAD
+        .get_or_init(|| {
+            let (send, receive) = mpsc::unbounded();
+            std::thread::Builder::new()
+                .name("pvz-audio".into())
+                .spawn(move || {
+                    // NSH evaluates the app on its own thread, not on GTK's main
+                    // context. Give all previews one independent GLib event loop.
+                    let context = glib::MainContext::new();
+                    let _ = context.with_thread_default(|| context.block_on(serve(receive)));
+                })
+                .map_err(|error| error.to_string())?;
+            Ok(send)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+async fn serve(mut requests: mpsc::UnboundedReceiver<Request>) {
+    let initialized = gst::init().map_err(|error| error.to_string());
+    let mut players = HashMap::<u64, (HostedPlayer, Arc<tempfile::TempPath>)>::new();
+    while let Some(request) = requests.next().await {
+        match request {
+            Request::Open {
+                id,
+                uri,
+                source,
+                settings,
+                events,
+                discard_output,
+            } => {
+                let host = initialized.clone().and_then(|()| {
+                    let sink = if discard_output {
+                        Some(
+                            gst::ElementFactory::make("fakesink")
+                                .property("sync", true)
+                                .build()
+                                .map_err(|err| err.to_string())?,
+                        )
+                    } else {
+                        None
+                    };
+                    HostedPlayer::build(&uri, settings, events.clone(), sink.as_ref())
+                });
+                match host {
+                    Ok(host) => {
+                        // Drop the pipeline before releasing the temporary preview.
+                        players.insert(id, (host, source));
+                    }
+                    Err(message) => {
+                        let _ = events.unbounded_send(AudioEvent::Failed {
+                            error: AudioError::Unavailable,
+                            message,
+                        });
+                    }
+                }
+            }
+            Request::Control(id, control) => {
+                if let Some((player, _)) = players.get(&id) {
+                    match control {
+                        Control::Preload => player.transport.preload(),
+                        Control::Play => player.play(),
+                        Control::Pause => player.pause(),
+                        Control::Seek(position) => player.seek(position),
+                        Control::Settings(settings) => player.set_settings(settings),
+                    }
+                }
+            }
+            Request::Close(id) => {
+                players.remove(&id);
+            }
+        }
+    }
+}
+
+struct HostedPlayer {
+    _bus_watch: gst::bus::BusWatchGuard,
+    transport: Rc<Transport>,
+}
+
+impl HostedPlayer {
     fn build(
         uri: &str,
         settings: PlayerSettings,
+        send: mpsc::UnboundedSender<AudioEvent>,
         audio_sink: Option<&gst::Element>,
     ) -> Result<Self, String> {
         let tempo = gst::ElementFactory::make("scaletempo")
@@ -43,7 +218,6 @@ impl Player {
             pipeline.set_property("audio-sink", audio_sink);
         }
         let bus = pipeline.bus().ok_or("GStreamer audio bus is unavailable")?;
-        let (send, events) = mpsc::unbounded();
         let transport = Rc::new(Transport {
             pipeline,
             send,
@@ -71,15 +245,10 @@ impl Player {
         Ok(Self {
             _bus_watch: watch,
             transport,
-            events,
         })
     }
 
-    pub(super) fn preload(&self) {
-        self.transport.preload();
-    }
-
-    pub(super) fn play(&self) {
+    fn play(&self) {
         let transport = &self.transport;
         transport.wants_play.set(true);
         if transport.ended.replace(false) && transport.pending_seek.get().is_none() {
@@ -92,7 +261,7 @@ impl Player {
         transport.reconcile();
     }
 
-    pub(super) fn pause(&self) {
+    fn pause(&self) {
         let transport = &self.transport;
         transport.wants_play.set(false);
         // Pausing must take effect even during an outstanding seek.
@@ -103,26 +272,18 @@ impl Player {
         transport.event(AudioEvent::Paused);
     }
 
-    pub(super) fn seek(&self, position: Duration) {
+    fn seek(&self, position: Duration) {
         self.transport.pending_seek.set(Some(position));
         self.transport.preload();
         self.transport.reconcile();
     }
 
-    pub(super) fn settings(&self) -> PlayerSettings {
-        self.transport.settings.get()
-    }
-
-    pub(super) fn set_settings(&self, settings: PlayerSettings) {
+    fn set_settings(&self, settings: PlayerSettings) {
         self.transport.settings.set(settings);
         self.transport
             .pipeline
             .set_property("volume", f64::from(settings.volume));
         self.transport.reconcile();
-    }
-
-    pub(super) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<AudioEvent>> {
-        self.events.poll_next_unpin(cx)
     }
 }
 
@@ -147,7 +308,7 @@ struct Transport {
     pending_seek: Cell<Option<Duration>>,
     position: Cell<Duration>,
     applied_rate: Cell<f32>,
-    progress: RefCell<Option<glib::SourceId>>,
+    progress: RefCell<Option<glib::JoinHandle<()>>>,
 }
 
 impl Transport {
@@ -264,19 +425,23 @@ impl Transport {
         }
         self.event(AudioEvent::Playing);
         let weak = Rc::downgrade(self);
-        *self.progress.borrow_mut() = Some(glib::timeout_add_local(PROGRESS_INTERVAL, move || {
-            let Some(transport) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            transport.report_progress();
-            glib::ControlFlow::Continue
-        }));
+        *self.progress.borrow_mut() = Some(glib::MainContext::ref_thread_default().spawn_local(
+            async move {
+                loop {
+                    glib::timeout_future(PROGRESS_INTERVAL).await;
+                    let Some(transport) = weak.upgrade() else {
+                        break;
+                    };
+                    transport.report_progress();
+                }
+            },
+        ));
     }
 
     fn stop_progress(&self) {
         self.playing.set(false);
         if let Some(progress) = self.progress.borrow_mut().take() {
-            progress.remove();
+            progress.abort();
         }
     }
 
@@ -411,14 +576,27 @@ mod tests {
         bin
     }
 
-    fn pump(player: &mut Player) -> Vec<AudioEvent> {
-        let context = glib::MainContext::default();
+    struct TestPlayer {
+        host: HostedPlayer,
+        events: mpsc::UnboundedReceiver<AudioEvent>,
+    }
+
+    impl std::ops::Deref for TestPlayer {
+        type Target = HostedPlayer;
+
+        fn deref(&self) -> &HostedPlayer {
+            &self.host
+        }
+    }
+
+    fn pump(player: &mut TestPlayer) -> Vec<AudioEvent> {
+        let context = glib::MainContext::ref_thread_default();
         while context.pending() {
             context.iteration(false);
         }
         let mut result = Vec::new();
         let mut cx = Context::from_waker(std::task::Waker::noop());
-        while let Poll::Ready(Some(event)) = player.poll_next(&mut cx) {
+        while let Poll::Ready(Some(event)) = player.events.poll_next_unpin(&mut cx) {
             if let AudioEvent::Failed { message, .. } = &event {
                 panic!("audio pipeline failed: {message}");
             }
@@ -428,7 +606,7 @@ mod tests {
     }
 
     fn wait_for(
-        player: &mut Player,
+        player: &mut TestPlayer,
         label: &str,
         predicate: impl Fn(&AudioEvent) -> bool,
     ) -> AudioEvent {
@@ -445,7 +623,7 @@ mod tests {
         }
     }
 
-    fn advance(player: &mut Player, duration: Duration) -> f64 {
+    fn advance(player: &mut TestPlayer, duration: Duration) -> f64 {
         let start = Instant::now();
         let position = player.transport.current_position().as_secs_f64();
         while start.elapsed() < duration {
@@ -463,19 +641,26 @@ mod tests {
     #[test]
     fn local_audio_preserves_pitch_position_pause_and_replay_at_variable_rates() {
         gst::init().unwrap();
-        let context = glib::MainContext::default();
-        let _owned = context.acquire().unwrap();
+        glib::MainContext::new()
+            .with_thread_default(check_samples)
+            .unwrap();
+    }
+
+    fn check_samples() {
         let input = tone();
         let uri = url::Url::from_file_path(input.path()).unwrap();
         let samples = Arc::new(Mutex::new(Vec::new()));
         let output = capturing_sink(samples.clone());
-        let mut player = Player::build(
+        let (send, events) = mpsc::unbounded();
+        let host = HostedPlayer::build(
             uri.as_str(),
             PlayerSettings::default(),
+            send,
             Some(output.upcast_ref()),
         )
         .unwrap();
-        player.preload();
+        let mut player = TestPlayer { host, events };
+        player.transport.preload();
         wait_for(
             &mut player,
             "duration",
@@ -500,7 +685,7 @@ mod tests {
         );
 
         let before = player.transport.current_position();
-        let mut settings = player.settings();
+        let mut settings = player.transport.settings.get();
         settings.rate = 2.0;
         player.set_settings(settings);
         wait_for(
@@ -568,5 +753,61 @@ mod tests {
             matches!(event, AudioEvent::Playing)
         });
         assert!(player.transport.current_position() < Duration::from_millis(250));
+    }
+
+    #[test]
+    fn engine_thread_does_not_need_to_acquire_the_gtk_main_context() {
+        let gtk = glib::MainContext::default();
+        let _guard = gtk.acquire().unwrap();
+        let task = thread::spawn(|| {
+            let path = tone().into_temp_path();
+            let file = path.to_path_buf();
+            let uri = url::Url::from_file_path(&file).unwrap();
+            let mut player = Player::open(
+                uri.as_str(),
+                Arc::new(path),
+                PlayerSettings::default(),
+                true,
+            )
+            .unwrap();
+            player.preload();
+            let wait = |player: &mut Player, matches: fn(&AudioEvent) -> bool| {
+                let start = Instant::now();
+                let mut cx = Context::from_waker(std::task::Waker::noop());
+                loop {
+                    if let Poll::Ready(Some(event)) = player.poll_next(&mut cx) {
+                        assert!(!matches!(event, AudioEvent::Failed { .. }), "{event:?}");
+                        if matches(&event) {
+                            return;
+                        }
+                    }
+                    assert!(
+                        start.elapsed() < Duration::from_secs(8),
+                        "audio event timed out"
+                    );
+                    thread::sleep(Duration::from_millis(8));
+                }
+            };
+            wait(
+                &mut player,
+                |event| matches!(event, AudioEvent::Load { duration: Some(length) } if *length == LENGTH),
+            );
+            player.play();
+            wait(&mut player, |event| matches!(event, AudioEvent::Playing));
+            wait(
+                &mut player,
+                |event| matches!(event, AudioEvent::Progress { position, .. } if *position > Duration::ZERO),
+            );
+            drop(player);
+            let start = Instant::now();
+            while file.exists() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(8),
+                    "preview file not released after close"
+                );
+                thread::sleep(Duration::from_millis(8));
+            }
+        });
+        task.join().unwrap();
     }
 }

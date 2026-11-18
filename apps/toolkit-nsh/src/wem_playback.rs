@@ -15,15 +15,15 @@ use linux::Player;
 #[cfg(not(target_os = "linux"))]
 use nsh_core::element::AudioPlayer as Player;
 
-fn create_player(uri: &str) -> Result<Player, String> {
+fn create_player(source: &Source) -> Result<Player, String> {
     let settings = PlayerSettings::default();
     #[cfg(target_os = "linux")]
     {
-        Player::new(uri, settings)
+        Player::new(&source.uri, source._file.clone(), settings)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        Ok(nsh_core::element::audio_player(uri, settings))
+        Ok(nsh_core::element::audio_player(&source.uri, settings))
     }
 }
 
@@ -33,7 +33,9 @@ const RATES: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 pub(super) struct Source {
     uri: String,
     pub waveform: Option<[f32; BARS]>,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_os = "linux")]
+    _file: std::sync::Arc<tempfile::TempPath>,
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "linux")))]
     _file: tempfile::TempPath,
 }
 
@@ -111,6 +113,9 @@ fn local_source(mut audio: PreparedAudio, cache: std::path::PathBuf) -> Result<S
     Ok(Source {
         uri,
         waveform,
+        #[cfg(target_os = "linux")]
+        _file: std::sync::Arc::new(path),
+        #[cfg(not(target_os = "linux"))]
         _file: path,
     })
 }
@@ -271,22 +276,21 @@ pub(super) struct Playback {
 
 impl Playback {
     pub fn new(source: Result<Source, String>) -> Self {
-        let (engine, waveform, error) = match source
-            .and_then(|source| create_player(&source.uri).map(|player| (source, player)))
-        {
-            Ok((source, player)) => {
-                let waveform = source.waveform;
-                (
-                    Some(Engine {
-                        player,
-                        _source: source,
-                    }),
-                    waveform,
-                    None,
-                )
-            }
-            Err(error) => (None, None, Some(error)),
-        };
+        let (engine, waveform, error) =
+            match source.and_then(|source| create_player(&source).map(|player| (source, player))) {
+                Ok((source, player)) => {
+                    let waveform = source.waveform;
+                    (
+                        Some(Engine {
+                            player,
+                            _source: source,
+                        }),
+                        waveform,
+                        None,
+                    )
+                }
+                Err(error) => (None, None, Some(error)),
+            };
         let state = Self {
             active: signal(engine.is_some()),
             engine: stored(engine),
