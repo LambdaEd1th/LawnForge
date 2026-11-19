@@ -1203,6 +1203,13 @@ async function menusAndScroll(page, engine) {
   await menu('复制图像').waitFor({ state: 'hidden' });
   if (engine === 'chromium') {
     await page.setViewportSize({ width: 390, height: 844 });
+    // The shell applies its responsive transition on the next frame.
+    // Do not take touch coordinates from the still-mounted wide table.
+    await page.waitForFunction(() => {
+      const row = document.querySelector('[data-testid="rsb-packet-file-row"]');
+      const bounds = row?.getBoundingClientRect();
+      return bounds && bounds.x < 100 && bounds.width > 100 && bounds.width <= 390;
+    });
     await ptx.waitFor();
     const touch = await page.context().newCDPSession(page);
     try {
