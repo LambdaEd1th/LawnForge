@@ -60,6 +60,8 @@ async function check(engine) {
     await id('toolkit-settings-open').click();
     await id('toolkit-appearance-dark').click();
     await id('toolkit-settings-close').click();
+    // The NSH settings overlay traps navigation until its exit finishes.
+    await id('toolkit-settings').waitFor({ state: 'hidden' });
     await page.waitForFunction(light => {
       const node = document.querySelector('[data-testid="toolkit-topbar"]');
       return getComputedStyle(node).backgroundColor !== light;
