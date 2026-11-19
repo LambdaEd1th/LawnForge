@@ -13,10 +13,13 @@ use nsh_core::{
 };
 use rsb_tool::{
     archive_save,
-    domain::{ArchiveDocument, PacketDocument, archive_path_components},
+    domain::{
+        ArchiveChannelOrderMode, ArchiveDocument, BrowserLocation, PacketDocument, RowSelection,
+        archive_path_components,
+    },
     editing::{self, AddedFile, PacketEdits, RemovedPackets},
     packet_edit::{FileChange, FileEdit},
-    preview::PreviewAsset,
+    preview::{self, PreviewAsset, PreviewQuality, PtxPreviewState},
     processing,
     resource_actions::{self, ResourceReader},
     resource_browser::{BrowserSelection, BrowserTarget, DirectoryIndex, NavigationHistory},
@@ -29,7 +32,12 @@ use rsb_tool::{
 };
 use toolkit_ui::{ToolFile, ToolKind};
 
-use crate::{open_in_tool::OpenInTool, rsb_catalog, tool_drawer::ToolDrawer};
+use crate::{
+    open_in_tool::OpenInTool,
+    rsb_catalog,
+    rsb_file_navigation::{Bookmark, Clicks, History, Selection, Visit},
+    tool_drawer::ToolDrawer,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 type ArchiveInput = std::path::PathBuf;
@@ -54,7 +62,7 @@ pub(crate) struct ArchiveSnapshot {
     pub document: Arc<ArchiveDocument>,
     pub edits: PacketEdits,
     pub removed: RemovedPackets,
-    ptx: Vec<rsb_archive::RsbPtxInfo>,
+    pub(super) ptx: Vec<rsb_archive::RsbPtxInfo>,
 }
 
 impl ArchiveSnapshot {
@@ -84,10 +92,18 @@ impl ArchiveSnapshot {
         )
     }
 
-    fn reader(&self) -> ResourceReader {
+    pub(super) fn presentation_archive(&self) -> Arc<ArchiveDocument> {
         let mut document = self.document.as_ref().clone();
         document.ptx_infos = Arc::new(self.ptx.clone());
-        ResourceReader::new(Arc::new(document), self.edits.clone(), self.removed.clone())
+        Arc::new(document)
+    }
+
+    fn reader(&self) -> ResourceReader {
+        ResourceReader::new(
+            self.presentation_archive(),
+            self.edits.clone(),
+            self.removed.clone(),
+        )
     }
 }
 
@@ -141,7 +157,12 @@ pub(crate) struct RsbTab {
     pub grid: Signal<bool>,
     pub details: Signal<bool>,
     pub packet: Signal<Option<Arc<PacketDocument>>>,
-    pub packet_focus: Signal<Option<usize>>,
+    pub file_selection: Signal<Option<RowSelection>>,
+    file_clicks: Signal<Clicks>,
+    pub(super) file_history: Signal<History>,
+    pub(super) show_file_properties: Signal<bool>,
+    pub(super) file_preview: Signal<Option<PtxPreviewState>>,
+    file_preview_epoch: Signal<u64>,
     pub(super) file_dialog: Signal<Option<PacketFileDialog>>,
     pub(super) file_name: Signal<String>,
     pub(super) file_error: Signal<Option<String>>,
@@ -323,17 +344,95 @@ impl RsbTab {
         })
     }
 
-    pub fn open_packet(self, index: usize) {
+    fn file_bookmark(self) -> Bookmark {
+        let packet = self.packet.get_untracked();
+        Bookmark {
+            location: packet.as_ref().map_or(BrowserLocation::Archive, |packet| {
+                BrowserLocation::Packet {
+                    packet_index: packet.record.index,
+                    directory: self.packet_dir.get_untracked(),
+                }
+            }),
+            query: self.packet_query.get_untracked(),
+            selection: self
+                .file_selection
+                .get_untracked()
+                .and_then(|selection| Selection::capture(selection, packet.as_deref())),
+        }
+    }
+
+    fn visit_file_location(
+        self,
+        visit: Visit,
+        previous: Bookmark,
+        destination: Bookmark,
+        packet: Option<Arc<PacketDocument>>,
+    ) {
+        if previous.location != destination.location || !matches!(visit, Visit::New) {
+            self.file_history
+                .update(|history| history.record(visit, previous));
+        }
+        let directory = match destination.location {
+            BrowserLocation::Archive => Vec::new(),
+            BrowserLocation::Packet { mut directory, .. } => {
+                if let Some(packet) = &packet {
+                    while !packet.directory_index.has_directory(&directory)
+                        && directory.pop().is_some()
+                    {}
+                }
+                directory
+            }
+        };
+        let selection = destination
+            .selection
+            .and_then(|value| value.restore(packet.as_deref()));
+        batch(|| {
+            self.packet_dir.set(directory);
+            self.packet_query.set(destination.query);
+            self.file_selection.set(selection);
+            self.file_clicks.set(Clicks::default());
+            self.packet.set(packet);
+        });
+        self.update_file_preview();
+    }
+
+    fn navigate_files(self, destination: Bookmark, visit: Visit) {
+        if self.busy() {
+            return;
+        }
+        let previous = self.file_bookmark();
+        if matches!(visit, Visit::New) && previous.location == destination.location {
+            return;
+        }
+        let BrowserLocation::Packet {
+            packet_index: index,
+            ..
+        } = destination.location
+        else {
+            self.visit_file_location(visit, previous, destination, None);
+            return;
+        };
+        if let Some(packet) = self
+            .packet
+            .get_untracked()
+            .filter(|packet| packet.record.index == index)
+        {
+            self.visit_file_location(visit, previous, destination, Some(packet));
+            return;
+        }
         if !self.begin("正在读取 RSG…") {
             return;
         }
         let snapshot = self.data.get_untracked();
         self.task(async move {
-            let result = match snapshot.edits.get(&index) {
-                Some(edit) => Ok(edit.document.clone()),
-                None => processing::load_packet(snapshot.document, index)
+            let result = if snapshot.removed.contains(&index) {
+                Err("该 RSG 已从当前归档移除".into())
+            } else if let Some(edit) = snapshot.edits.get(&index) {
+                Ok(edit.document.clone())
+            } else {
+                processing::load_packet(snapshot.document, index)
                     .await
-                    .map(Arc::new),
+                    .map(Arc::new)
             };
             if !self.owner.is_live() {
                 return;
@@ -342,14 +441,269 @@ impl RsbTab {
                 self.operation.set(None);
                 match result {
                     Ok(packet) => {
-                        self.packet_dir.set(Vec::new());
-                        self.packet_query.set(String::new());
-                        self.packet_focus.set(None);
-                        self.packet.set(Some(packet));
+                        self.visit_file_location(visit, previous, destination, Some(packet))
                     }
                     Err(error) => self.status(error, true),
                 }
             });
+        });
+    }
+
+    pub fn open_packet(self, index: usize) {
+        self.navigate_files(
+            Bookmark {
+                location: BrowserLocation::Packet {
+                    packet_index: index,
+                    directory: Vec::new(),
+                },
+                ..Bookmark::default()
+            },
+            Visit::New,
+        );
+    }
+
+    pub fn open_file_directory(self, directory: Vec<String>) {
+        if let Some(packet) = self.packet.get_untracked() {
+            self.navigate_files(
+                Bookmark {
+                    location: BrowserLocation::Packet {
+                        packet_index: packet.record.index,
+                        directory,
+                    },
+                    ..Bookmark::default()
+                },
+                Visit::New,
+            );
+        }
+    }
+
+    pub fn open_archive_root(self) {
+        let selection = self.packet.with_untracked(|packet| {
+            packet
+                .as_ref()
+                .map(|packet| Selection::Packet(packet.record.index))
+        });
+        self.navigate_files(
+            Bookmark {
+                selection,
+                ..Bookmark::default()
+            },
+            Visit::New,
+        );
+    }
+
+    pub fn up_file_directory(self) {
+        let Some(packet) = self.packet.get_untracked() else {
+            return;
+        };
+        let path = self.packet_dir.get_untracked();
+        if path.is_empty() {
+            self.open_archive_root();
+        } else {
+            let mut parent = path.clone();
+            parent.pop();
+            self.navigate_files(
+                Bookmark {
+                    location: BrowserLocation::Packet {
+                        packet_index: packet.record.index,
+                        directory: parent,
+                    },
+                    selection: Some(Selection::Directory(path)),
+                    ..Bookmark::default()
+                },
+                Visit::New,
+            );
+        }
+    }
+
+    pub(super) fn file_go(self, visit: Visit) {
+        if let Some(destination) = self
+            .file_history
+            .with_untracked(|history| history.destination(visit).cloned())
+        {
+            self.navigate_files(destination, visit);
+        }
+    }
+
+    pub fn clear_file_selection(self) {
+        self.file_clicks.set(Clicks::default());
+        self.set_file_selection(None);
+    }
+
+    fn set_file_selection(self, target: Option<RowSelection>) {
+        if self.file_selection.get_untracked() != target {
+            self.file_selection.set(target);
+            self.update_file_preview();
+        }
+    }
+
+    pub fn start_file_press(self, target: RowSelection, event: &PressEvent) {
+        if !self.busy() {
+            self.file_clicks
+                .update(|sequence| sequence.begin(target, event));
+        }
+    }
+
+    pub fn press_file_row(self, target: RowSelection, clicks: u32) {
+        if self.busy() {
+            return;
+        }
+        let mut activate = false;
+        self.file_clicks
+            .update(|sequence| activate = sequence.press(&target, clicks));
+        self.set_file_selection(Some(target.clone()));
+        if activate {
+            self.activate_file_row(target);
+        }
+    }
+
+    pub fn activate_file_row(self, target: RowSelection) {
+        if self.busy() {
+            return;
+        }
+        self.file_clicks.set(Clicks::default());
+        self.set_file_selection(Some(target.clone()));
+        match target {
+            RowSelection::Packet(index) => self.open_packet(index),
+            RowSelection::Directory(path) => self.open_file_directory(path),
+            RowSelection::File(index) => {
+                if let Some(packet) = self.packet.get_untracked() {
+                    if packet
+                        .files
+                        .get(index)
+                        .is_some_and(|file| file.path.to_ascii_lowercase().ends_with(".ptx"))
+                    {
+                        self.open_file_preview();
+                    } else {
+                        self.open_packet_file(&packet, index);
+                    }
+                }
+            }
+        }
+    }
+
+    fn invalidate_file_preview(self) -> u64 {
+        let next = self.file_preview_epoch.get_untracked().wrapping_add(1);
+        self.file_preview_epoch.set(next);
+        self.file_preview.set(None);
+        next
+    }
+
+    fn selected_texture(self) -> Option<(Arc<PacketDocument>, usize)> {
+        let (packet, index) = self.focused_packet_file()?;
+        packet.files[index]
+            .path
+            .to_ascii_lowercase()
+            .ends_with(".ptx")
+            .then_some((packet, index))
+    }
+
+    fn update_file_preview(self) {
+        let epoch = self.invalidate_file_preview();
+        let Some((packet, file_index)) = self.selected_texture() else {
+            return;
+        };
+        let quality = PreviewQuality::Thumbnail;
+        self.file_preview.set(Some(PtxPreviewState::Loading {
+            file_index,
+            quality,
+        }));
+        self.task(async move {
+            // Coalesce rapid row and mode changes; late results from a different
+            // packet or channel mode must not replace the current thumbnail.
+            timer(std::time::Duration::from_millis(55)).await;
+            if self.file_preview_epoch.get_untracked() != epoch {
+                return;
+            }
+            let archive = self
+                .data
+                .with_untracked(ArchiveSnapshot::presentation_archive);
+            let result = match preview::prepare_preview(&archive, packet, file_index, quality) {
+                Ok(prepared) => preview::decode_for_tab(prepared).await,
+                Err(error) => Err(error),
+            };
+            if !self.owner.is_live() || self.file_preview_epoch.get_untracked() != epoch {
+                return;
+            }
+            self.file_preview.set(Some(match result {
+                Ok(image) => PtxPreviewState::Ready(image),
+                Err(message) => PtxPreviewState::Error {
+                    file_index,
+                    quality,
+                    message,
+                },
+            }));
+        });
+    }
+
+    pub fn set_file_channel_order(self, mode: ArchiveChannelOrderMode) {
+        if self.busy()
+            || self
+                .data
+                .with_untracked(|data| data.document.channel_order_mode == mode)
+        {
+            return;
+        }
+        self.data
+            .update(|data| Arc::make_mut(&mut data.document).channel_order_mode = mode);
+        self.preview.set(None);
+        self.update_file_preview();
+    }
+
+    pub fn open_file_preview(self) {
+        let Some((packet, index)) = self.selected_texture() else {
+            return;
+        };
+        if !self.begin("正在生成预览…") {
+            return;
+        }
+        let archive = self
+            .data
+            .with_untracked(ArchiveSnapshot::presentation_archive);
+        self.task(async move {
+            let result =
+                match preview::prepare_preview(&archive, packet, index, PreviewQuality::Detail) {
+                    Ok(prepared) => preview::decode_for_tab(prepared).await,
+                    Err(error) => Err(error),
+                };
+            if !self.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                self.operation.set(None);
+                match result {
+                    Ok(image) => {
+                        self.show_file_properties.set(false);
+                        self.preview.set(Some((image.name, image.asset)));
+                    }
+                    Err(error) => self.status(error, true),
+                }
+            });
+        });
+    }
+
+    pub fn export_file_png(self) {
+        let Some((packet, index)) = self.selected_texture() else {
+            return;
+        };
+        if !self.begin("正在导出原尺寸 PNG…") {
+            return;
+        }
+        let archive = self
+            .data
+            .with_untracked(ArchiveSnapshot::presentation_archive);
+        self.task(async move {
+            let result = async {
+                let prepared = preview::prepare_png_export(&archive, packet, index)?;
+                let image =
+                    processing::decode_png(prepared.packet, prepared.file_index, prepared.spec)
+                        .await?;
+                save_small_file(&prepared.output_name, Arc::new(image.png)).await
+            }
+            .await;
+            if self.owner.is_live() {
+                self.finish_export(result);
+            }
         });
     }
 
@@ -559,7 +913,7 @@ impl RsbTab {
 
     pub fn can_edit_packet_file(self) -> bool {
         !self.busy()
-            && self.packet_focus.get().is_some_and(|index| {
+            && self.selected_file_index().is_some_and(|index| {
                 self.packet.with(|packet| {
                     packet
                         .as_ref()
@@ -568,9 +922,18 @@ impl RsbTab {
             })
     }
 
+    pub fn selected_file_index(self) -> Option<usize> {
+        match self.file_selection.get() {
+            Some(RowSelection::File(index)) => Some(index),
+            _ => None,
+        }
+    }
+
     fn focused_packet_file(self) -> Option<(Arc<PacketDocument>, usize)> {
         let packet = self.packet.get_untracked()?;
-        let index = self.packet_focus.get_untracked()?;
+        let Some(RowSelection::File(index)) = self.file_selection.get_untracked() else {
+            return None;
+        };
         (index < packet.files.len()).then_some((packet, index))
     }
 
@@ -708,8 +1071,11 @@ impl RsbTab {
                                 .as_ref()
                                 .is_some_and(|packet| Arc::ptr_eq(packet, &original))
                         }) {
-                            self.packet_focus.set(commit.focus);
+                            self.file_selection
+                                .set(commit.focus.map(RowSelection::File));
+                            self.file_clicks.set(Clicks::default());
                             self.packet.set(Some(commit.edit.packet));
+                            self.update_file_preview();
                         }
                         if from_dialog {
                             self.dismiss_file_dialog();
@@ -863,7 +1229,8 @@ impl RsbTab {
                             data.ptx = commit.ptx;
                         });
                         self.packet.set(None);
-                        self.packet_focus.set(None);
+                        self.invalidate_file_preview();
+                        self.file_selection.set(None);
                         self.cancel_draft();
                         self.refresh(selection);
                         self.status(commit.message, false);
@@ -961,7 +1328,12 @@ impl RsbWorkspace {
                 grid: signal(false),
                 details: signal(true),
                 packet: signal(None),
-                packet_focus: signal(None),
+                file_selection: signal(None),
+                file_clicks: signal(Clicks::default()),
+                file_history: signal(History::default()),
+                show_file_properties: signal(false),
+                file_preview: signal(None),
+                file_preview_epoch: signal(0),
                 file_dialog: signal_with(None, SignalEquals::Never),
                 file_name: signal(String::new()),
                 file_error: signal(None),
@@ -1042,10 +1414,20 @@ impl RsbWorkspace {
                 tab.operation.set(None);
                 match result {
                     Ok((packet, index, directory)) => {
-                        tab.packet_dir.set(directory);
-                        tab.packet_query.set(String::new());
-                        tab.packet_focus.set(Some(index));
-                        tab.packet.set(Some(packet));
+                        let target = Bookmark {
+                            selection: Some(Selection::File(packet.files[index].path.clone())),
+                            location: BrowserLocation::Packet {
+                                packet_index: packet.record.index,
+                                directory,
+                            },
+                            ..Bookmark::default()
+                        };
+                        tab.visit_file_location(
+                            Visit::New,
+                            tab.file_bookmark(),
+                            target,
+                            Some(packet),
+                        );
                         // A slow packet load may finish after the user switches
                         // archive tabs. Don't change that other tab's view.
                         if self.active.get_untracked() == Some(tab) {
@@ -1194,7 +1576,10 @@ impl RsbWorkspace {
                     Ok(SaveResult::Saved(document)) => {
                         tab.data.set(ArchiveSnapshot::new(*document));
                         tab.packet.set(None);
-                        tab.packet_focus.set(None);
+                        tab.file_selection.set(None);
+                        tab.file_clicks.set(Clicks::default());
+                        tab.file_history.set(History::default());
+                        tab.invalidate_file_preview();
                         if self.explorer.get_untracked()
                             || !tab.scan.with_untracked(|scan| matches!(scan, Scan::Idle))
                         {
@@ -1242,10 +1627,12 @@ impl RsbWorkspace {
         }) {
             return Err("另一个标签页正在使用该文件".into());
         }
-        let document =
+        let channel_order = snapshot.document.channel_order_mode;
+        let mut document =
             blocking(move || archive_save::write_native(&snapshot.document, edit.as_ref(), path))
                 .await
                 .map_err(|error| error.to_string())??;
+        document.channel_order_mode = channel_order;
         Ok(SaveResult::Saved(Box::new(document)))
     }
 }

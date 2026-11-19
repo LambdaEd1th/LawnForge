@@ -250,6 +250,10 @@ pub struct PacketDirectoryIndex {
 }
 
 impl PacketDirectoryIndex {
+    pub fn has_directory(&self, path: &[String]) -> bool {
+        self.nodes.contains_key(path)
+    }
+
     pub fn build(files: &[UnpackedFile]) -> Self {
         let mut nodes = BTreeMap::<Vec<String>, PacketDirectoryNode>::new();
         nodes.entry(Vec::new()).or_default();

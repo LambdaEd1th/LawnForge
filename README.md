@@ -262,6 +262,13 @@ leave logical manifest definitions alone; use the Resource Manager to change
 those. `RSB_TEST_SCOPE=physical` exercises both browser engines through reopening
 the saved archive.
 
+File browsing has a virtualized archive tree, a click-through path bar, and an
+inspector (available via **属性** on narrow screens). Single-click selects an
+item without unpacking; double-click or Enter opens it. Back and Forward retain
+the path, filter, and selection. For a PTX, the inspector can preview and export
+an original-size PNG with the current tab's Auto, RGBA, or Apple channel order.
+`RSB_TEST_SCOPE=navigation` verifies these paths, including decoded PNG pixels.
+
 The release workflow packages Linux `.deb`, macOS `.app` ZIP, Windows portable
 ZIP (extract the whole archive), and a Web ZIP. Manually running the workflow
 builds artifacts for the original matrix without publishing a release or Pages.

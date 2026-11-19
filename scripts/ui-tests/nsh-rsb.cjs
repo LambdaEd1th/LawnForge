@@ -9,6 +9,7 @@ const { chromium, webkit } = require('playwright');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const fixture = process.env.RSB_EDIT_FIXTURE_PATH || path.join(__dirname, '../../target/resource-edit.rsb');
+const widePtxFixture = process.env.RSB_PTX_PREVIEW_FIXTURE_PATH || path.join(__dirname, '../../target/rsb-ptx-preview.rsb');
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
 const scope = process.env.RSB_TEST_SCOPE || 'all';
 
@@ -336,7 +337,8 @@ async function interactions(page, engine) {
   await details.getByRole('button', { name: '打开文件夹', exact: true }).click();
   await row('LEAF').click();
   await details.getByTestId('rsb-locate-file').click();
-  await id('rsb-file-browser').getByText(/Textures_768\s*\/\s*atlases/i).waitFor();
+  await id('rsb-file-path').getByRole('button', { name: /Textures_768/i }).waitFor();
+  await id('rsb-file-path').getByRole('button', { name: /^atlases$/i }).waitFor();
   const selectedAtlas = id('rsb-packet-file-row').and(page.getByRole('row', { selected: true }));
   await selectedAtlas.getByText(/test\.ptx/i).waitFor();
   await id('rsb-show-resources').click();
@@ -520,15 +522,17 @@ async function physicalFiles(page, engine) {
   const file = (name, content) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(content) });
   const row = name => id('rsb-packet-file-row').filter({ has: page.getByText(name, { exact: true }) });
   const packet = name => id('rsb-packet-row').filter({ hasText: name });
-  const folder = name => page.getByRole('button', { name, exact: true });
+  const folder = name => id('rsb-packet-directory-row').and(page.getByRole('row', { name }));
   const add = id('rsb-packet-add-files');
   const replace = id('rsb-packet-replace-file');
   const remove = id('rsb-packet-delete-file');
   const config = () => row(/^config\.txt$/i);
   const atlas = () => row(/^test\.ptx$/i);
   const enterData = async () => {
-    await packet(/Data_Common/i).click();
-    await folder(/^data$/i).click();
+    // These rows appear at nearly identical screen coordinates. Do not add
+    // a delay: the second double-click must work when the count wraps 3 -> 1.
+    await packet(/Data_Common/i).dblclick();
+    await folder(/^data$/i).dblclick();
     await config().waitFor();
   };
 
@@ -574,9 +578,9 @@ async function physicalFiles(page, engine) {
   await dialog.waitFor({ state: 'hidden' });
   await keep.waitFor({ state: 'hidden' });
 
-  await button('返回归档').click();
-  await packet(/Textures_768/i).click();
-  await folder(/^atlases$/i).click();
+  await id('rsb-file-archive-root').click();
+  await packet(/Textures_768/i).dblclick();
+  await folder(/^atlases$/i).dblclick();
   await atlas().click();
   await pick(replace, file('invalid.ptx', [0]));
   await status.getByText(/替换 PTX 与当前尺寸\/格式不匹配/).waitFor();
@@ -610,6 +614,152 @@ async function physicalFiles(page, engine) {
   assert.equal(await button('预览').isDisabled(), true);
   assert.ok(await page.evaluate(() => window.rsbWorkerOperations.repack >= 6), 'file edits repack in Workers');
   console.log(engine, 'physical RSG add, replace, rename, delete, collision protection, PTX validation and reopen: OK');
+}
+
+async function fileNavigation(page, engine) {
+  await setup(page);
+  const { id, button, tab, pick, download } = controls(page);
+  const physical = id('rsb-file-browser');
+  const details = physical.getByTestId('rsb-file-inspector');
+  const pathBar = id('rsb-file-path');
+  const search = physical.getByPlaceholder('搜索当前位置');
+  const packets = name => id('rsb-packet-row').and(page.getByRole('row', { name }));
+  const directories = name => id('rsb-packet-directory-row').and(page.getByRole('row', { name }));
+  const files = name => id('rsb-packet-file-row').and(page.getByRole('row', { name }));
+  const tree = (testId, name) => id(testId).and(page.getByRole('treeitem', { name }));
+  const thumb = where => where.getByTestId('rsb-physical-ptx-thumbnail');
+  const before = () => page.evaluate(() => window.rsbReads.calls);
+  assert.ok(fs.existsSync(widePtxFixture), 'Generate the wide PTX fixture with scripts/ui-tests/build-nsh-fixtures.sh');
+  const waitPixel = async (where, colors, rootId = 'rsb-file-browser') => {
+    await thumb(where).waitFor();
+    await page.waitForFunction(({ rootId, colors }) => {
+      const node = document.querySelector(`[data-testid="${rootId}"] [data-testid="rsb-physical-ptx-thumbnail"]`);
+      const img = node instanceof HTMLImageElement ? node : node?.querySelector('img');
+      if (!img?.complete || !img.naturalWidth) return false;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d');
+      context.drawImage(img, 0, 0, 1, 1);
+      return colors.every((value, i) => context.getImageData(0, 0, 1, 1).data[i] === value);
+    }, { rootId, colors });
+  };
+
+  await pick(id('rsb-open'), fixture);
+  await physical.waitFor();
+  await id('rsb-file-tree').waitFor();
+  await details.getByText('RSB 归档', { exact: true }).waitFor();
+  await search.fill('Data');
+  const opens = await before();
+  const data = packets(/^Data_Common$/i);
+  await data.click();
+  await details.getByText('压缩方式', { exact: true }).waitFor();
+  assert.equal(await id('rsb-packet-files').count(), 0, 'selecting a packet does not enter it');
+  assert.equal(await before(), opens, 'reading attributes never unpacks the packet');
+  await data.press('Enter');
+  await tree('rsb-tree-packet', /^Data_Common$/i).waitFor();
+  await directories(/^data$/i).click();
+  await details.getByText('包内目录', { exact: true }).waitFor();
+  assert.equal(await files(/^config\.txt$/i).count(), 0, 'first directory press only selects');
+  await directories(/^data$/i).dblclick();
+  await pathBar.getByRole('button', { name: /^data$/i }).waitFor();
+  const config = files(/^config\.txt$/i);
+  await config.click();
+  await details.getByText(/^data\/config\.txt$/i).waitFor();
+  if (screenshots) {
+    fs.mkdirSync(screenshots, { recursive: true });
+    await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-physical-panes-dark.png`) });
+  }
+  await id('toolkit-settings-open').click();
+  await id('toolkit-appearance-light').click();
+  await id('toolkit-settings-close').click();
+  await id('toolkit-settings').waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => {
+    const topbar = document.querySelector('[data-testid="toolkit-topbar"]');
+    return topbar && getComputedStyle(topbar).backgroundColor.startsWith('rgba(255, 255, 255');
+  });
+  await details.getByText(/^data\/config\.txt$/i).waitFor();
+  assert.equal(await config.getAttribute('aria-selected'), 'true');
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-physical-panes-light.png`) });
+  await search.fill('config');
+  await config.click();
+  await id('rsb-file-back').click();
+  await details.getByText('包内目录', { exact: true }).waitFor();
+  await id('rsb-file-back').click();
+  await data.waitFor();
+  assert.equal(await search.inputValue(), 'Data');
+  assert.equal(await data.getAttribute('aria-selected'), 'true');
+  await id('rsb-file-forward').click();
+  await directories(/^data$/i).waitFor();
+  await id('rsb-file-forward').click();
+  await config.waitFor();
+  assert.equal(await search.inputValue(), 'config');
+  assert.equal(await config.getAttribute('aria-selected'), 'true');
+  await id('rsb-file-up').click();
+  await directories(/^data$/i).waitFor();
+  await id('rsb-file-back').click();
+  await config.waitFor();
+  assert.equal(await id('rsb-file-forward').isEnabled(), true);
+
+  await tree('rsb-tree-packet', /^Textures_768$/i).click();
+  await tree('rsb-tree-directory', /^atlases$/i).click();
+  assert.equal(await id('rsb-file-forward').isDisabled(), true, 'a new route discards forward history');
+  const atlas = files(/^test\.ptx$/i);
+  await atlas.click();
+  await waitPixel(details, [20, 40, 60, 255]);
+  const order = details.getByTestId('rsb-file-channel-order');
+  await order.getByRole('button', { name: 'Apple', exact: true }).click();
+  await waitPixel(details, [60, 40, 20, 255]);
+  assert.equal(await id('rsb-unsaved').count(), 0, 'channel order is a viewing preference');
+  const decodePng = async download => page.evaluate(async encoded => {
+    const image = await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = `data:image/png;base64,${encoded}`;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const cx = canvas.getContext('2d');
+    cx.drawImage(image, 0, 0);
+    return { size: [canvas.width, canvas.height], pixel: [...cx.getImageData(0, 0, 1, 1).data] };
+  }, fs.readFileSync(await download.path()).toString('base64'));
+  const exportPng = name => download(details.getByRole('button', { name: '导出 PNG', exact: true }), name);
+  assert.deepEqual(await decodePng(await exportPng('test.png')), { size: [4, 4], pixel: [60, 40, 20, 255] });
+  await atlas.press('Enter');
+  await id('rsb-image-preview').waitFor();
+  await button('关闭预览').click();
+
+  await pick(id('rsb-new-tab'), {
+    name: 'another-archive.rsb', mimeType: 'application/octet-stream', buffer: fs.readFileSync(fixture),
+  });
+  await tab('another-archive.rsb').waitFor();
+  assert.equal(await physical.getByRole('button', { name: '自动', exact: true }).getAttribute('aria-pressed'), 'true');
+  await tab(path.basename(fixture)).click();
+  await waitPixel(details, [60, 40, 20, 255]);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await id('rsb-file-tree').waitFor({ state: 'hidden' });
+  await details.waitFor({ state: 'hidden' });
+  await id('rsb-show-file-properties').click();
+  const modal = id('rsb-file-properties');
+  await modal.waitFor();
+  await waitPixel(modal, [60, 40, 20, 255], 'rsb-file-properties');
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-physical-compact-properties.png`) });
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  await modal.waitFor({ state: 'hidden' });
+
+  // A texture wider than the inspector's thumbnail cap proves that PNG export
+  // actually decodes the source at full size instead of saving its thumbnail.
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await pick(id('rsb-new-tab'), widePtxFixture);
+  await tree('rsb-tree-packet', /^Preview_Wide$/i).click();
+  await files(/^wide\.ptx$/i).click();
+  await waitPixel(details, [20, 40, 60, 255]);
+  const thumbnailWidth = await thumb(details).evaluate(node => (node instanceof HTMLImageElement ? node : node.querySelector('img')).naturalWidth);
+  assert.equal(thumbnailWidth, 512);
+  assert.deepEqual(await decodePng(await exportPng('wide.png')), { size: [1024, 4], pixel: [20, 40, 60, 255] });
+  console.log(engine, 'physical RSB tree, lazy selection, history, keyboard, channel pixels, original PNG size and compact properties: OK');
 }
 
 function watchCatalogWorkers(page) {
@@ -831,12 +981,17 @@ async function check(engine, files, byteLengths) {
       await run(page => physicalFiles(page, engine.name()));
       return;
     }
+    if (scope === 'navigation') {
+      await run(page => fileNavigation(page, engine.name()));
+      return;
+    }
     if (scope !== 'large') {
       await run(page => small(page, engine.name()));
       await run(page => sortResources(page, engine.name()));
       await run(page => interactions(page, engine.name()));
       await run(page => manifestImport(page, engine.name()));
       await run(page => physicalFiles(page, engine.name()));
+      await run(page => fileNavigation(page, engine.name()));
     }
     if (scope !== 'small') await run(page => large(page, engine.name(), ...files, byteLengths));
   } finally {
@@ -845,7 +1000,7 @@ async function check(engine, files, byteLengths) {
 }
 
 (async () => {
-  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
+  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'navigation', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
   if (scope !== 'real') assert.ok(fs.existsSync(fixture), `Generate the RSB edit fixture first: ${fixture}`);
   const realFiles = [process.env.RSB_REAL_FIRST, process.env.RSB_REAL_SECOND];
   if (scope === 'real') {

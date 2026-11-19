@@ -3,7 +3,7 @@ use crate::{platform, processing};
 use rsb_archive::{
     ChannelOrder, PtxDescriptor, PtxFormat, PtxFormatCode, PtxRsbMetadata, RsbPtxInfo,
 };
-use rsb_preview_worker::{FULL_RESOLUTION, PreviewSpec};
+use rsb_preview_worker::{FULL_RESOLUTION, PreviewResponse, PreviewSpec};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -333,9 +333,9 @@ pub async fn decode_prepared(
     generation: u64,
 ) -> Result<(PreviewCacheKey, PtxPreview), String> {
     let processed = processing::perform(
-        prepared.packet,
+        prepared.packet.clone(),
         prepared.file_index,
-        prepared.spec,
+        prepared.spec.clone(),
         generation,
     )
     .await?;
@@ -343,18 +343,47 @@ pub async fn decode_prepared(
         platform::release_preview_url(&processed.url);
         return Err("PTX 预览任务已被新的选择替代".to_string());
     }
-    let encoded_size = processed.response.png.len();
-    let resident_size = (processed.response.width as usize)
-        .saturating_mul(processed.response.height as usize)
+    let key = prepared.cache_key;
+    Ok((
+        key,
+        finish_preview(
+            prepared,
+            processed.response,
+            PreviewAsset::new(processed.url),
+        ),
+    ))
+}
+
+/// The caller owns the request lifetime, so a preview in one archive tab
+/// doesn't cancel a different tab's decoder or an export.
+pub async fn decode_for_tab(prepared: PreparedPreview) -> Result<PtxPreview, String> {
+    let response = processing::decode_png(
+        prepared.packet.clone(),
+        prepared.file_index,
+        prepared.spec.clone(),
+    )
+    .await?;
+    let asset = PreviewAsset::from_png(&response.png)?;
+    Ok(finish_preview(prepared, response, asset))
+}
+
+fn finish_preview(
+    prepared: PreparedPreview,
+    response: PreviewResponse,
+    asset: PreviewAsset,
+) -> PtxPreview {
+    let encoded_size = response.png.len();
+    let resident_size = (response.width as usize)
+        .saturating_mul(response.height as usize)
         .saturating_mul(4);
-    let preview = PtxPreview {
+    PtxPreview {
         file_index: prepared.file_index,
         name: prepared.name,
-        asset: PreviewAsset::new(processed.url),
+        asset,
         width: prepared.width,
         height: prepared.height,
-        rendered_width: processed.response.width,
-        rendered_height: processed.response.height,
+        rendered_width: response.width,
+        rendered_height: response.height,
         format: prepared.format,
         global_index: prepared.global_index,
         payload_size: prepared.payload_size,
@@ -362,13 +391,10 @@ pub async fn decode_prepared(
         resident_size,
         apple_channel_order: prepared.apple_channel_order,
         quality: prepared.quality,
-    };
-    Ok((prepared.cache_key, preview))
+    }
 }
 
-pub(crate) fn detect_archive_channel_order(
-    ptx_infos: &[RsbPtxInfo],
-) -> ArchiveChannelOrderDetection {
+pub fn detect_archive_channel_order(ptx_infos: &[RsbPtxInfo]) -> ArchiveChannelOrderDetection {
     let mut apple_evidence = 0;
     let mut rgba_evidence = 0;
     let mut disambiguated_palettes = 0;

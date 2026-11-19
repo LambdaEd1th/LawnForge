@@ -182,6 +182,53 @@ fn write_browser_fixture_when_requested() {
 }
 
 #[test]
+fn write_ptx_preview_fixture_when_requested() {
+    let Some(path) = std::env::var_os("RSB_PTX_PREVIEW_FIXTURE_PATH") else {
+        return;
+    };
+    let mut infos = archive().ptx_infos.as_ref().clone();
+    let (width, height) = (1024, 4);
+    infos.push(RsbPtxInfo {
+        ptx_index: i32::try_from(infos.len()).unwrap(),
+        width,
+        height,
+        pitch: width * 4,
+        format: 0,
+        alpha_size: Some(0),
+        alpha_format: Some(0),
+    });
+    let data = rsb_archive::rebuild_rsb(
+        &bytes(),
+        &RsbArchiveEdit {
+            added_packets: vec![RsgPacketAddition {
+                name: "Preview_Wide".into(),
+                version: 4,
+                compression_flags: 3,
+                group: Some(RsgPacketGroup {
+                    name: "Preview_Wide".into(),
+                    is_composite: false,
+                    category: ["0".into(), String::new()],
+                }),
+                files: vec![UnpackedFile {
+                    path: "wide.ptx".into(),
+                    data: [20, 40, 60, 255].repeat((width * height) as usize),
+                    is_part1: true,
+                    part1_info: Some(rsb_archive::Part1Extra {
+                        id: 0,
+                        width: width as u32,
+                        height: height as u32,
+                    }),
+                }],
+            }],
+            ptx_infos: Some(infos),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::write(path, data).unwrap();
+}
+
+#[test]
 fn write_tool_open_fixture_when_requested() {
     if let Some(path) = std::env::var_os("RSB_TOOL_OPEN_FIXTURE_PATH") {
         std::fs::write(path, bytes_with_pam(true)).unwrap();

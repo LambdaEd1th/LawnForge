@@ -3,14 +3,14 @@ use std::sync::Arc;
 use nsh_base::input;
 use nsh_core::{keymap::Keystroke, prelude::*};
 use rsb_tool::{
-    domain::{BrowserItem, PacketDocument, file_kind, format_bytes},
+    domain::{BrowserItem, PacketDocument, RowSelection, file_kind, format_bytes},
     view_model::{
         ArchiveRowFilter, ArchiveRowSource, BrowserSort, BrowserSortKey, PacketItemSource,
     },
 };
 
 use crate::{
-    rsb_resources,
+    rsb_file_panes, rsb_resources,
     rsb_workspace::{
         ArchiveSnapshot, FileDialogMode, PacketFileDialog, RsbTab, RsbWorkspace, packet_file_tool,
     },
@@ -23,7 +23,7 @@ pub(super) const FILE: &str = "M6 3h8l4 4v14H6V3Zm8 0v5h4";
 pub(super) const UP: &str = "m5 15 7-7 7 7";
 pub(super) const LEFT: &str = "m14 6-6 6 6 6";
 pub(super) const RIGHT: &str = "m10 6 6 6-6 6";
-const PACKAGE: &str = "m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.5 8-4.5M12 12v9";
+pub(super) const PACKAGE: &str = "m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.5 8-4.5M12 12v9";
 const CLOSE: &str = "M6 6l12 12M18 6 6 18";
 const PLUS: &str = "M12 5v14M5 12h14";
 
@@ -75,7 +75,7 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
                     Some(tab) if state.explorer.get() => {
                         rsb_resources::explorer(state, tab, palette, width)
                     }
-                    Some(tab) => file_browser(state, tab, palette, narrow),
+                    Some(tab) => file_browser(state, tab, palette, width),
                     None => empty_stage(state, palette),
                 }))
                 .child(when(
@@ -123,6 +123,11 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
             tab.file_dialog
                 .get()
                 .map(|draft| packet_file_dialog(tab, palette, draft))
+        }))
+        .child(dynamic(move || {
+            let tab = state.active.get()?;
+            (tab.show_file_properties.get() && !state.explorer.get())
+                .then(|| rsb_file_panes::properties_dialog(tab, palette))
         }))
         .child(dynamic(move || {
             let tab = state.active.get()?;
@@ -415,7 +420,10 @@ pub(super) fn heading(
         .child(action)
 }
 
-fn file_browser(state: RsbWorkspace, tab: RsbTab, palette: Palette, narrow: bool) -> View {
+fn file_browser(state: RsbWorkspace, tab: RsbTab, palette: Palette, width: f32) -> View {
+    let narrow = width <= 730.0;
+    let full = width > 1140.0;
+    let show_details = width > 940.0;
     let version = tab.data.with_untracked(|data| data.document.header.version);
     view()
         .flex_1()
@@ -432,13 +440,70 @@ fn file_browser(state: RsbWorkspace, tab: RsbTab, palette: Palette, narrow: bool
             })
             .test_id("rsb-show-resources"),
         ))
-        .child(dynamic(move || match tab.packet.get() {
-            Some(packet) => packet_files(tab, palette, packet, narrow),
-            None => archive_packets(tab, palette, narrow),
-        }))
+        .child(rsb_file_panes::address(tab, palette, narrow))
+        .child(
+            view()
+                .h(px(38.0))
+                .flex_shrink_0()
+                .items_center()
+                .flex_row()
+                .px(px(10.0))
+                .gap(px(6.0))
+                .bg(rgb(palette.surface))
+                .border_t_1()
+                .border_color(rgb(palette.border))
+                .child(dynamic(move || {
+                    let text = match tab.file_selection.get() {
+                        Some(RowSelection::Packet(_)) => "已选择 RSG",
+                        Some(RowSelection::Directory(_)) => "已选择文件夹",
+                        Some(RowSelection::File(_)) => "已选择文件",
+                        None => "全部项目",
+                    };
+                    label(text, 11.0, 540, palette.muted)
+                        .flex_1()
+                        .number_of_lines(1)
+                }))
+                .child(
+                    action(palette, "属性", move || {
+                        tab.show_file_properties.set(true)
+                    })
+                    .test_id("rsb-show-file-properties"),
+                ),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .min_w(px(0.0))
+                .flex_row()
+                .border_t_1()
+                .border_color(rgb(palette.border))
+                .child(
+                    (!narrow).then(|| {
+                        rsb_file_panes::tree(tab, palette, if full { 220.0 } else { 190.0 })
+                    }),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .min_w(px(0.0))
+                        .child(dynamic(move || match tab.packet.get() {
+                            Some(packet) => packet_files(tab, palette, packet, narrow, full),
+                            None => archive_packets(tab, palette, narrow, full),
+                        })),
+                )
+                .child(show_details.then(|| {
+                    rsb_file_panes::inspector(tab, palette)
+                        .w(px(if full { 270.0 } else { 240.0 }))
+                        .flex_shrink_0()
+                        .border_l_1()
+                        .border_color(rgb(palette.border))
+                })),
+        )
 }
 
-fn archive_packets(tab: RsbTab, palette: Palette, narrow: bool) -> View {
+fn archive_packets(tab: RsbTab, palette: Palette, narrow: bool, full: bool) -> View {
     let rows = computed(move || {
         tab.data.with(|data| {
             ArchiveRowSource::new(&data.document, data.edits.clone(), data.removed.clone())
@@ -453,38 +518,23 @@ fn archive_packets(tab: RsbTab, palette: Palette, narrow: bool) -> View {
         }
         .indices()
     });
+    let located = tab.file_selection.with_untracked(|selection| {
+        let Some(RowSelection::Packet(packet)) = selection else {
+            return None;
+        };
+        rows.with_untracked(|rows| {
+            indices.with_untracked(|indices| {
+                indices
+                    .iter()
+                    .position(|index| rows[*index].index == *packet)
+            })
+        })
+    });
     view()
         .flex_1()
         .min_h(px(0.0))
-        .child(
-            view()
-                .p(px(10.0))
-                .flex_row()
-                .gap(px(8.0))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .justify_center()
-                        .child(dynamic(move || {
-                            tab.data.with(|data| {
-                                label(data.document.display_name.clone(), 12.0, 650, palette.ink)
-                                    .number_of_lines(1)
-                            })
-                        })),
-                )
-                .child(
-                    input_field(palette, "搜索 RSG 数据包", tab.packet_query, || {})
-                        .w(px(if narrow { 140.0 } else { 260.0 }))
-                        .role(AccessibilityRole::Search),
-                ),
-        )
-        .child(table_header(
-            palette,
-            tab.packet_sort,
-            ["名称", "压缩", "解包大小"],
-            narrow,
-        ))
+        .min_w(px(0.0))
+        .child(file_table_header(tab, palette, narrow, full))
         .child(
             live_rows(
                 move || indices.with(|indices| indices.len()),
@@ -495,23 +545,19 @@ fn archive_packets(tab: RsbTab, palette: Palette, narrow: bool) -> View {
                     else {
                         return view();
                     };
-                    let packet_index = row.index;
-                    let packet_name = row.name.clone();
-                    row_layout(palette, 42.0)
+                    let index = row.index;
+                    let name = row.name.clone();
+                    physical_row(tab, palette, RowSelection::Packet(index), 42.0)
+                        .test_id("rsb-packet-row")
+                        .label(name.clone())
                         .child(
                             view()
                                 .flex_row()
-                                .role(AccessibilityRole::Button)
-                                .label(row.name.clone())
                                 .flex_1()
                                 .items_center()
                                 .gap(px(9.0))
                                 .min_w(px(0.0))
                                 .h_full()
-                                .cursor(Cursor::Pointer)
-                                .focusable(true)
-                                .test_id("rsb-packet-row")
-                                .on_press(move || tab.open_packet(packet_index))
                                 .child(icon(
                                     PACKAGE,
                                     if row.error {
@@ -528,24 +574,39 @@ fn archive_packets(tab: RsbTab, palette: Palette, narrow: bool) -> View {
                                             label(row.name, 12.0, 630, palette.ink)
                                                 .number_of_lines(1),
                                         )
-                                        .child(label(row.subtitle, 10.0, 500, palette.muted)),
+                                        .child(
+                                            label(row.subtitle, 10.0, 510, palette.muted)
+                                                .number_of_lines(1),
+                                        ),
                                 ),
                         )
                         .child((!narrow).then(|| column(palette, row.compression, 116.0)))
                         .child((!narrow).then(|| column(palette, row.unpacked_size, 92.0)))
+                        .child(full.then(|| column(palette, row.stored_size, 74.0)))
+                        .child(full.then(|| column(palette, row.ratio, 58.0)))
                         .child(
                             action(palette, "导出 RSG", move || {
-                                tab.export_packet(packet_index, packet_name.clone())
+                                tab.export_packet(index, name.clone())
                             })
+                            .w(px(77.0))
                             .disabled(move || tab.busy()),
                         )
                 },
             )
+            .when(located.is_some(), |list| {
+                list.initial_scroll_index(located.unwrap_or_default())
+            })
             .test_id("rsb-packets"),
         )
 }
 
-fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narrow: bool) -> View {
+fn packet_files(
+    tab: RsbTab,
+    palette: Palette,
+    packet: Arc<PacketDocument>,
+    narrow: bool,
+    full: bool,
+) -> View {
     let items = computed({
         let packet = packet.clone();
         move || {
@@ -560,12 +621,17 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
             .items()
         }
     });
-    let name = packet.record.info.name.clone();
-    let located = tab.packet_focus.get_untracked().and_then(|file| {
+    let located = tab.file_selection.with_untracked(|selection| {
         items.with_untracked(|items| {
-            items.iter().position(
-                |item| matches!(item, BrowserItem::File { file_index, .. } if *file_index == file),
-            )
+            items.iter().position(|item| match (item, selection) {
+                (BrowserItem::File { file_index, .. }, Some(RowSelection::File(index))) => {
+                    file_index == index
+                }
+                (BrowserItem::Directory { path, .. }, Some(RowSelection::Directory(directory))) => {
+                    path == directory
+                }
+                _ => false,
+            })
         })
     });
     view()
@@ -574,54 +640,11 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
         .min_w(px(0.0))
         .child(
             view()
-                .p(px(10.0))
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(icon_action(palette, "返回归档", LEFT, move || {
-                    batch(|| {
-                        tab.packet_query.set(String::new());
-                        tab.packet_focus.set(None);
-                        tab.packet.set(None);
-                    });
-                }))
-                .child(
-                    icon_action(palette, "上一级", UP, move || {
-                        batch(|| {
-                            tab.packet_dir.update(|path| {
-                                path.pop();
-                            });
-                            tab.packet_query.set(String::new());
-                            tab.packet_focus.set(None);
-                        });
-                    })
-                    .disabled(move || tab.packet_dir.with(Vec::is_empty)),
-                )
-                .child(view().flex_1().min_w(px(0.0)).child(dynamic(move || {
-                    let mut path = name.clone();
-                    tab.packet_dir.with(|parts| {
-                        for part in parts {
-                            path.push_str(" / ");
-                            path.push_str(part);
-                        }
-                    });
-                    label(path, 12.0, 625, palette.ink).number_of_lines(1)
-                })))
-                .child(
-                    input_field(palette, "搜索文件", tab.packet_query, move || {
-                        tab.packet_focus.set(None)
-                    })
-                    .w(px(if narrow { 110.0 } else { 220.0 }))
-                    .role(AccessibilityRole::Search),
-                ),
-        )
-        .child(
-            view()
                 .flex_row()
                 .flex_wrap()
                 .gap(px(5.0))
                 .px(px(10.0))
-                .pb(px(7.0))
+                .py(px(6.0))
                 .flex_shrink_0()
                 .child(
                     action(palette, "添加普通文件", move || {
@@ -650,40 +673,32 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
                     .disabled(move || !tab.can_edit_packet_file()),
                 ),
         )
-        .child(table_header(
-            palette,
-            tab.packet_sort,
-            ["名称", "类型", "大小"],
-            narrow,
-        ))
+        .child(file_table_header(tab, palette, narrow, full))
         .child(
             live_rows(
                 move || items.with(|items| items.len()),
-                38.0,
+                40.0,
                 move |position| {
                     let item = items.with(|items| items.get(position).cloned());
-                    match item {
+                    let row = match item {
                         Some(BrowserItem::Directory {
                             name,
                             path,
                             byte_len,
                             ..
-                        }) => row_layout(palette, 38.0)
+                        }) => physical_row(tab, palette, RowSelection::Directory(path), 40.0)
+                            .label(name.clone())
+                            .test_id("rsb-packet-directory-row")
                             .child(
-                                button(name.clone(), move || {
-                                    batch(|| {
-                                        tab.packet_dir.set(path.clone());
-                                        tab.packet_query.set(String::new());
-                                        tab.packet_focus.set(None);
-                                    });
-                                })
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .h_full()
-                                .justify_start()
-                                .focusable(true)
-                                .child(icon(FOLDER, palette.accent_text, 17.0))
-                                .child(label(name, 12.0, 630, palette.ink).number_of_lines(1)),
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .h_full()
+                                    .child(icon(FOLDER, palette.accent_text, 17.0))
+                                    .child(label(name, 12.0, 630, palette.ink).number_of_lines(1)),
                             )
                             .child((!narrow).then(|| column(palette, "文件夹", 116.0)))
                             .child(
@@ -693,59 +708,69 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
                             let file = &packet.files[file_index];
                             let kind = file_kind(&file.path, file.is_part1);
                             let size = format_bytes(file.data.len() as u64);
-                            let saved_name = name.clone();
+                            let part = if file.is_part1 {
+                                "Part 1 resource"
+                            } else {
+                                "Part 0 resource"
+                            };
                             let open = packet_file_tool(&file.path).map(|(_, title)| {
                                 let packet = packet.clone();
                                 icon_action(palette, title, FOLDER, move || {
-                                    tab.open_packet_file(&packet, file_index);
+                                    tab.open_packet_file(&packet, file_index)
                                 })
                                 .disabled(move || tab.busy())
                                 .test_id("rsb-open-packet-file")
                             });
+                            let saved_name = name.clone();
                             let packet = packet.clone();
-                            row_layout(palette, 38.0)
-                                .test_id("rsb-packet-file-row")
-                                .role(AccessibilityRole::Row)
-                                .accessibility_state(move || AccessibilityState {
-                                    selected: tab.packet_focus.get() == Some(file_index),
-                                    ..Default::default()
+                            return physical_row(
+                                tab,
+                                palette,
+                                RowSelection::File(file_index),
+                                40.0,
+                            )
+                            .label(name.clone())
+                            .test_id("rsb-packet-file-row")
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex_row()
+                                    .gap(px(7.0))
+                                    .items_center()
+                                    .child(icon(FILE, palette.faint, 16.0))
+                                    .child(
+                                        view()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .child(
+                                                label(name, 12.0, 570, palette.ink)
+                                                    .number_of_lines(1),
+                                            )
+                                            .child(
+                                                label(part, 10.0, 510, palette.muted)
+                                                    .number_of_lines(1),
+                                            ),
+                                    )
+                                    .child(open),
+                            )
+                            .child((!narrow).then(|| column(palette, kind, 116.0)))
+                            .child((!narrow).then(|| column(palette, size, 92.0)))
+                            .child(full.then(|| column(palette, "—", 74.0)))
+                            .child(full.then(|| column(palette, "—", 58.0)))
+                            .child(
+                                action(palette, "导出文件", move || {
+                                    tab.export_file(saved_name.clone(), packet.clone(), file_index)
                                 })
-                                .bg(move || {
-                                    rgb(if tab.packet_focus.get() == Some(file_index) {
-                                        palette.accent_soft
-                                    } else {
-                                        palette.card
-                                    })
-                                })
-                                .on_press(move || tab.packet_focus.set(Some(file_index)))
-                                .child(
-                                    view()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .flex_row()
-                                        .gap(px(8.0))
-                                        .items_center()
-                                        .child(icon(FILE, palette.faint, 16.0))
-                                        .child(
-                                            label(name, 12.0, 570, palette.ink).number_of_lines(1),
-                                        ),
-                                )
-                                .child((!narrow).then(|| column(palette, kind, 116.0)))
-                                .child((!narrow).then(|| column(palette, size, 92.0)))
-                                .child(open)
-                                .child(
-                                    action(palette, "导出文件", move || {
-                                        tab.export_file(
-                                            saved_name.clone(),
-                                            packet.clone(),
-                                            file_index,
-                                        )
-                                    })
-                                    .disabled(move || tab.busy()),
-                                )
+                                .w(px(77.0))
+                                .disabled(move || tab.busy()),
+                            );
                         }
-                        None => view(),
-                    }
+                        None => return view(),
+                    };
+                    row.child(full.then(|| column(palette, "—", 74.0)))
+                        .child(full.then(|| column(palette, "—", 58.0)))
+                        .child(view().w(px(77.0)).flex_shrink_0())
                 },
             )
             .when(located.is_some(), |list| {
@@ -753,6 +778,60 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
             })
             .test_id("rsb-packet-files"),
         )
+}
+
+fn file_table_header(tab: RsbTab, palette: Palette, narrow: bool, full: bool) -> View {
+    table_header(
+        palette,
+        tab.packet_sort,
+        ["名称", "类型", "原始大小"],
+        narrow,
+    )
+    .child(full.then(|| column(palette, "压缩后", 74.0)))
+    .child(full.then(|| column(palette, "压缩率", 58.0)))
+    .child(view().w(px(77.0)).flex_shrink_0())
+}
+
+fn physical_row(tab: RsbTab, palette: Palette, target: RowSelection, height: f32) -> View {
+    let down = target.clone();
+    let press = target.clone();
+    let select = target.clone();
+    let selected = move || {
+        tab.file_selection
+            .with(|current| current.as_ref() == Some(&select))
+    };
+    let a11y = selected.clone();
+    let border = selected.clone();
+    row_layout(palette, height)
+        .role(AccessibilityRole::Row)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .border_1()
+        .border_color(move || {
+            rgb(if border() {
+                palette.accent
+            } else {
+                palette.border
+            })
+        })
+        .accessibility_state(move || AccessibilityState {
+            selected: a11y(),
+            ..Default::default()
+        })
+        .bg(move || {
+            rgb(if selected() {
+                palette.accent_soft
+            } else {
+                palette.card
+            })
+        })
+        .on_press_down(move |event: &PressEvent| tab.start_file_press(down.clone(), event))
+        .on_press(move |event: &PressEvent| tab.press_file_row(press.clone(), event.clicks))
+        .on_key_down(move |event: &KeyEvent| {
+            if event.key.as_str() == "Enter" && !event.repeat {
+                tab.activate_file_row(target.clone());
+            }
+        })
 }
 
 /// A virtual row's slot can keep the same index when the filtered data changes.
