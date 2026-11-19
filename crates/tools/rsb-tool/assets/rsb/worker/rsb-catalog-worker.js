@@ -1,7 +1,7 @@
 const scanner = (async () => {
-    const runtime = await import("./pkg/rsb_catalog_worker.js?v=3");
+    const runtime = await import("./pkg/rsb_catalog_worker.js?v=4");
     await runtime.default({
-        module_or_path: new URL("./pkg/rsb_catalog_worker_bg.wasm?v=3", import.meta.url),
+        module_or_path: new URL("./pkg/rsb_catalog_worker_bg.wasm?v=4", import.meta.url),
     });
     return new runtime.Scanner();
 })();
@@ -25,6 +25,7 @@ self.onmessage = async ({ data: { id, request } }) => {
             case "definition_apply": response = job.definition_apply(...payload); break;
             case "definition_next": response = job.definition_next(); break;
             case "repack": response = job.repack(...payload); break;
+            case "save_plan": response = job.save_plan(...payload); break;
             default: throw new Error(`Unknown resource catalog request: ${kind}`);
         }
         const buffers = (Array.isArray(response) ? response : [response])

@@ -140,6 +140,7 @@ mod tests {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 pub enum PacketSource {
     Original { offset: u64, length: usize },
     Rebuilt { offset: usize, length: usize },
@@ -263,16 +264,15 @@ pub async fn prepare(
         {
             return Err("RSG 包范围无效，不能安全保存".into());
         }
-        #[cfg(target_arch = "wasm32")]
         let bytes = archive
             .source
             .read_range_async(info.rsg_offset.into(), 80)
             .await?;
-        #[cfg(not(target_arch = "wasm32"))]
-        let bytes = archive.source.read_range(info.rsg_offset.into(), 80)?;
         headers.push(bytes);
     }
-    plan(metadata, &headers, edit)
+    crate::web_resource_edit::EditWorker::default()
+        .save_plan(metadata, headers, edit)
+        .await
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -2,6 +2,7 @@
 //! browser retains only the file handle and the transaction's edited packets.
 
 use crate::{
+    archive_save::{self, PacketSource, SavePlan},
     domain::PacketDocument,
     editing,
     manifest_edit::{DefinitionChange, DefinitionPatch, ManifestPatch},
@@ -10,9 +11,12 @@ use crate::{
     web_file::check_read_size,
 };
 use js_sys::{Array, Uint8Array};
-use rsb_archive::UnpackedFile;
+use rsb_archive::{
+    RsbArchiveEdit, RsbPtxInfo, RsgPacketAddition, RsgPacketEdit, RsgPacketGroup, UnpackedFile,
+};
 use rsb_preview_worker::PacketFile;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue};
 
 #[derive(Default)]
@@ -92,14 +96,204 @@ impl EditWorker {
             .header
             .as_ref()
             .ok_or("RSG 包头不可用，无法编辑")?;
+        self.repack_version(original, name, header.version, compression_flags, files)
+            .await
+    }
+
+    pub async fn repack_version(
+        &mut self,
+        original: &PacketDocument,
+        name: String,
+        version: u32,
+        compression_flags: u32,
+        files: Vec<UnpackedFile>,
+    ) -> Result<PacketDocument, String> {
+        let length = files
+            .iter()
+            .fold(0_usize, |sum, file| sum.saturating_add(file.data.len()));
+        check_read_size(length)?;
         let args = Array::new();
-        args.push(&JsValue::from(header.version));
+        args.push(&JsValue::from(version));
         args.push(&JsValue::from(compression_flags));
         let wire: Vec<_> = files.iter().map(PackFileRef::from).collect();
         args.push(&serde_wasm_bindgen::to_value(&wire).map_err(|error| error.to_string())?);
         let raw = bytes(self.call("repack", args).await?)?;
         editing::repacked_packet(original, name, raw, files)
     }
+
+    pub async fn save_plan(
+        &mut self,
+        metadata: Vec<u8>,
+        headers: Vec<Vec<u8>>,
+        edit: &RsbArchiveEdit,
+    ) -> Result<SavePlan, String> {
+        check_read_size(metadata.len())?;
+        let args = Array::new();
+        args.push(Uint8Array::from(metadata.as_slice()).as_ref());
+        drop(metadata);
+        let raw_headers = Array::new();
+        for header in headers {
+            raw_headers.push(Uint8Array::from(header.as_slice()).as_ref());
+        }
+        args.push(&raw_headers);
+        args.push(
+            &serde_wasm_bindgen::to_value(&SaveEditWire::from(edit))
+                .map_err(|error| error.to_string())?,
+        );
+        let response = array(self.call("save_plan", args).await?, 3)?;
+        let layout: SaveLayoutWire =
+            serde_wasm_bindgen::from_value(response.get(2)).map_err(|error| error.to_string())?;
+        Ok(SavePlan {
+            metadata: bytes(response.get(0))?,
+            rebuilt: Arc::new(bytes(response.get(1))?),
+            packets: layout.packets,
+            byte_len: layout.byte_len,
+        })
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct SaveLayoutWire {
+    packets: Vec<PacketSource>,
+    byte_len: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SaveEditWire<F> {
+    packets: Vec<EditPacketWire<F>>,
+    added_packets: Vec<AddPacketWire<F>>,
+    removed_packets: Vec<usize>,
+    ptx_infos: Option<Vec<RsbPtxInfo>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct EditPacketWire<F> {
+    index: usize,
+    original_paths: Vec<String>,
+    name: String,
+    version: u32,
+    flags: u32,
+    files: Vec<F>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct AddPacketWire<F> {
+    name: String,
+    version: u32,
+    flags: u32,
+    files: Vec<F>,
+    group: Option<GroupWire>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct GroupWire {
+    name: String,
+    is_composite: bool,
+    category: [String; 2],
+}
+
+impl From<RsgPacketGroup> for GroupWire {
+    fn from(group: RsgPacketGroup) -> Self {
+        Self {
+            name: group.name,
+            is_composite: group.is_composite,
+            category: group.category,
+        }
+    }
+}
+
+impl From<GroupWire> for RsgPacketGroup {
+    fn from(group: GroupWire) -> Self {
+        Self {
+            name: group.name,
+            is_composite: group.is_composite,
+            category: group.category,
+        }
+    }
+}
+
+impl<'a> From<&'a RsbArchiveEdit> for SaveEditWire<PackFileRef<'a>> {
+    fn from(edit: &'a RsbArchiveEdit) -> Self {
+        Self {
+            packets: edit
+                .packets
+                .iter()
+                .map(|packet| EditPacketWire {
+                    index: packet.packet_index,
+                    original_paths: packet.original_paths.clone(),
+                    name: packet.name.clone(),
+                    version: packet.version,
+                    flags: packet.compression_flags,
+                    files: packet.files.iter().map(PackFileRef::from).collect(),
+                })
+                .collect(),
+            added_packets: edit
+                .added_packets
+                .iter()
+                .map(|packet| AddPacketWire {
+                    name: packet.name.clone(),
+                    version: packet.version,
+                    flags: packet.compression_flags,
+                    files: packet.files.iter().map(PackFileRef::from).collect(),
+                    group: packet.group.clone().map(GroupWire::from),
+                })
+                .collect(),
+            removed_packets: edit.removed_packets.clone(),
+            ptx_infos: edit.ptx_infos.clone(),
+        }
+    }
+}
+
+impl From<SaveEditWire<PacketFile>> for RsbArchiveEdit {
+    fn from(edit: SaveEditWire<PacketFile>) -> Self {
+        Self {
+            packets: edit
+                .packets
+                .into_iter()
+                .map(|packet| RsgPacketEdit {
+                    packet_index: packet.index,
+                    original_paths: packet.original_paths,
+                    name: packet.name,
+                    version: packet.version,
+                    compression_flags: packet.flags,
+                    files: packet.files.into_iter().map(unpacked_file).collect(),
+                })
+                .collect(),
+            added_packets: edit
+                .added_packets
+                .into_iter()
+                .map(|packet| RsgPacketAddition {
+                    name: packet.name,
+                    version: packet.version,
+                    compression_flags: packet.flags,
+                    files: packet.files.into_iter().map(unpacked_file).collect(),
+                    group: packet.group.map(RsgPacketGroup::from),
+                })
+                .collect(),
+            removed_packets: edit.removed_packets,
+            ptx_infos: edit.ptx_infos,
+        }
+    }
+}
+
+/// Takes only the metadata and headers of the original archive, never the
+/// unchanged packet payloads. The browser assembles those ranges as Blobs.
+pub fn plan_wire(metadata: Vec<u8>, headers: Array, edit: JsValue) -> Result<Array, String> {
+    let headers = headers.iter().map(bytes).collect::<Result<Vec<_>, _>>()?;
+    let change: SaveEditWire<PacketFile> =
+        serde_wasm_bindgen::from_value(edit).map_err(|error| error.to_string())?;
+    let plan = archive_save::plan(metadata, &headers, &change.into())?;
+    let response = Array::new();
+    response.push(Uint8Array::from(plan.metadata.as_slice()).as_ref());
+    response.push(Uint8Array::from(plan.rebuilt.as_slice()).as_ref());
+    response.push(
+        &serde_wasm_bindgen::to_value(&SaveLayoutWire {
+            packets: plan.packets,
+            byte_len: plan.byte_len,
+        })
+        .map_err(|error| error.to_string())?,
+    );
+    Ok(response)
 }
 
 #[derive(Serialize)]

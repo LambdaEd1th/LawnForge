@@ -4,7 +4,7 @@ use js_sys::{Array, Uint8Array};
 use rsb_tool::{
     catalog::{self, CatalogJob},
     manifest_edit::{DefinitionJob, ManifestPatch},
-    web_resource_edit::pack_wire_files,
+    web_resource_edit::{pack_wire_files, plan_wire},
 };
 use std::{collections::BTreeSet, mem, vec::IntoIter};
 use wasm_bindgen::prelude::*;
@@ -94,5 +94,14 @@ impl Scanner {
 
     pub fn repack(&self, version: u32, flags: u32, files: JsValue) -> Result<Vec<u8>, JsValue> {
         Ok(pack_wire_files(version, flags, files)?)
+    }
+
+    pub fn save_plan(
+        &self,
+        metadata: Vec<u8>,
+        headers: Array,
+        edit: JsValue,
+    ) -> Result<Array, JsValue> {
+        Ok(plan_wire(metadata, headers, edit)?)
     }
 }
