@@ -151,7 +151,6 @@ jobs:
 
       - name: Test the packaged site under its Pages path
         run: |
-          node scripts/sync-nsh-locales.cjs --check
           python3 -m http.server 8097 --bind 127.0.0.1 --directory "$(dirname "$WEB_DIST")" &
           server=$!
           trap 'kill "$server"' EXIT

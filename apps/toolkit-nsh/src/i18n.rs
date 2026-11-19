@@ -111,6 +111,17 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn nsh_cli_and_direct_rust_startup_load_the_same_catalog() {
         let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let locales_dir = directory.join(nsh_i18n::LOCALES_DIR);
+        let files = nsh_i18n::locale_files(directory);
+        let names: Vec<_> = files
+            .iter()
+            .map(|file| file.strip_prefix(&locales_dir).unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["en.toml", "es.toml", "fr.toml", "ru.toml", "zh.toml"]
+        );
+
         let map = nsh_i18n::read_translations(directory).unwrap();
         let embedded = super::embedded();
         assert_eq!(embedded.locales(), &["en", "es", "fr", "ru", "zh"]);
@@ -120,8 +131,20 @@ mod tests {
             Some("新增 Sprite")
         );
         assert_eq!(
+            embedded.lookup("fr-FR", "pam.add_sprite").as_deref(),
+            Some("Add sprite")
+        );
+        assert_eq!(
             embedded.translate("fr-CA", "home-open-tool", &[("tool", "PAM Editor".into())]),
             "Ouvrir PAM Editor",
+        );
+        assert_eq!(
+            embedded.translate(
+                "fr-CA",
+                "rton.editor-caret-position",
+                &[("line", "12".into()), ("column", "3".into())],
+            ),
+            "L. 12, col. 3",
         );
         for (locale, messages) in map {
             assert!(messages.len() >= 300, "{locale}");

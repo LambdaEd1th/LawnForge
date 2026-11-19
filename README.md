@@ -24,8 +24,7 @@ authoring and drawing new artwork are not implemented.
 
 ```text
 apps/toolkit-nsh/         Native Shell application for desktop and Web
-  fluent/                Canonical Toolkit Fluent strings
-  locales/toolkit.toml   Generated NSH translation catalog
+  locales/*.toml         NSH translation sources, one file per language
   src/                   Application shell, preferences, and tool workspaces
 crates/formats/
   bnk-archive/            Public Wwise BNK reader/writer and embedded media API
@@ -319,14 +318,15 @@ builds artifacts for the original matrix without publishing a release or Pages.
 
 ## Localization
 
-NSH bundles `apps/toolkit-nsh/locales/toolkit.toml` at build time on desktop
-and Web. Edit the Fluent sources under `apps/toolkit-nsh/fluent/` and
-`crates/tools/rton-tool/assets/rton/i18n/`, or the PAM strings in
-`crates/tools/pam-tool/src/i18n.rs`, then run
-`node scripts/sync-nsh-locales.cjs` to regenerate the TOML catalog. English,
-Simplified Chinese, French, Russian, and Spanish are included. The app detects
-the system language on first launch, falls back to English for missing
-messages, and persists the language selected in Settings.
+Edit the TOML files in `apps/toolkit-nsh/locales/` directly: `en.toml`,
+`es.toml`, `fr.toml`, `ru.toml`, and `zh.toml`. NSH loads and bundles them
+at build time for desktop and Web; no translation generation step is needed.
+Shared UI strings are top-level keys, with editor-specific strings under
+`[rton]` and `[pam]`. Keep placeholders such as `%{tool}` intact.
+
+The app detects the system language on first launch, falls back to English
+for missing messages, and persists the language selected in Settings.
+PAM strings are provided in English and Simplified Chinese.
 
 On desktop, the Toolkit reuses its existing language and window-size files.
 If no native appearance choice exists yet, it imports the old app's local

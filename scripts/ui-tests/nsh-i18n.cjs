@@ -27,6 +27,7 @@ async function check(engine) {
       await page.getByRole('option', { name: language, exact: true }).click();
       await id('toolkit-settings').getByText(title, { exact: true }).waitFor();
       await id('toolkit-settings-close').click();
+      await id('toolkit-settings').waitFor({ state: 'hidden' });
     };
 
     // System French region fallback without an app preference.
@@ -51,9 +52,15 @@ async function check(engine) {
     await editor.waitFor();
     await editor.evaluate(el => { el.localeTestInstance = true; });
 
-    await choose('Français', 'Paramètres');
-    await page.getByLabel('Éditeur de code RTON', { exact: true }).waitFor();
-    assert.equal(await editor.evaluate(el => el.localeTestInstance), true, 'keep the native editor instance');
+    for (const [language, title, editorLabel] of [
+      ['Русский', 'Настройки', 'Редактор кода RTON'],
+      ['English', 'Settings', 'RTON code editor'],
+      ['Français', 'Paramètres', 'Éditeur de code RTON'],
+    ]) {
+      await choose(language, title);
+      await page.getByLabel(editorLabel, { exact: true }).waitFor();
+      assert.equal(await editor.evaluate(el => el.localeTestInstance), true, 'keep the native editor instance');
+    }
     const drawer = id('rton-workspace').getByTestId('tool-drawer-handle');
     await drawer.waitFor();
     assert.equal(await drawer.getAttribute('aria-label'), 'Développer la barre d’outils');
