@@ -264,10 +264,19 @@ the saved archive.
 
 File browsing has a virtualized archive tree, a click-through path bar, and an
 inspector (available via **属性** on narrow screens). Single-click selects an
-item without unpacking; double-click or Enter opens it. Back and Forward retain
-the path, filter, and selection. For a PTX, the inspector can preview and export
-an original-size PNG with the current tab's Auto, RGBA, or Apple channel order.
+item without unpacking; double-click or Enter opens it. Back, Forward, and Up
+restore the previous path, filter, selection, and exact scroll position. The
+list also keeps its position per archive tab. For a PTX, the inspector can
+preview and export an original-size PNG with the current tab's Auto, RGBA, or
+Apple channel order.
 `RSB_TEST_SCOPE=navigation` verifies these paths, including decoded PNG pixels.
+
+Use the secondary button, a touch hold, or the keyboard context-menu key on Web
+for actions on a specific RSG, folder, file, or PTX preview. A folder's import action
+targets that folder directly. The PTX preview menu can copy the displayed
+image or export a full-size PNG; browser clipboard support requires a secure
+context. `RSB_TEST_SCOPE=menus-scroll` verifies menu targeting, PNG contents,
+and exact history and tab restoration on long virtual lists.
 
 At the archive root, the floating toolbar can create an empty RSG, replace an
 RSG, rename it, change compression, or remove it. Removing a texture packet

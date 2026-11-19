@@ -1,12 +1,20 @@
 use std::time::Duration;
 
 use nsh_core::{element::PressEvent, time::Instant};
-use rsb_tool::domain::{BrowserLocation, PacketDocument, RowSelection};
+use rsb_tool::{
+    domain::{BrowserLocation, PacketDocument, RowSelection},
+    view_model::BrowserSort,
+};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Bookmark {
     pub location: BrowserLocation,
     pub query: String,
+    pub kind: Option<String>,
+    pub sort: Option<BrowserSort>,
+    /// None is a new location: reveal its selection, if any. A visited
+    /// location keeps the actual point offset, not the focused row index.
+    pub scroll_y: Option<f32>,
     pub selection: Option<Selection>,
 }
 
@@ -45,13 +53,20 @@ pub(super) enum Visit {
     Forward,
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct History {
     back: Vec<Bookmark>,
     forward: Vec<Bookmark>,
 }
 
 impl History {
+    pub fn latest(&self, location: &BrowserLocation) -> Option<&Bookmark> {
+        self.back
+            .iter()
+            .rev()
+            .find(|snapshot| &snapshot.location == location)
+    }
+
     pub fn forget_packet(&mut self, removed: usize) {
         for stack in [&mut self.back, &mut self.forward] {
             stack.retain_mut(|entry| {
@@ -195,6 +210,9 @@ mod tests {
     fn history_keeps_selection_and_filter_without_a_packet_allocation() {
         let archive = Bookmark {
             query: "part".into(),
+            scroll_y: Some(118.5),
+            sort: Some(BrowserSort::default()),
+            kind: Some("packet".into()),
             selection: Some(Selection::Packet(7)),
             ..Bookmark::default()
         };
@@ -207,6 +225,7 @@ mod tests {
         };
         let mut history = History::default();
         history.record(Visit::New, archive.clone());
+        assert_eq!(history.latest(&BrowserLocation::Archive), Some(&archive));
         assert_eq!(history.destination(Visit::Back), Some(&archive));
         history.record(Visit::Back, packet.clone());
         assert_eq!(history.destination(Visit::Forward), Some(&packet));

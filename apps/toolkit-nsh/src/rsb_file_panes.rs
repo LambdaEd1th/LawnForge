@@ -13,6 +13,7 @@ use rsb_tool::{
 };
 
 use crate::{
+    rsb_context,
     rsb_file_navigation::Visit,
     rsb_page::{
         ARCHIVE, FILE, FOLDER, LEFT, PACKAGE, RIGHT, UP, action, dialog_layer, icon_action,
@@ -108,7 +109,7 @@ pub(super) fn address(tab: RsbTab, palette: Palette, narrow: bool) -> View {
         )
         .child(
             input_field(palette, "搜索当前位置", tab.packet_query, move || {
-                tab.clear_file_selection()
+                tab.refilter_files()
             })
             .w(px(if narrow { 110.0 } else { 250.0 }))
             .role(AccessibilityRole::Search)
@@ -546,14 +547,19 @@ fn selected_inspector(tab: RsbTab, palette: Palette) -> View {
                                 PtxPreviewState::Ready(decoded) => card(palette, 12.0)
                                     .p(px(7.0))
                                     .gap(px(6.0))
-                                    .child(
-                                        image(decoded.asset.url().to_string())
-                                            .object_fit(ResizeMode::Contain)
-                                            .w_full()
-                                            .h(px(132.0))
-                                            .bg(rgb(palette.background))
-                                            .test_id("rsb-physical-ptx-thumbnail"),
-                                    )
+                                    .child(rsb_context::preview(
+                                        tab,
+                                        palette,
+                                        decoded.asset.clone(),
+                                        button("放大预览", move || tab.open_file_preview()).child(
+                                            image(decoded.asset.url().to_string())
+                                                .object_fit(ResizeMode::Contain)
+                                                .w_full()
+                                                .h(px(132.0))
+                                                .bg(rgb(palette.background))
+                                                .test_id("rsb-physical-ptx-thumbnail"),
+                                        ),
+                                    ))
                                     .child(label(decoded.format, 10.0, 530, palette.muted))
                                     .child(
                                         view()

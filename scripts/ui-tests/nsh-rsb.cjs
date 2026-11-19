@@ -9,6 +9,7 @@ const { chromium, webkit } = require('playwright');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const fixture = process.env.RSB_EDIT_FIXTURE_PATH || path.join(__dirname, '../../target/resource-edit.rsb');
+const navigationFixture = process.env.RSB_NAVIGATION_FIXTURE_PATH || path.join(__dirname, '../../target/rsb-long-navigation.rsb');
 const widePtxFixture = process.env.RSB_PTX_PREVIEW_FIXTURE_PATH || path.join(__dirname, '../../target/rsb-ptx-preview.rsb');
 const replacementRsg = process.env.RSG_REPLACEMENT_FIXTURE_PATH || path.join(__dirname, '../../target/rsb-replacement.rsg');
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
@@ -1041,6 +1042,185 @@ async function packetContents(page, engine) {
   console.log(engine, 'folders, raw and raster Part 1 import, Worker encode, metadata, preserved pixels and compact editing after reopen: OK');
 }
 
+async function menusAndScroll(page, engine) {
+  assert.ok(fs.existsSync(navigationFixture), 'Generate the long lists with scripts/ui-tests/build-nsh-fixtures.sh');
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.clipboard, 'write', {
+      async value([item]) {
+        const active = navigator.userActivation?.isActive ?? true;
+        const blob = await item.getType('image/png');
+        const png = new DataView(await blob.arrayBuffer());
+        window.rsbCopiedImage = { active, type: blob.type, size: [png.getUint32(16), png.getUint32(20)] };
+      },
+    });
+  });
+  await setup(page);
+  const { id, button, tab, pick, download } = controls(page);
+  const menu = name => page.getByRole('menuitem', { name, exact: true });
+  const allItems = () => page.getByRole('menuitem').evaluateAll(items => items.map(item => item.getAttribute('aria-label')));
+  const row = (kind, name) => id(`rsb-${kind}-row`).and(page.getByRole('row', { name }));
+  const openMenu = async (target, expected) => {
+    await target.click({ button: 'right', position: { x: 18, y: 15 } });
+    await menu(expected).waitFor();
+  };
+  // The first intersecting row's position captures the fractional-cell
+  // offset as well as the row identity, independent of NSH's DOM internals.
+  const firstVisible = list => {
+    const box = list?.getBoundingClientRect();
+    if (!box?.height) return null;
+    for (const row of list.querySelectorAll('[role="row"]')) {
+      const bounds = row.getBoundingClientRect();
+      if (bounds.bottom > box.top + 0.5 && bounds.top <= box.top + 0.5) {
+        return { name: row.getAttribute('aria-label'), offset: bounds.top - box.top };
+      }
+    }
+    return null;
+  };
+  const scroll = async (list, delta, row) => {
+    const box = await list.boundingBox();
+    assert.ok(box?.height > 100, 'virtual list has a scrollable viewport');
+    await page.mouse.move(box.x + 25, box.y + box.height / 2);
+    await page.mouse.wheel(0, delta);
+    await row.waitFor();
+    const position = await list.evaluate(firstVisible);
+    assert.ok(position && position.offset < -1, `expected a partly visible row: ${JSON.stringify(position)}`);
+    return position;
+  };
+  const checkPosition = async (list, expected) => {
+    await list.waitFor();
+    // Recycled rows and scroll events are committed on animation frames.
+    for (let frame = 0; frame < 60; frame++) {
+      const position = await list.evaluate(firstVisible);
+      if (position?.name === expected.name && Math.abs(position.offset - expected.offset) <= 1) return;
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    }
+    assert.deepEqual(await list.evaluate(firstVisible), expected);
+  };
+
+  await pick(id('rsb-open'), navigationFixture);
+  const search = page.getByPlaceholder('搜索当前位置');
+  await search.fill('Nav_Packet');
+  await button('名称').click();
+  const packets = id('rsb-packets');
+  const packet = row('packet', 'Nav_Packet_038');
+  const archivePosition = await scroll(packets, 56 * 42 + 13, packet);
+  await packet.focus();
+  await page.keyboard.press('Shift+F10');
+  await menu('打开').waitFor();
+  assert.equal(await packet.getAttribute('aria-selected'), 'true');
+  assert.deepEqual(await allItems(), ['打开', '替换 RSG', '重命名', '删除', '属性', '提取']);
+  await page.keyboard.press('Escape');
+  await menu('打开').waitFor({ state: 'hidden' });
+  await openMenu(packet, '打开');
+  await menu('打开').click();
+  const folder = row('packet-directory', /^scroll$/i);
+  await openMenu(folder, '新建文件夹');
+  await menu('打开').click();
+
+  const files = id('rsb-packet-files');
+  await search.fill('item');
+  const kind = id('rsb-file-kind').getByRole('combobox');
+  await kind.click();
+  await page.getByRole('option', { name: '文件', exact: true }).click();
+  await button('名称').click();
+  const file = row('packet-file', /^item051\.txt$/i);
+  const insidePosition = await scroll(files, 50 * 40 + 17, file);
+  await openMenu(file, '属性');
+  assert.equal(await file.getAttribute('aria-selected'), 'true');
+  assert.deepEqual(await allItems(), ['替换文件', '重命名', '删除', '属性', '提取']);
+  await page.keyboard.press('Escape');
+  await menu('属性').waitFor({ state: 'hidden' });
+
+  await dropArchive(page, widePtxFixture);
+  await tab(path.basename(widePtxFixture)).waitFor();
+  await tab(path.basename(navigationFixture)).click();
+  await checkPosition(files, insidePosition);
+  assert.equal(await file.getAttribute('aria-selected'), 'true');
+  await id('rsb-show-resources').click();
+  await id('rsb-show-files').click();
+  await checkPosition(files, insidePosition);
+  await id('rsb-file-back').click();
+  await folder.waitFor();
+  await id('rsb-file-forward').click();
+  await checkPosition(files, insidePosition);
+  assert.equal(await search.inputValue(), 'item');
+  assert.equal(await kind.innerText(), '文件');
+  assert.equal(await file.getAttribute('aria-selected'), 'true');
+  await id('rsb-file-up').click();
+  await folder.waitFor();
+  await id('rsb-file-up').click();
+  await checkPosition(packets, archivePosition);
+  assert.equal(await packet.getAttribute('aria-selected'), 'true');
+  assert.equal(await search.inputValue(), 'Nav_Packet');
+
+  // Right-clicking a child folder targets it, without first navigating into it.
+  await openMenu(packet, '打开');
+  await menu('打开').click();
+  await openMenu(folder, '添加文件或纹理到此处');
+  const importFile = { name: '00-menu.txt', mimeType: 'text/plain', buffer: Buffer.from('from context menu') };
+  await pick(menu('添加文件或纹理到此处'), importFile);
+  await id('rsb-packet-import-dialog').getByRole('button', { name: '添加', exact: true }).click();
+  await row('packet-file', /^00-menu\.txt$/i).waitFor();
+  await id('rsb-file-path').getByRole('button', { name: /^scroll$/i }).waitFor();
+  await id('rsb-file-up').click();
+  await openMenu(folder, '打开');
+  await page.keyboard.press('Escape');
+  await menu('打开').waitFor({ state: 'hidden' });
+  await openMenu(id('rsb-packet-blank'), '新建文件夹');
+  assert.deepEqual(await allItems(), ['新建文件夹', '添加文件或纹理到此处']);
+  assert.notEqual(await folder.getAttribute('aria-selected'), 'true');
+  await page.keyboard.press('Escape');
+  await menu('新建文件夹').waitFor({ state: 'hidden' });
+  await folder.dblclick();
+  await id('rsb-file-path').getByRole('button', { name: /^scroll$/i }).waitFor();
+
+  await tab(path.basename(widePtxFixture)).click();
+  await row('packet', 'Preview_Wide').dblclick();
+  const ptx = row('packet-file', /^wide\.ptx$/i);
+  await openMenu(ptx, '预览');
+  assert.equal(await ptx.getAttribute('aria-selected'), 'true');
+  await menu('预览').click();
+  const image = id('rsb-image-preview');
+  await openMenu(image, '复制图像');
+  await menu('复制图像').click();
+  await page.waitForFunction(() => window.rsbCopiedImage);
+  assert.deepEqual(await page.evaluate(() => window.rsbCopiedImage), {
+    active: true, type: 'image/png', size: [1024, 4],
+  });
+  await openMenu(image, '导出 PNG');
+  assert.deepEqual(await readPng(page, await download(menu('导出 PNG'), 'wide.png')), {
+    size: [1024, 4], pixel: [20, 40, 60, 255],
+  });
+  await button('关闭预览').click();
+  await openMenu(id('rsb-physical-ptx-thumbnail'), '复制图像');
+  if (screenshots) {
+    fs.mkdirSync(screenshots, { recursive: true });
+    await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-texture-menu.png`) });
+  }
+  await page.keyboard.press('Escape');
+  await menu('复制图像').waitFor({ state: 'hidden' });
+  if (engine === 'chromium') {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await ptx.waitFor();
+    const touch = await page.context().newCDPSession(page);
+    try {
+      await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      const bounds = await ptx.boundingBox();
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchStart', touchPoints: [{ x: bounds.x + 24, y: bounds.y + bounds.height / 2 }],
+      });
+      await menu('预览').waitFor();
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      const items = await allItems();
+      assert.ok(items.includes('导出为 PNG') && !items.includes('新建文件夹'), `the row owns the long press: ${items}`);
+      assert.equal(await image.count(), 0, 'lifting the finger must not activate the row');
+    } finally {
+      await touch.detach();
+    }
+  }
+  console.log(engine, 'RSB context targeting, keyboard menu, texture clipboard/export and exact tab/history positions: OK');
+}
+
 function watchCatalogWorkers(page) {
   let count = 0;
   page.on('worker', worker => {
@@ -1293,6 +1473,10 @@ async function check(engine, files, byteLengths) {
       await run(page => packetContents(page, engine.name()));
       return;
     }
+    if (scope === 'menus-scroll') {
+      await run(page => menusAndScroll(page, engine.name()));
+      return;
+    }
     if (scope !== 'large') {
       await run(page => small(page, engine.name()));
       await run(page => sortResources(page, engine.name()));
@@ -1302,6 +1486,7 @@ async function check(engine, files, byteLengths) {
       await run(page => fileNavigation(page, engine.name()));
       await run(page => packetOperations(page, engine.name()));
       await run(page => packetContents(page, engine.name()));
+      await run(page => menusAndScroll(page, engine.name()));
     }
     if (scope !== 'small') await run(page => large(page, engine.name(), ...files, byteLengths));
   } finally {
@@ -1310,7 +1495,7 @@ async function check(engine, files, byteLengths) {
 }
 
 (async () => {
-  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'navigation', 'packets', 'contents', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
+  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'navigation', 'packets', 'contents', 'menus-scroll', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
   if (scope !== 'real') assert.ok(fs.existsSync(fixture), `Generate the RSB edit fixture first: ${fixture}`);
   const realFiles = [process.env.RSB_REAL_FIRST, process.env.RSB_REAL_SECOND];
   if (scope === 'real') {

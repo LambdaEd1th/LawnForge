@@ -159,6 +159,13 @@ pub(super) struct RsgDialog {
     pub textures: u32,
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) struct RsbImagePreview {
+    pub name: String,
+    pub asset: PreviewAsset,
+    pub physical: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct RsbTab {
     pub id: u64,
@@ -183,6 +190,9 @@ pub(crate) struct RsbTab {
     pub file_selection: Signal<Option<RowSelection>>,
     file_clicks: Signal<Clicks>,
     pub(super) file_history: Signal<History>,
+    pub(super) file_scroll_y: Signal<Option<f32>>,
+    pub(super) file_route_revision: Signal<u64>,
+    pub(super) file_list: ElementRef,
     pub(super) show_file_properties: Signal<bool>,
     pub(super) file_preview: Signal<Option<PtxPreviewState>>,
     file_preview_epoch: Signal<u64>,
@@ -207,7 +217,7 @@ pub(crate) struct RsbTab {
     pub draft: Signal<Option<ResourceDraft>>,
     pub draft_error: Signal<Option<String>>,
     pub replacement: Signal<Option<Arc<AddedFile>>>,
-    pub preview: Signal<Option<(String, PreviewAsset)>>,
+    pub(super) preview: Signal<Option<RsbImagePreview>>,
 }
 
 impl PartialEq for RsbTab {
@@ -386,6 +396,9 @@ impl RsbTab {
                 }
             }),
             query: self.packet_query.get_untracked(),
+            kind: Some(self.file_kind.get_untracked()),
+            sort: Some(self.packet_sort.get_untracked()),
+            scroll_y: self.file_scroll_y.get_untracked(),
             selection: self
                 .file_selection
                 .get_untracked()
@@ -423,6 +436,15 @@ impl RsbTab {
         batch(|| {
             self.packet_dir.set(directory);
             self.packet_query.set(destination.query);
+            if let Some(kind) = destination.kind {
+                self.file_kind.set(kind);
+            }
+            if let Some(sort) = destination.sort {
+                self.packet_sort.set(sort);
+            }
+            self.file_scroll_y.set(destination.scroll_y);
+            self.file_route_revision
+                .update(|revision| *revision = revision.wrapping_add(1));
             self.file_selection.set(selection);
             self.file_clicks.set(Clicks::default());
             self.packet.set(packet);
@@ -531,23 +553,31 @@ impl RsbTab {
             return;
         };
         let path = self.packet_dir.get_untracked();
-        if path.is_empty() {
-            self.open_archive_root();
+        let (location, fallback) = if path.is_empty() {
+            (
+                BrowserLocation::Archive,
+                Selection::Packet(packet.record.index),
+            )
         } else {
             let mut parent = path.clone();
             parent.pop();
-            self.navigate_files(
-                Bookmark {
-                    location: BrowserLocation::Packet {
-                        packet_index: packet.record.index,
-                        directory: parent,
-                    },
-                    selection: Some(Selection::Directory(path)),
-                    ..Bookmark::default()
+            (
+                BrowserLocation::Packet {
+                    packet_index: packet.record.index,
+                    directory: parent,
                 },
-                Visit::New,
-            );
-        }
+                Selection::Directory(path),
+            )
+        };
+        let mut destination = self
+            .file_history
+            .with_untracked(|history| history.latest(&location).cloned())
+            .unwrap_or(Bookmark {
+                location,
+                ..Bookmark::default()
+            });
+        destination.selection.get_or_insert(fallback);
+        self.navigate_files(destination, Visit::New);
     }
 
     pub(super) fn file_go(self, visit: Visit) {
@@ -560,8 +590,22 @@ impl RsbTab {
     }
 
     pub fn clear_file_selection(self) {
+        self.select_file_context(None);
+    }
+
+    pub(super) fn select_file_context(self, target: Option<RowSelection>) {
         self.file_clicks.set(Clicks::default());
-        self.set_file_selection(None);
+        self.set_file_selection(target);
+    }
+
+    pub(super) fn reset_file_scroll(self) {
+        self.file_scroll_y.set(Some(0.0));
+        self.file_list.scroll_to_offset(Points(0.0), false);
+    }
+
+    pub(super) fn refilter_files(self) {
+        self.clear_file_selection();
+        self.reset_file_scroll();
     }
 
     fn set_file_selection(self, target: Option<RowSelection>) {
@@ -718,7 +762,11 @@ impl RsbTab {
                 match result {
                     Ok(image) => {
                         self.show_file_properties.set(false);
-                        self.preview.set(Some((image.name, image.asset)));
+                        self.preview.set(Some(RsbImagePreview {
+                            name: image.name,
+                            asset: image.asset,
+                            physical: true,
+                        }));
                     }
                     Err(error) => self.status(error, true),
                 }
@@ -751,6 +799,41 @@ impl RsbTab {
         });
     }
 
+    pub(super) fn copy_preview_image(self, asset: PreviewAsset) {
+        if !self.begin("正在复制图像…") {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let copy = rsb_tool::platform::begin_copy_preview_image(&asset.url());
+        self.task(async move {
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = blocking(move || {
+                pollster::block_on(rsb_tool::platform::copy_preview_image(&asset.url()))
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result);
+            #[cfg(target_arch = "wasm32")]
+            let result = {
+                let result = match copy {
+                    Ok(copy) => copy.await.map(|_| ()).map_err(|error| format!("{error:?}")),
+                    Err(error) => Err(error),
+                };
+                drop(asset);
+                result
+            };
+            if self.owner.is_live() {
+                batch(|| {
+                    self.operation.set(None);
+                    match result {
+                        Ok(()) => self.status("已复制预览图像", false),
+                        Err(error) => self.status(format!("复制图像失败：{error}"), true),
+                    }
+                });
+            }
+        });
+    }
+
     pub fn preview_row(self, row: MappedResource) {
         if !resource_actions::can_preview(&row) || !self.begin("正在生成预览…") {
             return;
@@ -770,7 +853,11 @@ impl RsbTab {
             }
             self.operation.set(None);
             match pixels.and_then(|png| PreviewAsset::from_png(&png)) {
-                Ok(preview) => self.preview.set(Some((name, preview))),
+                Ok(asset) => self.preview.set(Some(RsbImagePreview {
+                    name,
+                    asset,
+                    physical: false,
+                })),
                 Err(error) => self.status(error, true),
             }
         });
@@ -1221,13 +1308,16 @@ impl RsbTab {
     }
 
     pub fn add_packet_files(self) {
+        self.add_packet_files_at(self.packet_dir.get_untracked());
+    }
+
+    pub(super) fn add_packet_files_at(self, directory: Vec<String>) {
         let Some(packet) = self.packet.get_untracked() else {
             return;
         };
         if !self.begin("正在读取文件…") {
             return;
         }
-        let directory = self.packet_dir.get_untracked();
         let pick = pick_packet_files(true, PHYSICAL_PICK_LIMIT);
         self.task(async move {
             let selection = pick.await;
@@ -1417,6 +1507,14 @@ impl RsbTab {
     }
 
     pub fn open_file_dialog(self, mode: FileDialogMode) {
+        self.open_file_dialog_at(mode, self.packet_dir.get_untracked());
+    }
+
+    pub(super) fn create_file_directory_at(self, parent: Vec<String>) {
+        self.open_file_dialog_at(FileDialogMode::CreateDirectory, parent);
+    }
+
+    fn open_file_dialog_at(self, mode: FileDialogMode, parent: Vec<String>) {
         if self.busy() {
             return;
         }
@@ -1424,7 +1522,6 @@ impl RsbTab {
             return;
         };
         let (target, path, name) = if mode == FileDialogMode::CreateDirectory {
-            let parent = self.packet_dir.get_untracked();
             let folders = self.virtual_dirs(packet.record.index);
             let items = packet
                 .directory_index
@@ -1595,7 +1692,6 @@ impl RsbTab {
             let mut parent = archive_path_components(&file.path);
             parent.pop();
             if parent != self.packet_dir.get_untracked() {
-                self.file_kind.set("all".into());
                 self.visit_file_location(
                     Visit::New,
                     self.file_bookmark(),
@@ -1604,6 +1700,7 @@ impl RsbTab {
                             packet_index: packet.record.index,
                             directory: parent,
                         },
+                        kind: Some("all".into()),
                         selection: Some(Selection::File(file.path.clone())),
                         ..Bookmark::default()
                     },
@@ -1856,6 +1953,9 @@ impl RsbWorkspace {
                 file_selection: signal(None),
                 file_clicks: signal(Clicks::default()),
                 file_history: signal(History::default()),
+                file_scroll_y: signal(Some(0.0)),
+                file_route_revision: signal(0),
+                file_list: element_ref(),
                 show_file_properties: signal(false),
                 file_preview: signal(None),
                 file_preview_epoch: signal(0),
@@ -2118,6 +2218,9 @@ impl RsbWorkspace {
                         tab.file_selection.set(None);
                         tab.file_clicks.set(Clicks::default());
                         tab.file_history.set(History::default());
+                        tab.file_scroll_y.set(Some(0.0));
+                        tab.file_route_revision
+                            .update(|revision| *revision = revision.wrapping_add(1));
                         tab.invalidate_file_preview();
                         if self.explorer.get_untracked()
                             || !tab.scan.with_untracked(|scan| matches!(scan, Scan::Idle))

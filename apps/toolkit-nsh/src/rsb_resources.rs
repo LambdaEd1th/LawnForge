@@ -741,6 +741,7 @@ fn resource_list(
                         tab.sort,
                         ["名称", "类型 / 子组", "文件大小"],
                         narrow,
+                        || {},
                     )
                     .child((!narrow).then(|| column(palette, "映射状态", MAPPING_WIDTH)))
                 }

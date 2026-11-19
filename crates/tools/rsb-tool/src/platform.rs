@@ -1,6 +1,6 @@
 // Keep every native file dialog asynchronous. A synchronous NSSavePanel/NSOpenPanel
-// starts a nested macOS event loop, which can re-enter Dioxus while it is handling
-// the originating event and abort during a second VDOM diff.
+// starts a nested macOS event loop, which can re-enter the UI while it is
+// still dispatching the originating event.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn pick_archive() -> Option<std::path::PathBuf> {
@@ -233,15 +233,72 @@ pub async fn copy_preview_image(url: &str) -> Result<(), String> {
         .into_rgba8();
     let width = usize::try_from(image.width()).map_err(|_| "图像宽度超出范围".to_string())?;
     let height = usize::try_from(image.height()).map_err(|_| "图像高度超出范围".to_string())?;
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|error| format!("无法访问系统剪贴板：{error}"))?;
-    clipboard
-        .set_image(arboard::ImageData {
-            width,
-            height,
-            bytes: Cow::Owned(image.into_raw()),
-        })
-        .map_err(|error| format!("无法复制图像：{error}"))
+    set_clipboard_image(arboard::ImageData {
+        width,
+        height,
+        bytes: Cow::Owned(image.into_raw()),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn set_clipboard_image(image: arboard::ImageData<'_>) -> Result<(), String> {
+    // On X11/Wayland the clipboard contents belong to this process; the
+    // last handle must stay open after the background copy completes.
+    #[cfg(target_os = "linux")]
+    let result = {
+        static CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> =
+            std::sync::Mutex::new(None);
+        let mut clipboard = CLIPBOARD.lock().unwrap_or_else(|error| error.into_inner());
+        if clipboard.is_none() {
+            *clipboard = Some(
+                arboard::Clipboard::new()
+                    .map_err(|error| format!("无法访问系统剪贴板：{error}"))?,
+            );
+        }
+        clipboard
+            .as_mut()
+            .expect("clipboard initialized")
+            .set_image(image)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let result = arboard::Clipboard::new()
+        .map_err(|error| format!("无法访问系统剪贴板：{error}"))?
+        .set_image(image);
+    result.map_err(|error| format!("无法复制图像：{error}"))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn begin_copy_preview_image(url: &str) -> Result<wasm_bindgen_futures::JsFuture, String> {
+    use js_sys::{Array, Object, Reflect};
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::{JsFuture, future_to_promise};
+    use web_sys::{ClipboardItem, Response};
+
+    let window = web_sys::window().ok_or("当前环境无法访问浏览器窗口")?;
+    let clipboard = window.navigator().clipboard();
+    if !window.is_secure_context()
+        || !Reflect::get(clipboard.as_ref(), &JsValue::from_str("write"))
+            .is_ok_and(|write| write.is_function())
+    {
+        return Err("当前浏览器不支持写入图像剪贴板".into());
+    }
+
+    // WebKit requires `write` in the original click event. Give the browser
+    // a promise for the PNG, rather than waiting for the blob before writing.
+    let fetch = window.fetch_with_str(url);
+    let png = future_to_promise(async move {
+        let response: Response = JsFuture::from(fetch).await?.dyn_into()?;
+        if !response.ok() {
+            return Err(JsValue::from_str("无法读取预览 PNG"));
+        }
+        JsFuture::from(response.blob()?).await
+    });
+    let items = Object::new();
+    Reflect::set(&items, &JsValue::from_str("image/png"), &png)
+        .map_err(|error| format!("无法准备预览图像：{error:?}"))?;
+    let item = ClipboardItem::new_with_record_from_str_to_blob_promise(&items)
+        .map_err(|error| format!("无法准备剪贴板图像：{error:?}"))?;
+    Ok(JsFuture::from(clipboard.write(&Array::of1(&item))))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

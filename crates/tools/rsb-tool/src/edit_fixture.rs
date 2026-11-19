@@ -181,6 +181,46 @@ fn write_browser_fixture_when_requested() {
     }
 }
 
+#[test]
+fn write_navigation_fixture_when_requested() {
+    let Some(path) = std::env::var_os("RSB_NAVIGATION_FIXTURE_PATH") else {
+        return;
+    };
+    let added_packets = (0..96)
+        .map(|i| {
+            let name = format!("Nav_Packet_{i:03}");
+            let files = if i == 38 {
+                (0..128)
+                    .map(|index| file(&format!("scroll/item{index:03}.txt"), vec![index]))
+                    .chain(std::iter::once(file("scroll/aa_nested/note.txt", vec![1])))
+                    .collect()
+            } else {
+                vec![file(&format!("{name}/note.txt"), vec![i])]
+            };
+            RsgPacketAddition {
+                name: name.clone(),
+                version: 4,
+                compression_flags: 2,
+                group: Some(RsgPacketGroup {
+                    name,
+                    is_composite: false,
+                    category: ["0".into(), String::new()],
+                }),
+                files,
+            }
+        })
+        .collect();
+    let archive = rsb_archive::rebuild_rsb(
+        &bytes(),
+        &RsbArchiveEdit {
+            added_packets,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::write(path, archive).unwrap();
+}
+
 pub fn wide_preview_bytes() -> Vec<u8> {
     let mut infos = archive().ptx_infos.as_ref().clone();
     let (width, height) = (1024, 4);
