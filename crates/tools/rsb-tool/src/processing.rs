@@ -2,7 +2,8 @@ use crate::domain::{ArchiveDocument, PacketDocument};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::editing;
 #[cfg(target_arch = "wasm32")]
-use rsb_archive::{Part1Extra, UnpackedFile};
+use rsb_archive::Part1Extra;
+use rsb_archive::{RsgHeader, UnpackedFile};
 #[cfg(target_arch = "wasm32")]
 use rsb_preview_worker::{PacketFile, PacketRequest, PacketResponse};
 use rsb_preview_worker::{
@@ -225,6 +226,30 @@ pub async fn load_manifest_packet(
     load_packet_impl(archive, packet_index, true).await
 }
 
+/// Decode an imported packet off the browser UI thread, without sharing the
+/// decoder that interactive previews can cancel.
+pub(crate) async fn unpack_imported_packet(
+    raw: Vec<u8>,
+    _header: &RsgHeader,
+) -> Result<Vec<UnpackedFile>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // The native edit transaction already runs on its blocking executor.
+        rsb_archive::unpack_rsg(&mut std::io::Cursor::new(raw))
+            .map_err(|error| format!("RSG 解压失败：{error}"))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let unpacked = (_header.part0_size as usize).saturating_add(_header.part1_size as usize);
+        crate::web_file::check_read_size(unpacked)?;
+        let request = serialize_packet_request(raw)?;
+        let mut worker = WorkerClient::new()?;
+        let promise = worker.request("unpack", request)?;
+        let result = decode_web_response::<PacketResponse>(promise).await?;
+        Ok(result.files.into_iter().map(unpacked_file).collect())
+    }
+}
+
 pub async fn packet_raw(
     archive: Arc<ArchiveDocument>,
     packet_index: usize,
@@ -289,11 +314,7 @@ async fn load_packet_impl(
     #[cfg(target_arch = "wasm32")]
     {
         let (record, raw) = archive.read_packet_raw_async(packet_index).await?;
-        let request = PacketRequest { raw };
-        let serializer = serde_wasm_bindgen::Serializer::new();
-        let request = request
-            .serialize(&serializer)
-            .map_err(|error| error.to_string())?;
+        let request = serialize_packet_request(raw)?;
         let unpack = |slot: &RefCell<Option<WorkerClient>>| {
             let mut slot = slot.borrow_mut();
             if slot.is_none() {
@@ -312,6 +333,13 @@ async fn load_packet_impl(
         let files = response.files.into_iter().map(unpacked_file).collect();
         Ok(PacketDocument::new(record, Vec::new(), files))
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn serialize_packet_request(raw: Vec<u8>) -> Result<JsValue, String> {
+    PacketRequest { raw }
+        .serialize(&serde_wasm_bindgen::Serializer::new())
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(target_arch = "wasm32")]

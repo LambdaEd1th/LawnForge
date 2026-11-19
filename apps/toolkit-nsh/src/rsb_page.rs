@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use nsh_base::input;
+use nsh_base::{SelectItem, input};
 use nsh_core::{keymap::Keystroke, prelude::*};
 use rsb_tool::{
     domain::{BrowserItem, PacketDocument, RowSelection, file_kind, format_bytes},
@@ -10,9 +10,10 @@ use rsb_tool::{
 };
 
 use crate::{
-    rsb_file_panes, rsb_resources,
+    rsb_file_panes, rsb_packet_ops, rsb_resources,
     rsb_workspace::{
-        ArchiveSnapshot, FileDialogMode, PacketFileDialog, RsbTab, RsbWorkspace, packet_file_tool,
+        ArchiveSnapshot, FileDialogMode, PacketFileDialog, RsbTab, RsbWorkspace, RsgEditMode,
+        packet_file_tool,
     },
     ui::{Palette, button, card, icon, label},
 };
@@ -123,6 +124,12 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
             tab.file_dialog
                 .get()
                 .map(|draft| packet_file_dialog(tab, palette, draft))
+        }))
+        .child(dynamic(move || {
+            let tab = state.active.get()?;
+            tab.rsg_dialog
+                .get()
+                .map(|draft| rsb_packet_ops::dialog(tab, palette, draft))
         }))
         .child(dynamic(move || {
             let tab = state.active.get()?;
@@ -452,20 +459,48 @@ fn file_browser(state: RsbWorkspace, tab: RsbTab, palette: Palette, width: f32) 
                 .bg(rgb(palette.surface))
                 .border_t_1()
                 .border_color(rgb(palette.border))
+                .child(
+                    rsb_resources::resource_select(
+                        palette,
+                        "项目类型筛选",
+                        tab.file_kind,
+                        [
+                            ("all", "全部项目"),
+                            ("packet", "RSG 包"),
+                            ("directory", "文件夹"),
+                            ("file", "文件"),
+                        ]
+                        .into_iter()
+                        .map(|(value, title)| SelectItem::new(value, title))
+                        .collect(),
+                        move || tab.clear_file_selection(),
+                    )
+                    .searchable(false)
+                    .test_id("rsb-file-kind"),
+                )
                 .child(dynamic(move || {
                     let text = match tab.file_selection.get() {
                         Some(RowSelection::Packet(_)) => "已选择 RSG",
                         Some(RowSelection::Directory(_)) => "已选择文件夹",
                         Some(RowSelection::File(_)) => "已选择文件",
-                        None => "全部项目",
+                        None => "未选择项目",
                     };
                     label(text, 11.0, 540, palette.muted)
                         .flex_1()
                         .number_of_lines(1)
                 }))
                 .child(
+                    action(palette, "提取", move || tab.extract_physical_selection())
+                        .test_id("rsb-extract-selected")
+                        .disabled(move || tab.busy() || tab.file_selection.with(Option::is_none)),
+                )
+                .child(
                     action(palette, "属性", move || {
-                        tab.show_file_properties.set(true)
+                        if show_details && tab.selected_packet().is_some() {
+                            tab.open_rsg_dialog(RsgEditMode::Properties);
+                        } else {
+                            tab.show_file_properties.set(true);
+                        }
                     })
                     .test_id("rsb-show-file-properties"),
                 ),
@@ -511,6 +546,12 @@ fn archive_packets(tab: RsbTab, palette: Palette, narrow: bool, full: bool) -> V
         })
     });
     let indices = computed(move || {
+        if !tab
+            .file_kind
+            .with(|kind| matches!(kind.as_str(), "" | "all" | "packet"))
+        {
+            return Arc::new(Vec::new());
+        }
         ArchiveRowFilter {
             rows: rows.get(),
             query: tab.packet_query.get(),
@@ -610,6 +651,7 @@ fn packet_files(
     let items = computed({
         let packet = packet.clone();
         move || {
+            let kind = tab.file_kind.get();
             PacketItemSource {
                 index: Some(packet.directory_index.clone()),
                 files: Some(packet.files.clone()),
@@ -618,7 +660,14 @@ fn packet_files(
                 query: tab.packet_query.get(),
                 sort: tab.packet_sort.get(),
             }
-            .items()
+            .filtered_items(|item| {
+                matches!(
+                    (kind.as_str(), item),
+                    ("" | "all", _)
+                        | ("directory", BrowserItem::Directory { .. })
+                        | ("file", BrowserItem::File { .. })
+                )
+            })
         }
     });
     let located = tab.file_selection.with_untracked(|selection| {
@@ -1042,7 +1091,11 @@ fn drawer_content(state: RsbWorkspace, palette: Palette) -> View {
                             tab.rescan();
                         })
                         .justify_start()
-                    })),
+                    }))
+                    .child(
+                        (!explorer)
+                            .then(|| rsb_packet_ops::drawer(tab, palette, state.drawer.open)),
+                    ),
             )
         }))
 }

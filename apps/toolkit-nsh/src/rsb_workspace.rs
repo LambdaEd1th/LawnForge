@@ -12,6 +12,7 @@ use nsh_core::{
     prelude::*,
 };
 use rsb_tool::{
+    archive_editing::{PacketChange, PacketEdit},
     archive_save,
     domain::{
         ArchiveChannelOrderMode, ArchiveDocument, BrowserLocation, PacketDocument, RowSelection,
@@ -136,6 +137,22 @@ pub(super) struct PacketFileDialog {
     pub path: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RsgEditMode {
+    Add,
+    Rename,
+    Properties,
+    Remove,
+}
+
+#[derive(Clone)]
+pub(super) struct RsgDialog {
+    pub mode: RsgEditMode,
+    pub index: Option<usize>,
+    pub name: String,
+    pub textures: u32,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct RsbTab {
     pub id: u64,
@@ -164,10 +181,13 @@ pub(crate) struct RsbTab {
     pub(super) file_preview: Signal<Option<PtxPreviewState>>,
     file_preview_epoch: Signal<u64>,
     pub(super) file_dialog: Signal<Option<PacketFileDialog>>,
+    pub(super) rsg_dialog: Signal<Option<RsgDialog>>,
+    pub(super) rsg_compression: Signal<String>,
     pub(super) file_name: Signal<String>,
     pub(super) file_error: Signal<Option<String>>,
     pub packet_dir: Signal<Vec<String>>,
     pub packet_query: Signal<String>,
+    pub(super) file_kind: Signal<String>,
     pub packet_sort: Signal<BrowserSort>,
     pub operation: Signal<Option<&'static str>>,
     pub export_cancel: Signal<Option<Arc<AtomicBool>>>,
@@ -911,6 +931,53 @@ impl RsbTab {
         });
     }
 
+    pub(super) fn extract_physical_selection(self) {
+        let Some(selection) = self.file_selection.get_untracked() else {
+            return;
+        };
+        match selection {
+            RowSelection::Packet(index) => {
+                if let Some(record) = self.data.with_untracked(|data| {
+                    editing::packet_record(&data.document, &data.edits, index)
+                }) {
+                    self.export_packet(index, record.info.name);
+                }
+            }
+            RowSelection::File(index) => {
+                if let Some(packet) = self.packet.get_untracked()
+                    && let Some(file) = packet.files.get(index)
+                {
+                    let name = file
+                        .path
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or(&file.path)
+                        .to_string();
+                    self.export_file(name, packet, index);
+                }
+            }
+            RowSelection::Directory(path) => {
+                if let Some(packet) = self.packet.get_untracked()
+                    && self.begin("正在提取文件夹…")
+                {
+                    self.task(async move {
+                        let result = crate::rsb_export::physical_directory(packet, path).await;
+                        if self.owner.is_live() {
+                            self.operation.set(None);
+                            match result {
+                                Ok(Some(count)) => {
+                                    self.status(format!("已提取 {count} 个文件"), false)
+                                }
+                                Ok(None) => {}
+                                Err(error) => self.status(format!("提取失败：{error}"), true),
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+
     pub fn can_edit_packet_file(self) -> bool {
         !self.busy()
             && self.selected_file_index().is_some_and(|index| {
@@ -920,6 +987,179 @@ impl RsbTab {
                         .is_some_and(|packet| index < packet.files.len())
                 })
             })
+    }
+
+    pub(super) fn selected_packet(self) -> Option<usize> {
+        match self.file_selection.get() {
+            Some(RowSelection::Packet(index)) => Some(index),
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_rsg_dialog(self, mode: RsgEditMode) {
+        if self.busy() {
+            return;
+        }
+        let (draft, flags) = if mode == RsgEditMode::Add {
+            let name = self.data.with_untracked(|data| {
+                let names: BTreeSet<_> =
+                    editing::visible_packet_records(&data.document, &data.edits, &data.removed)
+                        .into_iter()
+                        .map(|record| record.info.name.to_ascii_lowercase())
+                        .collect();
+                std::iter::once("NewRsg".to_string())
+                    .chain((2..).map(|suffix| format!("NewRsg_{suffix}")))
+                    .find(|name| !names.contains(&name.to_ascii_lowercase()))
+                    .expect("an unused RSG name")
+            });
+            (
+                RsgDialog {
+                    mode,
+                    index: None,
+                    name,
+                    textures: 0,
+                },
+                2,
+            )
+        } else {
+            let Some(index) = self.selected_packet() else {
+                return;
+            };
+            let Some(record) = self
+                .data
+                .with_untracked(|data| editing::packet_record(&data.document, &data.edits, index))
+            else {
+                return;
+            };
+            let flags = record.header.as_ref().map_or(0, |header| header.flags);
+            (
+                RsgDialog {
+                    mode,
+                    index: Some(index),
+                    name: record.info.name,
+                    textures: record.info.ptx_number,
+                },
+                flags,
+            )
+        };
+        batch(|| {
+            self.show_file_properties.set(false);
+            self.file_error.set(None);
+            self.file_name.set(draft.name.clone());
+            self.rsg_compression.set(flags.to_string());
+            self.rsg_dialog.set(Some(draft));
+        });
+    }
+
+    pub(super) fn dismiss_rsg_dialog(self) {
+        if !self.busy() {
+            self.rsg_dialog.set(None);
+            self.file_error.set(None);
+        }
+    }
+
+    pub(super) fn apply_rsg_dialog(self) {
+        let Some(draft) = self.rsg_dialog.get_untracked() else {
+            return;
+        };
+        let name = self.file_name.get_untracked();
+        let flags = self.rsg_compression.get_untracked().parse::<u32>().ok();
+        let change = match (draft.mode, draft.index) {
+            (RsgEditMode::Add, None) => PacketChange::Add {
+                name,
+                flags: flags.unwrap_or(2),
+            },
+            (RsgEditMode::Rename, Some(index)) => PacketChange::Change {
+                index,
+                name,
+                flags: None,
+            },
+            (RsgEditMode::Properties, Some(index)) => PacketChange::Change { index, name, flags },
+            (RsgEditMode::Remove, Some(index)) => PacketChange::Remove { index },
+            _ => return,
+        };
+        if self.begin("正在更新 RSG…") {
+            self.file_error.set(None);
+            self.run_packet_edit(true, async move { Ok(Some(change)) });
+        }
+    }
+
+    pub(super) fn replace_selected_packet(self) {
+        let Some(index) = self.selected_packet() else {
+            return;
+        };
+        if self.begin("正在读取替换 RSG…") {
+            let pick = pick_one_file(PHYSICAL_PICK_LIMIT);
+            self.run_packet_edit(false, async move {
+                Ok(pick.await?.map(|file| PacketChange::Replace {
+                    index,
+                    raw: file.data,
+                }))
+            });
+        }
+    }
+
+    fn run_packet_edit(
+        self,
+        in_dialog: bool,
+        change: impl Future<Output = Result<Option<PacketChange>, String>> + 'static,
+    ) {
+        let snapshot = self.data.get_untracked();
+        self.task(async move {
+            let result = async {
+                let Some(change) = change.await? else {
+                    return Ok(None);
+                };
+                self.operation.set(Some("正在更新 RSG…"));
+                let edit = PacketEdit {
+                    archive: snapshot.document,
+                    edits: snapshot.edits,
+                    removed: snapshot.removed,
+                    ptx: snapshot.ptx,
+                };
+                #[cfg(target_arch = "wasm32")]
+                let commit = edit.apply(change).await?;
+                #[cfg(not(target_arch = "wasm32"))]
+                let commit = blocking(move || pollster::block_on(edit.apply(change)))
+                    .await
+                    .map_err(|error| error.to_string())??;
+                Ok::<_, String>(Some(commit))
+            }
+            .await;
+            if !self.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                self.operation.set(None);
+                match result {
+                    Ok(Some(commit)) => {
+                        let selected = self.selected_resource().map(|row| row.entry);
+                        if let Some(index) = commit.removed {
+                            self.file_history
+                                .update(|history| history.forget_packet(index));
+                        }
+                        self.data.set(ArchiveSnapshot {
+                            document: commit.edit.archive,
+                            edits: commit.edit.edits,
+                            removed: commit.edit.removed,
+                            ptx: commit.edit.ptx,
+                        });
+                        self.file_clicks.set(Clicks::default());
+                        self.set_file_selection(commit.focus.map(RowSelection::Packet));
+                        if in_dialog {
+                            self.dismiss_rsg_dialog();
+                        }
+                        self.status(commit.message, false);
+                        if !self.scan.with_untracked(|scan| matches!(scan, Scan::Idle)) {
+                            self.refresh(selected);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) if in_dialog => self.file_error.set(Some(error)),
+                    Err(error) => self.status(format!("修改失败：{error}"), true),
+                }
+            });
+        });
     }
 
     pub fn selected_file_index(self) -> Option<usize> {
@@ -1335,10 +1575,13 @@ impl RsbWorkspace {
                 file_preview: signal(None),
                 file_preview_epoch: signal(0),
                 file_dialog: signal_with(None, SignalEquals::Never),
+                rsg_dialog: signal_with(None, SignalEquals::Never),
+                rsg_compression: signal("2".into()),
                 file_name: signal(String::new()),
                 file_error: signal(None),
                 packet_dir: signal(Vec::new()),
                 packet_query: signal(String::new()),
+                file_kind: signal("all".into()),
                 packet_sort: signal(BrowserSort::default()),
                 operation: signal(None),
                 export_cancel: signal_with(None, SignalEquals::Never),
@@ -1414,6 +1657,7 @@ impl RsbWorkspace {
                 tab.operation.set(None);
                 match result {
                     Ok((packet, index, directory)) => {
+                        tab.file_kind.set("all".into());
                         let target = Bookmark {
                             selection: Some(Selection::File(packet.files[index].path.clone())),
                             location: BrowserLocation::Packet {
@@ -1576,6 +1820,9 @@ impl RsbWorkspace {
                     Ok(SaveResult::Saved(document)) => {
                         tab.data.set(ArchiveSnapshot::new(*document));
                         tab.packet.set(None);
+                        tab.packet_dir.set(Vec::new());
+                        tab.packet_query.set(String::new());
+                        tab.file_kind.set("all".into());
                         tab.file_selection.set(None);
                         tab.file_clicks.set(Clicks::default());
                         tab.file_history.set(History::default());

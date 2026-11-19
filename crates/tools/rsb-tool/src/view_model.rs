@@ -245,6 +245,10 @@ impl PartialEq for PacketItemSource {
 
 impl PacketItemSource {
     pub fn items(&self) -> Arc<Vec<BrowserItem>> {
+        self.filtered_items(|_| true)
+    }
+
+    pub fn filtered_items(&self, include: impl Fn(&BrowserItem) -> bool) -> Arc<Vec<BrowserItem>> {
         let query = self.query.to_ascii_lowercase();
         let Some(index) = self.index.as_ref() else {
             return Arc::new(Vec::new());
@@ -252,6 +256,7 @@ impl PacketItemSource {
         let mut items = index
             .items_with_virtual(&self.directory, self.virtual_directories.iter())
             .into_iter()
+            .filter(include)
             .filter(|item| query.is_empty() || item.name().to_ascii_lowercase().contains(&query))
             .collect::<Vec<_>>();
         items.sort_by(|left, right| {

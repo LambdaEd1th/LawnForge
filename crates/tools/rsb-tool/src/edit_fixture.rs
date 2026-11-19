@@ -181,11 +181,7 @@ fn write_browser_fixture_when_requested() {
     }
 }
 
-#[test]
-fn write_ptx_preview_fixture_when_requested() {
-    let Some(path) = std::env::var_os("RSB_PTX_PREVIEW_FIXTURE_PATH") else {
-        return;
-    };
+pub fn wide_preview_bytes() -> Vec<u8> {
     let mut infos = archive().ptx_infos.as_ref().clone();
     let (width, height) = (1024, 4);
     infos.push(RsbPtxInfo {
@@ -197,7 +193,7 @@ fn write_ptx_preview_fixture_when_requested() {
         alpha_size: Some(0),
         alpha_format: Some(0),
     });
-    let data = rsb_archive::rebuild_rsb(
+    rsb_archive::rebuild_rsb(
         &bytes(),
         &RsbArchiveEdit {
             added_packets: vec![RsgPacketAddition {
@@ -224,8 +220,26 @@ fn write_ptx_preview_fixture_when_requested() {
             ..Default::default()
         },
     )
-    .unwrap();
-    std::fs::write(path, data).unwrap();
+    .unwrap()
+}
+
+pub fn replacement_packet_bytes() -> Vec<u8> {
+    crate::editing::pack_files(
+        &[file("packet/new.txt", b"imported packet content".to_vec())],
+        4,
+        2,
+    )
+    .unwrap()
+}
+
+#[test]
+fn write_ptx_preview_fixture_when_requested() {
+    if let Some(path) = std::env::var_os("RSB_PTX_PREVIEW_FIXTURE_PATH") {
+        std::fs::write(path, wide_preview_bytes()).unwrap();
+    }
+    if let Some(path) = std::env::var_os("RSG_REPLACEMENT_FIXTURE_PATH") {
+        std::fs::write(path, replacement_packet_bytes()).unwrap();
+    }
 }
 
 #[test]

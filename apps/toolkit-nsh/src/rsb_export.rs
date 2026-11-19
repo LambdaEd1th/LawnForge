@@ -5,12 +5,138 @@ use std::sync::{
 
 use nsh_core::prelude::*;
 use rsb_tool::{
+    domain::PacketDocument,
     resource_actions::{ResourceReader, ResourceZip, output_path},
     resources::ResourceCatalog,
 };
 use toolkit_ui::ToolFile;
 
 use crate::rsb_workspace::save_small_file;
+
+pub(super) async fn physical_directory(
+    packet: Arc<PacketDocument>,
+    path: Vec<String>,
+) -> Result<Option<usize>, String> {
+    let (count, _) = packet.directory_index.directory_summary(&path);
+    if count == 0 {
+        return Err("当前位置没有可提取的文件".into());
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut zip = ResourceZip::memory();
+        for (i, (_, file)) in packet
+            .directory_index
+            .files_below(&packet.files, &path)
+            .into_iter()
+            .enumerate()
+        {
+            if i.is_multiple_of(16) {
+                timer(std::time::Duration::from_millis(1)).await;
+            }
+            zip.add(&file.path, &file.data)?;
+        }
+        let name = format!("{}.zip", packet.record.info.name);
+        Ok(save_small_file(&name, Arc::new(zip.into_bytes()?))
+            .await?
+            .then_some(count))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dialog = nsh_core::file_dialog::OpenDialog::folders().title("选择提取目录");
+        let Some(root) = pick_paths(dialog)
+            .await?
+            .and_then(|paths| paths.into_iter().next())
+        else {
+            return Ok(None);
+        };
+        blocking(move || extract_physical_to(&root, &packet, &path))
+            .await
+            .map_err(|error| error.to_string())??;
+        Ok(Some(count))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn extract_physical_to(
+    root: &std::path::Path,
+    packet: &PacketDocument,
+    path: &[String],
+) -> Result<(), String> {
+    use std::{fs, io::Write};
+    let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
+    for (_, file) in packet.directory_index.files_below(&packet.files, path) {
+        let safe = rsb_tool::resource_actions::safe_path(&file.path, "entry.bin");
+        let mut parts = safe.split('/').peekable();
+        let mut parent = root.clone();
+        while let Some(part) = parts.next() {
+            let target = parent.join(part);
+            if parts.peek().is_none() {
+                let mut temp =
+                    tempfile::NamedTempFile::new_in(&parent).map_err(|error| error.to_string())?;
+                temp.write_all(&file.data)
+                    .map_err(|error| error.to_string())?;
+                temp.persist_noclobber(&target)
+                    .map_err(|error| format!("无法保存 {}：{}", target.display(), error.error))?;
+                break;
+            }
+            match fs::create_dir(&target) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            parent = fs::canonicalize(&target).map_err(|error| error.to_string())?;
+            if !parent.starts_with(&root) || !parent.is_dir() {
+                return Err(format!("提取目录超出所选位置：{}", target.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod physical_tests {
+    use super::*;
+    use rsb_tool::editing::{create_empty_packet, repack_packet};
+
+    fn packet() -> PacketDocument {
+        let empty = create_empty_packet(0, "Review".into(), 4, 0).unwrap();
+        repack_packet(
+            &empty,
+            "Review".into(),
+            0,
+            vec![rsb_archive::UnpackedFile {
+                path: "data/file.txt".into(),
+                data: b"archive copy".to_vec(),
+                is_part1: false,
+                part1_info: None,
+            }],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn selected_directory_keeps_paths_and_does_not_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let packet = packet();
+        let path = vec!["data".to_string()];
+        extract_physical_to(dir.path(), &packet, &path).unwrap();
+        let file = dir.path().join("data/file.txt");
+        assert_eq!(std::fs::read(&file).unwrap(), b"archive copy");
+        std::fs::write(&file, b"existing local contents").unwrap();
+        assert!(extract_physical_to(dir.path(), &packet, &path).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"existing local contents");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn selected_directory_cannot_escape_through_a_symlink() {
+        let destination = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(external.path(), destination.path().join("data")).unwrap();
+        assert!(extract_physical_to(destination.path(), &packet(), &["data".into()]).is_err());
+        assert!(!external.path().join("file.txt").exists());
+    }
+}
 
 pub(super) enum Outcome {
     Saved {

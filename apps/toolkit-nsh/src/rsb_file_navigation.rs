@@ -52,6 +52,20 @@ pub(super) struct History {
 }
 
 impl History {
+    pub fn forget_packet(&mut self, removed: usize) {
+        for stack in [&mut self.back, &mut self.forward] {
+            stack.retain_mut(|entry| {
+                if matches!(entry.location, BrowserLocation::Packet { packet_index, .. } if packet_index == removed) {
+                    return false;
+                }
+                if entry.selection == Some(Selection::Packet(removed)) {
+                    entry.selection = None;
+                }
+                true
+            });
+        }
+    }
+
     pub fn destination(&self, visit: Visit) -> Option<&Bookmark> {
         match visit {
             Visit::New => None,

@@ -1,3 +1,4 @@
+pub mod archive_editing;
 pub mod archive_save;
 pub mod catalog;
 pub mod domain;

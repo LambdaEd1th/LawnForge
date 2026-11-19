@@ -7,6 +7,7 @@ mkdir -p target
 
 RSB_EDIT_FIXTURE_PATH="$repo/target/resource-edit.rsb" \
 RSB_PTX_PREVIEW_FIXTURE_PATH="$repo/target/rsb-ptx-preview.rsb" \
+RSG_REPLACEMENT_FIXTURE_PATH="$repo/target/rsb-replacement.rsg" \
 RSB_TOOL_OPEN_FIXTURE_PATH="$repo/target/resource-tool-open.rsb" \
 RSB_PATCH_FIXTURE_DIR="$repo/target/rsb-patch-fixtures" \
   cargo test --locked -p rsb-tool --no-default-features --lib write_

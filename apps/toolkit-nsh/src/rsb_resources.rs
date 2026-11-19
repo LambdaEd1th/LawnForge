@@ -398,7 +398,7 @@ fn filter(
     resource_select(palette, title, value, options, move || reset_selection(tab))
 }
 
-fn resource_select(
+pub(super) fn resource_select(
     palette: Palette,
     title: &'static str,
     value: Signal<String>,

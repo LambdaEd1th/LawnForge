@@ -269,6 +269,15 @@ the path, filter, and selection. For a PTX, the inspector can preview and export
 an original-size PNG with the current tab's Auto, RGBA, or Apple channel order.
 `RSB_TEST_SCOPE=navigation` verifies these paths, including decoded PNG pixels.
 
+At the archive root, the floating toolbar can create an empty RSG, replace an
+RSG, rename it, change compression, or remove it. Removing a texture packet
+reindexes the global PTX table without modifying untouched payloads or logical
+manifest definitions. The physical item filter and **提取** work on the current
+selection (Web downloads a ZIP for a directory; desktop extracts to a chosen
+folder without overwriting files). `RSB_TEST_SCOPE=packets` verifies the edits
+by saving and reopening the archive in both browsers. The Web save plan runs in
+a Worker and reuses unchanged file ranges, also for archives over 1 GB.
+
 The release workflow packages Linux `.deb`, macOS `.app` ZIP, Windows portable
 ZIP (extract the whole archive), and a Web ZIP. Manually running the workflow
 builds artifacts for the original matrix without publishing a release or Pages.
