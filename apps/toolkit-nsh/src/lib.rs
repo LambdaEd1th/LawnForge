@@ -40,6 +40,8 @@ mod rsb_packet_ops;
 mod rsb_page;
 mod rsb_patch_page;
 mod rsb_patch_workspace;
+mod rsb_preview;
+mod rsb_preview_geometry;
 mod rsb_resources;
 mod rsb_texture_dialog;
 mod rsb_workspace;

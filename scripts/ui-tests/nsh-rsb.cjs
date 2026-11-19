@@ -1181,13 +1181,15 @@ async function menusAndScroll(page, engine) {
   assert.equal(await ptx.getAttribute('aria-selected'), 'true');
   await menu('预览').click();
   const image = id('rsb-image-preview');
-  await openMenu(image, '复制图像');
+  await image.waitFor();
+  await id('rsb-preview-loading').waitFor({ state: 'hidden' });
+  await openMenu(id('rsb-preview-canvas'), '复制图像');
   await menu('复制图像').click();
   await page.waitForFunction(() => window.rsbCopiedImage);
   assert.deepEqual(await page.evaluate(() => window.rsbCopiedImage), {
     active: true, type: 'image/png', size: [1024, 4],
   });
-  await openMenu(image, '导出 PNG');
+  await openMenu(id('rsb-preview-canvas'), '导出 PNG');
   assert.deepEqual(await readPng(page, await download(menu('导出 PNG'), 'wide.png')), {
     size: [1024, 4], pixel: [20, 40, 60, 255],
   });
@@ -1219,6 +1221,185 @@ async function menusAndScroll(page, engine) {
     }
   }
   console.log(engine, 'RSB context targeting, keyboard menu, texture clipboard/export and exact tab/history positions: OK');
+}
+
+async function textureViewer(page, engine) {
+  await page.addInitScript(() => {
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...transfer) {
+      if (message?.request?.kind === 'preview' && message.request.payload?.spec?.max_dimension === 2048) {
+        const mode = window.rsbPreviewMode;
+        window.rsbPreviewMode = null;
+        if (mode === 'hold') {
+          const settled = event => {
+            if (event.data?.id === message.id) {
+              this.removeEventListener('message', settled);
+              window.rsbPreviewSettled = message.id;
+            }
+          };
+          window.rsbResumePreview = () => {
+            this.addEventListener('message', settled);
+            send.call(this, message, ...transfer);
+            window.rsbResumePreview = null;
+            return message.id;
+          };
+          return;
+        }
+        if (mode === 'error') {
+          queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+            data: { id: message.id, ok: false, error: 'Fixture decode failed' },
+          })));
+          return;
+        }
+      }
+      return send.call(this, message, ...transfer);
+    };
+  });
+  await setup(page);
+  const { id, button, pick, download, ready, select } = controls(page);
+  const dialog = id('rsb-preview-dialog');
+  const stage = id('rsb-preview-canvas');
+  const image = id('rsb-image-preview');
+  const loading = id('rsb-preview-loading');
+  const zoom = id('rsb-preview-zoom');
+  const fit = button('使纹理适应预览窗口');
+  const actual = button('以实际尺寸显示纹理');
+  const thumb = id('rsb-physical-ptx-thumbnail');
+  const decodePixels = async (locator, expected) => {
+    await locator.waitFor();
+    for (let frame = 0; frame < 120; frame++) {
+      const width = await locator.evaluate(el => (el instanceof HTMLImageElement ? el : el.querySelector('img'))?.naturalWidth);
+      if (width === expected) return;
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    }
+    assert.fail(`Preview never decoded to ${expected} pixels`);
+  };
+  const close = async () => {
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+  };
+  const near = (value, expected, tolerance = 1) => {
+    assert.ok(Math.abs(value - expected) <= tolerance, `${value} is not within ${tolerance} of ${expected}`);
+  };
+
+  await pick(id('rsb-open'), widePtxFixture);
+  await page.getByRole('row', { name: 'Preview_Wide', exact: true }).dblclick();
+  await page.getByRole('row', { name: /^wide\.ptx$/i }).click();
+  await decodePixels(thumb, 512);
+  await page.evaluate(() => { window.rsbPreviewMode = 'hold'; });
+  await button('放大预览').click();
+  await loading.getByText('正在加载高分辨率预览').waitFor();
+  await decodePixels(image, 512);
+  await dialog.getByText('1024 × 4 · RGBA 8888', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.rsbResumePreview);
+  await page.evaluate(() => window.rsbResumePreview());
+  await decodePixels(image, 1024);
+  await loading.waitFor({ state: 'hidden' });
+  const full = await dialog.boundingBox();
+  const canvas = await stage.boundingBox();
+  near(full.width, 960);
+  near(full.height, 720);
+  near((await image.boundingBox()).width, canvas.width - 48);
+  assert.equal(await fit.getAttribute('aria-pressed'), 'true');
+  if (screenshots) {
+    fs.mkdirSync(screenshots, { recursive: true });
+    await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-preview-fit.png`) });
+  }
+
+  await actual.click();
+  await zoom.getByText('100%', { exact: true }).waitFor();
+  const atActual = await image.boundingBox();
+  near(atActual.width, 1024);
+  const x = canvas.x + canvas.width * 0.28;
+  const y = canvas.y + canvas.height / 2;
+  const anchor = (x - atActual.x) / atActual.width;
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, -220);
+  await zoom.getByText('125%', { exact: true }).waitFor();
+  const zoomed = await image.boundingBox();
+  near((x - zoomed.x) / zoomed.width, anchor, 0.003);
+  const down = canvas.x + canvas.width / 2;
+  await page.mouse.move(down, y);
+  await page.mouse.down();
+  await page.mouse.move(down + 70, y, { steps: 14 });
+  await page.mouse.up();
+  const dragged = await image.boundingBox();
+  assert.ok(dragged.x - zoomed.x > 55, `pointer drag did not move the image (${dragged.x - zoomed.x} px)`);
+  near(dragged.width, zoomed.width);
+  assert.deepEqual(await dialog.boundingBox(), full, 'the pan moves the image, not the dialog');
+
+  await stage.dblclick({ position: { x: 140, y: 90 } });
+  assert.equal(await fit.getAttribute('aria-pressed'), 'true');
+  await stage.dblclick({ position: { x: 190, y: 90 } });
+  await zoom.getByText('100%', { exact: true }).waitFor();
+  await dialog.evaluate(el => { el.rsbResizeMarker = true; });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => {
+    const bounds = document.querySelector('[data-testid="rsb-preview-dialog"]')?.getBoundingClientRect();
+    return bounds && bounds.x >= 9.5 && bounds.width <= 370.5;
+  });
+  await zoom.getByText('100%', { exact: true }).waitFor();
+  assert.equal(await dialog.evaluate(el => el.rsbResizeMarker), true, 'resize must keep the same modal');
+  assert.equal(await dialog.count(), 1);
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-preview-mobile.png`) });
+  if (engine === 'chromium') {
+    const touch = await page.context().newCDPSession(page);
+    try {
+      await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      const compact = await stage.boundingBox();
+      const tx = compact.x + compact.width / 2;
+      const ty = compact.y + compact.height / 2;
+      const beforeTouch = await image.boundingBox();
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: tx, y: ty }] });
+      for (let offset = 12; offset <= 60; offset += 12) {
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: tx + offset, y: ty }] });
+      }
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      assert.ok((await image.boundingBox()).x - beforeTouch.x > 38, 'a held finger pans the image');
+      assert.equal(await page.getByRole('menuitem', { name: '复制图像' }).count(), 0);
+    } finally {
+      await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+      await touch.detach();
+    }
+  }
+  await fit.click();
+  near((await image.boundingBox()).width, (await stage.boundingBox()).width - 48);
+  assert.deepEqual(await readPng(page, await download(button('导出原始尺寸 PNG'), 'wide.png')), {
+    size: [1024, 4], pixel: [20, 40, 60, 255],
+  });
+  await close();
+
+  // Detach the panel with a task in flight; its result must not open it again.
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await decodePixels(thumb, 512);
+  await page.evaluate(() => { window.rsbPreviewMode = 'hold'; });
+  await button('放大预览').click();
+  await page.waitForFunction(() => window.rsbResumePreview);
+  await close();
+  const canceled = await page.evaluate(() => window.rsbResumePreview());
+  await page.waitForFunction(id => window.rsbPreviewSettled === id, canceled);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await dialog.count(), 0);
+
+  await page.evaluate(() => { window.rsbPreviewMode = 'error'; });
+  await button('放大预览').click();
+  await id('rsb-preview-error').getByText(/Fixture decode failed/).waitFor();
+  await close();
+
+  await id('rsb-show-resources').click();
+  await ready();
+  await select('LEAF');
+  await button('预览').click();
+  await decodePixels(image, 2);
+  await dialog.getByText('2 × 2 · PNG', { exact: true }).waitFor();
+  await actual.click();
+  near((await image.boundingBox()).width, 2);
+  await stage.click({ button: 'right', position: { x: 100, y: 30 } });
+  const exportItem = page.getByRole('menuitem', { name: '导出 PNG', exact: true });
+  const cropped = await readPng(page, await download(exportItem, 'leaf.png'));
+  assert.deepEqual(cropped, { size: [2, 2], pixel: [20, 40, 60, 255] });
+  await close();
+  console.log(engine, 'RSB texture fit/actual, anchored wheel, pan, double click, compact original PNG, loading/cancel/error and resource PNG: OK');
 }
 
 function watchCatalogWorkers(page) {
@@ -1477,6 +1658,10 @@ async function check(engine, files, byteLengths) {
       await run(page => menusAndScroll(page, engine.name()));
       return;
     }
+    if (scope === 'viewer') {
+      await run(page => textureViewer(page, engine.name()));
+      return;
+    }
     if (scope !== 'large') {
       await run(page => small(page, engine.name()));
       await run(page => sortResources(page, engine.name()));
@@ -1487,6 +1672,7 @@ async function check(engine, files, byteLengths) {
       await run(page => packetOperations(page, engine.name()));
       await run(page => packetContents(page, engine.name()));
       await run(page => menusAndScroll(page, engine.name()));
+      await run(page => textureViewer(page, engine.name()));
     }
     if (scope !== 'small') await run(page => large(page, engine.name(), ...files, byteLengths));
   } finally {
@@ -1495,7 +1681,7 @@ async function check(engine, files, byteLengths) {
 }
 
 (async () => {
-  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'navigation', 'packets', 'contents', 'menus-scroll', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
+  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'navigation', 'packets', 'contents', 'menus-scroll', 'viewer', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
   if (scope !== 'real') assert.ok(fs.existsSync(fixture), `Generate the RSB edit fixture first: ${fixture}`);
   const realFiles = [process.env.RSB_REAL_FIRST, process.env.RSB_REAL_SECOND];
   if (scope === 'real') {

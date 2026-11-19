@@ -278,6 +278,15 @@ image or export a full-size PNG; browser clipboard support requires a secure
 context. `RSB_TEST_SCOPE=menus-scroll` verifies menu targeting, PNG contents,
 and exact history and tab restoration on long virtual lists.
 
+The full PTX and Resource Manager image previews share the original checkerboard
+viewer with fit, 1:1, pointer-centered wheel zoom and bounded drag-to-pan. Its
+layout and zoom survive resizing; the display scale never changes exported PNG
+dimensions. PTX detail loads in the background over the available thumbnail,
+and closing the preview ignores a late result. `RSB_TEST_SCOPE=viewer` checks
+these paths, the compact layout, and the cropped resource PNG.
+The same 1024×4 PTX fixture measures 960×720 and 89% fit in the legacy and NSH
+viewers at 1440×960. AppKit uses native glyph and font rasterization.
+
 At the archive root, the floating toolbar can create an empty RSG, replace an
 RSG, rename it, change compression, or remove it. Removing a texture packet
 reindexes the global PTX table without modifying untouched payloads or logical

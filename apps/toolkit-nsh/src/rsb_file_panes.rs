@@ -13,12 +13,12 @@ use rsb_tool::{
 };
 
 use crate::{
-    rsb_context,
     rsb_file_navigation::Visit,
     rsb_page::{
         ARCHIVE, FILE, FOLDER, LEFT, PACKAGE, RIGHT, UP, action, dialog_layer, icon_action,
         input_field, live_rows,
     },
+    rsb_preview,
     rsb_workspace::{RsbTab, RsgEditMode},
     ui::{Palette, button, card, icon, label},
 };
@@ -547,19 +547,7 @@ fn selected_inspector(tab: RsbTab, palette: Palette) -> View {
                                 PtxPreviewState::Ready(decoded) => card(palette, 12.0)
                                     .p(px(7.0))
                                     .gap(px(6.0))
-                                    .child(rsb_context::preview(
-                                        tab,
-                                        palette,
-                                        decoded.asset.clone(),
-                                        button("放大预览", move || tab.open_file_preview()).child(
-                                            image(decoded.asset.url().to_string())
-                                                .object_fit(ResizeMode::Contain)
-                                                .w_full()
-                                                .h(px(132.0))
-                                                .bg(rgb(palette.background))
-                                                .test_id("rsb-physical-ptx-thumbnail"),
-                                        ),
-                                    ))
+                                    .child(rsb_preview::thumbnail(tab, palette, decoded.asset))
                                     .child(label(decoded.format, 10.0, 530, palette.muted))
                                     .child(
                                         view()

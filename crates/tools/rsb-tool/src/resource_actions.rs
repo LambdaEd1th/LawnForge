@@ -106,6 +106,12 @@ pub fn safe_path(path: &str, fallback: &str) -> String {
     }
 }
 
+pub struct ResourcePng {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// A single packet and atlas are cached, keeping memory bounded for large RSBs.
 pub struct ResourceReader {
     archive: Arc<ArchiveDocument>,
@@ -180,6 +186,10 @@ impl ResourceReader {
     }
 
     pub async fn png(&mut self, row: &MappedResource) -> Result<Vec<u8>, String> {
+        Ok(self.png_with_size(row).await?.bytes)
+    }
+
+    pub async fn png_with_size(&mut self, row: &MappedResource) -> Result<ResourcePng, String> {
         if !can_preview(row) {
             return Err("此资源不是可预览的图片".into());
         }
@@ -212,7 +222,11 @@ impl ResourceReader {
         pixels
             .write_to(&mut png, ImageFormat::Png)
             .map_err(|error| error.to_string())?;
-        Ok(png.into_inner())
+        Ok(ResourcePng {
+            bytes: png.into_inner(),
+            width: pixels.width(),
+            height: pixels.height(),
+        })
     }
 
     pub async fn pam_files(

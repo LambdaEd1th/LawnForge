@@ -16,11 +16,11 @@ use rsb_tool::{
     archive_save,
     domain::{
         ArchiveChannelOrderMode, ArchiveDocument, BrowserLocation, PacketDocument, RowSelection,
-        archive_path_components,
+        archive_path_components, format_bytes,
     },
     editing::{self, AddedFile, PacketEdits, RemovedPackets},
     packet_edit::{FileChange, FileEdit, VirtualDirectories},
-    preview::{self, PreviewAsset, PreviewQuality, PtxPreviewState},
+    preview::{self, PreviewAsset, PreviewQuality, PtxPreview, PtxPreviewState},
     processing,
     resource_actions::{self, ResourceReader},
     resource_browser::{BrowserSelection, BrowserTarget, DirectoryIndex, NavigationHistory},
@@ -38,6 +38,7 @@ use crate::{
     open_in_tool::OpenInTool,
     rsb_catalog,
     rsb_file_navigation::{Bookmark, Clicks, History, Selection, Visit},
+    rsb_preview_geometry::Viewport,
     rsb_texture_dialog::{
         AttributeForm, AttributesDialog, AttributesTarget, ImportDraft, encoding_key,
         selected_encoding,
@@ -161,9 +162,95 @@ pub(super) struct RsgDialog {
 
 #[derive(Clone, PartialEq)]
 pub(super) struct RsbImagePreview {
-    pub name: String,
     pub asset: PreviewAsset,
-    pub physical: bool,
+    pub name: String,
+    pub dimensions: [u32; 2],
+    pub rendered: [u32; 2],
+    pub format: String,
+    pub apple_channel_order: bool,
+    pub footer: String,
+    source: PreviewSource,
+}
+
+#[derive(Clone, PartialEq)]
+enum PreviewSource {
+    Ptx {
+        packet_index: usize,
+        file_index: usize,
+    },
+    Png(Arc<Vec<u8>>),
+}
+
+impl RsbImagePreview {
+    fn texture(packet_index: usize, image: PtxPreview) -> Self {
+        let dimensions = [image.width, image.height];
+        let rendered = [image.rendered_width, image.rendered_height];
+        let mut footer = format!(
+            "PTX #{}  •  {}",
+            image.global_index,
+            format_bytes(image.payload_size as u64)
+        );
+        if dimensions != rendered {
+            footer.push_str(&format!("  •  预览 {} × {}", rendered[0], rendered[1]));
+        }
+        Self {
+            asset: image.asset,
+            name: image.name,
+            dimensions,
+            rendered,
+            format: image.format,
+            apple_channel_order: image.apple_channel_order,
+            footer,
+            source: PreviewSource::Ptx {
+                packet_index,
+                file_index: image.file_index,
+            },
+        }
+    }
+
+    fn resource(name: String, png: resource_actions::ResourcePng) -> Result<Self, String> {
+        let dimensions = [png.width, png.height];
+        Ok(Self {
+            asset: PreviewAsset::from_png(&png.bytes)?,
+            name,
+            dimensions,
+            rendered: dimensions,
+            format: "PNG".into(),
+            apple_channel_order: false,
+            footer: format!("{}  •  PNG", format_bytes(png.bytes.len() as u64)),
+            source: PreviewSource::Png(Arc::new(png.bytes)),
+        })
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum RsbPreview {
+    Loading {
+        name: String,
+        thumbnail: Option<RsbImagePreview>,
+    },
+    Ready(RsbImagePreview),
+    Failed {
+        name: String,
+        message: String,
+    },
+}
+
+impl RsbPreview {
+    pub fn image(&self) -> Option<&RsbImagePreview> {
+        match self {
+            Self::Loading { thumbnail, .. } => thumbnail.as_ref(),
+            Self::Ready(image) => Some(image),
+            Self::Failed { .. } => None,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Loading { name, .. } | Self::Failed { name, .. } => name,
+            Self::Ready(image) => &image.name,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -217,7 +304,9 @@ pub(crate) struct RsbTab {
     pub draft: Signal<Option<ResourceDraft>>,
     pub draft_error: Signal<Option<String>>,
     pub replacement: Signal<Option<Arc<AddedFile>>>,
-    pub(super) preview: Signal<Option<RsbImagePreview>>,
+    pub(super) preview: Signal<Option<RsbPreview>>,
+    pub(super) preview_viewport: Signal<Viewport>,
+    preview_task: Stored<Option<Spawned<()>>>,
 }
 
 impl PartialEq for RsbTab {
@@ -276,7 +365,7 @@ impl RsbTab {
             self.scan_epoch.set(epoch);
             self.scan.set(Scan::Loading);
             self.selection.set(BrowserSelection::default());
-            self.preview.set(None);
+            self.close_preview();
         });
         let snapshot = self.data.get_untracked();
         let imports = self.imports.get_untracked();
@@ -434,6 +523,7 @@ impl RsbTab {
             .selection
             .and_then(|value| value.restore(packet.as_deref()));
         batch(|| {
+            self.close_preview();
             self.packet_dir.set(directory);
             self.packet_query.set(destination.query);
             if let Some(kind) = destination.kind {
@@ -734,43 +824,81 @@ impl RsbTab {
         }
         self.data
             .update(|data| Arc::make_mut(&mut data.document).channel_order_mode = mode);
-        self.preview.set(None);
+        self.close_preview();
         self.update_file_preview();
     }
 
+    pub(super) fn close_preview(self) {
+        if let Some(task) = self.preview_task.replace(None) {
+            task.cancel();
+        }
+        self.preview.set(None);
+    }
+
+    fn show_preview(
+        self,
+        name: String,
+        thumbnail: Option<RsbImagePreview>,
+        load: impl Future<Output = Result<RsbImagePreview, String>> + 'static,
+    ) {
+        batch(|| {
+            self.close_preview();
+            self.show_file_properties.set(false);
+            self.preview_viewport.set(Viewport::new(
+                thumbnail
+                    .as_ref()
+                    .map_or([1.0; 2], |image| image.rendered.map(|axis| axis as f32)),
+            ));
+            self.preview.set(Some(RsbPreview::Loading {
+                name: name.clone(),
+                thumbnail,
+            }));
+        });
+        let task = self.owner.run(|| {
+            spawn(async move {
+                let result = load.await;
+                if self.owner.is_live() {
+                    batch(|| {
+                        self.preview.set(Some(match result {
+                            Ok(image) => {
+                                self.preview_viewport.update(|viewport| {
+                                    viewport.set_image(image.rendered.map(|axis| axis as f32))
+                                });
+                                RsbPreview::Ready(image)
+                            }
+                            Err(message) => RsbPreview::Failed { name, message },
+                        }));
+                    });
+                }
+            })
+        });
+        self.preview_task.replace(Some(task));
+    }
+
     pub fn open_file_preview(self) {
+        if self.busy() {
+            return;
+        }
         let Some((packet, index)) = self.selected_texture() else {
             return;
         };
-        if !self.begin("正在生成预览…") {
-            return;
-        }
+        let packet_index = packet.record.index;
+        let path = &packet.files[index].path;
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+        let thumbnail = self.file_preview.with_untracked(|state| match state {
+            Some(PtxPreviewState::Ready(image)) if image.file_index == index => {
+                Some(RsbImagePreview::texture(packet_index, image.clone()))
+            }
+            _ => None,
+        });
         let archive = self
             .data
             .with_untracked(ArchiveSnapshot::presentation_archive);
-        self.task(async move {
-            let result =
-                match preview::prepare_preview(&archive, packet, index, PreviewQuality::Detail) {
-                    Ok(prepared) => preview::decode_for_tab(prepared).await,
-                    Err(error) => Err(error),
-                };
-            if !self.owner.is_live() {
-                return;
-            }
-            batch(|| {
-                self.operation.set(None);
-                match result {
-                    Ok(image) => {
-                        self.show_file_properties.set(false);
-                        self.preview.set(Some(RsbImagePreview {
-                            name: image.name,
-                            asset: image.asset,
-                            physical: true,
-                        }));
-                    }
-                    Err(error) => self.status(error, true),
-                }
-            });
+        self.show_preview(name, thumbnail, async move {
+            let prepared =
+                preview::prepare_preview(&archive, packet, index, PreviewQuality::Detail)?;
+            let image = preview::decode_for_tab(prepared).await?;
+            Ok(RsbImagePreview::texture(packet_index, image))
         });
     }
 
@@ -778,6 +906,10 @@ impl RsbTab {
         let Some((packet, index)) = self.selected_texture() else {
             return;
         };
+        self.export_texture_png(packet, index);
+    }
+
+    fn export_texture_png(self, packet: Arc<PacketDocument>, index: usize) {
         if !self.begin("正在导出原尺寸 PNG…") {
             return;
         }
@@ -834,32 +966,65 @@ impl RsbTab {
         });
     }
 
+    pub(super) fn copy_current_preview(self) {
+        if let Some(asset) = self
+            .preview
+            .with_untracked(|preview| preview.as_ref()?.image().map(|image| image.asset.clone()))
+        {
+            self.copy_preview_image(asset);
+        }
+    }
+
+    pub(super) fn export_current_preview(self) {
+        let image = self
+            .preview
+            .with_untracked(|preview| preview.as_ref()?.image().cloned());
+        let Some(image) = image else { return };
+        match image.source {
+            PreviewSource::Ptx {
+                packet_index,
+                file_index,
+            } => {
+                if let Some(packet) = self
+                    .packet
+                    .get_untracked()
+                    .filter(|packet| packet.record.index == packet_index)
+                {
+                    self.export_texture_png(packet, file_index);
+                }
+            }
+            PreviewSource::Png(bytes) => {
+                if !self.begin("正在导出原尺寸 PNG…") {
+                    return;
+                }
+                let name = image.name.rsplit(['/', '\\']).next().unwrap_or(&image.name);
+                let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+                let output = format!("{stem}.png");
+                self.task(async move {
+                    let result = save_small_file(&output, bytes).await;
+                    if self.owner.is_live() {
+                        self.finish_export(result);
+                    }
+                });
+            }
+        }
+    }
+
     pub fn preview_row(self, row: MappedResource) {
-        if !resource_actions::can_preview(&row) || !self.begin("正在生成预览…") {
+        if !resource_actions::can_preview(&row) || self.busy() {
             return;
         }
         let snapshot = self.data.get_untracked();
-        self.task(async move {
-            let name = resource_actions::output_path(&row);
+        let name = resource_actions::output_path(&row);
+        self.show_preview(name.clone(), None, async move {
             #[cfg(target_arch = "wasm32")]
-            let pixels = snapshot.reader().png(&row).await;
+            let pixels = snapshot.reader().png_with_size(&row).await?;
             #[cfg(not(target_arch = "wasm32"))]
-            let pixels = blocking(move || pollster::block_on(snapshot.reader().png(&row)))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result);
-            if !self.owner.is_live() {
-                return;
-            }
-            self.operation.set(None);
-            match pixels.and_then(|png| PreviewAsset::from_png(&png)) {
-                Ok(asset) => self.preview.set(Some(RsbImagePreview {
-                    name,
-                    asset,
-                    physical: false,
-                })),
-                Err(error) => self.status(error, true),
-            }
+            let pixels =
+                blocking(move || pollster::block_on(snapshot.reader().png_with_size(&row)))
+                    .await
+                    .map_err(|error| error.to_string())??;
+            RsbImagePreview::resource(name, pixels)
         });
     }
 
@@ -1981,6 +2146,8 @@ impl RsbWorkspace {
                 draft_error: signal(None),
                 replacement: signal(None),
                 preview: signal(None),
+                preview_viewport: signal(Viewport::new([1.0; 2])),
+                preview_task: stored(None),
             })
         });
         batch(|| {
@@ -2209,6 +2376,7 @@ impl RsbWorkspace {
                 tab.operation.set(None);
                 match result {
                     Ok(SaveResult::Saved(document)) => {
+                        tab.close_preview();
                         tab.data.set(ArchiveSnapshot::new(*document));
                         tab.packet.set(None);
                         tab.packet_dir.set(Vec::new());

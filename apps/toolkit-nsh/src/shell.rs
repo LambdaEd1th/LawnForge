@@ -21,7 +21,7 @@ use crate::{
     preferences, reanim_page,
     reanim_workspace::ReanimWorkspace,
     rsb_page::rsb_page,
-    rsb_patch_page, rsb_patch_workspace,
+    rsb_patch_page, rsb_patch_workspace, rsb_preview,
     rsb_workspace::RsbWorkspace,
     rton_page::rton_page,
     rton_workspace::RtonWorkspace,
@@ -232,6 +232,7 @@ pub(crate) fn shell() -> impl IntoElement {
     let width = || window().width.0;
     let compact = computed(move || width() <= 1200.0);
     let narrow = computed(move || width() <= 720.0);
+    let preview_narrow = computed(move || width() <= 640.0);
     let open = computed(move || shell.sidebar.get().unwrap_or(!compact.get()));
     let content_width = computed(move || {
         if narrow.get() {
@@ -410,6 +411,19 @@ pub(crate) fn shell() -> impl IntoElement {
                             .left(px(12.0)),
                     )
             })
+        }))
+        // The RSB table remounts when its columns change. Keep the viewer and
+        // its modal focus scope mounted across that responsive layout change.
+        .child(dynamic(move || {
+            if shell.route.get() != AppRoute::Rsb {
+                return None;
+            }
+            let tab = shell.rsb.active.get()?;
+            Some(rsb_preview::overlay(
+                tab,
+                Palette::current(),
+                preview_narrow,
+            ))
         }))
         .child(dynamic(move || {
             shell.settings.visible.get().then(|| {

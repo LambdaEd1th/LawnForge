@@ -12,8 +12,8 @@ use rsb_tool::{
 use crate::{
     rsb_context, rsb_file_panes, rsb_packet_ops, rsb_resources, rsb_texture_dialog,
     rsb_workspace::{
-        ArchiveSnapshot, FileDialogMode, PacketFileDialog, RsbImagePreview, RsbTab, RsbWorkspace,
-        RsgEditMode, packet_file_tool,
+        ArchiveSnapshot, FileDialogMode, PacketFileDialog, RsbTab, RsbWorkspace, RsgEditMode,
+        packet_file_tool,
     },
     ui::{Palette, button, card, icon, label},
 };
@@ -113,10 +113,6 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
                 .pending_close
                 .get()
                 .map(|tab| discard_dialog(state, tab, palette))
-        }))
-        .child(dynamic(move || {
-            let tab = state.active.get()?;
-            Some(preview_dialog(tab, palette, tab.preview.get()?))
         }))
         .child(dynamic(move || {
             let tab = state.active.get()?;
@@ -1257,46 +1253,5 @@ fn discard_dialog(state: RsbWorkspace, tab: RsbTab, palette: Palette) -> Modal {
                     }))
                     .child(primary(palette, "放弃修改", move || state.close(tab))),
             ),
-    )
-}
-
-fn preview_dialog(tab: RsbTab, palette: Palette, preview: RsbImagePreview) -> Modal {
-    let viewport = view().flex_1().min_h(px(0.0)).child(
-        image(preview.asset.url().to_string())
-            .test_id("rsb-image-preview")
-            .object_fit(ResizeMode::Contain)
-            .w_full()
-            .min_h(px(0.0))
-            .flex_1()
-            .bg(rgb(palette.background)),
-    );
-    let viewport = if preview.physical {
-        rsb_context::preview(tab, palette, preview.asset, viewport)
-            .flex_1()
-            .min_h(px(0.0))
-            .into_element()
-    } else {
-        viewport.into_element()
-    };
-    dialog_layer("图片预览", move || tab.preview.set(None)).child(
-        card(palette, 18.0)
-            .w_full()
-            .max_w(px(680.0))
-            .h(percentage(0.75))
-            .overflow_hidden()
-            .p(px(12.0))
-            .gap(px(9.0))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(label(preview.name, 13.0, 700, palette.ink).number_of_lines(1))
-                    .child(icon_action(palette, "关闭预览", CLOSE, move || {
-                        tab.preview.set(None)
-                    })),
-            )
-            .child(viewport),
     )
 }

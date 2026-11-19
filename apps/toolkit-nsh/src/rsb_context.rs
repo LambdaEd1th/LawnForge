@@ -180,10 +180,27 @@ pub(super) fn preview(
     asset: PreviewAsset,
     trigger: View,
 ) -> ContextMenuElement {
+    image_menu(
+        tab,
+        palette,
+        trigger.focusable(true),
+        || true,
+        move || tab.copy_preview_image(asset.clone()),
+        move || tab.export_file_png(),
+    )
+}
+
+pub(super) fn image_menu(
+    tab: RsbTab,
+    palette: Palette,
+    trigger: View,
+    available: impl Fn() -> bool + 'static,
+    copy: impl Fn() + 'static,
+    export: impl Fn() + 'static,
+) -> ContextMenuElement {
     popup(tab, palette)
-        .trigger(trigger.focusable(true).label("纹理预览操作"))
-        .child(item(palette, "复制图像", move || {
-            tab.copy_preview_image(asset.clone())
-        }))
-        .child(item(palette, "导出 PNG", move || tab.export_file_png()))
+        .disabled(move || tab.busy() || !available())
+        .trigger(trigger)
+        .child(item(palette, "复制图像", copy))
+        .child(item(palette, "导出 PNG", export))
 }
