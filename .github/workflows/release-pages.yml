@@ -84,6 +84,19 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Check the native Windows MSVC toolchain
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          WINDOWS_ARCH: ${{ matrix.arch }}
+        run: |
+          case "$WINDOWS_ARCH" in
+            x86_64) expected=x86_64-pc-windows-msvc ;;
+            arm64) expected=aarch64-pc-windows-msvc ;;
+            *) exit 1 ;;
+          esac
+          rustc -vV | grep -Fx "host: $expected"
+
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
@@ -98,6 +111,15 @@ jobs:
       - name: Build NSH desktop package
         shell: bash
         run: bash scripts/package-nsh-desktop.sh '${{ matrix.platform }}' '${{ matrix.artifact }}' "$RELEASE_TAG" target/nsh-release
+
+      - name: Verify the Windows portable app opens
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          WINDOWS_ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          ./scripts/ui-tests/test-nsh-windows-package.ps1 -Archive "target/nsh-release/$env:WINDOWS_ARTIFACT-$env:RELEASE_TAG.zip"
 
       - name: Upload desktop package
         uses: actions/upload-artifact@v7

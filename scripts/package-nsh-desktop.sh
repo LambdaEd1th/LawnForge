@@ -44,6 +44,36 @@ check_metadata() {
   fi
 }
 
+check_windows_launcher() (
+  local archive="$1" machine
+  case "$artifact" in
+    *-x86_64) machine=6486 ;; # IMAGE_FILE_MACHINE_AMD64
+    *-aarch64) machine=64aa ;; # IMAGE_FILE_MACHINE_ARM64
+    *) echo "Windows artifact must end in -x86_64 or -aarch64: $artifact" >&2; return 1 ;;
+  esac
+  # NSH 0.6 preserves valid characters, including spaces and apostrophes,
+  # in the Windows launcher name. Inspect the member users will extract.
+  local check_dir launcher offset header
+  check_dir="$(mktemp -d "$repo/target/nsh-pe-check.XXXXXX")"
+  launcher="$check_dir/launcher.exe"
+  trap 'rm -f -- "$launcher"; rmdir -- "$check_dir"' EXIT
+  unzip -p "$archive" "$name/$name.exe" > "$launcher"
+  if [[ "$(od -An -tx1 -N2 "$launcher" | tr -d '[:space:]')" != 4d5a ]]; then
+    echo "The packaged Windows launcher is not an MZ executable" >&2
+    return 1
+  fi
+  offset="$(od -An -tu4 -j60 -N4 "$launcher" | tr -d '[:space:]')"
+  if [[ ! $offset =~ ^[0-9]+$ || $offset -lt 64 ]]; then
+    echo "The packaged Windows launcher has an invalid PE header offset" >&2
+    return 1
+  fi
+  header="$(od -An -v -tx1 -j "$offset" -N26 "$launcher" | tr -d '[:space:]')"
+  if [[ ${header:0:12} != "50450000$machine" || ${header:48:4} != 0b02 ]]; then
+    echo "The packaged Windows PE32+ launcher does not match $artifact" >&2
+    return 1
+  fi
+)
+
 case "$platform" in
   macos)
     app="$bundle/$name.app"
@@ -57,7 +87,7 @@ case "$platform" in
     # Include the nsh/ directory next to its executable, not just the PE.
     archive="$bundle/$name.zip"
     unzip -tq "$archive" >&2
-    unzip -p "$archive" "$name/Ed1thsPvZToolkit.exe" > /dev/null
+    check_windows_launcher "$archive"
     check_metadata "$(unzip -p "$archive" "$name/nsh/app.json")"
     path="$out/$artifact-$tag.zip"
     install -m 644 "$archive" "$path"

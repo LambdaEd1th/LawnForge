@@ -334,7 +334,10 @@ local IDs and later packets. `RSB_TEST_SCOPE=contents` verifies the paths,
 texture indexes, raw bytes, and decoded PNG pixels after reopening the RSB.
 
 The release workflow packages Linux `.deb`, macOS `.app` ZIP, Windows portable
-ZIP (extract the whole archive), and a Web ZIP. Manually running the workflow
+ZIP, and a Web ZIP. On Windows, extract the entire ZIP and launch
+`Ed1th's PvZ Toolkit.exe` with the sibling `nsh` folder intact. The workflow
+checks the launcher's PE architecture and version, then starts the extracted
+app on its Windows runner before uploading it. Manually running the workflow
 builds artifacts for the original matrix without publishing a release or Pages.
 
 ## Localization
