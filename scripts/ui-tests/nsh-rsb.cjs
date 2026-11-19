@@ -511,6 +511,107 @@ async function manifestImport(page, engine) {
   console.log(engine, 'external RSB manifest, Worker validation, bounded read, read-only save and per-tab overlay: OK');
 }
 
+async function physicalFiles(page, engine) {
+  await setup(page);
+  const { id, button, tab, pick, download, save, ready, select } = controls(page);
+  const status = id('rsb-status');
+  const dialog = id('rsb-packet-file-dialog');
+  const original = path.basename(fixture);
+  const file = (name, content) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(content) });
+  const row = name => id('rsb-packet-file-row').filter({ has: page.getByText(name, { exact: true }) });
+  const packet = name => id('rsb-packet-row').filter({ hasText: name });
+  const folder = name => page.getByRole('button', { name, exact: true });
+  const add = id('rsb-packet-add-files');
+  const replace = id('rsb-packet-replace-file');
+  const remove = id('rsb-packet-delete-file');
+  const config = () => row(/^config\.txt$/i);
+  const atlas = () => row(/^test\.ptx$/i);
+  const enterData = async () => {
+    await packet(/Data_Common/i).click();
+    await folder(/^data$/i).click();
+    await config().waitFor();
+  };
+
+  await pick(id('rsb-open'), fixture);
+  await enterData();
+  await pick(add, file('CONFIG.TXT', 'should not overwrite'));
+  await status.getByText(/修改失败：.*已存在/).waitFor();
+  assert.equal(await id('rsb-unsaved').count(), 0);
+
+  await pick(add, [file('bonus.dat', 'new binary contents'), file('keep.txt', 'temporary')]);
+  const bonus = row(/^bonus\.dat$/i);
+  const keep = row(/^keep\.txt$/i);
+  await bonus.waitFor();
+  await keep.waitFor();
+  assert.equal(await id('rsb-unsaved').count(), 1);
+  await config().click();
+  await pick(replace, file('unrelated-name.txt', 'changed config'));
+  await status.getByText(/已替换 .*config\.txt/i).waitFor();
+  const replaced = await download(config().getByRole('button', { name: '导出文件' }), 'config.txt');
+  assert.equal(fs.readFileSync(await replaced.path()).toString(), 'changed config');
+
+  await bonus.click();
+  await id('rsb-packet-rename-file').click();
+  await dialog.getByRole('textbox', { name: '文件名', exact: true }).fill('KEEP.txt');
+  await dialog.getByRole('button', { name: '确认重命名' }).click();
+  await dialog.getByRole('alert').getByText(/已存在/).waitFor();
+  await dialog.getByRole('textbox', { name: '文件名', exact: true }).fill('reviewed.dat');
+  await dialog.getByRole('button', { name: '确认重命名' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await row(/^reviewed\.dat$/i).waitFor();
+  assert.equal(await bonus.count(), 0);
+  if (screenshots) {
+    fs.mkdirSync(screenshots, { recursive: true });
+    await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-physical-file-edits.png`) });
+  }
+
+  await keep.click();
+  await remove.click();
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await keep.waitFor();
+  await remove.click();
+  await dialog.getByRole('button', { name: '确认删除', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await keep.waitFor({ state: 'hidden' });
+
+  await button('返回归档').click();
+  await packet(/Textures_768/i).click();
+  await folder(/^atlases$/i).click();
+  await atlas().click();
+  await pick(replace, file('invalid.ptx', [0]));
+  await status.getByText(/替换 PTX 与当前尺寸\/格式不匹配/).waitFor();
+  await pick(replace, file('matching-size.ptx', Array.from({ length: 64 }, (_, i) => [10, 20, 30, 255][i % 4])));
+  await status.getByText(/已替换 .*test\.ptx/i).waitFor();
+  await remove.click();
+  await dialog.getByRole('button', { name: '确认删除', exact: true }).click();
+  await atlas().waitFor({ state: 'hidden' });
+
+  const saved = await save(original);
+  const bytes = fs.readFileSync(await saved.path());
+  assert.notDeepEqual(bytes, fs.readFileSync(fixture));
+  await status.getByText('RSB 归档已保存并重新验证', { exact: true }).waitFor();
+  assert.equal(await id('rsb-unsaved').count(), 0);
+  await pick(id('rsb-new-tab'), file('physical-roundtrip.rsb', bytes));
+  await tab('physical-roundtrip.rsb').waitFor();
+  await enterData();
+  const reviewed = row(/^reviewed\.dat$/i);
+  const exported = await download(reviewed.getByRole('button', { name: '导出文件' }), 'reviewed.dat');
+  assert.equal(fs.readFileSync(await exported.path()).toString(), 'new binary contents');
+  assert.equal(await keep.count(), 0);
+
+  // The logical configuration definition still maps to the replaced bytes;
+  // removal of the physical PTX leaves its old atlas definition unmapped.
+  await id('rsb-show-resources').click();
+  await ready();
+  await select('CONFIG');
+  const mapped = await download(button('导出所选 (1)'), 'config.txt');
+  assert.equal(fs.readFileSync(await mapped.path()).toString(), 'changed config');
+  await select('ATLAS');
+  assert.equal(await button('预览').isDisabled(), true);
+  assert.ok(await page.evaluate(() => window.rsbWorkerOperations.repack >= 6), 'file edits repack in Workers');
+  console.log(engine, 'physical RSG add, replace, rename, delete, collision protection, PTX validation and reopen: OK');
+}
+
 function watchCatalogWorkers(page) {
   let count = 0;
   page.on('worker', worker => {
@@ -726,11 +827,16 @@ async function check(engine, files, byteLengths) {
       await run(page => manifestImport(page, engine.name()));
       return;
     }
+    if (scope === 'physical') {
+      await run(page => physicalFiles(page, engine.name()));
+      return;
+    }
     if (scope !== 'large') {
       await run(page => small(page, engine.name()));
       await run(page => sortResources(page, engine.name()));
       await run(page => interactions(page, engine.name()));
       await run(page => manifestImport(page, engine.name()));
+      await run(page => physicalFiles(page, engine.name()));
     }
     if (scope !== 'small') await run(page => large(page, engine.name(), ...files, byteLengths));
   } finally {
@@ -739,7 +845,7 @@ async function check(engine, files, byteLengths) {
 }
 
 (async () => {
-  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
+  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
   if (scope !== 'real') assert.ok(fs.existsSync(fixture), `Generate the RSB edit fixture first: ${fixture}`);
   const realFiles = [process.env.RSB_REAL_FIRST, process.env.RSB_REAL_SECOND];
   if (scope === 'real') {

@@ -255,6 +255,13 @@ import applies only to that archive tab's resource mapping; it does not change
 the RSB or its built-in manifests. `RSB_TEST_SCOPE=import` checks the mapping,
 invalid files, tab isolation, and byte-exact Save As.
 
+The physical RSG browser can add ordinary files and replace, rename, or delete
+existing files. It validates raw PTX replacements against the current dimensions
+and format, and reindexes texture metadata when deleting a PTX. These operations
+leave logical manifest definitions alone; use the Resource Manager to change
+those. `RSB_TEST_SCOPE=physical` exercises both browser engines through reopening
+the saved archive.
+
 The release workflow packages Linux `.deb`, macOS `.app` ZIP, Windows portable
 ZIP (extract the whole archive), and a Web ZIP. Manually running the workflow
 builds artifacts for the original matrix without publishing a release or Pages.

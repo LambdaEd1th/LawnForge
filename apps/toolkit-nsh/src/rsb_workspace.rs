@@ -15,6 +15,7 @@ use rsb_tool::{
     archive_save,
     domain::{ArchiveDocument, PacketDocument, archive_path_components},
     editing::{self, AddedFile, PacketEdits, RemovedPackets},
+    packet_edit::{FileChange, FileEdit},
     preview::PreviewAsset,
     processing,
     resource_actions::{self, ResourceReader},
@@ -105,6 +106,20 @@ pub(crate) enum Scan {
     Failed(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FileDialogMode {
+    Rename,
+    Delete,
+}
+
+#[derive(Clone)]
+pub(super) struct PacketFileDialog {
+    packet: Arc<PacketDocument>,
+    index: usize,
+    pub mode: FileDialogMode,
+    pub path: String,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct RsbTab {
     pub id: u64,
@@ -127,6 +142,9 @@ pub(crate) struct RsbTab {
     pub details: Signal<bool>,
     pub packet: Signal<Option<Arc<PacketDocument>>>,
     pub packet_focus: Signal<Option<usize>>,
+    pub(super) file_dialog: Signal<Option<PacketFileDialog>>,
+    pub(super) file_name: Signal<String>,
+    pub(super) file_error: Signal<Option<String>>,
     pub packet_dir: Signal<Vec<String>>,
     pub packet_query: Signal<String>,
     pub packet_sort: Signal<BrowserSort>,
@@ -539,6 +557,176 @@ impl RsbTab {
         });
     }
 
+    pub fn can_edit_packet_file(self) -> bool {
+        !self.busy()
+            && self.packet_focus.get().is_some_and(|index| {
+                self.packet.with(|packet| {
+                    packet
+                        .as_ref()
+                        .is_some_and(|packet| index < packet.files.len())
+                })
+            })
+    }
+
+    fn focused_packet_file(self) -> Option<(Arc<PacketDocument>, usize)> {
+        let packet = self.packet.get_untracked()?;
+        let index = self.packet_focus.get_untracked()?;
+        (index < packet.files.len()).then_some((packet, index))
+    }
+
+    pub fn add_packet_files(self) {
+        let Some(packet) = self.packet.get_untracked() else {
+            return;
+        };
+        if !self.begin("正在读取文件…") {
+            return;
+        }
+        let directory = self.packet_dir.get_untracked();
+        let pick = pick_packet_files(true, PHYSICAL_PICK_LIMIT);
+        self.run_file_edit(packet, false, async move {
+            let files = pick.await?;
+            Ok((!files.is_empty()).then_some(FileChange::Add { directory, files }))
+        });
+    }
+
+    pub fn replace_packet_file(self) {
+        let Some((packet, index)) = self.focused_packet_file() else {
+            return;
+        };
+        if !self.begin("正在读取替换文件…") {
+            return;
+        }
+        let pick = pick_one_file(PHYSICAL_PICK_LIMIT);
+        self.run_file_edit(packet, false, async move {
+            Ok(pick.await?.map(|file| FileChange::Replace {
+                index,
+                data: file.data,
+            }))
+        });
+    }
+
+    pub fn open_file_dialog(self, mode: FileDialogMode) {
+        let Some((packet, index)) = self.focused_packet_file() else {
+            return;
+        };
+        if self.busy() {
+            return;
+        }
+        let path = packet.files[index].path.clone();
+        batch(|| {
+            self.file_error.set(None);
+            self.file_name
+                .set(path.rsplit(['/', '\\']).next().unwrap_or(&path).to_string());
+            self.file_dialog.set(Some(PacketFileDialog {
+                packet,
+                index,
+                mode,
+                path,
+            }));
+        });
+    }
+
+    pub fn dismiss_file_dialog(self) {
+        if !self.busy() {
+            self.file_dialog.set(None);
+            self.file_error.set(None);
+        }
+    }
+
+    pub fn apply_file_dialog(self) {
+        let Some(draft) = self.file_dialog.get_untracked() else {
+            return;
+        };
+        if !self.packet.with_untracked(|current| {
+            current
+                .as_ref()
+                .is_some_and(|packet| Arc::ptr_eq(packet, &draft.packet))
+        }) {
+            self.dismiss_file_dialog();
+            return;
+        }
+        if !self.begin("正在重打包 RSG…") {
+            return;
+        }
+        let index = draft.index;
+        let change = match draft.mode {
+            FileDialogMode::Rename => FileChange::Rename {
+                index,
+                name: self.file_name.get_untracked().trim().to_string(),
+            },
+            FileDialogMode::Delete => FileChange::Delete { index },
+        };
+        self.file_error.set(None);
+        self.run_file_edit(draft.packet, true, async move { Ok(Some(change)) });
+    }
+
+    fn run_file_edit(
+        self,
+        original: Arc<PacketDocument>,
+        from_dialog: bool,
+        change: impl Future<Output = Result<Option<FileChange>, String>> + 'static,
+    ) {
+        let snapshot = self.data.get_untracked();
+        self.task(async move {
+            let result = async {
+                let Some(change) = change.await? else {
+                    return Ok(None);
+                };
+                self.operation.set(Some("正在重打包 RSG…"));
+                let edit = FileEdit {
+                    archive: snapshot.document,
+                    packet: original.clone(),
+                    edits: snapshot.edits,
+                    ptx: snapshot.ptx,
+                };
+                #[cfg(target_arch = "wasm32")]
+                let commit = edit.apply(change).await?;
+                #[cfg(not(target_arch = "wasm32"))]
+                let commit = blocking(move || pollster::block_on(edit.apply(change)))
+                    .await
+                    .map_err(|error| error.to_string())??;
+                Ok::<_, String>(Some(commit))
+            }
+            .await;
+            if !self.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                self.operation.set(None);
+                match result {
+                    Ok(Some(commit)) => {
+                        let selected = self.selected_resource().map(|row| row.entry);
+                        self.data.update(|data| {
+                            data.document = commit.edit.archive;
+                            data.edits = commit.edit.edits;
+                            data.ptx = commit.edit.ptx;
+                        });
+                        // Complete the edit for its original packet without
+                        // changing a different view the user navigated to.
+                        if self.packet.with_untracked(|current| {
+                            current
+                                .as_ref()
+                                .is_some_and(|packet| Arc::ptr_eq(packet, &original))
+                        }) {
+                            self.packet_focus.set(commit.focus);
+                            self.packet.set(Some(commit.edit.packet));
+                        }
+                        if from_dialog {
+                            self.dismiss_file_dialog();
+                        }
+                        self.status(commit.message, false);
+                        if !self.scan.with_untracked(|scan| matches!(scan, Scan::Idle)) {
+                            self.refresh(selected);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) if from_dialog => self.file_error.set(Some(error)),
+                    Err(error) => self.status(format!("修改失败：{error}"), true),
+                }
+            });
+        });
+    }
+
     fn finish_export(self, result: Result<bool, String>) {
         batch(|| {
             self.operation.set(None);
@@ -602,7 +790,7 @@ impl RsbTab {
         if !self.begin("正在读取内容文件…") {
             return;
         }
-        let pick = pick_replacement();
+        let pick = pick_one_file(MAX_PICKED_BYTES);
         self.task(async move {
             let result = pick.await;
             if !self.owner.is_live() {
@@ -774,6 +962,9 @@ impl RsbWorkspace {
                 details: signal(true),
                 packet: signal(None),
                 packet_focus: signal(None),
+                file_dialog: signal_with(None, SignalEquals::Never),
+                file_name: signal(String::new()),
+                file_error: signal(None),
                 packet_dir: signal(Vec::new()),
                 packet_query: signal(String::new()),
                 packet_sort: signal(BrowserSort::default()),
@@ -1087,58 +1278,82 @@ async fn save_browser(
     Ok(SaveResult::Saved(Box::new(saved)))
 }
 
-const MAX_REPLACEMENT_BYTES: u64 = 128 * 1024 * 1024;
-
+const MAX_PICKED_BYTES: u64 = 128 * 1024 * 1024;
 #[cfg(target_arch = "wasm32")]
-fn pick_replacement() -> impl Future<Output = Result<Option<AddedFile>, String>> {
-    let picked = crate::browser_files::pick();
-    async move {
-        let Some(file) = picked?.await.into_iter().next() else {
-            return Ok(None);
-        };
-        let size = file.size() as u64;
-        if size > MAX_REPLACEMENT_BYTES {
-            return Err("替换文件不能超过 128 MiB".into());
-        }
-        Ok(Some(AddedFile {
-            name: file.name(),
-            data: rsb_tool::web_file::read_range(&file, 0, size as usize).await?,
-        }))
+const PHYSICAL_PICK_LIMIT: u64 = MAX_PICKED_BYTES;
+#[cfg(not(target_arch = "wasm32"))]
+const PHYSICAL_PICK_LIMIT: u64 = u32::MAX as u64;
+
+fn file_pick_limit(limit: u64) -> &'static str {
+    if limit == MAX_PICKED_BYTES {
+        "本次选择的文件总量不能超过 128 MiB"
+    } else {
+        "本次选择的文件总量超过 RSG 的 4 GiB 上限"
     }
 }
 
+fn pick_one_file(limit: u64) -> impl Future<Output = Result<Option<AddedFile>, String>> {
+    let picked = pick_packet_files(false, limit);
+    async move { Ok(picked.await?.into_iter().next()) }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-async fn pick_replacement() -> Result<Option<AddedFile>, String> {
+async fn pick_packet_files(multiple: bool, limit: u64) -> Result<Vec<AddedFile>, String> {
     use std::io::Read;
-    let Some(path) = pick_paths(nsh_core::file_dialog::OpenDialog::files())
+    let paths = pick_paths(nsh_core::file_dialog::OpenDialog::files().multiple(multiple))
         .await?
-        .and_then(|paths| paths.into_iter().next())
-    else {
-        return Ok(None);
-    };
+        .unwrap_or_default();
     blocking(move || {
-        let file = std::fs::File::open(&path).map_err(|error| error.to_string())?;
-        if file.metadata().map_err(|error| error.to_string())?.len() > MAX_REPLACEMENT_BYTES {
-            return Err("替换文件不能超过 128 MiB".into());
-        }
-        let mut data = Vec::new();
-        file.take(MAX_REPLACEMENT_BYTES + 1)
-            .read_to_end(&mut data)
-            .map_err(|error| error.to_string())?;
-        if data.len() as u64 > MAX_REPLACEMENT_BYTES {
-            return Err("替换文件不能超过 128 MiB".into());
-        }
-        Ok(Some(AddedFile {
-            name: path
+        let mut output = Vec::with_capacity(paths.len());
+        let mut remaining = limit;
+        for path in paths {
+            let name = path
                 .file_name()
-                .unwrap_or_default()
+                .ok_or("所选文件没有名称")?
                 .to_string_lossy()
-                .into_owned(),
-            data,
-        }))
+                .into_owned();
+            let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+            if file.metadata().map_err(|error| error.to_string())?.len() > remaining {
+                return Err(file_pick_limit(limit).into());
+            }
+            let mut data = Vec::new();
+            file.take(remaining + 1)
+                .read_to_end(&mut data)
+                .map_err(|error| error.to_string())?;
+            remaining = remaining
+                .checked_sub(data.len() as u64)
+                .ok_or_else(|| file_pick_limit(limit))?;
+            output.push(AddedFile { name, data });
+        }
+        Ok(output)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[cfg(target_arch = "wasm32")]
+fn pick_packet_files(
+    multiple: bool,
+    limit: u64,
+) -> impl Future<Output = Result<Vec<AddedFile>, String>> {
+    let picked = crate::browser_files::pick_selection("", false, multiple);
+    async move {
+        let files = picked?.await;
+        let size = files
+            .iter()
+            .fold(0_u64, |size, file| size.saturating_add(file.size() as u64));
+        if size > limit {
+            return Err(file_pick_limit(limit).into());
+        }
+        let mut output = Vec::with_capacity(files.len());
+        for file in files {
+            output.push(AddedFile {
+                name: file.name(),
+                data: rsb_tool::web_file::read_range(&file, 0, file.size() as usize).await?,
+            });
+        }
+        Ok(output)
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

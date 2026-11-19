@@ -11,7 +11,9 @@ use rsb_tool::{
 
 use crate::{
     rsb_resources,
-    rsb_workspace::{ArchiveSnapshot, RsbTab, RsbWorkspace, packet_file_tool},
+    rsb_workspace::{
+        ArchiveSnapshot, FileDialogMode, PacketFileDialog, RsbTab, RsbWorkspace, packet_file_tool,
+    },
     ui::{Palette, button, card, icon, label},
 };
 
@@ -115,6 +117,12 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
             let tab = state.active.get()?;
             let (name, asset) = tab.preview.get()?;
             Some(preview_dialog(tab, palette, name, asset))
+        }))
+        .child(dynamic(move || {
+            let tab = state.active.get()?;
+            tab.file_dialog
+                .get()
+                .map(|draft| packet_file_dialog(tab, palette, draft))
         }))
         .child(dynamic(move || {
             let tab = state.active.get()?;
@@ -607,6 +615,41 @@ fn packet_files(tab: RsbTab, palette: Palette, packet: Arc<PacketDocument>, narr
                     .role(AccessibilityRole::Search),
                 ),
         )
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(5.0))
+                .px(px(10.0))
+                .pb(px(7.0))
+                .flex_shrink_0()
+                .child(
+                    action(palette, "添加普通文件", move || {
+                        tab.add_packet_files()
+                    })
+                    .test_id("rsb-packet-add-files")
+                    .disabled(move || tab.busy()),
+                )
+                .child(
+                    action(palette, "替换文件", move || tab.replace_packet_file())
+                        .test_id("rsb-packet-replace-file")
+                        .disabled(move || !tab.can_edit_packet_file()),
+                )
+                .child(
+                    action(palette, "重命名", move || {
+                        tab.open_file_dialog(FileDialogMode::Rename)
+                    })
+                    .test_id("rsb-packet-rename-file")
+                    .disabled(move || !tab.can_edit_packet_file()),
+                )
+                .child(
+                    action(palette, "删除文件", move || {
+                        tab.open_file_dialog(FileDialogMode::Delete)
+                    })
+                    .test_id("rsb-packet-delete-file")
+                    .disabled(move || !tab.can_edit_packet_file()),
+                ),
+        )
         .child(table_header(
             palette,
             tab.packet_sort,
@@ -935,6 +978,71 @@ pub(super) fn dialog_layer(caption: &'static str, cancel: impl Fn() + 'static) -
         .justify_center()
         .px(px(12.0))
         .label(caption)
+}
+
+fn packet_file_dialog(tab: RsbTab, palette: Palette, draft: PacketFileDialog) -> Modal {
+    let rename = draft.mode == FileDialogMode::Rename;
+    let title = if rename {
+        "重命名包内文件"
+    } else {
+        "删除包内文件"
+    };
+    dialog_layer(title, move || tab.dismiss_file_dialog()).child(
+        card(palette, 16.0)
+            .test_id("rsb-packet-file-dialog")
+            .w_full()
+            .max_w(px(450.0))
+            .p(px(17.0))
+            .gap(px(9.0))
+            .child(label(title, 16.0, 710, palette.ink))
+            .child(label(draft.path, 11.0, 530, palette.muted))
+            .child(rename.then(|| {
+                input_field(palette, "文件名", tab.file_name, || {}).disabled(move || tab.busy())
+            }))
+            .child((!rename).then(|| {
+                label(
+                    "删除仅作用于当前 RSG，保存 RSB 后才会写入归档。资源清单中的定义不会一并删除。",
+                    12.0,
+                    550,
+                    palette.muted,
+                )
+            }))
+            .child(dynamic(move || {
+                tab.file_error.get().map(|error| {
+                    view().role(AccessibilityRole::Alert).child(label(
+                        error,
+                        11.0,
+                        620,
+                        palette.error,
+                    ))
+                })
+            }))
+            .child(
+                view()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(7.0))
+                    .child(
+                        action(palette, "取消", move || tab.dismiss_file_dialog())
+                            .disabled(move || tab.busy()),
+                    )
+                    .child(
+                        primary(
+                            palette,
+                            if rename {
+                                "确认重命名"
+                            } else {
+                                "确认删除"
+                            },
+                            move || tab.apply_file_dialog(),
+                        )
+                        .disabled(move || {
+                            tab.busy()
+                                || rename && tab.file_name.with(|name| name.trim().is_empty())
+                        }),
+                    ),
+            ),
+    )
 }
 
 fn discard_dialog(state: RsbWorkspace, tab: RsbTab, palette: Palette) -> Modal {

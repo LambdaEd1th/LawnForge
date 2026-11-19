@@ -6,6 +6,7 @@ mod edit_fixture;
 pub mod editing;
 pub mod loader;
 pub mod manifest_edit;
+pub mod packet_edit;
 pub mod platform;
 pub mod preview;
 pub mod processing;
