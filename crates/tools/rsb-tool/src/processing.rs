@@ -30,6 +30,9 @@ use wasm_bindgen_futures::JsFuture;
 #[cfg(target_arch = "wasm32")]
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
+mod resource_image;
+pub(crate) use resource_image::{ResourceImageFile, ResourceImages, replace_resource_image};
+
 #[cfg(not(target_arch = "wasm32"))]
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -123,7 +126,7 @@ pub fn begin_request() -> u64 {
                 .borrow()
                 .as_ref()
                 .is_some_and(WorkerClient::has_pending);
-            if should_cancel && let Some(mut worker) = slot.borrow_mut().take() {
+            if should_cancel && let Some(worker) = slot.borrow_mut().take() {
                 worker.cancel("PTX 预览任务已被新的选择替代");
             }
         });
@@ -599,8 +602,11 @@ impl WorkerClient {
         ))
     }
 
-    fn cancel(&mut self, message: &str) {
-        self.worker.terminate();
+    fn cancel(self, message: &str) {
+        self.reject_pending(message);
+    }
+
+    fn reject_pending(&self, message: &str) {
         let error = JsValue::from_str(message);
         for (_, request) in self.pending.borrow_mut().drain() {
             let _ = request.reject.call1(&JsValue::UNDEFINED, &error);
@@ -611,7 +617,12 @@ impl WorkerClient {
 #[cfg(target_arch = "wasm32")]
 impl Drop for WorkerClient {
     fn drop(&mut self) {
+        self.worker.set_onmessage(None);
+        self.worker.set_onerror(None);
         self.worker.terminate();
+        // Terminating a worker does not settle the request promises. Release
+        // their callbacks even when the waiting preview was just cancelled.
+        self.reject_pending("RSB 后台任务已关闭");
     }
 }
 
@@ -644,7 +655,7 @@ fn worker_url() -> String {
     }
     let root = "./assets/rsb";
     format!(
-        "{}/worker/rsb-worker.js?v=20260728-rgba8-only-api-1",
+        "{}/worker/rsb-worker.js?v=20261119-resource-image-v2",
         root.trim_end_matches('/')
     )
 }

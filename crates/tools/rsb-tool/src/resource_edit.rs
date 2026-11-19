@@ -951,77 +951,35 @@ async fn replace_content(
 ) -> Result<(), String> {
     let mut current = archive.as_ref().clone();
     current.ptx_infos = Arc::new(ptx.to_vec());
-    let mut reader = ResourceReader::new(Arc::new(current.clone()), edits.clone(), removed.clone());
+    let current = Arc::new(current);
+    let mut reader = ResourceReader::new(current.clone(), edits.clone(), removed.clone());
     let (packet, index) = reader.resolve(row).await?;
     let file = &packet.files[index];
-    let mut data = replacement.data.clone();
-    if file.is_part1 || row.state == MappingState::AtlasChild || row.entry.atlas {
-        let mut atlas_row = row.clone();
-        atlas_row.state = MappingState::File;
-        let png = reader.png(&atlas_row).await?;
-        let mut atlas = image::load_from_memory(&png)
-            .map_err(|e| e.to_string())?
-            .into_rgba8();
-        let pixels = image::load_from_memory(&data)
-            .map_err(|e| format!("替换图片必须是有效 PNG/WebP/JPEG：{e}"))?
-            .into_rgba8();
-        if row.state == MappingState::AtlasChild {
-            let region = row.entry.region.as_ref().ok_or("子图缺少裁剪区域")?;
-            if pixels.dimensions() != (region.width, region.height) {
-                return Err(format!(
-                    "子图替换必须保持 {} × {} 像素",
-                    region.width, region.height
-                ));
-            }
-            crate::resource_actions::crop(&atlas, region)?;
-            image::imageops::replace(
-                &mut atlas,
-                &pixels,
-                i64::from(region.x),
-                i64::from(region.y),
-            );
+    let data = if file.is_part1 || row.state == MappingState::AtlasChild || row.entry.atlas {
+        let region = if row.state == MappingState::AtlasChild {
+            Some(row.entry.region.clone().ok_or("子图缺少裁剪区域")?)
         } else {
-            if pixels.dimensions() != atlas.dimensions() {
-                return Err(format!(
-                    "图集替换必须保持 {} × {} 像素",
-                    atlas.width(),
-                    atlas.height()
-                ));
+            None
+        };
+        let source = crate::processing::ResourceImageFile::new(&current, packet.clone(), index)?;
+        match crate::processing::replace_resource_image(source, &replacement.data, region).await? {
+            rsb_preview_worker::ResourceImageReplacement::Png(png) => png.bytes,
+            rsb_preview_worker::ResourceImageReplacement::Ptx(encoded) => {
+                let metadata = current
+                    .texture_metadata(&packet.record, file)
+                    .ok_or("PTX 元数据缺失")?;
+                let info = ptx
+                    .get_mut(metadata.global_index)
+                    .ok_or("PTX 元数据索引已失效")?;
+                info.format = encoded.format;
+                info.alpha_size = encoded.alpha_size;
+                info.alpha_format = encoded.alpha_format;
+                encoded.data
             }
-            atlas = pixels;
         }
-        let mut png = Cursor::new(Vec::new());
-        atlas
-            .write_to(&mut png, image::ImageFormat::Png)
-            .map_err(|e| e.to_string())?;
-        data = png.into_inner();
-        if file.is_part1 {
-            let metadata = current
-                .texture_metadata(&packet.record, file)
-                .ok_or("PTX 元数据缺失")?;
-            let info = &metadata.info;
-            let encoded =
-                crate::processing::encode_texture(rsb_preview_worker::TextureEncodeRequest {
-                    source: data,
-                    width: metadata.width,
-                    height: metadata.height,
-                    format: info.format,
-                    alpha_size: info.alpha_size,
-                    alpha_format: info.alpha_format,
-                    pitch: info.pitch,
-                    apple_channel_order: crate::preview::archive_uses_apple_channel_order(&current),
-                    encoding: rsb_preview_worker::TextureEncoding::Metadata,
-                })
-                .await?;
-            data = encoded.data;
-            let info = ptx
-                .get_mut(metadata.global_index)
-                .ok_or("PTX 元数据索引已失效")?;
-            info.format = encoded.format;
-            info.alpha_size = encoded.alpha_size;
-            info.alpha_format = encoded.alpha_format;
-        }
-    }
+    } else {
+        replacement.data.clone()
+    };
     let draft = drafts
         .entry(packet.record.index)
         .or_insert_with(|| PacketDraft {

@@ -22,13 +22,7 @@ pub struct ResourceLocation {
 /// Unpacked file sizes keyed by packet index and normalized logical path.
 pub type FileSizeMap = HashMap<(usize, String), u64>;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AtlasRegion {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
+pub use rsb_preview_worker::AtlasRegion;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceEntry {

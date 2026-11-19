@@ -1,4 +1,4 @@
-use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbaImage, imageops::FilterType};
+use image::{ImageFormat, RgbaImage, imageops::FilterType};
 use rsb_archive::{
     ChannelOrder, PtxDecoder, PtxDescriptor, PtxEncodeOptions, PtxEncoder, PtxFormat,
     PtxFormatCode, PtxPayloadLayout, PtxRsbMetadata, unpack_rsg,
@@ -6,6 +6,13 @@ use rsb_archive::{
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use thiserror::Error;
+
+mod resource_image;
+pub use resource_image::{
+    AtlasRegion, AtlasSource, ResourceImageCache, ResourceImageReplaceRequest,
+    ResourceImageReplacement, ResourceImageRequest, ResourcePng, crop_atlas,
+    replace_resource_image,
+};
 
 const MAX_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
 const MAX_PREVIEW_EDGE: u32 = 4096;
@@ -108,10 +115,29 @@ pub enum PreviewWorkerError {
     PreviewEdgeTooLarge,
     #[error("无法读取源图片：{0}")]
     Image(String),
+    #[error("图片像素占用超过解码内存上限")]
+    RasterTooLarge,
     #[error("{0}")]
     Codec(String),
     #[error("无法生成预览 PNG：{0}")]
     Png(String),
+    #[error("图集尚未载入")]
+    AtlasNotLoaded,
+    #[error("裁剪区域 ({x}, {y}, {width} × {height}) 超出图集 {atlas_width} × {atlas_height}")]
+    CropBounds {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        atlas_width: u32,
+        atlas_height: u32,
+    },
+    #[error("{label}替换必须保持 {width} × {height} 像素")]
+    ReplacementSize {
+        label: &'static str,
+        width: u32,
+        height: u32,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, PreviewWorkerError>;
@@ -142,27 +168,22 @@ pub fn unpack_packet(request: PacketRequest) -> std::result::Result<PacketRespon
     Ok(PacketResponse { files })
 }
 
-pub fn encode_texture(request: TextureEncodeRequest) -> Result<TextureEncodeResponse> {
+pub fn encode_texture(mut request: TextureEncodeRequest) -> Result<TextureEncodeResponse> {
     validate_source_dimensions(request.width, request.height)?;
-    let mut reader = ImageReader::new(Cursor::new(request.source))
-        .with_guessed_format()
-        .map_err(|error| PreviewWorkerError::Image(error.to_string()))?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(512 * 1024 * 1024);
-    reader.limits(limits);
-    let source = reader
-        .decode()
-        .map_err(|error| PreviewWorkerError::Image(error.to_string()))?
-        .to_rgba8();
-    validate_source_dimensions(source.width(), source.height())?;
+    let source = resource_image::decode_texture_raster(&std::mem::take(&mut request.source))?;
     let image = if source.dimensions() == (request.width, request.height) {
         source
     } else {
         image::imageops::resize(&source, request.width, request.height, FilterType::Lanczos3)
     };
 
+    encode_texture_image(&image, &request)
+}
+
+fn encode_texture_image(
+    image: &RgbaImage,
+    request: &TextureEncodeRequest,
+) -> Result<TextureEncodeResponse> {
     let channel_order = if request.apple_channel_order {
         ChannelOrder::Bgra
     } else {
@@ -201,7 +222,7 @@ pub fn encode_texture(request: TextureEncodeRequest) -> Result<TextureEncodeResp
     let mut options = PtxEncodeOptions::new(format);
     options.row_pitch = u32::try_from(request.pitch).ok().filter(|pitch| *pitch > 0);
     options.channel_order = channel_order;
-    let data = PtxEncoder::encode_image(&image, options)
+    let data = PtxEncoder::encode_image(image, options)
         .map_err(|error| PreviewWorkerError::Codec(error.to_string()))?;
 
     let (alpha_size, alpha_format) = if format == PtxFormat::Etc1Palette {
@@ -257,17 +278,7 @@ pub fn perform_borrowed(
     }
     check_cancelled(&cancelled)?;
 
-    let decoded = PtxDecoder::decode_rgba8(
-        data,
-        spec.width,
-        spec.height,
-        spec.format,
-        spec.alpha_size,
-        spec.alpha_format,
-        Some(spec.pitch),
-        spec.apple_channel_order,
-    )
-    .map_err(|error| PreviewWorkerError::Codec(error.to_string()))?;
+    let decoded = decode_ptx(data, spec)?;
     check_cancelled(&cancelled)?;
 
     let (width, height) = if spec.max_dimension == FULL_RESOLUTION {
@@ -282,7 +293,7 @@ pub fn perform_borrowed(
     };
     check_cancelled(&cancelled)?;
 
-    let png = encode_png(image)?;
+    let png = encode_png(&image)?;
     check_cancelled(&cancelled)?;
     Ok(PreviewResponse {
         png,
@@ -323,9 +334,24 @@ fn preview_dimensions(width: u32, height: u32, max_dimension: u32) -> (u32, u32)
     }
 }
 
-fn encode_png(image: RgbaImage) -> Result<Vec<u8>> {
+fn decode_ptx(data: &[u8], spec: &PreviewSpec) -> Result<RgbaImage> {
+    validate_source_dimensions(spec.width, spec.height)?;
+    PtxDecoder::decode_rgba8(
+        data,
+        spec.width,
+        spec.height,
+        spec.format,
+        spec.alpha_size,
+        spec.alpha_format,
+        Some(spec.pitch),
+        spec.apple_channel_order,
+    )
+    .map_err(|error| PreviewWorkerError::Codec(error.to_string()))
+}
+
+fn encode_png(image: &RgbaImage) -> Result<Vec<u8>> {
     let mut output = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image)
+    image
         .write_to(&mut output, ImageFormat::Png)
         .map_err(|error| PreviewWorkerError::Png(error.to_string()))?;
     Ok(output.into_inner())
@@ -454,7 +480,7 @@ mod tests {
     fn encodes_a_png_source_as_a_resized_ptx_payload() {
         let source = RgbaImage::from_fn(2, 2, |x, y| Rgba([x as u8 * 80, y as u8 * 90, 140, 200]));
         let response = encode_texture(TextureEncodeRequest {
-            source: encode_png(source).unwrap(),
+            source: encode_png(&source).unwrap(),
             width: 4,
             height: 3,
             format: 0,
@@ -480,7 +506,7 @@ mod tests {
         let source = RgbaImage::from_fn(4, 4, |x, y| Rgba([20, 80, 160, (x * 40 + y * 10) as u8]));
         let expected_alpha = source.pixels().map(|pixel| pixel[3]).collect::<Vec<_>>();
         let response = encode_texture(TextureEncodeRequest {
-            source: encode_png(source).unwrap(),
+            source: encode_png(&source).unwrap(),
             width: 4,
             height: 4,
             format: 147,

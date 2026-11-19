@@ -8,6 +8,7 @@ mkdir -p target
 RSB_EDIT_FIXTURE_PATH="$repo/target/resource-edit.rsb" \
 RSB_NAVIGATION_FIXTURE_PATH="$repo/target/rsb-long-navigation.rsb" \
 RSB_PTX_PREVIEW_FIXTURE_PATH="$repo/target/rsb-ptx-preview.rsb" \
+RSB_IMAGE_WORKER_FIXTURE_PATH="$repo/target/rsb-large-atlas.rsb" \
 RSG_REPLACEMENT_FIXTURE_PATH="$repo/target/rsb-replacement.rsg" \
 RSB_TOOL_OPEN_FIXTURE_PATH="$repo/target/resource-tool-open.rsb" \
 RSB_PATCH_FIXTURE_DIR="$repo/target/rsb-patch-fixtures" \

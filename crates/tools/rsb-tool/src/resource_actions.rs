@@ -1,13 +1,17 @@
 //! Read-only extraction over the logical catalog. All actions use the same resolver.
 use crate::domain::{ArchiveDocument, PacketDocument};
 use crate::editing::{PacketEdits, RemovedPackets};
+use crate::processing::{ResourceImageFile, ResourceImages};
 use crate::resources::{
     AtlasRegion, MappedResource, MappingState, ResourceCatalog, ResourceEntry, ResourceLocation,
     normalize_path,
 };
-use image::{ImageFormat, RgbaImage};
+use image::RgbaImage;
+pub use rsb_preview_worker::ResourcePng;
 use std::collections::BTreeSet;
-use std::io::{Cursor, Seek, Write};
+#[cfg(any(target_arch = "wasm32", test))]
+use std::io::Cursor;
+use std::io::{Seek, Write};
 use std::sync::Arc;
 pub use toolkit_ui::ToolFile as ResourceFile;
 use toolkit_ui::ToolKind;
@@ -106,19 +110,14 @@ pub fn safe_path(path: &str, fallback: &str) -> String {
     }
 }
 
-pub struct ResourcePng {
-    pub bytes: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-}
-
 /// A single packet and atlas are cached, keeping memory bounded for large RSBs.
 pub struct ResourceReader {
     archive: Arc<ArchiveDocument>,
     edits: PacketEdits,
     removed: RemovedPackets,
     packet: Option<Arc<PacketDocument>>,
-    atlas: Option<(ResourceLocation, RgbaImage)>,
+    atlas: Option<ResourceLocation>,
+    images: ResourceImages,
 }
 
 impl ResourceReader {
@@ -129,6 +128,7 @@ impl ResourceReader {
             removed,
             packet: None,
             atlas: None,
+            images: ResourceImages::default(),
         }
     }
 
@@ -193,40 +193,25 @@ impl ResourceReader {
         if !can_preview(row) {
             return Err("此资源不是可预览的图片".into());
         }
-        let location = &row.locations[0];
-        if !self.atlas.as_ref().is_some_and(|(key, _)| key == location) {
-            let (packet, index) = self.resolve(row).await?;
-            let png = if location.path.to_ascii_uppercase().ends_with(".PTX") {
-                let prepared = crate::preview::prepare_png_export(&self.archive, packet, index)?;
-                crate::processing::decode_png(prepared.packet, prepared.file_index, prepared.spec)
-                    .await?
-                    .png
-            } else {
-                packet.files[index].data.clone()
-            };
-            let decoded = image::load_from_memory(&png)
-                .map_err(|error| error.to_string())?
-                .into_rgba8();
-            self.atlas = Some((location.clone(), decoded));
-        }
-        let atlas = &self.atlas.as_ref().expect("atlas decoded").1;
-        let cropped;
-        let pixels = if row.state == MappingState::AtlasChild {
-            let region = row.entry.region.as_ref().ok_or("图集子图缺少裁剪区域")?;
-            cropped = crop(atlas, region)?;
-            &cropped
+        let region = if row.state == MappingState::AtlasChild {
+            Some(row.entry.region.clone().ok_or("图集子图缺少裁剪区域")?)
         } else {
-            atlas
+            None
         };
-        let mut png = Cursor::new(Vec::new());
-        pixels
-            .write_to(&mut png, ImageFormat::Png)
-            .map_err(|error| error.to_string())?;
-        Ok(ResourcePng {
-            bytes: png.into_inner(),
-            width: pixels.width(),
-            height: pixels.height(),
-        })
+        let location = &row.locations[0];
+        // Invalidate before awaiting: a failed or dropped load cannot leave
+        // the cached location pointing at a different atlas.
+        let source = if self.atlas.take().is_some_and(|key| key == *location) {
+            None
+        } else {
+            let (packet, index) = self.resolve(row).await?;
+            Some(ResourceImageFile::new(&self.archive, packet, index)?)
+        };
+        let result = self.images.png(source, region).await;
+        if result.is_ok() {
+            self.atlas = Some(location.clone());
+        }
+        result
     }
 
     pub async fn pam_files(
@@ -313,31 +298,7 @@ impl ResourceReader {
 }
 
 pub fn crop(atlas: &RgbaImage, region: &AtlasRegion) -> Result<RgbaImage, String> {
-    if region.width == 0
-        || region.height == 0
-        || region
-            .x
-            .checked_add(region.width)
-            .is_none_or(|right| right > atlas.width())
-        || region
-            .y
-            .checked_add(region.height)
-            .is_none_or(|bottom| bottom > atlas.height())
-    {
-        return Err(format!(
-            "裁剪区域 ({}, {}, {} × {}) 超出图集 {} × {}",
-            region.x,
-            region.y,
-            region.width,
-            region.height,
-            atlas.width(),
-            atlas.height()
-        ));
-    }
-    Ok(
-        image::imageops::crop_imm(atlas, region.x, region.y, region.width, region.height)
-            .to_image(),
-    )
+    rsb_preview_worker::crop_atlas(atlas, region).map_err(|error| error.to_string())
 }
 
 fn image_key(value: &str) -> String {

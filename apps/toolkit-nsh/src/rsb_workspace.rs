@@ -1017,13 +1017,7 @@ impl RsbTab {
         let snapshot = self.data.get_untracked();
         let name = resource_actions::output_path(&row);
         self.show_preview(name.clone(), None, async move {
-            #[cfg(target_arch = "wasm32")]
             let pixels = snapshot.reader().png_with_size(&row).await?;
-            #[cfg(not(target_arch = "wasm32"))]
-            let pixels =
-                blocking(move || pollster::block_on(snapshot.reader().png_with_size(&row)))
-                    .await
-                    .map_err(|error| error.to_string())??;
             RsbImagePreview::resource(name, pixels)
         });
     }
@@ -2063,7 +2057,9 @@ pub(crate) struct RsbWorkspace {
 impl RsbWorkspace {
     pub fn new(handoff: OpenInTool) -> Self {
         #[cfg(target_arch = "wasm32")]
-        processing::set_worker_url("./assets/rsb/worker/rsb-worker.js?v=20260728-rgba8-only-api-1");
+        processing::set_worker_url(
+            "./assets/rsb/worker/rsb-worker.js?v=20261119-resource-image-v2",
+        );
         let tabs = signal(Vec::<RsbTab>::new());
         cleanup(move || {
             for tab in tabs.get_untracked() {

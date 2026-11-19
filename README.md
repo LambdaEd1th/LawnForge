@@ -287,6 +287,14 @@ these paths, the compact layout, and the cropped resource PNG.
 The same 1024×4 PTX fixture measures 960×720 and 89% fit in the legacy and NSH
 viewers at 1440×960. AppKit uses native glyph and font rasterization.
 
+Resource Manager previews, PNG crops, and image replacements do their pixel
+work off the UI thread. The browser passes one selected source texture, not
+the RSB or a decoded RGBA atlas, to a worker owned by the operation. A batch
+can render multiple crops from the same decoded atlas without uploading it
+again. `RSB_TEST_SCOPE=images` uses a 3072×2048 padded PTX to check response
+frames during rendering, worker cleanup when closing the preview, one atlas
+upload for the batch, and the changed and unchanged pixels after a fresh reopen.
+
 At the archive root, the floating toolbar can create an empty RSG, replace an
 RSG, rename it, change compression, or remove it. Removing a texture packet
 reindexes the global PTX table without modifying untouched payloads or logical

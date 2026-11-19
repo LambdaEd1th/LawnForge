@@ -31,6 +31,10 @@ pub fn bytes() -> Vec<u8> {
 }
 
 fn bytes_with_pam(include_pam: bool) -> Vec<u8> {
+    bytes_with_atlas(include_pam, false)
+}
+
+fn bytes_with_atlas(include_pam: bool, large_atlas: bool) -> Vec<u8> {
     let header = RsbHeader {
         magic: rsb_archive::RSB_MAGIC,
         version: 4,
@@ -61,14 +65,43 @@ fn bytes_with_pam(include_pam: bool) -> Vec<u8> {
     let mut source = Cursor::new(vec![0; 4096]);
     RsbWriter::new(&mut source).write_header(&header).unwrap();
     let mut rton = manifest();
+    let (width, height, pitch, pixels) = if large_atlas {
+        let (width, height) = (3072, 2048);
+        let pitch = width * 4 + 16;
+        let mut pixels = Vec::with_capacity((pitch * height) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                pixels.extend([
+                    (x % 251) as u8,
+                    (y % 241) as u8,
+                    ((31 * x + 17 * y) % 223) as u8,
+                    255,
+                ]);
+            }
+            pixels.extend([0xa5; 16]);
+        }
+        rton["slot_count"] = json!(4);
+        rton["groups"][1]["resources"][0]["width"] = json!(width);
+        rton["groups"][1]["resources"][0]["height"] = json!(height);
+        rton["groups"][1]["resources"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "type":"Image", "slot":3, "id":"BUD", "path":"images/bud", "parent":"ATLAS",
+                "ax":width - 2, "ay":height - 2, "aw":2, "ah":2,
+            }));
+        (width, height, pitch, pixels)
+    } else {
+        (4, 4, 16, [20, 40, 60, 255].repeat(16))
+    };
     let mut textures = vec![UnpackedFile {
         path: "atlases/test.ptx".into(),
-        data: [20, 40, 60, 255].repeat(16),
+        data: pixels,
         is_part1: true,
         part1_info: Some(rsb_archive::Part1Extra {
             id: 0,
-            width: 4,
-            height: 4,
+            width: width as u32,
+            height: height as u32,
         }),
     }];
     if include_pam {
@@ -85,7 +118,11 @@ fn bytes_with_pam(include_pam: bool) -> Vec<u8> {
     let packet = |name: &str, files, group: &str, res: &str| RsgPacketAddition {
         name: name.into(),
         version: 4,
-        compression_flags: 3,
+        compression_flags: if large_atlas && name == "Textures_768" {
+            0
+        } else {
+            3
+        },
         files,
         group: Some(RsgPacketGroup {
             name: group.into(),
@@ -122,9 +159,9 @@ fn bytes_with_pam(include_pam: bool) -> Vec<u8> {
             ],
             ptx_infos: Some(vec![RsbPtxInfo {
                 ptx_index: 0,
-                width: 4,
-                height: 4,
-                pitch: 16,
+                width,
+                height,
+                pitch,
                 format: 0,
                 alpha_size: Some(0),
                 alpha_format: Some(0),
@@ -178,6 +215,13 @@ pub fn archive() -> std::sync::Arc<crate::domain::ArchiveDocument> {
 fn write_browser_fixture_when_requested() {
     if let Ok(path) = std::env::var("RSB_EDIT_FIXTURE_PATH") {
         std::fs::write(path, bytes()).unwrap();
+    }
+}
+
+#[test]
+fn write_image_worker_fixture_when_requested() {
+    if let Some(path) = std::env::var_os("RSB_IMAGE_WORKER_FIXTURE_PATH") {
+        std::fs::write(path, bytes_with_atlas(false, true)).unwrap();
     }
 }
 
