@@ -1,7 +1,7 @@
 const scanner = (async () => {
-    const runtime = await import("./pkg/rsb_catalog_worker.js?v=4");
+    const runtime = await import("./pkg/rsb_catalog_worker.js?v=6");
     await runtime.default({
-        module_or_path: new URL("./pkg/rsb_catalog_worker_bg.wasm?v=4", import.meta.url),
+        module_or_path: new URL("./pkg/rsb_catalog_worker_bg.wasm?v=6", import.meta.url),
     });
     return new runtime.Scanner();
 })();

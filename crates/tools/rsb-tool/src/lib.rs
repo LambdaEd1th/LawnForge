@@ -24,3 +24,7 @@ pub mod web_catalog;
 pub mod web_file;
 #[cfg(target_arch = "wasm32")]
 pub mod web_resource_edit;
+#[cfg(target_arch = "wasm32")]
+pub mod web_zip;
+#[cfg(any(target_arch = "wasm32", test))]
+pub mod zip_plan;

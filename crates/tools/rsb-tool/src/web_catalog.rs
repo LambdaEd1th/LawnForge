@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue};
 
-pub(crate) const WORKER: &str = "./assets/rsb/worker/rsb-catalog-worker.js?v=4";
+pub(crate) const WORKER: &str = "./assets/rsb/worker/rsb-catalog-worker.js?v=6";
 
 /// Keep an immutable browser-owned copy of each selected manifest, not a
 /// potentially stale path and not another copy in the UI's Wasm heap.

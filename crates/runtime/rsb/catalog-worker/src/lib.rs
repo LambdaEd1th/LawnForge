@@ -5,6 +5,7 @@ use rsb_tool::{
     catalog::{self, CatalogJob},
     manifest_edit::{DefinitionJob, ManifestPatch},
     web_resource_edit::{pack_wire_files, plan_wire},
+    zip_plan::{ZipPiece, ZipPlan},
 };
 use std::{collections::BTreeSet, mem, vec::IntoIter};
 use wasm_bindgen::prelude::*;
@@ -12,6 +13,41 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(start)]
 fn init() {
     console_error_panic_hook::set_once();
+}
+
+#[derive(Default)]
+#[wasm_bindgen]
+pub struct ExportZip(ZipPlan);
+
+#[wasm_bindgen]
+impl ExportZip {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn begin_file(&mut self, path: &str, size: u32) -> Result<(), JsValue> {
+        Ok(self.0.begin_file(path, u64::from(size))?)
+    }
+
+    pub fn write_chunk(&mut self, bytes: &[u8]) -> Result<f64, JsValue> {
+        Ok(self.0.write_chunk(bytes)? as f64)
+    }
+
+    pub fn finish(self) -> Result<Array, JsValue> {
+        let parts = Array::new();
+        for piece in self.0.finish()? {
+            parts.push(&match piece {
+                ZipPiece::Header { offset, bytes } => Array::of2(
+                    &JsValue::from_f64(offset as f64),
+                    Uint8Array::from(bytes.as_slice()).as_ref(),
+                )
+                .into(),
+                ZipPiece::Payload(index) => JsValue::from(index),
+            });
+        }
+        Ok(parts)
+    }
 }
 
 #[derive(Default)]

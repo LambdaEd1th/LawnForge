@@ -27,14 +27,18 @@ pub fn file(path: &str, data: Vec<u8>) -> UnpackedFile {
 }
 
 pub fn bytes() -> Vec<u8> {
-    bytes_with_pam(false)
+    build_fixture(Fixture::Basic)
 }
 
-fn bytes_with_pam(include_pam: bool) -> Vec<u8> {
-    bytes_with_atlas(include_pam, false)
+enum Fixture {
+    Basic,
+    Pam,
+    Atlas,
+    SplitZip,
 }
 
-fn bytes_with_atlas(include_pam: bool, large_atlas: bool) -> Vec<u8> {
+fn build_fixture(fixture: Fixture) -> Vec<u8> {
+    let large_atlas = matches!(fixture, Fixture::Atlas);
     let header = RsbHeader {
         magic: rsb_archive::RSB_MAGIC,
         version: 4,
@@ -104,13 +108,28 @@ fn bytes_with_atlas(include_pam: bool, large_atlas: bool) -> Vec<u8> {
             height: height as u32,
         }),
     }];
-    if include_pam {
+    if matches!(fixture, Fixture::Pam) {
         rton["slot_count"] = json!(4);
         rton["groups"][1]["resources"]
             .as_array_mut()
             .unwrap()
             .push(json!({"type":"PopAnim","slot":3,"id":"SPROUT","path":"animations/sprout"}));
         textures.push(file("animations/sprout.pam", sprout_pam()));
+    }
+    let mut data_files = vec![file("data/config.txt", b"original config".to_vec())];
+    if matches!(fixture, Fixture::SplitZip) {
+        // Five definitions of one physical file exercise a real 512 MiB
+        // boundary without writing a 640 MiB fixture or changing the cap.
+        let path = "split/payload.bin";
+        data_files.push(file(path, vec![0x69; 128 * 1024 * 1024]));
+        let resources = rton["groups"][2]["resources"].as_array_mut().unwrap();
+        resources.extend(
+            (0..5).map(|i| json!({"type":"File","slot":3 + i,"id":format!("ZIP_{i}"),"path":path})),
+        );
+        resources.push(json!({
+            "type":"File","slot":8,"id":"ZIP_MISSING","path":"split/missing.bin"
+        }));
+        rton["slot_count"] = json!(9);
     }
     let newton = serde_json::from_value(rton.clone()).unwrap();
     rton["unknown"] = json!({"keep":true});
@@ -150,12 +169,7 @@ fn bytes_with_atlas(include_pam: bool, large_atlas: bool) -> Vec<u8> {
                     "0",
                 ),
                 packet("Textures_768", textures, "Textures", "768"),
-                packet(
-                    "Data_Common",
-                    vec![file("data/config.txt", b"original config".to_vec())],
-                    "Data_Common",
-                    "0",
-                ),
+                packet("Data_Common", data_files, "Data_Common", "0"),
             ],
             ptx_infos: Some(vec![RsbPtxInfo {
                 ptx_index: 0,
@@ -221,7 +235,14 @@ fn write_browser_fixture_when_requested() {
 #[test]
 fn write_image_worker_fixture_when_requested() {
     if let Some(path) = std::env::var_os("RSB_IMAGE_WORKER_FIXTURE_PATH") {
-        std::fs::write(path, bytes_with_atlas(false, true)).unwrap();
+        std::fs::write(path, build_fixture(Fixture::Atlas)).unwrap();
+    }
+}
+
+#[test]
+fn write_zip_split_fixture_when_requested() {
+    if let Some(path) = std::env::var_os("RSB_ZIP_SPLIT_FIXTURE_PATH") {
+        std::fs::write(path, build_fixture(Fixture::SplitZip)).unwrap();
     }
 }
 
@@ -329,7 +350,7 @@ fn write_ptx_preview_fixture_when_requested() {
 #[test]
 fn write_tool_open_fixture_when_requested() {
     if let Some(path) = std::env::var_os("RSB_TOOL_OPEN_FIXTURE_PATH") {
-        std::fs::write(path, bytes_with_pam(true)).unwrap();
+        std::fs::write(path, build_fixture(Fixture::Pam)).unwrap();
     }
 }
 

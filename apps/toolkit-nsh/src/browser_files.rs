@@ -274,21 +274,25 @@ pub(crate) fn js_error(error: JsValue) -> String {
 }
 
 pub(crate) fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
+    let array = js_sys::Uint8Array::from(bytes);
+    let parts = js_sys::Array::of1(array.as_ref());
+    let blob = web_sys::Blob::new_with_u8_array_sequence(&parts).map_err(js_error)?;
+    let url = start_blob_download(name, &blob)?;
+    let _ = web_sys::Url::revoke_object_url(&url);
+    Ok(())
+}
+
+pub(crate) fn start_blob_download(name: &str, blob: &web_sys::Blob) -> Result<String, String> {
     let anchor = document()?
         .create_element("a")
         .map_err(js_error)?
         .dyn_into::<web_sys::HtmlAnchorElement>()
         .map_err(|_| "无法创建下载链接".to_string())?;
-    let array = js_sys::Uint8Array::from(bytes);
-    let parts = js_sys::Array::new();
-    parts.push(array.as_ref());
-    let blob = web_sys::Blob::new_with_u8_array_sequence(&parts).map_err(js_error)?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js_error)?;
+    let url = web_sys::Url::create_object_url_with_blob(blob).map_err(js_error)?;
     anchor.set_href(&url);
     anchor.set_download(name);
     anchor.click();
-    let _ = web_sys::Url::revoke_object_url(&url);
-    Ok(())
+    Ok(url)
 }
 
 struct Picker {

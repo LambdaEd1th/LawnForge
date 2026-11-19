@@ -40,6 +40,7 @@ build_worker() {
 build_worker rton rton-worker-runtime rton_editor_worker
 build_worker rsb rsb-worker rsb_preview_worker
 build_worker rsb rsb-catalog-worker rsb_catalog_worker rsb/catalog-worker
+install -m 644 "$repo_root/crates/tools/rsb-tool/assets/rsb/worker/rsb-zip-worker.js" "$work/assets/rsb/worker/"
 build_worker rsb-patch rsb-patch-worker rsb_patch_worker
 build_worker smf smf-worker smf_worker
 build_worker compiled-text compiled-text-worker compiled_text_worker

@@ -4,12 +4,17 @@ use std::sync::{
 };
 
 use nsh_core::prelude::*;
+#[cfg(any(target_arch = "wasm32", test))]
+use rsb_tool::resource_actions::MAX_EXPORT_BYTES;
+#[cfg(not(target_arch = "wasm32"))]
+use rsb_tool::resource_actions::ResourceZip;
+#[cfg(target_arch = "wasm32")]
+use rsb_tool::web_zip::{ZipClient, ZipDownload};
 use rsb_tool::{
     domain::PacketDocument,
-    resource_actions::{ResourceReader, ResourceZip, output_path},
+    resource_actions::{ResourceExport, ResourceReader, output_path},
     resources::ResourceCatalog,
 };
-use toolkit_ui::ToolFile;
 
 use crate::rsb_workspace::save_small_file;
 
@@ -23,22 +28,13 @@ pub(super) async fn physical_directory(
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let mut zip = ResourceZip::memory();
-        for (i, (_, file)) in packet
-            .directory_index
-            .files_below(&packet.files, &path)
-            .into_iter()
-            .enumerate()
-        {
-            if i.is_multiple_of(16) {
-                timer(std::time::Duration::from_millis(1)).await;
-            }
-            zip.add(&file.path, &file.data)?;
+        let mut zip = ZipClient::new()?;
+        for (_, file) in packet.directory_index.files_below(&packet.files, &path) {
+            zip.add(&file.path, &file.data).await?;
         }
         let name = format!("{}.zip", packet.record.info.name);
-        Ok(save_small_file(&name, Arc::new(zip.into_bytes()?))
-            .await?
-            .then_some(count))
+        download_zip(&name, zip.finish().await?)?;
+        Ok(Some(count))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -248,7 +244,7 @@ impl Batch {
         });
     }
 
-    async fn next_file(&mut self, stop: &AtomicBool) -> Option<ToolFile> {
+    async fn next_file(&mut self, stop: &AtomicBool) -> Option<ResourceExport> {
         while !stopped(stop) {
             let index = *self.indices.get(self.next)?;
             #[cfg(target_arch = "wasm32")]
@@ -262,7 +258,7 @@ impl Batch {
             }
             self.next += 1;
             let row = &self.catalog.rows[index];
-            let file = self.reader.extract(row).await;
+            let file = self.reader.export_entry(row).await;
             if stopped(stop) {
                 return None;
             }
@@ -278,6 +274,7 @@ impl Batch {
         None
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn add_report<W: std::io::Write + std::io::Seek>(
         &self,
         zip: &mut ResourceZip<W>,
@@ -310,7 +307,7 @@ async fn native_zip(
     let mut zip = ResourceZip::new(std::io::BufWriter::new(temp.as_file_mut()));
     batch.group_by_location();
     while let Some(file) = batch.next_file(stop).await {
-        zip.add(&file.name, &file.bytes)?;
+        zip.add(&file.name, file.bytes())?;
     }
     if stopped(stop) {
         return Ok(Outcome::Cancelled { parts: 0 });
@@ -351,27 +348,30 @@ fn commit_temp(
 
 #[cfg(target_arch = "wasm32")]
 async fn web_zip(mut batch: Batch, name: &str, stop: &AtomicBool) -> Result<Outcome, String> {
-    use rsb_tool::resource_actions::MAX_EXPORT_BYTES;
-
-    let mut zip = ResourceZip::memory();
+    let mut zip = WebPart::new()?;
     let mut resources = 0;
     let mut parts = 0;
     batch.group_by_location();
-    while let Some(file) = batch.next_file(stop).await {
-        let size = file.bytes.len() as u64;
-        if size > MAX_EXPORT_BYTES as u64 {
+    while let Some(Some(file)) = stop_or(stop, batch.next_file(stop)).await {
+        let bytes = file.bytes();
+        if bytes.len() > MAX_EXPORT_BYTES {
             batch
                 .issues
                 .push(format!("{}：单个文件超过 512 MiB，已跳过", file.name));
             continue;
         }
-        if zip.count > 0 && zip.total_bytes + size > MAX_EXPORT_BYTES as u64 {
-            resources += zip.count;
+        if starts_new_part(zip.count, zip.bytes, bytes.len()) {
+            let count = zip.count;
+            if !zip.download(name, parts + 1, stop).await? {
+                return Ok(Outcome::Cancelled { parts });
+            }
+            resources += count;
             parts += 1;
-            download_part(zip, name, parts)?;
-            zip = ResourceZip::memory();
+            zip = WebPart::new()?;
         }
-        zip.add(&file.name, &file.bytes)?;
+        if !zip.add(&file.name, bytes, stop).await? {
+            return Ok(Outcome::Cancelled { parts });
+        }
     }
     if stopped(stop) {
         return Ok(Outcome::Cancelled { parts });
@@ -380,35 +380,129 @@ async fn web_zip(mut batch: Batch, name: &str, stop: &AtomicBool) -> Result<Outc
         return Err(batch.empty_error());
     }
     resources += zip.count;
-    parts += 1;
-    batch.add_report(&mut zip)?;
-    download_part(zip, name, parts)?;
+    if !batch.issues.is_empty()
+        && !zip
+            .add(
+                "_export-errors.txt",
+                batch.issues.join("\n").as_bytes(),
+                stop,
+            )
+            .await?
+    {
+        return Ok(Outcome::Cancelled { parts });
+    }
+    if !zip.download(name, parts + 1, stop).await? {
+        return Ok(Outcome::Cancelled { parts });
+    }
     Ok(Outcome::Saved {
         resources,
         skipped: batch.issues.len(),
-        parts,
+        parts: parts + 1,
     })
 }
 
 #[cfg(target_arch = "wasm32")]
-fn download_part(
-    zip: ResourceZip<std::io::Cursor<Vec<u8>>>,
-    name: &str,
-    part: usize,
-) -> Result<(), String> {
-    let name = if part == 1 {
+struct WebPart {
+    zip: ZipClient,
+    count: usize,
+    bytes: usize,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WebPart {
+    fn new() -> Result<Self, String> {
+        Ok(Self {
+            zip: ZipClient::new()?,
+            count: 0,
+            bytes: 0,
+        })
+    }
+
+    async fn add(&mut self, name: &str, bytes: &[u8], stop: &AtomicBool) -> Result<bool, String> {
+        let Some(result) = stop_or(stop, self.zip.add(name, bytes)).await else {
+            return Ok(false);
+        };
+        result?;
+        self.count += 1;
+        self.bytes += bytes.len();
+        Ok(true)
+    }
+
+    async fn download(self, name: &str, part: usize, stop: &AtomicBool) -> Result<bool, String> {
+        let Some(blob) = stop_or(stop, self.zip.finish()).await else {
+            return Ok(false);
+        };
+        download_zip(&part_name(name, part), blob?)?;
+        Ok(true)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn download_zip(name: &str, zip: ZipDownload) -> Result<(), String> {
+    let url = crate::browser_files::start_blob_download(name, &zip.blob)?;
+    zip.release_after_download(url);
+    Ok(())
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn starts_new_part(entries: usize, size: usize, next_size: usize) -> bool {
+    entries != 0 && size.saturating_add(next_size) > MAX_EXPORT_BYTES
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn part_name(name: &str, part: usize) -> std::borrow::Cow<'_, str> {
+    if part == 1 {
         std::borrow::Cow::Borrowed(name)
     } else {
         let stem = name.strip_suffix(".zip").unwrap_or(name);
         std::borrow::Cow::Owned(format!("{stem}-part{part:02}.zip"))
+    }
+}
+
+/// The current part is owned by this operation; dropping it on cancellation
+/// releases its worker even if a chunk or the final ZIP is still pending.
+#[cfg(target_arch = "wasm32")]
+async fn stop_or<T>(stop: &AtomicBool, work: impl std::future::Future<Output = T>) -> Option<T> {
+    use futures_util::future::{Either, select};
+    use std::{pin::pin, time::Duration};
+
+    if stopped(stop) {
+        return None;
+    }
+    let cancelled = async {
+        while !stopped(stop) {
+            timer(Duration::from_millis(16)).await;
+        }
     };
-    crate::browser_files::download(&name, &zip.into_bytes()?)
+    match select(pin!(work), pin!(cancelled)).await {
+        Either::Left((result, _)) if !stopped(stop) => Some(result),
+        _ => None,
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use std::io::{Read as _, Write as _};
+
+    #[test]
+    fn browser_parts_split_only_above_the_payload_limit() {
+        let limit = 512 * 1024 * 1024;
+        assert_eq!(MAX_EXPORT_BYTES, limit);
+        assert!(!starts_new_part(0, 0, limit));
+        assert!(!starts_new_part(3, limit - 1, 1));
+        assert!(!starts_new_part(4, limit, 0));
+        assert!(starts_new_part(4, limit, 1));
+        assert!(starts_new_part(2, limit - 1, 2));
+        assert_eq!(
+            part_name("archive-resources.zip", 1),
+            "archive-resources.zip"
+        );
+        assert_eq!(
+            part_name("archive-resources.zip", 2),
+            "archive-resources-part02.zip"
+        );
+    }
 
     #[test]
     fn desktop_zip_streams_extracted_resources_and_reports_skipped_entries() {

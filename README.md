@@ -151,10 +151,12 @@ Changes are applied atomically after validation and remain pending until saved.
 Resource actions support checkbox selection, Ctrl/Cmd toggling, Shift ranges,
 and select-all. Exporting a folder includes all descendants. Single selections
 save directly; batches use a ZIP with logical paths, collision-safe variant
-names, and an error report for skipped resources (512 MiB per batch). Ordinary
-files preserve their original bytes; atlas children are cropped to transparent
-PNGs at full resolution. Double-click an image to preview it at fit/100–400%
-zoom, or double-click a supported file to open its existing Toolkit workspace.
+names, and an error report for skipped resources. Web batches split after
+512 MiB of resource payload per part; cancellation keeps already downloaded
+parts. Ordinary files preserve their original bytes; atlas children are
+cropped to transparent PNGs at full resolution. Double-click an image to
+preview it at fit/100–400% zoom, or double-click a supported file to open its
+existing Toolkit workspace.
 The **Open with** menu also supports ambiguous extensions such as JSON/XML.
 Opening a PAM automatically resolves image IDs, prefers the matching group,
 locale, resolution and dimensions, crops its atlas children, and passes all
@@ -293,6 +295,25 @@ can render multiple crops from the same decoded atlas without uploading it
 again. `RSB_TEST_SCOPE=images` uses a 3072×2048 padded PTX to check response
 frames during rendering, worker cleanup when closing the preview, one atlas
 upload for the batch, and the changed and unchanged pixels after a fresh reopen.
+
+Web resource batches and physical folders pass at most 4 MiB at a time to a
+dedicated ZIP worker. The worker computes checksums and writes to the site's
+private temporary storage where supported; otherwise it combines Blob parts.
+It returns a file-backed download on the storage path without assembling a
+ZIP-sized buffer in Wasm. Cancelled jobs release their worker and scratch file.
+`RSB_TEST_SCOPE=zip-worker` checks both ZIP paths, transferred data, and
+cancellation during a chunk and during finalization.
+
+An optional larger regression checks two real downloads of 512 MiB and
+128 MiB of payload, including ZIP CRCs and the skipped-entry report. After
+starting the packaged site as above, run with Node.js 22 or later:
+
+```sh
+RSB_ZIP_SPLIT_FIXTURE_PATH="$PWD/target/rsb-zip-split.rsb" \
+  cargo test --locked -p rsb-tool --lib write_zip_split_fixture_when_requested
+UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ RSB_TEST_SCOPE=zip-split \
+  node scripts/ui-tests/nsh-rsb.cjs
+```
 
 At the archive root, the floating toolbar can create an empty RSG, replace an
 RSG, rename it, change compression, or remove it. Removing a texture packet

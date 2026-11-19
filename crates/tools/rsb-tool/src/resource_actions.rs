@@ -9,7 +9,7 @@ use crate::resources::{
 use image::RgbaImage;
 pub use rsb_preview_worker::ResourcePng;
 use std::collections::BTreeSet;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(test)]
 use std::io::Cursor;
 use std::io::{Seek, Write};
 use std::sync::Arc;
@@ -120,6 +120,35 @@ pub struct ResourceReader {
     images: ResourceImages,
 }
 
+/// A stored entry can be streamed from the cached packet without cloning its
+/// entire payload. An atlas child owns just its encoded PNG.
+pub struct ResourceExport {
+    pub name: String,
+    contents: ExportContents,
+}
+
+enum ExportContents {
+    Packet(Arc<PacketDocument>, usize),
+    Png(Vec<u8>),
+}
+
+impl ResourceExport {
+    pub fn bytes(&self) -> &[u8] {
+        match &self.contents {
+            ExportContents::Packet(packet, index) => &packet.files[*index].data,
+            ExportContents::Png(bytes) => bytes,
+        }
+    }
+
+    fn into_file(self) -> ResourceFile {
+        let bytes = match self.contents {
+            ExportContents::Packet(packet, index) => packet.files[index].data.clone(),
+            ExportContents::Png(bytes) => bytes,
+        };
+        ResourceFile::new(self.name, bytes)
+    }
+}
+
 impl ResourceReader {
     pub fn new(archive: Arc<ArchiveDocument>, edits: PacketEdits, removed: RemovedPackets) -> Self {
         Self {
@@ -176,13 +205,20 @@ impl ResourceReader {
     }
 
     pub async fn extract(&mut self, row: &MappedResource) -> Result<ResourceFile, String> {
-        let bytes = if row.state == MappingState::AtlasChild {
-            self.png(row).await?
+        Ok(self.export_entry(row).await?.into_file())
+    }
+
+    pub async fn export_entry(&mut self, row: &MappedResource) -> Result<ResourceExport, String> {
+        let contents = if row.state == MappingState::AtlasChild {
+            ExportContents::Png(self.png(row).await?)
         } else {
             let (packet, index) = self.resolve(row).await?;
-            packet.files[index].data.clone()
+            ExportContents::Packet(packet, index)
         };
-        Ok(ResourceFile::new(output_path(row), bytes))
+        Ok(ResourceExport {
+            name: output_path(row),
+            contents,
+        })
     }
 
     pub async fn png(&mut self, row: &MappedResource) -> Result<Vec<u8>, String> {
@@ -370,7 +406,6 @@ pub struct ResourceZip<W: Write + Seek> {
     writer: zip::ZipWriter<W>,
     names: BTreeSet<String>,
     pub count: usize,
-    pub total_bytes: u64,
 }
 
 impl<W: Write + Seek> ResourceZip<W> {
@@ -379,10 +414,16 @@ impl<W: Write + Seek> ResourceZip<W> {
             writer: zip::ZipWriter::new(writer),
             names: BTreeSet::new(),
             count: 0,
-            total_bytes: 0,
         }
     }
     pub fn add(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.start_entry(path, bytes.len() as u64)?;
+        self.write_entry(bytes)?;
+        self.count += 1;
+        Ok(())
+    }
+
+    pub(crate) fn start_entry(&mut self, path: &str, size: u64) -> Result<(), String> {
         let path = safe_path(path, "resource.bin");
         let mut unique = path.clone();
         let mut suffix = 2;
@@ -406,22 +447,23 @@ impl<W: Write + Seek> ResourceZip<W> {
             .start_file(
                 unique,
                 zip::write::SimpleFileOptions::default()
-                    .compression_method(zip::CompressionMethod::Stored),
+                    .compression_method(zip::CompressionMethod::Stored)
+                    .large_file(size >= u64::from(u32::MAX)),
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn write_entry(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.writer
             .write_all(bytes)
-            .map_err(|error| error.to_string())?;
-        self.count += 1;
-        self.total_bytes = self.total_bytes.saturating_add(bytes.len() as u64);
-        Ok(())
+            .map_err(|error| error.to_string())
     }
     pub fn finish(self) -> Result<W, String> {
         self.writer.finish().map_err(|error| error.to_string())
     }
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(test)]
 impl ResourceZip<Cursor<Vec<u8>>> {
     pub fn memory() -> Self {
         Self::new(Cursor::new(Vec::new()))
