@@ -7,46 +7,108 @@ use nsh_core::prelude::*;
 use crate::{
     rsb_page::{action, dialog_layer, input_field, primary},
     rsb_resources::resource_select,
-    rsb_workspace::{RsbTab, RsgDialog, RsgEditMode},
+    rsb_workspace::{FileDialogMode, RsbTab, RsgDialog, RsgEditMode},
     ui::{Palette, card, label},
 };
 
 pub(super) fn drawer(tab: RsbTab, palette: Palette, show: Signal<bool>) -> View {
-    view().child(when(
-        move || !tab.packet.with(Option::is_some),
-        move || {
-            let edit = |title, id, mode| {
-                action(palette, title, move || {
-                    show.set(false);
-                    tab.open_rsg_dialog(mode);
-                })
-                .justify_start()
-                .disabled(move || {
-                    tab.busy() || mode != RsgEditMode::Add && tab.selected_packet().is_none()
-                })
-                .test_id(id)
-            };
-            view()
-                .gap(px(6.0))
-                .child(edit("添加 RSG", "rsb-add-packet", RsgEditMode::Add))
-                .child(
-                    action(palette, "替换 RSG", move || {
+    view()
+        .child(when(
+            move || tab.packet.with(Option::is_some),
+            move || file_tools(tab, palette, show),
+        ))
+        .child(when(
+            move || !tab.packet.with(Option::is_some),
+            move || {
+                let edit = |title, id, mode| {
+                    action(palette, title, move || {
                         show.set(false);
-                        tab.replace_selected_packet();
+                        tab.open_rsg_dialog(mode);
                     })
                     .justify_start()
-                    .disabled(move || tab.busy() || tab.selected_packet().is_none())
-                    .test_id("rsb-replace-packet"),
-                )
-                .child(edit("重命名 RSG", "rsb-rename-packet", RsgEditMode::Rename))
-                .child(edit(
-                    "RSG 属性",
-                    "rsb-edit-packet-properties",
-                    RsgEditMode::Properties,
-                ))
-                .child(edit("删除 RSG", "rsb-delete-packet", RsgEditMode::Remove))
-        },
-    ))
+                    .disabled(move || {
+                        tab.busy() || mode != RsgEditMode::Add && tab.selected_packet().is_none()
+                    })
+                    .test_id(id)
+                };
+                view()
+                    .gap(px(6.0))
+                    .child(edit("添加 RSG", "rsb-add-packet", RsgEditMode::Add))
+                    .child(
+                        action(palette, "替换 RSG", move || {
+                            show.set(false);
+                            tab.replace_selected_packet();
+                        })
+                        .justify_start()
+                        .disabled(move || tab.busy() || tab.selected_packet().is_none())
+                        .test_id("rsb-replace-packet"),
+                    )
+                    .child(edit("重命名 RSG", "rsb-rename-packet", RsgEditMode::Rename))
+                    .child(edit(
+                        "RSG 属性",
+                        "rsb-edit-packet-properties",
+                        RsgEditMode::Properties,
+                    ))
+                    .child(edit("删除 RSG", "rsb-delete-packet", RsgEditMode::Remove))
+            },
+        ))
+}
+
+fn file_tools(tab: RsbTab, palette: Palette, show: Signal<bool>) -> View {
+    let tool = |title, id, enabled: fn(RsbTab) -> bool, run: fn(RsbTab)| {
+        action(palette, title, move || {
+            show.set(false);
+            run(tab);
+        })
+        .justify_start()
+        .test_id(id)
+        .disabled(move || !enabled(tab))
+    };
+    let ready = |tab: RsbTab| !tab.busy();
+    view()
+        .gap(px(6.0))
+        .child(tool(
+            "新建文件夹",
+            "rsb-packet-new-folder",
+            ready,
+            |tab| tab.open_file_dialog(FileDialogMode::CreateDirectory),
+        ))
+        .child(tool(
+            "添加文件",
+            "rsb-packet-add-files",
+            ready,
+            RsbTab::add_packet_files,
+        ))
+        .child(tool(
+            "替换文件",
+            "rsb-packet-replace-file",
+            RsbTab::can_edit_packet_file,
+            RsbTab::replace_packet_file,
+        ))
+        .child(tool(
+            "提取",
+            "rsb-packet-extract",
+            RsbTab::can_edit_file_item,
+            RsbTab::extract_physical_selection,
+        ))
+        .child(tool(
+            "重命名",
+            "rsb-packet-rename-file",
+            RsbTab::can_edit_file_item,
+            |tab| tab.open_file_dialog(FileDialogMode::Rename),
+        ))
+        .child(tool(
+            "文件属性",
+            "rsb-packet-edit-file-properties",
+            RsbTab::can_edit_packet_file,
+            RsbTab::open_file_attributes,
+        ))
+        .child(tool(
+            "删除",
+            "rsb-packet-delete-file",
+            RsbTab::can_edit_file_item,
+            |tab| tab.open_file_dialog(FileDialogMode::Delete),
+        ))
 }
 
 pub(super) fn dialog(tab: RsbTab, palette: Palette, draft: RsgDialog) -> Modal {

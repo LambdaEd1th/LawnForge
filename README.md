@@ -278,6 +278,15 @@ folder without overwriting files). `RSB_TEST_SCOPE=packets` verifies the edits
 by saving and reopening the archive in both browsers. The Web save plan runs in
 a Worker and reuses unchanged file ranges, also for archives over 1 GB.
 
+Inside an RSG, the floating toolbar can create, rename, and delete folders
+recursively. Empty folders are only held in the current archive tab until a
+file is added. **添加文件** lets you choose between storing the original bytes
+as Part 0, adding a headerless PTX as Part 1, or encoding PNG, WebP, or JPEG
+as Part 1 in the background. File properties can change the archive path and
+texture metadata; edits that change the texture range reindex both following
+local IDs and later packets. `RSB_TEST_SCOPE=contents` verifies the paths,
+texture indexes, raw bytes, and decoded PNG pixels after reopening the RSB.
+
 The release workflow packages Linux `.deb`, macOS `.app` ZIP, Windows portable
 ZIP (extract the whole archive), and a Web ZIP. Manually running the workflow
 builds artifacts for the original matrix without publishing a release or Pages.

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     sync::{
         Arc,
@@ -19,7 +19,7 @@ use rsb_tool::{
         archive_path_components,
     },
     editing::{self, AddedFile, PacketEdits, RemovedPackets},
-    packet_edit::{FileChange, FileEdit},
+    packet_edit::{FileChange, FileEdit, VirtualDirectories},
     preview::{self, PreviewAsset, PreviewQuality, PtxPreviewState},
     processing,
     resource_actions::{self, ResourceReader},
@@ -29,6 +29,7 @@ use rsb_tool::{
         MappedResource, MappingState, ResourceCatalog, ResourceEntry, ResourceLocation,
         normalize_path,
     },
+    texture_edit::{self, TextureAttributes, TextureImport},
     view_model::BrowserSort,
 };
 use toolkit_ui::{ToolFile, ToolKind};
@@ -37,6 +38,10 @@ use crate::{
     open_in_tool::OpenInTool,
     rsb_catalog,
     rsb_file_navigation::{Bookmark, Clicks, History, Selection, Visit},
+    rsb_texture_dialog::{
+        AttributeForm, AttributesDialog, AttributesTarget, ImportDraft, encoding_key,
+        selected_encoding,
+    },
     tool_drawer::ToolDrawer,
 };
 
@@ -125,6 +130,7 @@ pub(crate) enum Scan {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FileDialogMode {
+    CreateDirectory,
     Rename,
     Delete,
 }
@@ -132,7 +138,7 @@ pub(super) enum FileDialogMode {
 #[derive(Clone)]
 pub(super) struct PacketFileDialog {
     packet: Arc<PacketDocument>,
-    index: usize,
+    pub target: RowSelection,
     pub mode: FileDialogMode,
     pub path: String,
 }
@@ -181,11 +187,17 @@ pub(crate) struct RsbTab {
     pub(super) file_preview: Signal<Option<PtxPreviewState>>,
     file_preview_epoch: Signal<u64>,
     pub(super) file_dialog: Signal<Option<PacketFileDialog>>,
+    pub(super) import_dialog: Signal<Option<ImportDraft>>,
+    pub(super) import_as_texture: Signal<bool>,
+    pub(super) attributes_dialog: Signal<Option<AttributesDialog>>,
+    pub(super) attributes_form: Signal<AttributeForm>,
+    pub(super) texture_encoding: Signal<String>,
     pub(super) rsg_dialog: Signal<Option<RsgDialog>>,
     pub(super) rsg_compression: Signal<String>,
     pub(super) file_name: Signal<String>,
     pub(super) file_error: Signal<Option<String>>,
     pub packet_dir: Signal<Vec<String>>,
+    file_directories: Signal<BTreeMap<usize, VirtualDirectories>>,
     pub packet_query: Signal<String>,
     pub(super) file_kind: Signal<String>,
     pub packet_sort: Signal<BrowserSort>,
@@ -396,7 +408,9 @@ impl RsbTab {
             BrowserLocation::Archive => Vec::new(),
             BrowserLocation::Packet { mut directory, .. } => {
                 if let Some(packet) = &packet {
+                    let folders = self.virtual_dirs(packet.record.index);
                     while !packet.directory_index.has_directory(&directory)
+                        && !folders.iter().any(|path| path.starts_with(&directory))
                         && directory.pop().is_some()
                     {}
                 }
@@ -588,11 +602,9 @@ impl RsbTab {
             RowSelection::Directory(path) => self.open_file_directory(path),
             RowSelection::File(index) => {
                 if let Some(packet) = self.packet.get_untracked() {
-                    if packet
-                        .files
-                        .get(index)
-                        .is_some_and(|file| file.path.to_ascii_lowercase().ends_with(".ptx"))
-                    {
+                    if packet.files.get(index).is_some_and(|file| {
+                        file.is_part1 || file.path.to_ascii_lowercase().ends_with(".ptx")
+                    }) {
                         self.open_file_preview();
                     } else {
                         self.open_packet_file(&packet, index);
@@ -600,6 +612,20 @@ impl RsbTab {
                 }
             }
         }
+    }
+
+    pub(super) fn can_open_file_item(self) -> bool {
+        !self.busy()
+            && match self.file_selection.get() {
+                Some(RowSelection::Packet(_) | RowSelection::Directory(_)) => true,
+                Some(RowSelection::File(index)) => self.packet.with(|packet| {
+                    packet
+                        .as_ref()
+                        .and_then(|packet| packet.files.get(index))
+                        .is_some_and(|file| file.is_part1 || packet_file_tool(&file.path).is_some())
+                }),
+                None => false,
+            }
     }
 
     fn invalidate_file_preview(self) -> u64 {
@@ -611,10 +637,8 @@ impl RsbTab {
 
     fn selected_texture(self) -> Option<(Arc<PacketDocument>, usize)> {
         let (packet, index) = self.focused_packet_file()?;
-        packet.files[index]
-            .path
-            .to_ascii_lowercase()
-            .ends_with(".ptx")
+        let file = &packet.files[index];
+        (file.is_part1 || file.path.to_ascii_lowercase().ends_with(".ptx"))
             .then_some((packet, index))
     }
 
@@ -989,6 +1013,22 @@ impl RsbTab {
             })
     }
 
+    pub(super) fn virtual_dirs(self, index: usize) -> VirtualDirectories {
+        self.file_directories
+            .with(|entries| entries.get(&index).cloned().unwrap_or_default())
+    }
+
+    pub(super) fn can_edit_file_item(self) -> bool {
+        !self.busy()
+            && self.packet.with(Option::is_some)
+            && self.file_selection.with(|target| {
+                matches!(
+                    target,
+                    Some(RowSelection::File(_) | RowSelection::Directory(_))
+                )
+            })
+    }
+
     pub(super) fn selected_packet(self) -> Option<usize> {
         match self.file_selection.get() {
             Some(RowSelection::Packet(index)) => Some(index),
@@ -1137,6 +1177,9 @@ impl RsbTab {
                         if let Some(index) = commit.removed {
                             self.file_history
                                 .update(|history| history.forget_packet(index));
+                            self.file_directories.update(|dirs| {
+                                dirs.remove(&index);
+                            });
                         }
                         self.data.set(ArchiveSnapshot {
                             document: commit.edit.archive,
@@ -1186,10 +1229,85 @@ impl RsbTab {
         }
         let directory = self.packet_dir.get_untracked();
         let pick = pick_packet_files(true, PHYSICAL_PICK_LIMIT);
-        self.run_file_edit(packet, false, async move {
-            let files = pick.await?;
-            Ok((!files.is_empty()).then_some(FileChange::Add { directory, files }))
+        self.task(async move {
+            let selection = pick.await;
+            if !self.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                self.operation.set(None);
+                match selection {
+                    Ok(files) if !files.is_empty() => {
+                        self.file_error.set(None);
+                        self.import_as_texture.set(false);
+                        self.import_dialog.set(Some(ImportDraft {
+                            packet,
+                            directory,
+                            files,
+                        }));
+                    }
+                    Ok(_) => {}
+                    Err(error) => self.status(format!("读取文件失败：{error}"), true),
+                }
+            });
         });
+    }
+
+    pub(super) fn dismiss_import_dialog(self) {
+        if !self.busy() {
+            self.import_dialog.set(None);
+            self.file_error.set(None);
+        }
+    }
+
+    pub(super) fn confirm_import_dialog(self) {
+        if self.busy() {
+            return;
+        }
+        let mut draft = None;
+        self.import_dialog.update(|current| draft = current.take());
+        let Some(mut draft) = draft else { return };
+        if !self.same_packet(&draft.packet) {
+            return;
+        }
+        if self.import_as_texture.get_untracked()
+            && let Some(kind) = draft.texture()
+        {
+            let defaults = self.data.with_untracked(|data| {
+                texture_edit::import_defaults(
+                    &draft.files[0],
+                    kind,
+                    &draft.directory,
+                    &draft.packet,
+                    &data.ptx,
+                )
+            });
+            match defaults {
+                Ok(defaults) => batch(|| {
+                    let file = Arc::new(draft.files.pop().expect("texture import has one file"));
+                    self.file_error.set(None);
+                    self.attributes_form
+                        .set(AttributeForm::new(defaults.path, Some(defaults.attributes)));
+                    self.texture_encoding
+                        .set(encoding_key(defaults.encoding).into());
+                    self.attributes_dialog.set(Some(AttributesDialog {
+                        packet: draft.packet,
+                        target: AttributesTarget::Add { file, kind },
+                    }));
+                }),
+                Err(error) => batch(|| {
+                    self.file_error.set(Some(error));
+                    self.import_dialog.set(Some(draft));
+                }),
+            }
+        } else if self.begin("正在添加文件…") {
+            self.run_file_edit(draft.packet, false, async move {
+                Ok(Some(FileChange::Add {
+                    directory: draft.directory,
+                    files: draft.files,
+                }))
+            });
+        }
     }
 
     pub fn replace_packet_file(self) {
@@ -1208,21 +1326,146 @@ impl RsbTab {
         });
     }
 
-    pub fn open_file_dialog(self, mode: FileDialogMode) {
+    fn same_packet(self, packet: &Arc<PacketDocument>) -> bool {
+        self.packet.with_untracked(|current| {
+            current
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, packet))
+        })
+    }
+
+    pub(super) fn open_file_attributes(self) {
         let Some((packet, index)) = self.focused_packet_file() else {
             return;
         };
         if self.busy() {
             return;
         }
-        let path = packet.files[index].path.clone();
+        let file = &packet.files[index];
+        let attributes = self
+            .data
+            .with_untracked(|data| TextureAttributes::for_file(&packet, file, &data.ptx));
+        let form = AttributeForm::new(file.path.clone(), attributes);
+        batch(|| {
+            self.show_file_properties.set(false);
+            self.file_error.set(None);
+            self.attributes_form.set(form);
+            self.attributes_dialog.set(Some(AttributesDialog {
+                packet,
+                target: AttributesTarget::File {
+                    index,
+                    has_texture: attributes.is_some(),
+                },
+            }));
+        });
+    }
+
+    pub(super) fn dismiss_attributes_dialog(self) {
+        if !self.busy() {
+            self.attributes_dialog.set(None);
+            self.file_error.set(None);
+        }
+    }
+
+    pub(super) fn apply_attributes_dialog(self) {
+        if self.busy() {
+            return;
+        }
+        let Some(draft) = self.attributes_dialog.get_untracked() else {
+            return;
+        };
+        if !self.same_packet(&draft.packet) {
+            self.dismiss_attributes_dialog();
+            return;
+        }
+        let form = self.attributes_form.get_untracked();
+        let change = (|| {
+            let change = match draft.target {
+                AttributesTarget::Add { file, kind } => {
+                    let attributes = form.texture()?;
+                    let encoding = (kind == TextureImport::Raster)
+                        .then(|| selected_encoding(&self.texture_encoding.get_untracked()));
+                    FileChange::AddTexture {
+                        path: form.path,
+                        data: file.data.clone(),
+                        encoding,
+                        attributes,
+                    }
+                }
+                AttributesTarget::File { index, has_texture } => {
+                    let texture = has_texture.then(|| form.texture()).transpose()?;
+                    FileChange::Properties {
+                        index,
+                        path: form.path,
+                        texture,
+                    }
+                }
+            };
+            Ok::<_, String>(change)
+        })();
+        let change = match change {
+            Ok(change) => change,
+            Err(error) => {
+                self.file_error.set(Some(error));
+                return;
+            }
+        };
+        if self.begin("正在处理文件属性…") {
+            self.file_error.set(None);
+            self.run_file_edit(draft.packet, true, async move { Ok(Some(change)) });
+        }
+    }
+
+    pub fn open_file_dialog(self, mode: FileDialogMode) {
+        if self.busy() {
+            return;
+        }
+        let Some(packet) = self.packet.get_untracked() else {
+            return;
+        };
+        let (target, path, name) = if mode == FileDialogMode::CreateDirectory {
+            let parent = self.packet_dir.get_untracked();
+            let folders = self.virtual_dirs(packet.record.index);
+            let items = packet
+                .directory_index
+                .items_with_virtual(&parent, folders.iter());
+            let name = std::iter::once("新建文件夹".to_string())
+                .chain((2..).map(|suffix| format!("新建文件夹 {suffix}")))
+                .find(|candidate| {
+                    !items
+                        .iter()
+                        .any(|item| item.name().eq_ignore_ascii_case(candidate))
+                })
+                .expect("an unused folder name");
+            let path = if parent.is_empty() {
+                "RSG 根目录".to_string()
+            } else {
+                parent.join("/")
+            };
+            (RowSelection::Directory(parent), path, name)
+        } else {
+            let Some(target) = self.file_selection.get_untracked() else {
+                return;
+            };
+            let path = match &target {
+                RowSelection::File(index) => {
+                    let Some(file) = packet.files.get(*index) else {
+                        return;
+                    };
+                    file.path.clone()
+                }
+                RowSelection::Directory(path) => path.join("/"),
+                RowSelection::Packet(_) => return,
+            };
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_string();
+            (target, path, name)
+        };
         batch(|| {
             self.file_error.set(None);
-            self.file_name
-                .set(path.rsplit(['/', '\\']).next().unwrap_or(&path).to_string());
+            self.file_name.set(name);
             self.file_dialog.set(Some(PacketFileDialog {
                 packet,
-                index,
+                target,
                 mode,
                 path,
             }));
@@ -1240,25 +1483,30 @@ impl RsbTab {
         let Some(draft) = self.file_dialog.get_untracked() else {
             return;
         };
-        if !self.packet.with_untracked(|current| {
-            current
-                .as_ref()
-                .is_some_and(|packet| Arc::ptr_eq(packet, &draft.packet))
-        }) {
+        if !self.same_packet(&draft.packet) {
             self.dismiss_file_dialog();
             return;
         }
-        if !self.begin("正在重打包 RSG…") {
+        let name = self.file_name.get_untracked().trim().to_string();
+        let change = match (draft.mode, draft.target) {
+            (FileDialogMode::CreateDirectory, RowSelection::Directory(parent)) => {
+                FileChange::CreateDirectory { parent, name }
+            }
+            (FileDialogMode::Rename, RowSelection::File(index)) => {
+                FileChange::Rename { index, name }
+            }
+            (FileDialogMode::Rename, RowSelection::Directory(path)) => {
+                FileChange::RenameDirectory { path, name }
+            }
+            (FileDialogMode::Delete, RowSelection::File(index)) => FileChange::Delete { index },
+            (FileDialogMode::Delete, RowSelection::Directory(path)) => {
+                FileChange::DeleteDirectory { path }
+            }
+            _ => return,
+        };
+        if !self.begin("正在修改包内项目…") {
             return;
         }
-        let index = draft.index;
-        let change = match draft.mode {
-            FileDialogMode::Rename => FileChange::Rename {
-                index,
-                name: self.file_name.get_untracked().trim().to_string(),
-            },
-            FileDialogMode::Delete => FileChange::Delete { index },
-        };
         self.file_error.set(None);
         self.run_file_edit(draft.packet, true, async move { Ok(Some(change)) });
     }
@@ -1270,6 +1518,8 @@ impl RsbTab {
         change: impl Future<Output = Result<Option<FileChange>, String>> + 'static,
     ) {
         let snapshot = self.data.get_untracked();
+        let index = original.record.index;
+        let directories = self.virtual_dirs(index);
         self.task(async move {
             let result = async {
                 let Some(change) = change.await? else {
@@ -1281,6 +1531,7 @@ impl RsbTab {
                     packet: original.clone(),
                     edits: snapshot.edits,
                     ptx: snapshot.ptx,
+                    directories,
                 };
                 #[cfg(target_arch = "wasm32")]
                 let commit = edit.apply(change).await?;
@@ -1299,29 +1550,33 @@ impl RsbTab {
                 match result {
                     Ok(Some(commit)) => {
                         let selected = self.selected_resource().map(|row| row.entry);
-                        self.data.update(|data| {
-                            data.document = commit.edit.archive;
-                            data.edits = commit.edit.edits;
-                            data.ptx = commit.edit.ptx;
+                        if commit.packed {
+                            self.data.update(|data| {
+                                data.document = commit.edit.archive;
+                                data.edits = commit.edit.edits;
+                                data.ptx = commit.edit.ptx;
+                            });
+                        }
+                        self.file_directories.update(|dirs| {
+                            if commit.edit.directories.is_empty() {
+                                dirs.remove(&index);
+                            } else {
+                                dirs.insert(index, commit.edit.directories);
+                            }
                         });
                         // Complete the edit for its original packet without
                         // changing a different view the user navigated to.
-                        if self.packet.with_untracked(|current| {
-                            current
-                                .as_ref()
-                                .is_some_and(|packet| Arc::ptr_eq(packet, &original))
-                        }) {
-                            self.file_selection
-                                .set(commit.focus.map(RowSelection::File));
-                            self.file_clicks.set(Clicks::default());
-                            self.packet.set(Some(commit.edit.packet));
-                            self.update_file_preview();
+                        if self.same_packet(&original) {
+                            self.install_file_edit(commit.edit.packet, commit.focus);
                         }
                         if from_dialog {
                             self.dismiss_file_dialog();
+                            self.dismiss_attributes_dialog();
                         }
                         self.status(commit.message, false);
-                        if !self.scan.with_untracked(|scan| matches!(scan, Scan::Idle)) {
+                        if commit.packed
+                            && !self.scan.with_untracked(|scan| matches!(scan, Scan::Idle))
+                        {
                             self.refresh(selected);
                         }
                     }
@@ -1331,6 +1586,36 @@ impl RsbTab {
                 }
             });
         });
+    }
+
+    fn install_file_edit(self, packet: Arc<PacketDocument>, focus: Option<RowSelection>) {
+        if let Some(RowSelection::File(index)) = focus
+            && let Some(file) = packet.files.get(index)
+        {
+            let mut parent = archive_path_components(&file.path);
+            parent.pop();
+            if parent != self.packet_dir.get_untracked() {
+                self.file_kind.set("all".into());
+                self.visit_file_location(
+                    Visit::New,
+                    self.file_bookmark(),
+                    Bookmark {
+                        location: BrowserLocation::Packet {
+                            packet_index: packet.record.index,
+                            directory: parent,
+                        },
+                        selection: Some(Selection::File(file.path.clone())),
+                        ..Bookmark::default()
+                    },
+                    Some(packet),
+                );
+                return;
+            }
+        }
+        self.file_selection.set(focus);
+        self.file_clicks.set(Clicks::default());
+        self.packet.set(Some(packet));
+        self.update_file_preview();
     }
 
     fn finish_export(self, result: Result<bool, String>) {
@@ -1575,11 +1860,17 @@ impl RsbWorkspace {
                 file_preview: signal(None),
                 file_preview_epoch: signal(0),
                 file_dialog: signal_with(None, SignalEquals::Never),
+                import_dialog: signal_with(None, SignalEquals::Never),
+                import_as_texture: signal(false),
+                attributes_dialog: signal_with(None, SignalEquals::Never),
+                attributes_form: signal(AttributeForm::default()),
+                texture_encoding: signal("metadata".into()),
                 rsg_dialog: signal_with(None, SignalEquals::Never),
                 rsg_compression: signal("2".into()),
                 file_name: signal(String::new()),
                 file_error: signal(None),
                 packet_dir: signal(Vec::new()),
+                file_directories: signal(BTreeMap::new()),
                 packet_query: signal(String::new()),
                 file_kind: signal("all".into()),
                 packet_sort: signal(BrowserSort::default()),
@@ -1821,6 +2112,7 @@ impl RsbWorkspace {
                         tab.data.set(ArchiveSnapshot::new(*document));
                         tab.packet.set(None);
                         tab.packet_dir.set(Vec::new());
+                        tab.file_directories.set(BTreeMap::new());
                         tab.packet_query.set(String::new());
                         tab.file_kind.set("all".into());
                         tab.file_selection.set(None);

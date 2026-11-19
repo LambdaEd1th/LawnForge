@@ -16,6 +16,7 @@ pub mod resource_browser;
 pub mod resource_edit;
 pub mod resource_sizes;
 pub mod resources;
+pub mod texture_edit;
 pub mod view_model;
 #[cfg(target_arch = "wasm32")]
 pub mod web_catalog;

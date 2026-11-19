@@ -40,6 +40,7 @@ mod rsb_page;
 mod rsb_patch_page;
 mod rsb_patch_workspace;
 mod rsb_resources;
+mod rsb_texture_dialog;
 mod rsb_workspace;
 mod rton_page;
 mod rton_processing;

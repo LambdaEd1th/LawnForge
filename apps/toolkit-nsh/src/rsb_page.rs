@@ -10,7 +10,7 @@ use rsb_tool::{
 };
 
 use crate::{
-    rsb_file_panes, rsb_packet_ops, rsb_resources,
+    rsb_file_panes, rsb_packet_ops, rsb_resources, rsb_texture_dialog,
     rsb_workspace::{
         ArchiveSnapshot, FileDialogMode, PacketFileDialog, RsbTab, RsbWorkspace, RsgEditMode,
         packet_file_tool,
@@ -130,6 +130,20 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
             tab.rsg_dialog
                 .get()
                 .map(|draft| rsb_packet_ops::dialog(tab, palette, draft))
+        }))
+        .child(dynamic(move || {
+            let tab = state.active.get()?;
+            tab.import_dialog.with(|draft| {
+                draft
+                    .as_ref()
+                    .map(|draft| rsb_texture_dialog::import_dialog(tab, palette, draft))
+            })
+        }))
+        .child(dynamic(move || {
+            let tab = state.active.get()?;
+            tab.attributes_dialog
+                .get()
+                .map(|draft| rsb_texture_dialog::attributes_dialog(tab, palette, draft))
         }))
         .child(dynamic(move || {
             let tab = state.active.get()?;
@@ -494,10 +508,21 @@ fn file_browser(state: RsbWorkspace, tab: RsbTab, palette: Palette, width: f32) 
                         .test_id("rsb-extract-selected")
                         .disabled(move || tab.busy() || tab.file_selection.with(Option::is_none)),
                 )
+                .child(narrow.then(|| {
+                    action(palette, "打开", move || {
+                        if let Some(target) = tab.file_selection.get_untracked() {
+                            tab.activate_file_row(target);
+                        }
+                    })
+                    .test_id("rsb-activate-selected")
+                    .disabled(move || !tab.can_open_file_item())
+                }))
                 .child(
                     action(palette, "属性", move || {
                         if show_details && tab.selected_packet().is_some() {
                             tab.open_rsg_dialog(RsgEditMode::Properties);
+                        } else if show_details && tab.can_edit_packet_file() {
+                            tab.open_file_attributes();
                         } else {
                             tab.show_file_properties.set(true);
                         }
@@ -656,7 +681,7 @@ fn packet_files(
                 index: Some(packet.directory_index.clone()),
                 files: Some(packet.files.clone()),
                 directory: tab.packet_dir.get(),
-                virtual_directories: Default::default(),
+                virtual_directories: tab.virtual_dirs(packet.record.index),
                 query: tab.packet_query.get(),
                 sort: tab.packet_sort.get(),
             }
@@ -687,41 +712,6 @@ fn packet_files(
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(5.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .flex_shrink_0()
-                .child(
-                    action(palette, "添加普通文件", move || {
-                        tab.add_packet_files()
-                    })
-                    .test_id("rsb-packet-add-files")
-                    .disabled(move || tab.busy()),
-                )
-                .child(
-                    action(palette, "替换文件", move || tab.replace_packet_file())
-                        .test_id("rsb-packet-replace-file")
-                        .disabled(move || !tab.can_edit_packet_file()),
-                )
-                .child(
-                    action(palette, "重命名", move || {
-                        tab.open_file_dialog(FileDialogMode::Rename)
-                    })
-                    .test_id("rsb-packet-rename-file")
-                    .disabled(move || !tab.can_edit_packet_file()),
-                )
-                .child(
-                    action(palette, "删除文件", move || {
-                        tab.open_file_dialog(FileDialogMode::Delete)
-                    })
-                    .test_id("rsb-packet-delete-file")
-                    .disabled(move || !tab.can_edit_packet_file()),
-                ),
-        )
         .child(file_table_header(tab, palette, narrow, full))
         .child(
             live_rows(
@@ -883,8 +873,9 @@ fn physical_row(tab: RsbTab, palette: Palette, target: RowSelection, height: f32
         })
 }
 
-/// A virtual row's slot can keep the same index when the filtered data changes.
-/// Track the record inside that slot so the row and its handler update together.
+/// NSH recycles the cell itself, including after a restored scroll position.
+/// Read its current position inside the binding so both the content and the
+/// input handler follow it to a different record.
 pub(super) fn live_rows(
     length: impl IntoReactive<usize>,
     height: f32,
@@ -892,8 +883,9 @@ pub(super) fn live_rows(
 ) -> VirtualList {
     virtual_list(length, move |position| {
         let row = row.clone();
-        let index = position.index();
-        view().h(px(height)).child(dynamic(move || row(index)))
+        view()
+            .h(px(height))
+            .child(dynamic(move || row(position.index())))
     })
     .estimated_item_size(Points(height))
     .flex_1()
@@ -1113,12 +1105,15 @@ pub(super) fn dialog_layer(caption: &'static str, cancel: impl Fn() + 'static) -
 }
 
 fn packet_file_dialog(tab: RsbTab, palette: Palette, draft: PacketFileDialog) -> Modal {
-    let rename = draft.mode == FileDialogMode::Rename;
-    let title = if rename {
-        "重命名包内文件"
-    } else {
-        "删除包内文件"
+    let folder = matches!(draft.target, RowSelection::Directory(_));
+    let (title, accept) = match draft.mode {
+        FileDialogMode::CreateDirectory => ("新建文件夹", "创建"),
+        FileDialogMode::Rename if folder => ("重命名文件夹", "确认重命名"),
+        FileDialogMode::Rename => ("重命名包内文件", "确认重命名"),
+        FileDialogMode::Delete if folder => ("删除文件夹", "确认删除"),
+        FileDialogMode::Delete => ("删除包内文件", "确认删除"),
     };
+    let name_entry = draft.mode != FileDialogMode::Delete;
     dialog_layer(title, move || tab.dismiss_file_dialog()).child(
         card(palette, 16.0)
             .test_id("rsb-packet-file-dialog")
@@ -1128,12 +1123,12 @@ fn packet_file_dialog(tab: RsbTab, palette: Palette, draft: PacketFileDialog) ->
             .gap(px(9.0))
             .child(label(title, 16.0, 710, palette.ink))
             .child(label(draft.path, 11.0, 530, palette.muted))
-            .child(rename.then(|| {
-                input_field(palette, "文件名", tab.file_name, || {}).disabled(move || tab.busy())
+            .child(name_entry.then(|| {
+                input_field(palette, if folder { "文件夹名称" } else { "文件名" }, tab.file_name, || {}).disabled(move || tab.busy())
             }))
-            .child((!rename).then(|| {
+            .child((!name_entry).then(|| {
                 label(
-                    "删除仅作用于当前 RSG，保存 RSB 后才会写入归档。资源清单中的定义不会一并删除。",
+                    if folder { "将删除此文件夹和全部子文件。包含纹理时会重排 PTX 序号；资源清单定义不会一并删除。" } else { "删除仅作用于当前 RSG，保存 RSB 后才会写入归档。资源清单中的定义不会一并删除。" },
                     12.0,
                     550,
                     palette.muted,
@@ -1161,16 +1156,12 @@ fn packet_file_dialog(tab: RsbTab, palette: Palette, draft: PacketFileDialog) ->
                     .child(
                         primary(
                             palette,
-                            if rename {
-                                "确认重命名"
-                            } else {
-                                "确认删除"
-                            },
+                            accept,
                             move || tab.apply_file_dialog(),
                         )
                         .disabled(move || {
                             tab.busy()
-                                || rename && tab.file_name.with(|name| name.trim().is_empty())
+                                || name_entry && tab.file_name.with(|name| name.trim().is_empty())
                         }),
                     ),
             ),

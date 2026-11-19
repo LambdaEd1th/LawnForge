@@ -237,7 +237,7 @@ pub fn prepare_preview(
         .files
         .get(file_index)
         .ok_or_else(|| "PTX 文件索引已失效".to_string())?;
-    if !file.path.to_ascii_lowercase().ends_with(".ptx") {
+    if !file.is_part1 && !file.path.to_ascii_lowercase().ends_with(".ptx") {
         return Err("所选文件不是 PTX 纹理".to_string());
     }
     let metadata = archive

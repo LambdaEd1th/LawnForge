@@ -18,7 +18,7 @@ use crate::{
         ARCHIVE, FILE, FOLDER, LEFT, PACKAGE, RIGHT, UP, action, dialog_layer, icon_action,
         input_field, live_rows,
     },
-    rsb_workspace::RsbTab,
+    rsb_workspace::{RsbTab, RsgEditMode},
     ui::{Palette, button, card, icon, label},
 };
 
@@ -152,7 +152,9 @@ pub(super) fn tree(tab: RsbTab, palette: Palette, width: f32) -> View {
         PacketTreeSource {
             index: packet.as_ref().map(|packet| packet.directory_index.clone()),
             current_directory: tab.packet_dir.get(),
-            virtual_directories: Default::default(),
+            virtual_directories: packet.as_ref().map_or_else(Default::default, |packet| {
+                tab.virtual_dirs(packet.record.index)
+            }),
         }
         .rows()
     });
@@ -346,7 +348,23 @@ pub(super) fn properties_dialog(tab: RsbTab, palette: Palette) -> Modal {
             .child(
                 view()
                     .p(px(8.0))
-                    .items_end()
+                    .gap(px(7.0))
+                    .flex_row()
+                    .justify_end()
+                    .child(when(
+                        move || tab.selected_packet().is_some() || tab.can_edit_packet_file(),
+                        move || {
+                            action(palette, "编辑属性", move || {
+                                if tab.selected_packet().is_some() {
+                                    tab.open_rsg_dialog(RsgEditMode::Properties);
+                                } else {
+                                    tab.open_file_attributes();
+                                }
+                            })
+                            .disabled(move || tab.busy())
+                            .test_id("rsb-edit-compact-properties")
+                        },
+                    ))
                     .child(action(palette, "关闭", move || {
                         tab.show_file_properties.set(false)
                     })),

@@ -76,7 +76,7 @@ async function dropArchive(page, filename, onExplorer = false) {
 async function setup(page) {
   await page.addInitScript(() => {
     const stats = window.rsbReads = { calls: 0, bytes: 0, max: 0, rejected: 0, downloads: [] };
-    const operations = window.rsbWorkerOperations = { definition_apply: 0, repack: 0, external_manifest: 0, save_plan: 0 };
+    const operations = window.rsbWorkerOperations = { definition_apply: 0, repack: 0, external_manifest: 0, save_plan: 0, encode: 0 };
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, ...transfer) {
       const kind = message?.request?.kind;
@@ -148,13 +148,34 @@ function controls(page) {
   return { id, button, tab, dialog, search, ready, row, pick, select, rename, save, download };
 }
 
-async function png(page, width) {
-  const encoded = await page.evaluate(width => {
+async function png(page, width, rgba) {
+  const encoded = await page.evaluate(({ width, rgba }) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = width;
+    if (rgba) {
+      const cx = canvas.getContext('2d');
+      const image = cx.createImageData(width, width);
+      for (let i = 0; i < image.data.length; i += 4) image.data.set(rgba, i);
+      cx.putImageData(image, 0, 0);
+    }
     return canvas.toDataURL('image/png').split(',')[1];
-  }, width);
+  }, { width, rgba });
   return Buffer.from(encoded, 'base64');
+}
+
+async function readPng(page, download) {
+  const encoded = fs.readFileSync(await download.path()).toString('base64');
+  return page.evaluate(async encoded => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${encoded}`;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const cx = canvas.getContext('2d');
+    cx.drawImage(image, 0, 0);
+    return { size: [canvas.width, canvas.height], pixel: [...cx.getImageData(0, 0, 1, 1).data] };
+  }, encoded);
 }
 
 async function sortResources(page, engine) {
@@ -524,6 +545,8 @@ async function physicalFiles(page, engine) {
   const { id, button, tab, pick, download, save, ready, select } = controls(page);
   const status = id('rsb-status');
   const dialog = id('rsb-packet-file-dialog');
+  const importer = id('rsb-packet-import-dialog');
+  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
   const original = path.basename(fixture);
   const file = (name, content) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(content) });
   const row = name => id('rsb-packet-file-row').filter({ has: page.getByText(name, { exact: true }) });
@@ -532,11 +555,16 @@ async function physicalFiles(page, engine) {
   const add = id('rsb-packet-add-files');
   const replace = id('rsb-packet-replace-file');
   const remove = id('rsb-packet-delete-file');
+  const edit = async trigger => { await drawer.click(); await trigger.click(); };
+  const pickTool = async (trigger, files) => { await drawer.click(); await pick(trigger, files); };
+  const addOrdinary = async files => {
+    await pickTool(add, files);
+    await importer.getByRole('button', { name: '添加', exact: true }).click();
+  };
   const config = () => row(/^config\.txt$/i);
   const atlas = () => row(/^test\.ptx$/i);
   const enterData = async () => {
-    // These rows appear at nearly identical screen coordinates. Do not add
-    // a delay: the second double-click must work when the count wraps 3 -> 1.
+    // Keep the two double-clicks consecutive, without waiting between views.
     await packet(/Data_Common/i).dblclick();
     await folder(/^data$/i).dblclick();
     await config().waitFor();
@@ -544,24 +572,24 @@ async function physicalFiles(page, engine) {
 
   await pick(id('rsb-open'), fixture);
   await enterData();
-  await pick(add, file('CONFIG.TXT', 'should not overwrite'));
+  await addOrdinary(file('CONFIG.TXT', 'should not overwrite'));
   await status.getByText(/修改失败：.*已存在/).waitFor();
   assert.equal(await id('rsb-unsaved').count(), 0);
 
-  await pick(add, [file('bonus.dat', 'new binary contents'), file('keep.txt', 'temporary')]);
+  await addOrdinary([file('bonus.dat', 'new binary contents'), file('keep.txt', 'temporary')]);
   const bonus = row(/^bonus\.dat$/i);
   const keep = row(/^keep\.txt$/i);
   await bonus.waitFor();
   await keep.waitFor();
   assert.equal(await id('rsb-unsaved').count(), 1);
   await config().click();
-  await pick(replace, file('unrelated-name.txt', 'changed config'));
+  await pickTool(replace, file('unrelated-name.txt', 'changed config'));
   await status.getByText(/已替换 .*config\.txt/i).waitFor();
   const replaced = await download(config().getByRole('button', { name: '导出文件' }), 'config.txt');
   assert.equal(fs.readFileSync(await replaced.path()).toString(), 'changed config');
 
   await bonus.click();
-  await id('rsb-packet-rename-file').click();
+  await edit(id('rsb-packet-rename-file'));
   await dialog.getByRole('textbox', { name: '文件名', exact: true }).fill('KEEP.txt');
   await dialog.getByRole('button', { name: '确认重命名' }).click();
   await dialog.getByRole('alert').getByText(/已存在/).waitFor();
@@ -576,10 +604,10 @@ async function physicalFiles(page, engine) {
   }
 
   await keep.click();
-  await remove.click();
+  await edit(remove);
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
   await keep.waitFor();
-  await remove.click();
+  await edit(remove);
   await dialog.getByRole('button', { name: '确认删除', exact: true }).click();
   await dialog.waitFor({ state: 'hidden' });
   await keep.waitFor({ state: 'hidden' });
@@ -588,11 +616,11 @@ async function physicalFiles(page, engine) {
   await packet(/Textures_768/i).dblclick();
   await folder(/^atlases$/i).dblclick();
   await atlas().click();
-  await pick(replace, file('invalid.ptx', [0]));
+  await pickTool(replace, file('invalid.ptx', [0]));
   await status.getByText(/替换 PTX 与当前尺寸\/格式不匹配/).waitFor();
-  await pick(replace, file('matching-size.ptx', Array.from({ length: 64 }, (_, i) => [10, 20, 30, 255][i % 4])));
+  await pickTool(replace, file('matching-size.ptx', Array.from({ length: 64 }, (_, i) => [10, 20, 30, 255][i % 4])));
   await status.getByText(/已替换 .*test\.ptx/i).waitFor();
-  await remove.click();
+  await edit(remove);
   await dialog.getByRole('button', { name: '确认删除', exact: true }).click();
   await atlas().waitFor({ state: 'hidden' });
 
@@ -716,20 +744,7 @@ async function fileNavigation(page, engine) {
   await order.getByRole('button', { name: 'Apple', exact: true }).click();
   await waitPixel(details, [60, 40, 20, 255]);
   assert.equal(await id('rsb-unsaved').count(), 0, 'channel order is a viewing preference');
-  const decodePng = async download => page.evaluate(async encoded => {
-    const image = await new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = reject;
-      img.src = `data:image/png;base64,${encoded}`;
-    });
-    const canvas = document.createElement('canvas');
-    canvas.width = image.naturalWidth;
-    canvas.height = image.naturalHeight;
-    const cx = canvas.getContext('2d');
-    cx.drawImage(image, 0, 0);
-    return { size: [canvas.width, canvas.height], pixel: [...cx.getImageData(0, 0, 1, 1).data] };
-  }, fs.readFileSync(await download.path()).toString('base64'));
+  const decodePng = download => readPng(page, download);
   const exportPng = name => download(details.getByRole('button', { name: '导出 PNG', exact: true }), name);
   assert.deepEqual(await decodePng(await exportPng('test.png')), { size: [4, 4], pixel: [60, 40, 20, 255] });
   await atlas.press('Enter');
@@ -877,6 +892,153 @@ async function packetOperations(page, engine) {
   const extracted = await download(id('rsb-packet-file-row').filter({ hasText: /new\.txt/i }).getByRole('button', { name: '导出文件' }), 'new.txt');
   assert.equal(fs.readFileSync(await extracted.path()).toString(), 'imported packet content');
   console.log(engine, 'RSG add/rename/replace/properties/delete, filtering, directory ZIP, reindexed PTX and unchanged payload after reopen: OK');
+}
+
+async function packetContents(page, engine) {
+  await setup(page);
+  const { id, pick, download, save, tab } = controls(page);
+  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
+  const dialog = id('rsb-packet-file-dialog');
+  const importer = id('rsb-packet-import-dialog');
+  const attrs = id('rsb-packet-attributes-dialog');
+  const details = id('rsb-file-inspector');
+  const rows = idName => name => id(idName).and(page.getByRole('row', { name, exact: true }));
+  const packet = rows('rsb-packet-row');
+  const folder = rows('rsb-packet-directory-row');
+  const row = rows('rsb-packet-file-row');
+  const at = name => id('rsb-file-path').getByRole('button', { name, exact: true }).waitFor();
+  const button = (where, name) => where.getByRole('button', { name, exact: true });
+  const field = (where, name) => where.getByRole('textbox', { name, exact: true });
+  const edit = async name => { await drawer.click(); await id(name).click(); };
+  const chooseFiles = async files => { await drawer.click(); await pick(id('rsb-packet-add-files'), files); };
+  const file = (name, bytes, type = 'application/octet-stream') => ({ name, mimeType: type, buffer: Buffer.from(bytes) });
+  const importFile = async (file, mode) => {
+    await chooseFiles(file);
+    if (mode) await button(importer, mode).click();
+    await button(importer, mode ? '继续' : '添加').click();
+  };
+  const enterPacket = async name => { await id('rsb-file-archive-root').click(); await packet(name).dblclick(); };
+  const createFolder = async (name, collision) => {
+    await edit('rsb-packet-new-folder');
+    if (collision) {
+      await field(dialog, '文件夹名称').fill(collision);
+      await button(dialog, '创建').click();
+      await dialog.getByRole('alert').getByText(/已存在/).waitFor();
+      assert.equal(await id('rsb-unsaved').count(), 0);
+    }
+    await field(dialog, '文件夹名称').fill(name);
+    await button(dialog, '创建').click();
+    await dialog.waitFor({ state: 'hidden' });
+  };
+
+  await pick(id('rsb-open'), widePtxFixture);
+  await packet('Data_Common').dblclick();
+  await createFolder('draft', 'DATA');
+  assert.equal(await id('rsb-unsaved').count(), 0, 'empty folders do not change the RSB');
+  await folder('draft').dblclick();
+  await at('draft');
+  await importFile(file('memo.txt', 'saved in a folder'));
+  await row(/^memo\.txt$/i).waitFor();
+  await id('rsb-file-up').click();
+  await folder(/^draft$/i).click();
+  await edit('rsb-packet-rename-file');
+  await field(dialog, '文件夹名称').fill('reviewed');
+  await button(dialog, '确认重命名').click();
+  await dialog.waitFor({ state: 'hidden' });
+  await folder(/^reviewed$/i).waitFor();
+  await createFolder('not-persisted');
+  await folder('not-persisted').waitFor();
+
+  await enterPacket('Textures_768');
+  await folder(/^atlases$/i).dblclick();
+  const rawPixel = [15, 35, 55, 255];
+  const rawBytes = Buffer.from(Array.from({ length: 64 }, (_, i) => rawPixel[i % 4]));
+  await importFile(file('raw.ptx', rawBytes), '作为 PTX 纹理添加');
+  assert.equal(await field(attrs, '宽度').inputValue(), '4', 'raw PTX takes defaults from the current packet');
+  await field(attrs, '宽度').fill('8');
+  await button(attrs, '添加').click();
+  await attrs.getByRole('alert').getByText(/PTX 数据与当前尺寸\/格式不匹配/).waitFor();
+  assert.equal(await row(/^raw\.ptx$/i).count(), 0);
+  await field(attrs, '宽度').fill('4');
+  await button(attrs, '添加').click();
+  await attrs.waitFor({ state: 'hidden' });
+  await row(/^raw\.ptx$/i).click();
+  await details.getByText('#1', { exact: true }).waitFor();
+
+  await id('rsb-show-file-properties').click();
+  await field(attrs, '归档路径').fill('reviews/flat.ptx');
+  await field(attrs, '宽度').fill('2');
+  await field(attrs, '高度').fill('8');
+  await field(attrs, 'Pitch').fill('8');
+  await field(attrs, '缩放').fill('100');
+  await button(attrs, '应用').click();
+  await attrs.waitFor({ state: 'hidden' });
+  await at('reviews');
+  assert.equal(await row(/^flat\.ptx$/i).getAttribute('aria-selected'), 'true');
+  const exportPng = async (name, where = details) => readPng(page, await download(button(where, '导出 PNG'), name));
+  assert.deepEqual(await exportPng('flat.png'), { size: [2, 8], pixel: rawPixel });
+
+  const inputPixel = [30, 60, 100, 255];
+  await button(details, 'Apple').click();
+  await importFile(file('paint.png', await png(page, 4, inputPixel), 'image/png'), '编码为 PTX 纹理');
+  await attrs.getByRole('combobox', { name: '编码布局', exact: true }).waitFor();
+  assert.equal(await field(attrs, '归档路径').inputValue(), 'reviews/paint.ptx');
+  await field(attrs, '宽度').fill('2');
+  await field(attrs, '高度').fill('2');
+  await field(attrs, 'Pitch').fill('8');
+  if (screenshots) {
+    fs.mkdirSync(screenshots, { recursive: true });
+    await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-texture-import.png`) });
+  }
+  await button(attrs, '添加').click();
+  await attrs.waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => window.rsbWorkerOperations.encode), 1);
+  assert.deepEqual(await exportPng('paint.png'), { size: [2, 2], pixel: inputPixel });
+
+  await enterPacket('Preview_Wide');
+  await row(/^wide\.ptx$/i).click();
+  await details.getByText('#3', { exact: true }).waitFor();
+  await enterPacket('Textures_768');
+  await folder(/^atlases$/i).click();
+  await edit('rsb-packet-delete-file');
+  await button(dialog, '确认删除').click();
+  await folder(/^atlases$/i).waitFor({ state: 'hidden' });
+  await enterPacket('Preview_Wide');
+  await row(/^wide\.ptx$/i).click();
+  await details.getByText('#2', { exact: true }).waitFor();
+  assert.deepEqual(await exportPng('wide.png'), { size: [1024, 4], pixel: [60, 40, 20, 255] });
+
+  const output = await save(path.basename(widePtxFixture));
+  const saved = fs.readFileSync(await output.path());
+  await pick(id('rsb-new-tab'), file('contents-copy.rsb', saved));
+  await tab('contents-copy.rsb').waitFor();
+  await packet('Data_Common').dblclick();
+  await folder(/^reviewed$/i).dblclick();
+  const note = await download(button(row(/^memo\.txt$/i), '导出文件'), 'memo.txt');
+  assert.equal(fs.readFileSync(await note.path()).toString(), 'saved in a folder');
+  await id('rsb-file-up').click();
+  await folder(/^reviewed$/i).waitFor();
+  assert.equal(await folder('not-persisted').count(), 0);
+
+  await enterPacket('Textures_768');
+  await folder(/^reviews$/i).dblclick();
+  assert.equal(await folder(/^atlases$/i).count(), 0);
+  await row(/^flat\.ptx$/i).click();
+  await details.getByText('#0', { exact: true }).waitFor();
+  assert.deepEqual(await exportPng('flat.png'), { size: [2, 8], pixel: rawPixel });
+  const raw = await download(button(row(/^flat\.ptx$/i), '导出文件'), 'flat.ptx');
+  assert.deepEqual(fs.readFileSync(await raw.path()), rawBytes, 'editing texture attributes did not modify raw texels');
+  await row(/^paint\.ptx$/i).click();
+  await details.getByText('#1', { exact: true }).waitFor();
+  await button(details, 'Apple').click();
+  assert.deepEqual(await exportPng('paint.png'), { size: [2, 2], pixel: inputPixel });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await id('rsb-show-file-properties').click();
+  await id('rsb-edit-compact-properties').click();
+  await attrs.waitFor();
+  assert.equal(await field(attrs, '宽度').inputValue(), '2');
+  await button(attrs, '取消').click();
+  console.log(engine, 'folders, raw and raster Part 1 import, Worker encode, metadata, preserved pixels and compact editing after reopen: OK');
 }
 
 function watchCatalogWorkers(page) {
@@ -1091,7 +1253,15 @@ async function check(engine, files, byteLengths) {
         errors.push(error.message);
         console.error(engine.name(), 'page error', error.message);
       });
-      await task(page);
+      try {
+        await task(page);
+      } catch (error) {
+        if (screenshots) {
+          fs.mkdirSync(screenshots, { recursive: true });
+          await page.screenshot({ path: path.join(screenshots, `rsb-${engine.name()}-${scope}-failure.png`) }).catch(() => {});
+        }
+        throw error;
+      }
       assert.deepEqual(errors, []);
       await page.close();
     };
@@ -1119,6 +1289,10 @@ async function check(engine, files, byteLengths) {
       await run(page => packetOperations(page, engine.name()));
       return;
     }
+    if (scope === 'contents') {
+      await run(page => packetContents(page, engine.name()));
+      return;
+    }
     if (scope !== 'large') {
       await run(page => small(page, engine.name()));
       await run(page => sortResources(page, engine.name()));
@@ -1127,6 +1301,7 @@ async function check(engine, files, byteLengths) {
       await run(page => physicalFiles(page, engine.name()));
       await run(page => fileNavigation(page, engine.name()));
       await run(page => packetOperations(page, engine.name()));
+      await run(page => packetContents(page, engine.name()));
     }
     if (scope !== 'small') await run(page => large(page, engine.name(), ...files, byteLengths));
   } finally {
@@ -1135,7 +1310,7 @@ async function check(engine, files, byteLengths) {
 }
 
 (async () => {
-  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'navigation', 'packets', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
+  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'navigation', 'packets', 'contents', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
   if (scope !== 'real') assert.ok(fs.existsSync(fixture), `Generate the RSB edit fixture first: ${fixture}`);
   const realFiles = [process.env.RSB_REAL_FIRST, process.env.RSB_REAL_SECOND];
   if (scope === 'real') {
