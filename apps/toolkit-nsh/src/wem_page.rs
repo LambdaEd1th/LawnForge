@@ -5,7 +5,7 @@ use wem_tool::model::{self, TargetOption};
 
 use crate::{
     archive_forms,
-    converter::{self as ui, CODE, DOWNLOAD, FILE, FOLDER, Tone},
+    converter::{self as ui, CODE, DOWNLOAD, FILE, Tone},
     ui::{Palette, button, card, icon, label},
     wem_playback::{BARS, Playback},
     wem_workspace::{Document, Tab, Workspace},
@@ -13,7 +13,8 @@ use crate::{
 
 const AUDIO: &str =
     "M9 18V5l12-2v13m-12 2a3 3 0 1 0-6 0a3 3 0 0 0 6 0Zm12-2a3 3 0 1 0-6 0a3 3 0 0 0 6 0Z";
-const DISC: &str = "M12 2a10 10 0 1 0 0 20a10 10 0 0 0 0-20Zm0 8a2 2 0 1 0 0 4a2 2 0 0 0 0-4Z";
+const OPEN_AUDIO: &str =
+    "M3 7a3 3 0 0 1 3-3h4l2 2h6a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7Zm0 3h18";
 const PLAY: &str = "M8 5l12 7-12 7V5Z";
 const PAUSE: &str = "M8 5h3v14H8zm7 0h3v14h-3z";
 const VOLUME: &str = "M3 9h4l5-4v14l-5-4H3V9Zm12-1a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14";
@@ -22,27 +23,33 @@ const CONVERT: &str = "M3 7h17l-4-4m5 14H4l4 4";
 
 pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
     let page = ui::frame(width, 10.0)
-        .pt(px(if width <= 560.0 { 7.0 } else { 11.0 }))
+        .style_when(
+            move || state.active.get().is_none(),
+            |style| {
+                style
+                    .px(px(12.0))
+                    .pb(px(if width <= 820.0 { 10.0 } else { 22.0 }))
+            },
+        )
+        .pt(move || {
+            px(match (state.active.get().is_none(), width <= 560.0) {
+                (true, _) => 12.0,
+                (false, true) => 7.0,
+                (false, false) => 11.0,
+            })
+        })
         .child(when(
             move || state.tabs.with(|tabs| !tabs.is_empty()),
             move || tabs(state, palette, width),
         ))
         .child(
             ui::workspace_card(palette, state.io, "松开以打开音频")
-                .bg(move || {
-                    if state.active.get().is_some() {
-                        rgba(0)
-                    } else {
-                        rgb(palette.card)
-                    }
-                })
-                .border_color(move || {
-                    if state.active.get().is_some() {
-                        rgba(0)
-                    } else {
-                        rgb(palette.border)
-                    }
-                })
+                .bg(rgba(0))
+                .border_color(rgba(0))
+                .style_when(
+                    move || state.active.get().is_none(),
+                    |style| style.border(px(0.0)),
+                )
                 .child(dynamic(move || match state.active.get() {
                     Some(tab) => loaded(state, tab, palette, width),
                     None => empty(state, palette, width),
@@ -126,27 +133,223 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
 }
 
 fn empty(state: Workspace, palette: Palette, width: f32) -> View {
-    let narrow = width <= 820.0;
-    let disc = if narrow { 136.0 } else { 242.0 };
-    view().flex_1().min_h(px(0.0)).p(px(16.0)).items_center().justify_center()
-        .child(scroll().max_h(percentage(1.0)).min_h(px(0.0)).w_full().child(
-            view().when(!narrow, |v| v.flex_row())
-                .w_full().justify_center().items_center().gap(px(if narrow { 14.0 } else { 52.0 }))
-                .child(view().w(px(disc)).h(px(disc)).rounded(px(disc / 2.0))
-                    .border_1().border_color(rgb(palette.border))
-                    .bg_radial().gradient_from(rgb(palette.control_hover)).gradient_to(rgb(palette.card))
-                    .items_center().justify_center()
-                    .child(icon(DISC, palette.accent_text, disc * 0.70)))
-                .child(view().min_w(px(0.0)).max_w(px(500.0)).gap(px(10.0)).when(narrow, |v| v.items_center())
-                    .child(ui::kicker(palette, "AUDIO WORKSPACE"))
-                    .child(label("打开音频，立即播放或转换", 24.0, 745, palette.ink).when(narrow, |text| text.text_center()))
-                    .child(label("WEM 可按内部编码导出为 WAV、Ogg 或 AAC；WAV、Ogg 与 AAC 也可以重新封装为 WEM。", 11.0, 530, palette.muted)
-                        .when(narrow, |text| text.text_center()))
-                    .child(view().flex_row().flex_wrap().gap(px(6.0)).children(["WEM", "WAV", "OGG", "M4A / AAC"].map(|tag| pill(palette, tag))))
-                    .child(ui::action(palette, "选择音频", Some(FOLDER), true, move || state.choose())
-                        .test_id("wem-open").mt(px(5.0)).disabled(move || state.io.busy.get()))
-                    .child(label("也可以将文件拖到此处", 10.0, 525, palette.faint))),
-        ))
+    let stacked = width <= 820.0;
+    let phone = width <= 560.0;
+    let viewport = window().width.0.max(width);
+    let padding = (viewport * 0.07).clamp(30.0, 90.0);
+    let gap = (viewport * 0.07).clamp(30.0, 100.0);
+    let track = ((width - 26.0 - 2.0 * padding - gap) * (8.0 / 17.0)).max(220.0);
+    let title_size = if phone {
+        25.0
+    } else {
+        (viewport * 0.03).clamp(22.0, 38.0)
+    };
+    let panel_color = if palette.dark {
+        palette.control
+    } else {
+        palette.card
+    };
+    let card = card(palette, 24.0)
+        .bg(rgba(panel_color << 8 | 0xde))
+        .inline_style(background(if palette.dark {
+            "radial-gradient(circle at 27% 50%, #204240, transparent 31%)"
+        } else {
+            "radial-gradient(circle at 27% 50%, #e2f8f5, transparent 31%)"
+        }))
+        .test_id("wem-empty");
+    let art = empty_visual(palette, stacked, viewport);
+    let copy = empty_copy(state, palette, stacked, title_size);
+
+    if stacked {
+        view().flex_1().min_h(px(0.0)).child(
+            scroll().flex_1().min_h(px(0.0)).child(
+                card.min_h(px(if phone {
+                    610.0
+                } else {
+                    (window().height.0 - 122.0).max(540.0)
+                }))
+                .px(px(if phone { 18.0 } else { 30.0 }))
+                .py(px(if phone { 24.0 } else { 30.0 }))
+                .gap(px(10.0))
+                .child(view().flex_grow(1.0).justify_center().child(art.w_full()))
+                .child(
+                    view()
+                        .flex_grow(1.0)
+                        .justify_center()
+                        .items_center()
+                        .child(copy),
+                ),
+            ),
+        )
+    } else {
+        card.flex_1()
+            .min_h(px(0.0))
+            .flex_row()
+            .items_center()
+            .gap(px(gap))
+            .px(px(padding))
+            .child(art.w(px(track)).flex_shrink_0())
+            .child(copy.flex_1())
+    }
+}
+
+fn background(css: &str) -> nsh_core::element::Style {
+    let key = nsh_core::StyleKey::BackgroundImage;
+    nsh_core::element::Style::default().with(
+        key,
+        key.parse_value(nsh_core::StyleValue::Str(css))
+            .expect("valid WEM background gradient"),
+    )
+}
+
+fn empty_visual(palette: Palette, stacked: bool, viewport: f32) -> View {
+    // The legacy artwork is a grooved record and a translucent wave, not a file icon.
+    let disc = if stacked {
+        190.0
+    } else {
+        (viewport * 0.23).clamp(180.0, 270.0)
+    };
+    let panel = if palette.dark {
+        palette.control
+    } else {
+        palette.card
+    };
+    let shadow = |y, blur, spread, color| BoxShadow {
+        offset_y: px(y),
+        blur: px(blur),
+        spread: px(spread),
+        color,
+        ..Default::default()
+    };
+    let elevation = if palette.dark {
+        [
+            shadow(0.0, 0.0, 1.0, rgba(0xffffff14).into()),
+            shadow(4.0, 8.0, -2.0, rgba(0x00000059).into()),
+            shadow(16.0, 32.0, -10.0, rgba(0x00000073).into()),
+        ]
+    } else {
+        [
+            shadow(0.0, 0.0, 1.0, rgba(0x141a260f).into()),
+            shadow(4.0, 8.0, -2.0, rgba(0x141a261a).into()),
+            shadow(16.0, 32.0, -10.0, rgba(0x141a2638).into()),
+        ]
+    };
+    let wave_inset = percentage(if stacked { 0.15 } else { 0.03 });
+    let bar_color = rgba(palette.accent << 8 | 0xb8);
+    const LEGACY_WAVE: [u8; 17] = [
+        24, 42, 68, 36, 76, 52, 88, 45, 64, 30, 74, 56, 92, 48, 70, 34, 24,
+    ];
+    view().h(px(if stacked { 220.0 } else { 300.0 })).flex_shrink_0()
+        .items_center().justify_center().pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .child(
+            view().w(px(disc)).h(px(disc)).rounded_full().border_1()
+                .border_color(rgb(if palette.dark { 0x316d68 } else { 0x9ceade }))
+                .inline_style(background(if palette.dark {
+                    "repeating-radial-gradient(circle, transparent 0px 12px, #33ccbb14 13px 14px), radial-gradient(circle, #204240, transparent 68%)"
+                } else {
+                    "repeating-radial-gradient(circle, transparent 0px 12px, #33ccbb14 13px 14px), radial-gradient(circle, #e2f8f5, transparent 68%)"
+                }))
+                .shadow(elevation).items_center().justify_center().test_id("wem-record")
+                .child(view().w(percentage(0.28)).h(percentage(0.28)).rounded_full().border_1()
+                    .border_color(rgb(if palette.dark { 0x327c73 } else { 0x85d9ce }))
+                    .bg(rgb(palette.accent_soft)))
+                .child(view().absolute().w(percentage(0.08)).h(percentage(0.08))
+                    .left(percentage(0.46)).top(percentage(0.46)).rounded_full()
+                    .bg(rgb(palette.accent)).shadow([shadow(0.0, 28.0, 0.0, rgb(palette.accent).into())])),
+        )
+        .child(
+            view().absolute().left(wave_inset).right(wave_inset)
+                .bottom(percentage(if stacked { 0.04 } else { 0.16 }))
+                .h(px(82.0)).rounded(px(20.0)).border_1().border_color(rgb(palette.border))
+                .bg(rgba(panel << 8 | 0xd4)).backdrop_blur(px(18.0)).shadow(elevation)
+                .flex_row().justify_center().items_center().gap(px(6.0))
+                .test_id("wem-empty-wave")
+                .children(LEGACY_WAVE.map(|height| {
+                    view().w(px(4.0)).h(percentage(f32::from(18 + height / 3) / 100.0))
+                        .rounded(px(4.0)).bg(bar_color)
+                })),
+        )
+}
+
+fn empty_copy(state: Workspace, palette: Palette, stacked: bool, title_size: f32) -> View {
+    let format = |name| {
+        view()
+            .h(px(30.0))
+            .px(px(12.0))
+            .justify_center()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.control))
+            .child(
+                label(name, 11.0, 600, palette.muted)
+                    .font_family("monospace")
+                    .number_of_lines(1),
+            )
+    };
+    const CHOOSE: &str = "选择音频";
+    const BUTTON_INK: u32 = 0x072925;
+    view()
+        .min_w(px(0.0))
+        .max_w(px(470.0))
+        .items_start()
+        .when(stacked, |view| view.items_center())
+        .test_id("wem-empty-copy")
+        .child(label("AUDIO WORKSPACE", 8.0, 800, palette.accent_text).letter_spacing(px(1.2)))
+        .child(
+            label("打开音频，立即播放或转换", title_size, 700, palette.ink)
+                .line_height(px(title_size * 1.18))
+                .letter_spacing(px(-title_size * 0.035))
+                .mt(px(8.0))
+                .mb(px(12.0))
+                .role(AccessibilityRole::Header)
+                .when(stacked, |text| text.text_center()),
+        )
+        .child(
+            label(
+                "WEM 可按内部编码导出为 WAV、Ogg 或 AAC；WAV、Ogg 与 AAC 也可以重新封装为 WEM。",
+                11.0,
+                400,
+                palette.muted,
+            )
+            .line_height(px(19.25))
+            .when(stacked, |text| text.text_center()),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(7.0))
+                .items_center()
+                .my(px(20.0))
+                .when(stacked, |view| view.justify_center())
+                .child(format("WEM"))
+                .child(label("↔", 11.0, 400, palette.faint))
+                .children(["WAV", "OGG", "M4A / AAC"].map(format)),
+        )
+        .child(
+            button(CHOOSE, move || state.choose())
+                .h(px(42.0))
+                .w(px(132.0))
+                .rounded(px(14.0))
+                .focusable(true)
+                .bg_linear(deg(135.0))
+                .gradient_from(rgb(palette.accent))
+                .gradient_to(rgb(palette.accent_text))
+                .shadow([BoxShadow {
+                    offset_y: px(10.0),
+                    blur: px(24.0),
+                    color: rgba(palette.accent << 8 | 0x2b).into(),
+                    ..Default::default()
+                }])
+                .test_id("wem-open")
+                .disabled(move || state.io.busy.get())
+                .disabled_style(|s| s.opacity(0.48))
+                .child(icon(OPEN_AUDIO, BUTTON_INK, 17.0))
+                .child(label(CHOOSE, 10.0, 800, BUTTON_INK)),
+        )
+        .child(label("也可以将文件拖到此处", 8.0, 400, palette.faint).mt(px(9.0)))
 }
 
 fn loaded(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {

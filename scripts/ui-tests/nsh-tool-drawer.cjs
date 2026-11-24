@@ -3,6 +3,91 @@ const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
+const positionKey = 'ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1';
+
+async function checkPosition(browser) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'en-US' });
+  try {
+    const id = name => page.getByTestId(name);
+    const panel = id('tool-drawer-panel').filter({ visible: true });
+    const settle = () => page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const currentY = async handle => (await handle.boundingBox()).y;
+    const stored = () => page.evaluate(key => localStorage.getItem(key), positionKey);
+    const equalY = (actual, expected, label) =>
+      assert.ok(Math.abs(actual - expected) <= 1, `${label}: got y=${actual}, expected ${expected}`);
+    const go = async (name, workspace) => {
+      const sidebar = id('toolkit-sidebar');
+      await id('toolkit-nav-toggle').waitFor();
+      if (!(await sidebar.isVisible())) await id('toolkit-nav-toggle').click();
+      await sidebar.getByRole('button', { name, exact: true }).click();
+      const handle = id(workspace).getByTestId('tool-drawer-handle');
+      await handle.waitFor();
+      await settle();
+      return handle;
+    };
+
+    await page.goto(url);
+    const rsb = await go('RSB Archive', 'rsb-workspace');
+    equalY(await currentY(rsb), 164, 'fresh wide handle uses the legacy 76 px offset');
+    const newton = await go('NEWTON Manifest', 'newton-workspace');
+    equalY(await currentY(newton), 164, 'NEWTON uses the shared default');
+    assert.equal(await stored(), null, 'layout alone does not write a preference');
+
+    const box = await newton.boundingBox();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (let dy = 10; dy <= 140; dy += 10) {
+      await page.mouse.move(x, y + dy);
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    }
+    const dragged = await currentY(newton);
+    equalY(dragged, box.y + 140, 'handle follows a live drag before pointer-up');
+    assert.equal(await stored(), null, 'the live drag has not been persisted');
+    await page.mouse.up();
+    await settle();
+    assert.equal(await newton.getAttribute('aria-expanded'), 'false', 'drag does not open the panel');
+    assert.equal(await panel.isVisible(), false);
+    const dragRatio = Number(await stored());
+    assert.ok(dragRatio > 0 && dragRatio < 1, 'pointer-up saves a normalized position');
+
+    const pak = await go('PAK Archive', 'pak-workspace');
+    equalY(await currentY(pak), dragged, 'other tools share the dragged position');
+    await pak.focus();
+    await page.keyboard.press('ArrowDown');
+    await settle();
+    equalY(await currentY(pak), dragged + 16, 'ArrowDown moves the handle by 16 px');
+    await page.keyboard.press('Shift+ArrowDown');
+    await settle();
+    equalY(await currentY(pak), dragged + 56, 'Shift+ArrowDown moves the handle by 40 px');
+    const wide = await currentY(pak);
+    const keyboardRatio = await stored();
+    assert.ok(Number(keyboardRatio) > dragRatio, 'keyboard movement updates storage immediately');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settle();
+    const narrow = await currentY(pak);
+    assert.ok(narrow < wide && narrow > 200, 'resizing maps the same ratio to a shorter rail');
+    assert.equal(await stored(), keyboardRatio, 'resize does not rewrite the position');
+    await page.reload();
+    const reloaded = await go('RTON Editor', 'rton-workspace');
+    equalY(await currentY(reloaded), narrow, 'reload restores the existing legacy storage key');
+
+    await reloaded.focus();
+    await page.keyboard.press('Home');
+    await settle();
+    assert.equal(await stored(), '0');
+    await page.keyboard.press('End');
+    await settle();
+    assert.equal(await stored(), '1');
+    assert.ok(await currentY(reloaded) + box.height < 844, 'End does not clip the handle at the bottom');
+    console.log(browser.browserType().name(), 'shared handle default, live drag, ratio restore and keyboard stepping: OK');
+  } finally {
+    await page.close();
+  }
+}
 
 async function check(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
@@ -86,6 +171,7 @@ async function check(engine) {
     await focus('tool-drawer-handle');
     assert.deepEqual(failures, []);
     console.log(engine.name(), 'desktop tool dock, compact modal, keyboard/backdrop focus and retained RTON route: OK');
+    await checkPosition(browser);
   } finally {
     await browser.close();
   }

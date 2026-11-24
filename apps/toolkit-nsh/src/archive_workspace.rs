@@ -88,7 +88,7 @@ impl Workspace {
             kind,
             handoff,
             io: FileIo::new(),
-            drawer: ToolDrawer::at(74.0),
+            drawer: ToolDrawer::new(),
             tabs,
             active: signal(None),
             dialog: signal(None),

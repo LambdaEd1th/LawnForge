@@ -3,10 +3,13 @@ use nsh_core::platform::Appearance;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod legacy_appearance;
 
+const DRAWER_HANDLE_KEY: &str = "ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1";
+
 #[derive(Clone, Copy)]
 pub(crate) enum Preference {
     Locale,
     Appearance,
+    DrawerHandle,
     #[cfg(not(target_arch = "wasm32"))]
     WindowSize,
 }
@@ -29,6 +32,7 @@ impl Preference {
         Some(dir.join(match self {
             Self::Locale => "locale",
             Self::Appearance => "appearance",
+            Self::DrawerHandle => "tool-drawer-handle-ratio",
             Self::WindowSize => "window-size",
         }))
     }
@@ -40,6 +44,7 @@ impl Preference {
         match self {
             Self::Locale => "ed1ths-pvz-toolkit-locale",
             Self::Appearance => "ed1ths-pvz-toolkit-appearance",
+            Self::DrawerHandle => DRAWER_HANDLE_KEY,
         }
     }
 }
@@ -105,6 +110,83 @@ pub(crate) fn save_appearance(appearance: Appearance) {
             Appearance::Dark => "dark",
         },
     );
+}
+
+fn parse_drawer_handle_ratio(value: &str) -> Option<f32> {
+    let ratio: f32 = value.trim().parse().ok()?;
+    ratio.is_finite().then(|| ratio.clamp(0.0, 1.0))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn decode_legacy_drawer_handle(bytes: &[u8]) -> Option<String> {
+    if bytes.len() > 128 {
+        return None;
+    }
+    let narrow = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(parse_drawer_handle_ratio);
+    narrow
+        .or_else(|| {
+            let (units, remainder) = bytes.as_chunks::<2>();
+            if !remainder.is_empty() {
+                return None;
+            }
+            let units: Vec<_> = units.iter().copied().map(u16::from_le_bytes).collect();
+            parse_drawer_handle_ratio(&String::from_utf16(&units).ok()?)
+        })
+        .map(|ratio| ratio.to_string())
+}
+
+pub(crate) fn drawer_handle_ratio() -> Option<f32> {
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let value = if std::env::var_os("PVZ_TOOLKIT_CONFIG_DIR").is_none() {
+        Preference::DrawerHandle.path().and_then(|path| {
+            legacy_appearance::read_or_import(&path, || {
+                legacy_appearance::from_system_profile_value(
+                    DRAWER_HANDLE_KEY,
+                    decode_legacy_drawer_handle,
+                )
+            })
+        })
+    } else {
+        read(Preference::DrawerHandle)
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    let value = read(Preference::DrawerHandle);
+    value.as_deref().and_then(parse_drawer_handle_ratio)
+}
+
+pub(crate) fn save_drawer_handle_ratio(ratio: f32) {
+    save(Preference::DrawerHandle, &ratio.to_string());
+}
+
+#[cfg(test)]
+mod drawer_handle_tests {
+    use super::*;
+
+    #[test]
+    fn drawer_ratio_is_finite_and_clamped() {
+        assert_eq!(parse_drawer_handle_ratio(" 0.25\n"), Some(0.25));
+        assert_eq!(parse_drawer_handle_ratio("-0.1"), Some(0.0));
+        assert_eq!(parse_drawer_handle_ratio("1.2"), Some(1.0));
+        for invalid in ["", "NaN", "Infinity", "oops"] {
+            assert_eq!(parse_drawer_handle_ratio(invalid), None);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn drawer_ratio_accepts_both_legacy_storage_encodings() {
+        assert_eq!(
+            decode_legacy_drawer_handle(b"0.25").as_deref(),
+            Some("0.25")
+        );
+        assert_eq!(
+            decode_legacy_drawer_handle(&[b'0', 0, b'.', 0, b'5', 0]).as_deref(),
+            Some("0.5")
+        );
+        assert_eq!(decode_legacy_drawer_handle(b"NaN"), None);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

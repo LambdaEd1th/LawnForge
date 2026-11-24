@@ -72,6 +72,7 @@ function controls(page, engine) {
 
 async function wem(page, h) {
   await h.route('WEM Audio');
+  await wemEmptyLayout(page, h);
   const wav = tone(440, 5);
   await h.pick(h.id('wem-open'), 'tone.wav', wav);
   await h.id('wem-ready').waitFor();
@@ -121,6 +122,41 @@ async function wem(page, h) {
   await h.id('wem-convert').click();
   const alternate = await h.download(h.id('wem-save'), 'alternate.wem');
   return { wire, alternate };
+}
+
+async function wemEmptyLayout(page, h) {
+  const bounds = async name => {
+    const node = h.id(name);
+    await node.waitFor();
+    const box = await node.boundingBox();
+    assert.ok(box, `${name} has a visible box`);
+    return box;
+  };
+  await h.id('wem-empty-copy').getByText('↔', { exact: true }).waitFor();
+  const record = await bounds('wem-record');
+  const wave = await bounds('wem-empty-wave');
+  const copy = await bounds('wem-empty-copy');
+  const button = await bounds('wem-open');
+  assert.ok(record.x + record.width < copy.x, 'desktop places the record beside the copy');
+  assert.ok(wave.y < record.y + record.height && wave.width > record.width,
+    'desktop waveform overlaps the vinyl and spans the artwork column');
+  assert.ok(Math.abs(button.width - 132) < 2 && Math.abs(button.height - 42) < 2,
+    'preserve the compact 132 × 42 audio picker');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => {
+    const box = name => document.querySelector('[data-testid="' + name + '"]')?.getBoundingClientRect();
+    const record = box('wem-record'), copy = box('wem-empty-copy');
+    return record && copy && record.bottom < copy.top;
+  });
+  const panel = await bounds('wem-empty');
+  const phoneButton = await bounds('wem-open');
+  assert.ok(Math.abs(panel.height - 610) < 2, 'compact panel restores the original 610-point layout');
+  assert.ok(Math.abs(phoneButton.x + phoneButton.width / 2 - 195) < 2,
+    'compact picker stays centered and below the artwork');
+  assert.ok(phoneButton.y + phoneButton.height < panel.y + panel.height);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await page.setViewportSize({ width: 1440, height: 960 });
 }
 
 function u32s(...values) {

@@ -426,7 +426,7 @@ impl Workspace {
         });
         Self {
             io: FileIo::new(),
-            drawer: ToolDrawer::centered(),
+            drawer: ToolDrawer::new(),
             tabs,
             active: signal(None),
             discard: signal(None),

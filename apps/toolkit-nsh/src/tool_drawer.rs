@@ -1,7 +1,10 @@
 //! The floating tool panel shared by tool workspaces.
-use nsh_core::prelude::*;
+use nsh_core::{keymap::Keystroke, prelude::*};
 
-use crate::ui::{Palette, button, icon, island, label};
+use crate::{
+    preferences,
+    ui::{Palette, button, icon, island, label},
+};
 
 const SLIDERS: &str = "M4 5h7m4 0h5M4 12h3m4 0h9M4 19h12m4 0h1M11 3v4m-4 3v4m9 3v4";
 const NEXT: &str = "m9 6 6 6-6 6";
@@ -9,11 +12,80 @@ const PREVIOUS: &str = "m15 6-6 6 6 6";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
 const DOCK_BREAKPOINT: f32 = 1024.0;
 const DOCK_INSET: f32 = 346.0;
+const HANDLE_TOP: f32 = 76.0;
+const HANDLE_HEIGHT: f32 = 120.0;
+const EDGE_INSET: f32 = 12.0;
+const DRAG_THRESHOLD: f32 = 4.0;
+
+#[derive(Clone, Copy)]
+struct HandlePosition(Signal<Option<f32>>);
+
+impl HandlePosition {
+    fn new() -> Self {
+        Self(signal(preferences::drawer_handle_ratio()))
+    }
+
+    fn persist(self) {
+        if let Some(ratio) = self.0.get_untracked() {
+            preferences::save_drawer_handle_ratio(ratio);
+        }
+    }
+}
+
+/// The handle moves between tools, but each tool keeps its own open state.
+pub(crate) fn provide_handle_position() {
+    provide_context(HandlePosition::new());
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HandleRail {
+    min: f32,
+    max: f32,
+}
+
+impl HandleRail {
+    fn new(height: f32, narrow: bool, dock_open: bool) -> Self {
+        let last = (height - HANDLE_HEIGHT).max(0.0);
+        let root_min = EDGE_INSET.min(last);
+        let root_max = (last - EDGE_INSET).max(root_min);
+        // Keep the handle on the straight edge, clear of rounded corners.
+        let corner = if narrow && !dock_open { 22.0 } else { 28.0 };
+        let dock_gap = if dock_open { EDGE_INSET } else { 0.0 };
+        let min = root_min.max(corner);
+        let max = root_max.min(last - corner - dock_gap);
+        if min <= max {
+            Self { min, max }
+        } else {
+            let center = ((last - dock_gap) / 2.0).clamp(root_min, root_max);
+            Self {
+                min: center,
+                max: center,
+            }
+        }
+    }
+
+    fn top(self, ratio: Option<f32>) -> f32 {
+        ratio.map_or_else(
+            || HANDLE_TOP.clamp(self.min, self.max),
+            |ratio| self.min + (self.max - self.min) * ratio,
+        )
+    }
+
+    fn ratio(self, top: f32) -> Option<f32> {
+        (self.max > self.min).then(|| ((top - self.min) / (self.max - self.min)).clamp(0.0, 1.0))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct HandleDrag {
+    top: f32,
+    pointer_y: f32,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct ToolDrawer {
     pub open: Signal<bool>,
-    top: Signal<Option<f32>>,
+    position: HandlePosition,
     handle: ElementRef,
     close_button: ElementRef,
     owner: Owner,
@@ -21,21 +93,10 @@ pub(crate) struct ToolDrawer {
 
 impl ToolDrawer {
     pub(crate) fn new() -> Self {
-        Self::at(28.0)
-    }
-
-    pub(crate) fn at(top: f32) -> Self {
-        Self::with_top(Some(top))
-    }
-
-    pub(crate) fn centered() -> Self {
-        Self::with_top(None)
-    }
-
-    fn with_top(top: Option<f32>) -> Self {
         Self {
             open: signal(false),
-            top: signal(top),
+            position: use_context::<HandlePosition>()
+                .unwrap_or_else(|| HandlePosition(signal(None))),
             handle: element_ref(),
             close_button: element_ref(),
             owner: Owner::current(),
@@ -48,10 +109,6 @@ impl ToolDrawer {
         } else {
             resting
         })
-    }
-
-    fn default_top() -> f32 {
-        ((window().height.0 - 218.0) / 2.0).max(0.0)
     }
 
     fn toggle(self) {
@@ -171,12 +228,48 @@ impl ToolDrawer {
         actions: impl Fn() -> E + 'static,
     ) -> impl IntoElement {
         let docked = width >= DOCK_BREAKPOINT;
+        let viewport_narrow = window().width.0 <= 720.0;
+        let [_, origin_y] = crate::shell::drawer_workspace_origin(window().width.0, width);
+        let height = signal((window().height.0 - origin_y - EDGE_INSET).max(0.0));
+        let rail =
+            move |height| HandleRail::new(height, viewport_narrow, docked && self.open.get());
+        let drag = signal(None::<HandleDrag>);
+        let move_handle = move |event: &ResponderEvent| {
+            if let Some(start) = drag.get_untracked()
+                && let Some(ratio) = untracked(|| {
+                    rail(height.get()).ratio(start.top + event.page.y.0 - start.pointer_y)
+                })
+            {
+                self.position.0.set(Some(ratio));
+            }
+        };
+        let finish_drag = move || {
+            if drag.get_untracked().is_some() {
+                drag.set(None);
+                self.position.persist();
+            }
+        };
         // These are siblings, not a fullscreen hit target around the
         // collapsed handle. Canvas and timeline remain directly interactive.
         view()
             .absolute()
             .inset_0()
             .pointer_events(PointerEvents::None)
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let measured = bounds.size.height.0;
+                if measured != height.get_untracked() {
+                    height.set(measured);
+                }
+                // Choose the same fresh offset as the original CSS, then
+                // keep its normalized position on resize. Don't store a
+                // preference until the user actually adjusts the handle.
+                if self.position.0.get_untracked().is_none()
+                    && !self.open.get_untracked()
+                    && let Some(ratio) = rail(measured).ratio(HANDLE_TOP)
+                {
+                    self.position.0.set(Some(ratio));
+                }
+            })
             .child(when(
                 move || self.open.get(),
                 move || {
@@ -222,9 +315,9 @@ impl ToolDrawer {
                     })
                     .absolute()
                     .left(move || px(if self.open.get() { 332.0 } else { 0.0 }))
-                    .top(move || px(self.top.get().unwrap_or_else(Self::default_top)))
+                    .top(move || px(rail(height.get()).top(self.position.0.get())))
                     .w(px(44.0))
-                    .h(px(120.0))
+                    .h(px(HANDLE_HEIGHT))
                     .gap(px(3.0))
                     .flex_col()
                     .pointer_events(PointerEvents::Auto)
@@ -235,22 +328,70 @@ impl ToolDrawer {
                     .bg(rgb(palette.card))
                     .shadow_sm()
                     .focusable(true)
+                    .style_when(
+                        move || drag.get().is_some(),
+                        |style| style.cursor(Cursor::Grabbing),
+                    )
+                    .capture_keys(KeyCapture::keys(
+                        [
+                            "up",
+                            "down",
+                            "shift+up",
+                            "shift+down",
+                            "home",
+                            "end",
+                            "shift+home",
+                            "shift+end",
+                        ]
+                        .into_iter()
+                        .filter_map(|key| Keystroke::parse_with(key, false).ok()),
+                    ))
                     .on_key_down(move |event: &KeyEvent| {
-                        if event.key.as_str() == "Escape" {
+                        let key = event.key.as_str();
+                        if key == "Escape" {
                             self.dismiss();
+                            return;
+                        }
+                        if event.modifiers.ctrl || event.modifiers.cmd || event.modifiers.alt {
+                            return;
+                        }
+                        let rail = untracked(|| rail(height.get()));
+                        let top = rail.top(self.position.0.get_untracked());
+                        let step = if event.modifiers.shift { 40.0 } else { 16.0 };
+                        let next = match key {
+                            "ArrowUp" => top - step,
+                            "ArrowDown" => top + step,
+                            "Home" => rail.min,
+                            "End" => rail.max,
+                            _ => return,
+                        };
+                        if let Some(ratio) = rail.ratio(next) {
+                            self.position.0.set(Some(ratio));
+                            self.position.persist();
                         }
                     })
-                    .on_pan_end(move |event: &PanEvent| {
-                        let displacement = event.translation.y.0;
-                        if !event.cancelled && displacement.abs() >= 4.0 {
-                            self.top.update(|top| {
-                                *top = Some(
-                                    (top.unwrap_or_else(Self::default_top) + displacement)
-                                        .clamp(0.0, (window().height.0 - 230.0).max(0.0)),
-                                );
-                            });
-                        }
+                    .claim_touches(
+                        TouchClaim::on_pan(PanActivation {
+                            active_offset_y: Some(px(DRAG_THRESHOLD)),
+                            ..Default::default()
+                        })
+                        .ask(move |request: &ClaimRequest| {
+                            let rail = untracked(|| rail(height.get()));
+                            if rail.max > rail.min && request.event.gesture.active_touches == 1 {
+                                drag.set(Some(HandleDrag {
+                                    top: rail.top(self.position.0.get_untracked()),
+                                    pointer_y: request.event.gesture.origin.y.0,
+                                }));
+                                request.claim();
+                            }
+                        }),
+                    )
+                    .on_responder_move(move_handle)
+                    .on_responder_release(move |event: &ResponderEvent| {
+                        move_handle(event);
+                        finish_drag();
                     })
+                    .on_responder_terminate(move |_: &ResponderEvent| finish_drag())
                     .child(icon(SLIDERS, palette.accent_text, 14.0))
                     .child(dynamic(move || {
                         let title = nsh_core::t!("toolbar-label");
@@ -286,6 +427,37 @@ impl ToolDrawer {
                         )
                     })),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measured_rail_keeps_the_legacy_default_and_maps_a_ratio_across_layouts() {
+        let wide = HandleRail::new(860.0, false, false);
+        let dock = HandleRail::new(860.0, false, true);
+        let compact = HandleRail::new(750.0, true, false);
+        assert_eq!(wide.top(None), 76.0);
+        assert_eq!(compact.top(None), 76.0);
+        let ratio = wide.ratio(216.0);
+        assert_eq!(wide.top(ratio), 216.0);
+        assert!(compact.top(ratio) < wide.top(ratio));
+        assert!(dock.top(ratio) < wide.top(ratio));
+        assert_eq!(wide.ratio(-20.0), Some(0.0));
+        assert_eq!(wide.ratio(1000.0), Some(1.0));
+        assert!(dock.top(Some(1.0)) + HANDLE_HEIGHT <= 860.0 - EDGE_INSET);
+    }
+
+    #[test]
+    fn rails_too_short_to_move_collapse_without_overwriting_a_ratio() {
+        let short = HandleRail::new(145.0, true, false);
+        assert_eq!(short.top(Some(0.0)), short.top(Some(1.0)));
+        assert_eq!(short.ratio(12.0), None);
+        assert!(short.top(None) + HANDLE_HEIGHT <= 145.0);
+        let shorter = HandleRail::new(90.0, false, true);
+        assert_eq!(shorter.top(None), 0.0);
     }
 }
 

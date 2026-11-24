@@ -6,35 +6,35 @@ use std::{
     time::SystemTime,
 };
 
-use super::{KEY, decode};
-
 const OLD_DB: &str = "dioxus_index.html_0.localstorage";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn linux(data_home: &Path) -> Option<&'static str> {
+pub(super) fn linux<T>(data_home: &Path, key: &str, decode: fn(&[u8]) -> Option<T>) -> Option<T> {
     // The released Linux executable's name is used as WebKitGTK's data dir.
     query(
         &data_home
             .join("pvz-toolkit")
             .join("localstorage")
             .join(OLD_DB),
+        key,
+        decode,
     )
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn macos(home: &Path) -> Option<&'static str> {
+pub(super) fn macos<T>(home: &Path, key: &str, decode: fn(&[u8]) -> Option<T>) -> Option<T> {
     let webkit = home.join("Library/WebKit");
     ["io.github.lambdaed1th.pvz-toolkit", "pvz-toolkit"]
         .into_iter()
-        .find_map(|name| macos_store(&webkit.join(name).join("WebsiteData")))
+        .find_map(|name| macos_store(&webkit.join(name).join("WebsiteData"), key, decode))
 }
 
 #[cfg(any(target_os = "macos", test))]
 const ORIGIN: &[u8] = b"\x06\0\0\0\x01dioxus\x0a\0\0\0\x01index.html\0";
 
 #[cfg(any(target_os = "macos", test))]
-fn macos_store(store: &Path) -> Option<&'static str> {
+fn macos_store<T>(store: &Path, key: &str, decode: fn(&[u8]) -> Option<T>) -> Option<T> {
     // WebKit's partitioned layout uses a salted hash for the first-party
     // origin and repeats it for its own storage. Read the sidecar before
     // selecting a database so other sites in the old app are excluded.
@@ -70,7 +70,7 @@ fn macos_store(store: &Path) -> Option<&'static str> {
     // layouts exist, favor the more recently written setting.
     hashed
         .chain(std::iter::once(store.join("LocalStorage").join(OLD_DB)))
-        .filter_map(|path| Some((latest_write(&path)?, query(&path)?)))
+        .filter_map(|path| Some((latest_write(&path)?, query(&path, key, decode)?)))
         .max_by_key(|(time, _)| *time)
         .map(|(_, mode)| mode)
 }
@@ -124,7 +124,7 @@ fn copy_file(source: &Path, destination: &Path, length: u64) -> Option<()> {
     (copied == length).then_some(())
 }
 
-fn query(path: &Path) -> Option<&'static str> {
+fn query<T>(path: &Path, key: &str, decode: fn(&[u8]) -> Option<T>) -> Option<T> {
     let wal = wal_path(path)?;
     let before = snapshot_state(path, &wal)?;
     let ((database_len, _), journal) = before;
@@ -153,7 +153,7 @@ fn query(path: &Path) -> Option<&'static str> {
     .ok()?;
     db.query_row(
         "SELECT CAST(value AS BLOB) FROM ItemTable WHERE key = ?1 LIMIT 1",
-        [KEY],
+        [key],
         |row| Ok(decode(row.get_ref(0)?.as_blob()?)),
     )
     .ok()
@@ -162,7 +162,9 @@ fn query(path: &Path) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{KEY, decode};
     use super::*;
+    use crate::preferences::{DRAWER_HANDLE_KEY, decode_legacy_drawer_handle};
 
     fn create(path: &Path, bytes: &[u8]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -181,8 +183,19 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("pvz-toolkit/localstorage").join(OLD_DB);
         create(&path, b"d\0a\0r\0k\0");
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO ItemTable VALUES (?1, ?2)",
+                rusqlite::params![DRAWER_HANDLE_KEY, b"0.25"],
+            )
+            .unwrap();
         let bytes = fs::read(&path).unwrap();
-        assert_eq!(linux(temp.path()), Some("dark"));
+        assert_eq!(linux(temp.path(), KEY, decode), Some("dark"));
+        assert_eq!(
+            linux(temp.path(), DRAWER_HANDLE_KEY, decode_legacy_drawer_handle).as_deref(),
+            Some("0.25")
+        );
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert!(!wal_path(&path).unwrap().exists());
     }
@@ -206,7 +219,7 @@ mod tests {
         let wal = wal_path(&path).unwrap();
         let raw = fs::read(&path).unwrap();
         let log = fs::read(&wal).unwrap();
-        assert_eq!(linux(temp.path()), Some("dark"));
+        assert_eq!(linux(temp.path(), KEY, decode), Some("dark"));
         assert_eq!(fs::read(&path).unwrap(), raw);
         assert_eq!(fs::read(&wal).unwrap(), log);
     }
@@ -234,20 +247,20 @@ mod tests {
                 .join(OLD_DB),
             b"dark",
         );
-        assert_eq!(macos(temp.path()), Some("light"));
+        assert_eq!(macos(temp.path(), KEY, decode), Some("light"));
     }
 
     #[test]
     fn reads_captured_webkit_profiles_if_available() {
         if let Some(home) = std::env::var_os("NSH_TEST_LEGACY_MAC_HOME") {
             assert!(
-                macos(Path::new(&home)).is_some(),
+                macos(Path::new(&home), KEY, decode).is_some(),
                 "no old setting in supplied macOS profile"
             );
         }
         if let Some(data) = std::env::var_os("NSH_TEST_LEGACY_LINUX_DATA") {
             assert!(
-                linux(Path::new(&data)).is_some(),
+                linux(Path::new(&data), KEY, decode).is_some(),
                 "no old setting in supplied Linux profile"
             );
         }

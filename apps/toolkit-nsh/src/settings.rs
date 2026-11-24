@@ -8,7 +8,7 @@ use std::{
 
 use nsh_base::{SelectItem, SelectValue, editor, select};
 use nsh_core::{
-    element::{ElementRef, after_answer, element_ref, modal},
+    element::{ElementRef, Style, StyleRefinement, after_answer, element_ref, modal},
     keymap::Keystroke,
     platform::HttpRequest,
     prelude::*,
@@ -19,12 +19,18 @@ use crate::{
     i18n::{self, I18n, LANGUAGES},
     preferences::{self, Preference},
     rton_page::editor_styles,
-    ui::{Palette, button, card, label},
+    ui::{Palette, button, card, icon, label},
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const API: &str = "https://api.github.com/repos/LambdaEd1th/ed1ths-pvz-toolkit/releases/latest";
 const RELEASE: &str = "https://github.com/LambdaEd1th/ed1ths-pvz-toolkit/releases/latest";
+pub(crate) const GEAR: &str = "M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z";
+const CLOSE: &str = "M6 18 18 6M6 6l12 12";
+
+pub(crate) fn selected_tab_ink(palette: Palette) -> u32 {
+    if palette.dark { 0x55e4d2 } else { 0x005d54 }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -214,33 +220,56 @@ pub(crate) fn panel(
     appearance: Signal<Appearance>,
 ) -> Modal {
     let title = i18n.t("settings-title");
+    let narrow = window().width.0 <= 720.0;
     modal()
         .animation(ModalAnimation::None)
         .label(title.clone())
         .close_on_escape(true)
         .close_on_backdrop_press(true)
         .on_cancel(move || state.dismiss())
-        .bg(rgba(0x00000066))
+        .bg(rgba(0x00000059))
         .items_center()
         .justify_center()
-        .px(px(12.0))
-        .py(px(12.0))
+        .p(px(if narrow { 12.0 } else { 16.0 }))
         .child(
-            card(palette, 26.0)
+            card(palette, if narrow { 24.0 } else { 28.0 })
                 .w_full()
-                .max_w(px(520.0))
-                .max_h(move || px((window().height.0 - 24.0).max(200.0)))
-                .gap(px(13.0))
-                .p(px(18.0))
+                .max_w(px(448.0))
+                .h(move || {
+                    let available = window().height.0;
+                    let cap = if narrow {
+                        available - 24.0
+                    } else {
+                        0.8 * available
+                    };
+                    px(520.0_f32.min(available - 32.0).min(cap).max(0.0))
+                })
+                .bg(rgba((palette.card << 8) | 0xf0))
                 .overflow_hidden()
-                .shadow_sm()
+                .shadow_lg()
                 .test_id("toolkit-settings")
                 .child(
                     view()
                         .flex_row()
+                        .flex_shrink_0()
                         .items_center()
                         .justify_between()
-                        .child(label(title, 19.0, 750, palette.ink))
+                        .pl(px(20.0))
+                        .pr(px(14.0))
+                        .py(px(13.0))
+                        .border_b_1()
+                        .border_color(rgb(palette.border))
+                        .bg_linear_to_r()
+                        .gradient_from(rgba((palette.accent << 8) | 0x19))
+                        .gradient_to(rgba(palette.accent << 8))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(9.0))
+                                .child(icon(GEAR, palette.accent_text, 17.0))
+                                .child(label(title, 16.0, 700, palette.ink).line_height(px(24.0))),
+                        )
                         .child(
                             button(i18n.t("settings-close"), move || state.dismiss())
                                 .element_ref(&state.close_button)
@@ -257,15 +286,17 @@ pub(crate) fn panel(
                                 .focusable(true)
                                 .w(px(32.0))
                                 .h(px(32.0))
-                                .rounded(px(10.0))
+                                .rounded(px(8.0))
                                 .hover(move |s| s.bg(rgb(palette.control_hover)))
-                                .child(label("×", 21.0, 600, palette.muted)),
+                                .child(icon(CLOSE, palette.muted, 16.0)),
                         ),
                 )
                 .child(
-                    view()
-                        .flex_row()
-                        .gap(px(5.0))
+                    segmented(palette)
+                        .gap(px(4.0))
+                        .mx(px(20.0))
+                        .mt(px(14.0))
+                        .test_id("toolkit-settings-tabs")
                         .role(AccessibilityRole::Tablist)
                         .label(i18n.t("settings-pages"))
                         .child(tab(
@@ -283,12 +314,15 @@ pub(crate) fn panel(
                             "toolkit-settings-logs",
                         )),
                 )
-                .child(scroll().min_h(px(0.0)).w_full().child(dynamic(
-                    move || match state.page.get() {
-                        Page::General => general(state, palette, i18n, locale, appearance),
-                        Page::Logs => log_page(state, palette, i18n),
-                    },
-                ))),
+                .child(dynamic(move || match state.page.get() {
+                    Page::General => scroll()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .child(general(state, palette, i18n, locale, appearance).p(px(20.0)))
+                        .into_element(),
+                    Page::Logs => log_page(state, palette, i18n).p(px(20.0)).into_element(),
+                })),
         )
 }
 
@@ -301,19 +335,38 @@ fn tab(state: Settings, palette: Palette, name: String, page: Page, id: &'static
             ..Default::default()
         })
         .test_id(id)
-        .h(px(34.0))
-        .px(px(13.0))
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(rgb(palette.border))
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(36.0))
+        .px(px(12.0))
+        .rounded(px(8.0))
         .bg(move || {
-            rgb(if state.page.get() == page {
-                palette.accent_soft
+            if state.page.get() == page {
+                rgb(palette.accent_soft)
             } else {
-                palette.control
-            })
+                rgba(0)
+            }
         })
-        .child(label(name, 12.0, 680, palette.ink))
+        .child(dynamic(move || {
+            label(
+                name.clone(),
+                12.0,
+                600,
+                if state.page.get() == page {
+                    selected_tab_ink(palette)
+                } else {
+                    palette.muted
+                },
+            )
+        }))
+}
+
+fn segmented(palette: Palette) -> View {
+    card(palette, 12.0)
+        .flex_row()
+        .flex_shrink_0()
+        .p(px(4.0))
+        .bg(rgb(palette.control))
 }
 
 fn general(
@@ -324,7 +377,7 @@ fn general(
     appearance: Signal<Appearance>,
 ) -> View {
     view()
-        .gap(px(12.0))
+        .gap(px(16.0))
         .role(AccessibilityRole::Group)
         .child(
             section(palette, i18n.t("settings-language"))
@@ -332,10 +385,9 @@ fn general(
         )
         .child(
             section(palette, i18n.t("settings-appearance")).child(
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(5.0))
+                segmented(palette)
+                    .test_id("toolkit-settings-appearance")
+                    .role(AccessibilityRole::Group)
                     .label(i18n.t("appearance-mode"))
                     .children(
                         [
@@ -356,18 +408,46 @@ fn general(
                             ),
                         ]
                         .map(|(mode, key, id)| {
-                            action(palette, i18n.t(key), false, move || {
+                            let name = i18n.t(key);
+                            button(name.clone(), move || {
                                 appearance.set(mode);
                                 set_color_scheme(mode);
                                 preferences::save_appearance(mode);
                             })
-                            .bg(move || {
-                                rgb(if appearance.get() == mode {
-                                    palette.accent_soft
+                            .focusable(true)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(36.0))
+                            .px(px(4.0))
+                            .rounded(px(8.0))
+                            .accessibility_state(move || AccessibilityState {
+                                pressed: Some(if appearance.get() == mode {
+                                    nsh_core::Checked::True
                                 } else {
-                                    palette.control
-                                })
+                                    nsh_core::Checked::False
+                                }),
+                                ..Default::default()
                             })
+                            .bg(move || {
+                                if appearance.get() == mode {
+                                    rgb(palette.accent)
+                                } else {
+                                    rgba(0)
+                                }
+                            })
+                            .child(dynamic(move || {
+                                label(
+                                    name.clone(),
+                                    12.0,
+                                    600,
+                                    if appearance.get() == mode {
+                                        0x17181a
+                                    } else {
+                                        palette.muted
+                                    },
+                                )
+                                .text_center()
+                            }))
                             .test_id(id)
                             .when(mode == Appearance::Dark, |view| {
                                 state.last_tab_stop(view, FocusTail::DarkAppearance)
@@ -377,71 +457,117 @@ fn general(
             ),
         )
         .child(
-            section(palette, i18n.t("settings-app-info")).child(
-                card(palette, 13.0)
-                    .p(px(10.0))
-                    .gap(px(8.0))
-                    .bg(rgb(palette.surface))
-                    .child(
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .child(label(i18n.t("settings-version"), 12.0, 530, palette.muted))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(7.0))
-                                    .child(dynamic(move || {
-                                        let update = state.update.get();
-                                        let label = match &update {
-                                            Update::Idle => i18n.t("settings-check-updates"),
-                                            Update::Checking => i18n.t("settings-checking-updates"),
-                                            Update::Current => i18n.t("settings-up-to-date"),
-                                            Update::Available(version) => i18n.t_args(
-                                                "settings-update-available",
-                                                &[("version", version.clone())],
-                                            ),
-                                            Update::Failed => i18n.t("settings-update-failed"),
-                                        };
-                                        action(
-                                            palette,
-                                            label,
-                                            update == Update::Failed,
-                                            move || state.check(),
-                                        )
-                                        .disabled(update == Update::Checking)
-                                        .when(matches!(update, Update::Available(_)), |v| {
-                                            v.role(AccessibilityRole::Link)
-                                        })
-                                        .test_id("toolkit-settings-update")
-                                        .when(update != Update::Checking, |view| {
-                                            state.last_tab_stop(view, FocusTail::Update)
-                                        })
-                                    }))
-                                    .child(label(VERSION, 12.0, 720, palette.ink)),
-                            ),
-                    )
-                    .child(view().h(px(1.0)).bg(rgb(palette.border)))
-                    .child(
-                        view()
-                            .flex_row()
-                            .justify_between()
-                            .gap(px(5.0))
-                            .child(label(i18n.t("settings-license"), 12.0, 530, palette.muted))
-                            .child(label("AGPL-3.0-or-later", 12.0, 710, palette.ink)),
-                    ),
-            ),
+            section(palette, i18n.t("settings-app-info"))
+                .pt(px(16.0))
+                .border_t_1()
+                .border_color(rgb(palette.border))
+                .child(
+                    card(palette, 12.0)
+                        .overflow_hidden()
+                        .bg(rgb(palette.surface))
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .min_h(px(40.0))
+                                .items_center()
+                                .justify_between()
+                                .px(px(12.0))
+                                .py(px(7.0))
+                                .gap(px(8.0))
+                                .child(label(i18n.t("settings-version"), 12.0, 400, palette.muted))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(dynamic(move || {
+                                            let update = state.update.get();
+                                            let label = match &update {
+                                                Update::Idle => i18n.t("settings-check-updates"),
+                                                Update::Checking => {
+                                                    i18n.t("settings-checking-updates")
+                                                }
+                                                Update::Current => i18n.t("settings-up-to-date"),
+                                                Update::Available(version) => i18n.t_args(
+                                                    "settings-update-available",
+                                                    &[("version", version.clone())],
+                                                ),
+                                                Update::Failed => i18n.t("settings-update-failed"),
+                                            };
+                                            update_badge(state, palette, &update, label)
+                                        }))
+                                        .child(label(VERSION, 11.0, 700, palette.ink)),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .min_h(px(40.0))
+                                .px(px(12.0))
+                                .border_t_1()
+                                .border_color(rgb(palette.border))
+                                .child(label(i18n.t("settings-license"), 12.0, 400, palette.muted))
+                                .child(label("AGPL-3.0-or-later", 11.0, 700, palette.ink)),
+                        ),
+                ),
         )
+}
+
+fn update_badge(state: Settings, palette: Palette, update: &Update, name: String) -> View {
+    let checking = *update == Update::Checking;
+    let available = matches!(update, Update::Available(_));
+    let (color, background, border) = match update {
+        Update::Current | Update::Available(_) => (
+            palette.accent_text,
+            palette.accent_soft,
+            if palette.dark { 0x315e58 } else { 0xade0d7 },
+        ),
+        Update::Failed => (
+            palette.error,
+            if palette.dark { 0x4c3332 } else { 0xf5dfdf },
+            if palette.dark { 0x683d3b } else { 0xd4a5a4 },
+        ),
+        _ => (palette.muted, palette.control, palette.border),
+    };
+    button(name.clone(), move || state.check())
+        .focusable(true)
+        .test_id("toolkit-settings-update")
+        .gap(px(5.0))
+        .min_h(px(26.0))
+        .px(px(9.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(border))
+        .bg(rgb(background))
+        .hover(move |s| s.bg(rgb(palette.control_hover)))
+        .disabled(checking)
+        .disabled_style(|s| s.opacity(0.72))
+        .when(available, |v| v.role(AccessibilityRole::Link))
+        .when(!checking, |v| state.last_tab_stop(v, FocusTail::Update))
+        .child(checking.then(|| icon("M12 2a10 10 0 1 1-10 10", color, 9.0)))
+        .child(label(name, 10.5, 750, color))
+        .child(available.then(|| icon("M6 18 18 6M10 6h8v8", color, 11.0)))
 }
 
 fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -> View {
     view().test_id("toolkit-settings-language").child(
         select()
             .accessibility_label(i18n.t("settings-language"))
+            .cover(false)
+            .offset(Points(7.0))
+            .popup_style(|style| {
+                style
+                    .max_h(px(210.0))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(palette.card))
+                    .shadow_lg()
+            })
             .items(
                 LANGUAGES
                     .map(|(code, title)| SelectItem::new(code, title))
@@ -450,21 +576,22 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
             .value(move || SelectValue::from(locale.get()))
             .trigger(
                 card(palette, 12.0)
-                    .h(px(37.0))
-                    .px(px(10.0))
+                    .h(px(42.0))
+                    .px(px(13.0))
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .bg(rgb(palette.surface))
+                    .bg(rgb(palette.background))
+                    .hover(move |style| style.bg(rgb(palette.control)))
                     .child(dynamic(move || {
                         let code = locale.get();
                         let title = LANGUAGES
                             .iter()
                             .find(|(value, _)| *value == code)
                             .map_or(code, |(_, title)| *title);
-                        label(title, 12.0, 650, palette.ink)
+                        label(title, 12.0, 700, palette.ink)
                     }))
-                    .child(label("⌄", 13.0, 650, palette.muted)),
+                    .child(label("⌄", 15.0, 500, palette.faint)),
             )
             .on_change(move |value: &Option<SharedString>| {
                 let Some(value) = value.as_deref() else {
@@ -481,38 +608,61 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
 
 fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
     let disabled = move || state.logs.with(Vec::is_empty);
+    let title_width = if window().width.0 <= 720.0 {
+        74.0
+    } else {
+        105.0
+    };
     view()
-        .gap(px(9.0))
+        .flex_1()
+        .min_h(px(0.0))
+        .gap(px(10.0))
         .role(AccessibilityRole::Group)
         .test_id("toolkit-log-page")
         .child(
             view()
-                .gap(px(4.0))
-                .child(label(i18n.t("logs-title"), 13.0, 750, palette.ink))
-                .child(dynamic(move || {
-                    label(
-                        i18n.t_args(
-                            "logs-summary",
-                            &[("count", state.logs.with(Vec::len).to_string())],
-                        ),
-                        11.0,
-                        530,
-                        palette.muted,
-                    )
-                })),
+                .flex_row()
+                .items_center()
+                .flex_shrink_0()
+                .gap(px(8.0))
+                .child(
+                    label(i18n.t("logs-title"), 13.0, 700, palette.ink)
+                        .w(px(title_width))
+                        .flex_shrink_0(),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .test_id("toolkit-log-summary")
+                        .child(dynamic(move || {
+                            label(
+                                i18n.t_args(
+                                    "logs-summary",
+                                    &[("count", state.logs.with(Vec::len).to_string())],
+                                ),
+                                11.0,
+                                400,
+                                palette.faint,
+                            )
+                            .w_full()
+                            .line_height(px(17.0))
+                        })),
+                ),
         )
         .child(
-            card(palette, 11.0)
-                .bg(rgb(palette.surface))
+            card(palette, 12.0)
+                .bg(rgb(palette.background))
                 .overflow_hidden()
                 .min_w(px(0.0))
-                .h(move || px((window().height.0 - 310.0).clamp(104.0, 282.0)))
+                .min_h(px(0.0))
+                .flex_1()
+                .p(px(12.0))
                 .test_id("toolkit-log-viewer")
                 .child(dynamic(move || {
                     let log = state.logs.with(|lines| lines.join("\n"));
                     if log.is_empty() {
-                        return label(i18n.t("logs-empty"), 11.0, 530, palette.faint)
-                            .m(px(9.0))
+                        return label(i18n.t("logs-empty"), 11.0, 400, palette.faint)
                             .into_element();
                     }
                     editor()
@@ -523,7 +673,16 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
                         .folding(false)
                         .soft_wrap(true)
                         .highlighting(false)
-                        .styles(move || editor_styles(Palette::current()))
+                        .styles(move || {
+                            let palette = Palette::current();
+                            let mut styles = editor_styles(palette);
+                            let background = StyleRefinement::default().bg(rgb(palette.background));
+                            styles.content = Some(
+                                Style::from(background.clone().text_color(rgb(palette.ink))).into(),
+                            );
+                            styles.active_line = Some(Style::from(background).into());
+                            styles
+                        })
                         .font_size(Points(11.0))
                         .line_height(Points(17.0))
                         .size_full()
@@ -533,9 +692,13 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
         .child(
             view()
                 .flex_row()
+                .flex_shrink_0()
                 .flex_wrap()
-                .gap(px(6.0))
+                .gap(px(5.0))
                 .justify_end()
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(rgb(palette.border))
                 .child(
                     state.last_tab_stop(
                         action(palette, i18n.t("logs-refresh"), false, move || {
@@ -573,29 +736,33 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
 }
 
 fn section(palette: Palette, title: String) -> View {
-    view()
-        .gap(px(6.0))
-        .child(label(title, 11.0, 680, palette.muted))
+    view().gap(px(12.0)).child(
+        label(title.to_uppercase(), 12.0, 500, palette.muted)
+            .line_height(px(16.0))
+            .letter_spacing(px(0.6)),
+    )
 }
 
 fn action(palette: Palette, name: String, warning: bool, click: impl Fn() + 'static) -> View {
     button(name.clone(), click)
         .focusable(true)
         .gap(px(4.0))
-        .min_h(px(31.0))
+        .min_h(px(30.0))
         .px(px(10.0))
         .rounded(px(9.0))
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.control))
-        .hover(move |s| s.bg(rgb(palette.control_hover)))
-        .disabled_style(|s| s.opacity(0.45))
-        .child(label(
-            name,
-            11.0,
-            660,
-            if warning { palette.error } else { palette.ink },
-        ))
+        .hover(move |s| {
+            s.bg(rgb(palette.control_hover))
+                .border_color(rgb(if warning {
+                    palette.error
+                } else {
+                    palette.accent_text
+                }))
+        })
+        .disabled_style(|s| s.opacity(0.42))
+        .child(label(name, 11.0, 700, palette.muted))
 }
 
 async fn check_latest() -> Result<Update, String> {

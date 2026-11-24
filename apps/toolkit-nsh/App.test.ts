@@ -9,11 +9,20 @@ test("opens the About and settings pages on the native desktop", async () => {
   await app.press("id:toolkit-settings-open");
   await app.waitFor("id:toolkit-settings-language");
   await app.waitFor("id:toolkit-settings-update");
+  expect(app.shows("id:toolkit-settings-tabs")).toBe(true);
+  expect(app.shows("id:toolkit-settings-appearance")).toBe(true);
   await app.press("id:toolkit-settings-logs");
   await app.waitFor("id:toolkit-log-viewer");
+  await app.setViewport(390, 844);
+  await app.press("id:toolkit-settings-general");
+  await app.waitFor("id:toolkit-settings-language");
+  expect(app.shows("id:toolkit-appearance-light")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:toolkit-settings", { state: "gone" });
+  await app.keyboard.press("enter");
+  await app.waitFor("id:toolkit-settings");
   await app.press("id:toolkit-settings-close");
   await app.waitFor("id:toolkit-settings", { state: "gone" });
-  expect(app.texts()).toContain("Native Shell 0.6");
 });
 
 test("edits Particle and REANIM documents on the native desktop", async () => {
@@ -122,6 +131,9 @@ test("docks the native tool drawer and restores keyboard focus at narrow widths"
   expect(app.shows(close)).toBe(true);
   await app.keyboard.press("escape");
   await app.waitFor(panel, { state: "gone" });
+  // The handle is focused again, and its movement keys must not reopen it.
+  await app.keyboard.press("shift+down");
+  expect(app.shows(panel)).toBe(false);
   // Reopen without touching the pointer: Escape returned focus to the handle.
   await app.keyboard.press("enter");
   await app.waitFor(panel);

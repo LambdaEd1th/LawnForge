@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 : "${UI_TEST_URL:?Set UI_TEST_URL to the served NSH Web package, including its base path}"
 
-for suite in nsh-shell nsh-i18n nsh-tool-drawer nsh-crypt-data nsh-converters nsh-rton nsh-pam \
+for suite in nsh-shell nsh-libraries nsh-i18n nsh-tool-drawer nsh-crypt-data nsh-converters nsh-rton nsh-pam \
   nsh-rsb nsh-rsb-patch nsh-tool-open nsh-audio nsh-animation nsh-newton nsh-other-archives; do
   node "$suite.cjs"
 done

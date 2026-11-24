@@ -57,6 +57,26 @@ async function check(engine) {
       testId,
       { timeout: 5_000 },
     );
+    const near = (actual, expected, description) =>
+      assert.ok(Math.abs(actual - expected) <= 1, `${description}: expected ${expected}, got ${actual}`);
+    const settingsLayout = async (viewport, expectedWidth) => {
+      const panel = await settings.boundingBox();
+      near(panel.width, expectedWidth, 'settings width');
+      near(panel.height, 520, 'settings height');
+      near(panel.x, (viewport.width - panel.width) / 2, 'horizontal center');
+      near(panel.y, (viewport.height - panel.height) / 2, 'vertical center');
+      for (const [wrapper, tabs] of [
+        ['toolkit-settings-tabs', ['general', 'logs'].map(name => `toolkit-settings-${name}`)],
+        ['toolkit-settings-appearance', ['system', 'light', 'dark'].map(name => `toolkit-appearance-${name}`)],
+      ]) {
+        const group = await id(wrapper).boundingBox();
+        const boxes = await Promise.all(tabs.map(name => id(name).boundingBox()));
+        near(group.x, panel.x + 21, `${wrapper} left gutter`);
+        near(group.width, panel.width - 42, `${wrapper} available width`);
+        near(group.height, 46, `${wrapper} height`);
+        for (const box of boxes) near(box.width, boxes[0].width, `${wrapper} equal columns`);
+      }
+    };
 
     await page.goto(url);
     await navigate('About');
@@ -71,6 +91,9 @@ async function check(engine) {
     await id('toolkit-settings-open').click();
     await settings.waitFor();
     await focus('toolkit-settings-close');
+    await settingsLayout({ width: 1440, height: 960 }, 448);
+    assert.equal(await id('toolkit-settings-general').getAttribute('aria-selected'), 'true');
+    assert.equal(await id('toolkit-appearance-system').getAttribute('aria-pressed'), 'true');
     await page.keyboard.press('Shift+Tab');
     await focus('toolkit-settings-update');
     await page.keyboard.press('Tab');
@@ -89,7 +112,16 @@ async function check(engine) {
     await id('toolkit-settings-logs').click();
     const logs = id('toolkit-log-viewer');
     await logs.waitFor();
-    await logs.getByText(/Version 99\.1\.10 is available/).first().waitFor();
+    const [logBox, refreshBox] = await Promise.all([
+      logs.boundingBox(), id('toolkit-logs-refresh').boundingBox(),
+    ]);
+    assert.ok(logBox.height >= 250, 'logs fill the available modal height');
+    near(refreshBox.y - (logBox.y + logBox.height), 21, 'log action separator spacing');
+    // NSH lays out wrapped log lines as separate runs, including sometimes
+    // splitting the version message just before “available”. Clipboard below
+    // still verifies the underlying fully joined message.
+    await logs.getByText(/Version 99\.1\.10/).first().waitFor();
+    assert.match(await id('toolkit-log-summary').innerText(), /3\s+entries/);
     await capture('logs-desktop');
     await id('toolkit-logs-copy').click();
     await id('toolkit-logs-copy').filter({ hasText: 'Copied' }).waitFor();
@@ -108,8 +140,15 @@ async function check(engine) {
     await focus('toolkit-settings-close');
 
     await id('toolkit-settings-general').click();
-    await id('toolkit-settings-language').getByRole('combobox').click();
-    await page.getByRole('option', { name: '中文', exact: true }).click();
+    const languages = id('toolkit-settings-language').getByRole('combobox');
+    const chinese = page.getByRole('option', { name: '中文', exact: true });
+    await languages.click();
+    await chinese.waitFor();
+    await page.keyboard.press('Escape');
+    await chinese.waitFor({ state: 'hidden' });
+    assert.equal(await settings.isVisible(), true, 'Escape first closes the open language list');
+    await languages.click();
+    await chinese.click();
     await settings.getByText('设置', { exact: true }).waitFor();
     await id('toolkit-appearance-light').click();
     await page.keyboard.press('Escape');
@@ -127,6 +166,8 @@ async function check(engine) {
     await capture('about-mobile');
     await id('toolkit-settings-open').click();
     await settings.getByText('设置', { exact: true }).waitFor();
+    await settingsLayout({ width: 390, height: 844 }, 366);
+    assert.equal(await id('toolkit-appearance-light').getAttribute('aria-pressed'), 'true');
     await capture('settings-mobile');
     await id('toolkit-settings-close').click();
     await focus('toolkit-settings-open');

@@ -34,7 +34,6 @@ use crate::{
 };
 
 const MENU_ICON: &str = "M3 6h18M3 12h12M3 18h18";
-const SETTINGS_ICON: &str = "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z M10 2h4l1 3 3 1 3-1 2 4-2 2v3l2 2-2 4-3-1-3 1-1 3h-4l-1-3-3-1-3 1-2-4 2-2v-3L1 9l2-4 3 1 3-1Z";
 
 #[derive(Clone, Copy)]
 pub(crate) struct Shell {
@@ -177,6 +176,7 @@ pub(crate) fn shell() -> impl IntoElement {
     if appearance != Appearance::System {
         set_color_scheme(appearance);
     }
+    crate::tool_drawer::provide_handle_position();
     let open_in_tool = OpenInTool::new();
     let shell = Shell {
         route: signal(AppRoute::Home),
@@ -344,7 +344,9 @@ pub(crate) fn shell() -> impl IntoElement {
                                     dashboard(shell, palette, &i18n, content_width, narrow.get())
                                         .into_element()
                                 }
-                                AppRoute::Libraries => libraries(palette, &i18n).into_element(),
+                                AppRoute::Libraries => {
+                                    libraries(palette, i18n, content_width, width()).into_element()
+                                }
                                 AppRoute::About => {
                                     crate::about::page(palette, i18n, content_width).into_element()
                                 }
@@ -506,11 +508,32 @@ fn topbar(shell: Shell, palette: Palette, i18n: &I18n, open: bool, narrow: bool)
             .test_id("toolkit-settings-open")
             .element_ref(&shell.settings.trigger)
             .focusable(true)
-            .w(px(40.0))
-            .h(px(40.0))
-            .rounded(px(16.0))
-            .hover(|s| s.bg(rgb(palette.control)))
-            .child(icon(SETTINGS_ICON, palette.muted, 17.0)),
+            .accessibility_state(move || AccessibilityState {
+                expanded: Some(shell.settings.visible.get()),
+                ..Default::default()
+            })
+            .w(px(if narrow { 40.0 } else { 42.0 }))
+            .h(px(36.0))
+            .rounded_full()
+            .bg(move || {
+                if shell.settings.visible.get() {
+                    rgb(palette.accent_soft)
+                } else {
+                    rgba(0)
+                }
+            })
+            .hover(move |s| s.bg(rgb(palette.accent_soft)))
+            .child(dynamic(move || {
+                icon(
+                    settings::GEAR,
+                    if shell.settings.visible.get() {
+                        settings::selected_tab_ink(palette)
+                    } else {
+                        palette.muted
+                    },
+                    19.0,
+                )
+            })),
         )
 }
 

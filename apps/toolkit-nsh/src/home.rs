@@ -12,6 +12,9 @@ use crate::{
     ui::{Palette, button, card, label},
 };
 
+mod library_page;
+pub(crate) use library_page::page as libraries;
+
 pub(crate) fn dashboard(
     shell: Shell,
     palette: Palette,
@@ -474,30 +477,6 @@ fn chip(palette: Palette, tag: &'static str) -> View {
         .px(px(8.0))
         .py(px(5.0))
         .child(label(tag.to_ascii_uppercase(), 10.0, 700, palette.faint))
-}
-
-pub(crate) fn libraries(palette: Palette, i18n: &I18n) -> impl IntoElement {
-    scroll().flex_1().items_center().child(
-        card(palette, 24.0)
-            .w_full()
-            .max_w(px(1040.0))
-            .mt(px(12.0))
-            .p(px(22.0))
-            .gap(px(10.0))
-            .child(label(
-                i18n.t("home-libraries-title"),
-                26.0,
-                800,
-                palette.ink,
-            ))
-            .child(label(
-                i18n.t("home-libraries-intro"),
-                13.0,
-                500,
-                palette.muted,
-            ))
-            .children(LIBRARIES.map(|library| library_row(palette, library))),
-    )
 }
 
 fn library_panel(shell: Shell, palette: Palette, i18n: &I18n) -> View {
