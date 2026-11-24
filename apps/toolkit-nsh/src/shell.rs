@@ -33,12 +33,15 @@ use crate::{
     wem_workspace::Workspace as WemWorkspace,
 };
 
+mod sidebar;
+
 const MENU_ICON: &str = "M3 6h18M3 12h12M3 18h18";
 
 #[derive(Clone, Copy)]
 pub(crate) struct Shell {
     route: Signal<AppRoute>,
     sidebar: Signal<Option<bool>>,
+    nav_focus: sidebar::Focus,
     settings: Settings,
     appearance: Signal<Appearance>,
     locale: Signal<&'static str>,
@@ -181,6 +184,7 @@ pub(crate) fn shell() -> impl IntoElement {
     let shell = Shell {
         route: signal(AppRoute::Home),
         sidebar: signal(None),
+        nav_focus: sidebar::Focus::new(),
         settings: Settings::new(),
         appearance: signal(appearance),
         locale: signal(language),
@@ -233,6 +237,16 @@ pub(crate) fn shell() -> impl IntoElement {
     let compact = computed(move || width() <= 1200.0);
     let narrow = computed(move || width() <= 720.0);
     let preview_narrow = computed(move || width() <= 640.0);
+    let previous_compact = signal(compact.get_untracked());
+    effect(move || {
+        let compact = compact.get();
+        if previous_compact.get_untracked() != compact {
+            previous_compact.set(compact);
+            // Like the legacy media-query listener, an actual breakpoint
+            // crossing resets the visibility, not a resize within one mode.
+            shell.sidebar.set(None);
+        }
+    });
     let open = computed(move || shell.sidebar.get().unwrap_or(!compact.get()));
     let content_width = computed(move || {
         if narrow.get() {
@@ -287,31 +301,35 @@ pub(crate) fn shell() -> impl IntoElement {
                 Palette::current(),
                 &I18n::new(shell.locale.get()),
                 open.get(),
+                compact.get(),
                 narrow.get(),
             )
         }))
+        .child(dynamic(move || {
+            (open.get() && compact.get())
+                .then(|| sidebar::backdrop(shell, 24.0 + topbar_height(narrow.get())))
+        }))
+        // Keep the sidebar before workspaces in the desktop's reading and Tab
+        // order, but above them in the compact overlay's visual order.
+        .child(sidebar::panel(shell, open, compact, computed(width)))
         .child(
             view()
                 .flex_1()
                 .min_h(px(0.0))
                 .flex_row()
                 .gap(px(12.0))
+                .z_index(0)
                 .mx(move || px(if narrow.get() { -12.0 } else { 0.0 }))
                 .child(dynamic(move || {
-                    (open.get() && !compact.get()).then(|| {
-                        sidebar(
-                            shell,
-                            Palette::current(),
-                            &I18n::new(shell.locale.get()),
-                            256.0,
-                        )
-                    })
+                    (open.get() && !compact.get())
+                        .then(|| view().w(px(sidebar::DOCKED_WIDTH)).flex_shrink_0())
                 }))
                 .child(
                     view()
                         .flex_1()
                         .min_w(px(0.0))
                         .min_h(px(0.0))
+                        .accessibility_elements_hidden(move || open.get() && compact.get())
                         // Changing the route or shell layout never reconstructs a
                         // mounted RTON Editor, which owns the user's undo history.
                         .child(rton_page(
@@ -390,30 +408,6 @@ pub(crate) fn shell() -> impl IntoElement {
                         })),
                 ),
         )
-        .child(dynamic(move || {
-            (open.get() && compact.get()).then(|| {
-                let i18n = I18n::new(shell.locale.get());
-                view()
-                    .absolute()
-                    .inset_0()
-                    .child(
-                        view()
-                            .absolute()
-                            .inset_0()
-                            .bg(rgba(0x00000045))
-                            .role(AccessibilityRole::Button)
-                            .label(i18n.t("sidebar-close-navigation"))
-                            .on_press(move || shell.sidebar.set(Some(false))),
-                    )
-                    .child(
-                        sidebar(shell, Palette::current(), &i18n, 280.0)
-                            .absolute()
-                            .top(px(88.0))
-                            .bottom(px(12.0))
-                            .left(px(12.0)),
-                    )
-            })
-        }))
         // The RSB table remounts when its columns change. Keep the viewer and
         // its modal focus scope mounted across that responsive layout change.
         .child(dynamic(move || {
@@ -454,10 +448,28 @@ pub(crate) fn drawer_workspace_origin(viewport_width: f32, content_width: f32) -
     ]
 }
 
-fn topbar(shell: Shell, palette: Palette, i18n: &I18n, open: bool, narrow: bool) -> View {
+fn topbar(
+    shell: Shell,
+    palette: Palette,
+    i18n: &I18n,
+    open: bool,
+    compact: bool,
+    narrow: bool,
+) -> View {
     let route = shell.route.get();
+    let focus = shell.nav_focus;
+    let keys = sidebar::overlay_keys();
     island(palette)
         .test_id("toolkit-topbar")
+        .when(narrow, |v| v.rounded(px(20.0)))
+        .capture_keys(move || {
+            if open && compact && !shell.settings.visible.get() {
+                keys.clone()
+            } else {
+                KeyCapture::None
+            }
+        })
+        .on_key_down(move |event: &KeyEvent| focus.key(shell, None, event))
         .h(px(topbar_height(narrow)))
         .flex_shrink_0()
         .px(px(13.0))
@@ -472,9 +484,16 @@ fn topbar(shell: Shell, palette: Palette, i18n: &I18n, open: bool, narrow: bool)
                 .gap(px(10.0))
                 .child(
                     button(i18n.t("topbar-toggle-navigation"), move || {
-                        shell.sidebar.set(Some(!open));
+                        focus.toggle(shell, open, compact);
                     })
                     .test_id("toolkit-nav-toggle")
+                    .element_ref(&focus.trigger)
+                    .focusable(true)
+                    .accessibility_controls(Some(focus.sidebar))
+                    .accessibility_state(AccessibilityState {
+                        expanded: Some(open),
+                        ..Default::default()
+                    })
                     .w(px(40.0))
                     .h(px(40.0))
                     .rounded(px(16.0))
@@ -486,21 +505,38 @@ fn topbar(shell: Shell, palette: Palette, i18n: &I18n, open: bool, narrow: bool)
                         .test_id("toolkit-home")
                         .child(
                             label(
-                                if narrow && route != AppRoute::Home {
+                                if narrow {
                                     route_label(route, i18n)
                                 } else {
                                     i18n.t("app-name")
                                 },
-                                13.0,
-                                700,
+                                if narrow { 12.0 } else { 13.0 },
+                                if narrow { 600 } else { 700 },
                                 palette.ink,
                             )
                             .number_of_lines(1),
                         ),
                 )
-                .child((!narrow).then(|| view().h(px(24.0)).w(px(1.0)).bg(rgb(palette.border))))
-                .child((!narrow).then(|| label("Toolkit  /", 12.0, 500, palette.muted)))
-                .child((!narrow).then(|| label(route_label(route, i18n), 12.0, 650, palette.ink))),
+                .child((!narrow).then(|| {
+                    view()
+                        .h(px(24.0))
+                        .w(px(1.0))
+                        .mx(px(3.0))
+                        .bg(rgb(palette.border))
+                }))
+                .child((!narrow).then(|| {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .min_w(px(0.0))
+                        .child(label("Toolkit", 12.0, 400, palette.muted))
+                        .child(label("/", 12.0, 400, palette.faint))
+                        .child(
+                            label(route_label(route, i18n), 12.0, 600, palette.ink)
+                                .number_of_lines(1),
+                        )
+                })),
         )
         .child(
             button(i18n.t("topbar-open-settings"), move || {
@@ -548,94 +584,4 @@ fn route_label(route: AppRoute, i18n: &I18n) -> String {
             .find(|tool| tool.route == route)
             .map_or_else(String::new, |tool| tool.label.to_owned()),
     }
-}
-
-fn sidebar(shell: Shell, palette: Palette, i18n: &I18n, width: f32) -> View {
-    let group = |key| {
-        label(i18n.t(key), 10.0, 700, palette.faint)
-            .ml(px(12.0))
-            .mt(px(5.0))
-            .mb(px(8.0))
-    };
-    island(palette)
-        .test_id("toolkit-sidebar")
-        .w(px(width))
-        .flex_shrink_0()
-        .min_h(px(0.0))
-        .p(px(10.0))
-        .child(
-            scroll()
-                .flex_1()
-                .gap(px(4.0))
-                .child(group("nav-overview"))
-                .child(nav_item(
-                    shell,
-                    palette,
-                    AppRoute::Home,
-                    "⌂",
-                    i18n.t("nav-home"),
-                    false,
-                ))
-                .child(group("nav-workspaces").mt(px(15.0)))
-                .children(TOOLS.iter().map(|tool| {
-                    nav_item(
-                        shell,
-                        palette,
-                        tool.route,
-                        tool.nav_glyph,
-                        tool.label.to_owned(),
-                        tool.experimental,
-                    )
-                }))
-                .child(group("nav-developer").mt(px(15.0)))
-                .child(nav_item(
-                    shell,
-                    palette,
-                    AppRoute::Libraries,
-                    "◇",
-                    i18n.t("nav-libraries"),
-                    false,
-                ))
-                .child(nav_item(
-                    shell,
-                    palette,
-                    AppRoute::About,
-                    "ⓘ",
-                    i18n.t("nav-about"),
-                    false,
-                )),
-        )
-}
-
-fn nav_item(
-    shell: Shell,
-    palette: Palette,
-    route: AppRoute,
-    glyph: &'static str,
-    title: String,
-    experimental: bool,
-) -> View {
-    let active = shell.route.get() == route;
-    let color = if active {
-        palette.accent_text
-    } else {
-        palette.muted
-    };
-    button(title.clone(), move || shell.open(route))
-        .disabled(!available(route))
-        .when(route == AppRoute::About, |v| v.test_id("toolkit-nav-about"))
-        .justify_start()
-        .gap(px(16.0))
-        .h(px(42.0))
-        .rounded(px(12.0))
-        .px(px(12.0))
-        .bg(if active {
-            rgb(palette.accent_soft)
-        } else {
-            rgba(0)
-        })
-        .hover(|s| s.bg(rgb(palette.control_hover)))
-        .child(label(glyph, 12.0, 750, color).w(px(18.0)).text_center())
-        .child(label(title, 12.0, 650, color).flex_1())
-        .child(experimental.then(|| label("EXP", 8.0, 850, palette.warning)))
 }
