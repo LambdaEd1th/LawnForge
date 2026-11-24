@@ -1,0 +1,196 @@
+// Optional visual review, not a pixel-equality test. Serve the baseline
+// (migration start commit 7eafbb4) at LEGACY_UI_TEST_URL, and an NSH Web
+// package at UI_TEST_URL. Set NSH_SCREENSHOT_DIR to a new output directory.
+// NSH_TEST_BROWSER can limit a run to chromium or webkit.
+// From scripts/ui-tests with Playwright and its browsers installed:
+// LEGACY_UI_TEST_URL=http://127.0.0.1:8181/ \
+// UI_TEST_URL=http://127.0.0.1:8182/ed1ths-pvz-toolkit/ \
+// NSH_SCREENSHOT_DIR=../../target/nsh-paired-review node capture-nsh-parity.cjs
+const assert = require('node:assert/strict');
+const { mkdir, writeFile } = require('node:fs/promises');
+const { dirname, join, resolve } = require('node:path');
+const { chromium, webkit } = require('playwright');
+
+const tools = [
+  ['rsb', 'RSB Archive'],
+  ['rsb-patch', 'RSB Patch'],
+  ['pak', 'PAK Archive'],
+  ['dzip', 'DZip Archive'],
+  ['smf', 'SMF Container'],
+  ['compiled-text', 'Compiled Text'],
+  ['crypt-data', 'Crypt-Data'],
+  ['rton', 'RTON Editor'],
+  ['pam', 'PAM Editor'],
+  ['particle', 'Particle Editor'],
+  ['reanim', 'REANIM Editor'],
+  ['wem', 'WEM Audio'],
+  ['bnk', 'BNK Archive'],
+  ['newton', 'NEWTON Manifest'],
+];
+
+const layouts = [
+  { name: 'wide-dark', viewport: { width: 1440, height: 960 }, colorScheme: 'dark' },
+  { name: 'wide-light', viewport: { width: 1440, height: 960 }, colorScheme: 'light' },
+  { name: 'narrow-dark', viewport: { width: 390, height: 844 }, colorScheme: 'dark' },
+  { name: 'narrow-light', viewport: { width: 390, height: 844 }, colorScheme: 'light' },
+];
+
+function required(name) {
+  assert.ok(process.env[name], name + ' is required');
+  return process.env[name];
+}
+
+async function record(browser, url, app, { name, viewport, colorScheme }, output) {
+  const context = await browser.newContext({
+    viewport, colorScheme, locale: 'en-US', deviceScaleFactor: 1, reducedMotion: 'reduce',
+  });
+  const errors = [];
+  const failedAssets = [];
+  let activeState = 'startup';
+  try {
+    // Keep captures local and deterministic: no background update checks,
+    // profile images or other third-party network dependencies.
+    await context.route('**/*', route => new URL(route.request().url()).origin === url.origin
+      ? route.continue() : route.abort());
+    await context.addInitScript(appearance => {
+      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
+      localStorage.setItem('ed1ths-pvz-toolkit-appearance', appearance);
+    }, colorScheme);
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push({ state: activeState, message: error.message }));
+    const recordAssetFailure = (request, error) => {
+      const asset = new URL(request.url());
+      if (asset.origin === url.origin && ['stylesheet', 'script'].includes(request.resourceType())) {
+        failedAssets.push({ state: activeState, path: asset.pathname, error });
+      }
+    };
+    page.on('requestfailed', request => recordAssetFailure(request, request.failure()?.errorText));
+    page.on('response', response => {
+      if (response.status() >= 400) recordAssetFailure(response.request(), 'HTTP ' + response.status());
+    });
+    page.setDefaultTimeout(20_000);
+    const legacy = app === 'legacy';
+    const id = value => page.getByTestId(value);
+    const topbar = legacy ? page.locator('.tk-appbar') : id('toolkit-topbar');
+    const toggle = legacy ? topbar.locator('.tk-icon-button').first() : id('toolkit-nav-toggle');
+    const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('toolkit-sidebar');
+    const sideButton = (slug, label) => legacy
+      ? slug ? sidebar.locator('button[data-tool="' + slug + '"]')
+        : sidebar.locator('button').filter({ has: page.getByText(label, { exact: true }) })
+      : sidebar.getByRole('button', { name: label, exact: true });
+    const directory = join(output, browser.browserType().name(), name, app);
+    await mkdir(directory, { recursive: true });
+    const records = [];
+    const shot = async state => {
+      activeState = state;
+      // Dioxus can expose a mounted workspace before its Stylesheet component
+      // has applied the linked CSS. Wait for local styles before sampling.
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('link[rel="stylesheet"]'))
+        .every(link => link.disabled || !matchMedia(link.media || 'all').matches || link.sheet));
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      const filename = state + '.png';
+      await page.screenshot({ path: join(directory, filename), animations: 'disabled' });
+      const handle = (legacy
+        ? page.locator('.tk-tool-slot--active .ui-tool-drawer-handle:visible')
+        : page.locator('[data-testid="tool-drawer-handle"]:visible')).first();
+      const drawerHandle = await handle.isVisible();
+      records.push({
+        state, filename,
+        topbar: await topbar.boundingBox(),
+        drawerHandle,
+        drawerHandleBox: drawerHandle ? await handle.boundingBox() : null,
+      });
+    };
+    const navigate = async (slug, label) => {
+      activeState = slug || label.toLowerCase();
+      if (!(await sidebar.isVisible())) await toggle.click();
+      await sideButton(slug, label).click();
+      if (legacy) {
+        await page.waitForFunction(label =>
+          document.querySelector('.tk-breadcrumb strong')?.textContent.trim() === label, label);
+      } else {
+        await topbar.getByText(label, { exact: true }).waitFor();
+      }
+    };
+
+    await page.goto(url.href);
+    await topbar.waitFor();
+    if (legacy) {
+      await page.locator('#toolkit-startup').waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => {
+        const bar = document.querySelector('.tk-appbar');
+        return bar && getComputedStyle(bar).position === 'fixed';
+      });
+    } else await id('toolkit-welcome').waitFor();
+    await shot('home');
+    if (!(await sidebar.isVisible())) await toggle.click();
+    await sidebar.waitFor();
+    for (const [slug, label] of tools) assert.equal(await sideButton(slug, label).count(), 1, label);
+    await shot('navigation');
+    for (const [slug, label] of tools) {
+      await navigate(slug, label);
+      if (legacy) await page.locator('.tk-tool-slot--active').waitFor();
+      if (legacy && slug === 'dzip') {
+        await page.waitForFunction(() => {
+          const workspace = document.querySelector('.tk-tool-slot--active .dzip-empty-workspace');
+          return workspace && getComputedStyle(workspace).display === 'grid';
+        });
+      }
+      await shot(slug);
+    }
+    await navigate(null, 'Libraries');
+    await shot('libraries');
+    await navigate(null, 'About');
+    await shot('about');
+
+    await (legacy ? page.locator('.tk-settings-button') : id('toolkit-settings-open')).click();
+    const settings = legacy ? page.locator('.tk-settings-panel') : id('toolkit-settings');
+    await settings.waitFor();
+    await shot('settings');
+    await settings.getByRole('tab', { name: 'Logs', exact: true }).click();
+    await (legacy ? page.locator('.tk-settings-log-viewer') : id('toolkit-log-viewer')).waitFor();
+    await shot('logs');
+    await writeFile(join(directory, 'capture.json'), JSON.stringify({
+      app, url: url.href, viewport, colorScheme, locale: 'en-US', pageErrors: errors, failedAssets, records,
+    }, null, 2) + '\n');
+    // The baseline package is immutable and may have its own startup errors.
+    // Keep its evidence and flag them; the port must have no page errors.
+    if (errors.length && legacy) console.warn('Baseline page errors:', name, errors);
+    if (!legacy) assert.deepEqual(errors, [], app + ' page errors');
+    console.log(browser.browserType().name(), name, app, records.length + ' captures');
+  } catch (error) {
+    console.error(app, name, activeState, { pageErrors: errors, failedAssets });
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+(async () => {
+  const legacy = new URL(required('LEGACY_UI_TEST_URL'));
+  const nsh = new URL(required('UI_TEST_URL'));
+  assert.notEqual(legacy.href, nsh.href, 'serve two separate builds');
+  const output = resolve(required('NSH_SCREENSHOT_DIR'));
+  const engines = [chromium, webkit].filter(engine =>
+    !process.env.NSH_TEST_BROWSER || engine.name() === process.env.NSH_TEST_BROWSER);
+  assert.ok(engines.length, 'NSH_TEST_BROWSER must be chromium or webkit');
+  await mkdir(dirname(output), { recursive: true });
+  await mkdir(output); // Never mix evidence from different builds.
+  for (const engine of engines) {
+    const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
+      ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
+    try {
+      for (const layout of layouts) {
+        // Each app gets a clean context. Running sequentially avoids capture
+        // races and GPU contention between the baseline and port.
+        await record(browser, legacy, 'legacy', layout, output);
+        await record(browser, nsh, 'nsh', layout, output);
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

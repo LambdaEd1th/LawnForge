@@ -233,6 +233,22 @@ bash scripts/ui-tests/build-nsh-fixtures.sh
 UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ bash scripts/ui-tests/test-nsh-web.sh
 ```
 
+The tool drawer tests cover desktop docking, the narrow-screen modal, and
+keyboard focus restoration. To review the default tool and shell pages against
+the Dioxus migration baseline (`7eafbb4`), serve the baseline separately and run:
+
+```bash
+LEGACY_UI_TEST_URL=http://127.0.0.1:8098/ \
+UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ \
+NSH_SCREENSHOT_DIR=target/nsh-parity-review \
+  node scripts/ui-tests/capture-nsh-parity.cjs
+```
+
+Use a fresh screenshot directory. The capture groups screenshots by browser,
+viewport, theme, and app. Each group's `capture.json` records geometry and
+page or asset errors. This is for visual review and does not replace the
+interaction tests.
+
 For the optional real-archive test, pass two existing RSB files with different
 names. It drops the second file on the Resource Manager, checks that both tabs
 stay browsable, and measures frame gaps and bounded reads. The test does not
