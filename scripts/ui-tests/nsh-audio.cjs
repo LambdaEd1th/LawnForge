@@ -72,6 +72,7 @@ function controls(page, engine) {
 
 async function wem(page, h) {
   await h.route('WEM Audio');
+  await wemEmptyMotion(page, h);
   await wemEmptyLayout(page, h);
   const wav = tone(440, 5);
   await h.pick(h.id('wem-open'), 'tone.wav', wav);
@@ -122,6 +123,34 @@ async function wem(page, h) {
   await h.id('wem-convert').click();
   const alternate = await h.download(h.id('wem-save'), 'alternate.wem');
   return { wire, alternate };
+}
+
+async function wemEmptyMotion(page, h) {
+  const recordPose = ({ from, centered } = {}) => {
+    const record = document.querySelector('[data-testid="wem-record"]');
+    if (!record) return false;
+    const transform = getComputedStyle(record).transform;
+    const matrix = new DOMMatrixReadOnly(transform === 'none' ? undefined : transform);
+    const y = matrix.m42;
+    const angle = Math.atan2(matrix.m12, matrix.m11) * 180 / Math.PI;
+    if (centered) return Math.abs(y) < 0.05 && Math.abs(angle) < 0.05;
+    if (from) return Math.abs(y - from.y) > 1.25 && Math.abs(angle - from.angle) > 0.2;
+    return { y, angle };
+  };
+  await h.id('wem-record').waitFor();
+  const from = await page.evaluate(recordPose);
+  await page.waitForFunction(recordPose, { from });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForFunction(recordPose, { centered: true });
+  // The record also remains centered when the workspace is mounted with the
+  // preference already in effect.
+  await h.route('PAK Archive');
+  await h.route('WEM Audio');
+  await h.id('wem-record').waitFor();
+  assert.deepEqual(await page.evaluate(recordPose), { y: 0, angle: 0 });
+
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.waitForFunction(recordPose, { from: { y: 0, angle: 0 } });
 }
 
 async function wemEmptyLayout(page, h) {
@@ -377,6 +406,7 @@ async function check(engine) {
     const page = await browser.newPage({
       locale: 'zh-CN',
       colorScheme: process.env.NSH_TEST_COLOR_SCHEME || 'dark',
+      reducedMotion: 'no-preference',
       viewport: { width: 1440, height: 960 },
     });
     page.setDefaultTimeout(20_000);

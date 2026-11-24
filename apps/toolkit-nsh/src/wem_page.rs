@@ -242,7 +242,7 @@ fn empty_visual(palette: Palette, stacked: bool, viewport: f32) -> View {
     view().h(px(if stacked { 220.0 } else { 300.0 })).flex_shrink_0()
         .items_center().justify_center().pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
-        .child(
+        .child(record_drift(
             view().w(px(disc)).h(px(disc)).rounded_full().border_1()
                 .border_color(rgb(if palette.dark { 0x316d68 } else { 0x9ceade }))
                 .inline_style(background(if palette.dark {
@@ -257,7 +257,7 @@ fn empty_visual(palette: Palette, stacked: bool, viewport: f32) -> View {
                 .child(view().absolute().w(percentage(0.08)).h(percentage(0.08))
                     .left(percentage(0.46)).top(percentage(0.46)).rounded_full()
                     .bg(rgb(palette.accent)).shadow([shadow(0.0, 28.0, 0.0, rgb(palette.accent).into())])),
-        )
+        ))
         .child(
             view().absolute().left(wave_inset).right(wave_inset)
                 .bottom(percentage(if stacked { 0.04 } else { 0.16 }))
@@ -270,6 +270,32 @@ fn empty_visual(palette: Palette, stacked: bool, viewport: f32) -> View {
                         .rounded(px(4.0)).bg(bar_color)
                 })),
         )
+}
+
+fn record_drift(record: View) -> View {
+    let y = animated_value(0.0);
+    let angle = animated_value(0.0);
+    effect(move || {
+        if reduce_motion() {
+            y.set(0.0);
+            angle.set(0.0);
+            return;
+        }
+
+        // The old wem-disc-drift keyframes, in points and degrees. They run
+        // in NSH's animation graph, without invalidating the layout or player.
+        let timing = KeyframeTiming::new(7_000.0)
+            .easing(Easing::EaseInOut)
+            .infinite();
+        let channel = |value: AnimatedValue, start, midpoint| {
+            value.set(start);
+            Animation::keyframes(&value, [start, midpoint, start].map(Keyframe::new), timing)
+        };
+        let drift = Animation::parallel([channel(y, -4.0, 7.0), channel(angle, -1.0, 1.0)]);
+        let _ = drift.start();
+        cleanup(move || drift.stop());
+    });
+    record.bind_translate_y(&y).bind_rotate(&angle)
 }
 
 fn empty_copy(state: Workspace, palette: Palette, stacked: bool, title_size: f32) -> View {
