@@ -435,6 +435,7 @@ pub(crate) fn shell() -> impl IntoElement {
                     I18n::new(shell.locale.get()),
                     shell.locale,
                     shell.appearance,
+                    narrow.get(),
                 )
             })
         }))

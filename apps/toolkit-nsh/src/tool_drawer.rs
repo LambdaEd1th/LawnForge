@@ -183,7 +183,7 @@ impl ToolDrawer {
         #[cfg(target_arch = "wasm32")]
         let _tab_scope = stored(web_tab_scope::install());
         let narrow = width <= 720.0;
-        let [left, top] = crate::shell::drawer_workspace_origin(window().width.0, width);
+        let [left, top] = crate::shell::drawer_workspace_origin(untracked(window).width.0, width);
         let pane_width = if narrow {
             (width - 24.0).max(0.0)
         } else {
@@ -228,9 +228,13 @@ impl ToolDrawer {
         actions: impl Fn() -> E + 'static,
     ) -> impl IntoElement {
         let docked = width >= DOCK_BREAKPOINT;
-        let viewport_narrow = window().width.0 <= 720.0;
-        let [_, origin_y] = crate::shell::drawer_workspace_origin(window().width.0, width);
-        let height = signal((window().height.0 - origin_y - EDGE_INSET).max(0.0));
+        // `width` comes from the shell's frame-deferred browser viewport. An
+        // additional immediate window subscription here would rebuild the
+        // workspace during WebKit's own ResizeObserver delivery.
+        let viewport = untracked(window);
+        let viewport_narrow = viewport.width.0 <= 720.0;
+        let [_, origin_y] = crate::shell::drawer_workspace_origin(viewport.width.0, width);
+        let height = signal((viewport.height.0 - origin_y - EDGE_INSET).max(0.0));
         let rail =
             move |height| HandleRail::new(height, viewport_narrow, docked && self.open.get());
         let drag = signal(None::<HandleDrag>);

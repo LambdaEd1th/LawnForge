@@ -60,17 +60,29 @@ async function check(engine) {
     const near = (actual, expected, description) =>
       assert.ok(Math.abs(actual - expected) <= 1, `${description}: expected ${expected}, got ${actual}`);
     const settingsLayout = async (viewport, expectedWidth) => {
-      const panel = await settings.boundingBox();
+      const groups = [
+        ['toolkit-settings-tabs', ['general', 'logs'].map(name => `toolkit-settings-${name}`)],
+        ['toolkit-settings-appearance', ['system', 'light', 'dark'].map(name => `toolkit-appearance-${name}`)],
+      ];
+      // The renderer may replace some child nodes while changing the viewport.
+      // Read one fully laid-out panel in a single browser callback.
+      const measured = await page.waitForFunction(({ width, groups }) => {
+        const root = document.querySelector('[data-testid="toolkit-settings"]');
+        const rect = el => el && el.getBoundingClientRect().toJSON();
+        const find = name => rect(root?.querySelector(`[data-testid="${name}"]`));
+        const panel = rect(root);
+        const boxes = groups.map(([wrapper, names]) => [wrapper, find(wrapper), names.map(find)]);
+        return panel && Math.abs(panel.width - width) <= 1 &&
+          boxes.every(([, group, items]) => group?.width && items.every(item => item?.width)) &&
+          { panel, boxes };
+      }, { width: expectedWidth, groups });
+      const { panel, boxes: capturedGroups } = await measured.jsonValue();
+      await measured.dispose();
       near(panel.width, expectedWidth, 'settings width');
       near(panel.height, 520, 'settings height');
       near(panel.x, (viewport.width - panel.width) / 2, 'horizontal center');
       near(panel.y, (viewport.height - panel.height) / 2, 'vertical center');
-      for (const [wrapper, tabs] of [
-        ['toolkit-settings-tabs', ['general', 'logs'].map(name => `toolkit-settings-${name}`)],
-        ['toolkit-settings-appearance', ['system', 'light', 'dark'].map(name => `toolkit-appearance-${name}`)],
-      ]) {
-        const group = await id(wrapper).boundingBox();
-        const boxes = await Promise.all(tabs.map(name => id(name).boundingBox()));
+      for (const [wrapper, group, boxes] of capturedGroups) {
         near(group.x, panel.x + 21, `${wrapper} left gutter`);
         near(group.width, panel.width - 42, `${wrapper} available width`);
         near(group.height, 46, `${wrapper} height`);
@@ -140,6 +152,13 @@ async function check(engine) {
     await focus('toolkit-settings-close');
 
     await id('toolkit-settings-general').click();
+    // Resizing an already open dialog should update its geometry without
+    // leaving the page or losing the selected settings tab.
+    for (const [width, height, panelWidth] of [[390, 844, 366], [1440, 960, 448]]) {
+      await page.setViewportSize({ width, height });
+      await settingsLayout({ width, height }, panelWidth);
+      assert.equal(await id('toolkit-settings-general').getAttribute('aria-selected'), 'true');
+    }
     const languages = id('toolkit-settings-language').getByRole('combobox');
     const chinese = page.getByRole('option', { name: '中文', exact: true });
     await languages.click();

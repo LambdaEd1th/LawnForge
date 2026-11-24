@@ -218,9 +218,9 @@ pub(crate) fn panel(
     i18n: I18n,
     locale: Signal<&'static str>,
     appearance: Signal<Appearance>,
+    narrow: bool,
 ) -> Modal {
     let title = i18n.t("settings-title");
-    let narrow = window().width.0 <= 720.0;
     modal()
         .animation(ModalAnimation::None)
         .label(title.clone())
@@ -321,7 +321,9 @@ pub(crate) fn panel(
                         .w_full()
                         .child(general(state, palette, i18n, locale, appearance).p(px(20.0)))
                         .into_element(),
-                    Page::Logs => log_page(state, palette, i18n).p(px(20.0)).into_element(),
+                    Page::Logs => log_page(state, palette, i18n, narrow)
+                        .p(px(20.0))
+                        .into_element(),
                 })),
         )
 }
@@ -606,13 +608,9 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
     )
 }
 
-fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
+fn log_page(state: Settings, palette: Palette, i18n: I18n, narrow: bool) -> View {
     let disabled = move || state.logs.with(Vec::is_empty);
-    let title_width = if window().width.0 <= 720.0 {
-        74.0
-    } else {
-        105.0
-    };
+    let title_width = if narrow { 74.0 } else { 105.0 };
     view()
         .flex_1()
         .min_h(px(0.0))
