@@ -1841,6 +1841,18 @@ async function large(page, engine, original, second, byteLengths) {
   await row('CONFIG').waitFor();
 
   const workersBeforeDrop = catalogWorkers();
+  // An invalid second drop must leave the first catalog interactive and must
+  // not leave an opening state that prevents trying another file.
+  await dropArchive(page, path.join(path.dirname(original), 'invalid.rsb'), true);
+  await id('rsb-status').getByText(/打开 RSB 失败/).waitFor();
+  assert.equal(await id('rsb-tab').count(), 1);
+  assert.equal(catalogWorkers(), workersBeforeDrop, 'a rejected header does not start a catalog');
+  await id('rsb-resource-path').getByText('data', { exact: true }).waitFor();
+  await search.fill('rsb-regression-no-match');
+  await page.getByText('当前目录没有符合条件的资源', { exact: true }).waitFor();
+  await search.fill('');
+  await row('CONFIG').waitFor();
+
   await dropArchive(page, second, true);
   await tab('second.rsb').waitFor();
   await ready();
@@ -1889,7 +1901,7 @@ async function large(page, engine, original, second, byteLengths) {
   assert.equal(stats.downloads[0], byteLengths[1]);
   assert.ok(stats.downloads[1] >= 990_000_000, 'composed file still contains the large unmodified packet');
   assert.ok(stats.downloads[2] >= 990_000_000, 'structural save also preserves the large original range');
-  console.log(engine, 'sequential sparse RSBs + preserved folders + bounded definition and structural saves: OK', {
+  console.log(engine, 'sequential sparse RSBs + failed-drop recovery + bounded definition and structural saves: OK', {
     sizes: byteLengths, largestRead: stats.max, totalRead: stats.bytes, savedSizes: stats.downloads.slice(1),
   });
 }
@@ -2125,11 +2137,21 @@ async function check(engine, files, byteLengths) {
     ? fs.mkdtempSync(path.join(os.tmpdir(), 'nsh-rsb-regression-')) : null;
   const files = temporary ? ['first.rsb', 'second.rsb'].map(file => path.join(temporary, file))
     : scope === 'real' ? realFiles : [];
+  const rejected = temporary && path.join(temporary, 'invalid.rsb');
   const watchdog = setTimeout(() => {
     console.error('RSB browser regression timed out (possible UI freeze)');
     process.exit(1);
   }, scope === 'real' ? 430_000 : 210_000).unref();
   try {
+    if (rejected) {
+      const fd = fs.openSync(rejected, 'wx');
+      try {
+        // A sparse all-zero file exercises header rejection without copying a GB.
+        fs.ftruncateSync(fd, 1_000_000_000);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
     const byteLengths = scope === 'real' ? files.map(file => fs.statSync(file).size)
       : files.map((file, i) => sparseArchive(file, [1_270_000_000, 1_000_000_000][i]));
     for (const engine of [chromium, webkit]) {
@@ -2140,7 +2162,7 @@ async function check(engine, files, byteLengths) {
   } finally {
     clearTimeout(watchdog);
     if (temporary) {
-      for (const file of files) if (fs.existsSync(file)) fs.unlinkSync(file);
+      for (const file of [...files, rejected]) if (fs.existsSync(file)) fs.unlinkSync(file);
       fs.rmdirSync(temporary);
     }
   }

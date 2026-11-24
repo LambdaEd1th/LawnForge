@@ -164,8 +164,10 @@ images to the PAM editor in memory. Equally ranked matches and missing images
 are reported instead of guessed. Each batch reuses a bounded RSG/atlas cache.
 
 The Web regression suite below uses synthetic RSBs to exercise an archive
-switch from approximately 1.27 GB to 1 GB, with the explorer open. It checks
-the size of individual reads and the resulting saved archive.
+switch from approximately 1.27 GB to 1 GB, with the explorer open. It first
+rejects a separate 1 GB file without a valid RSB header and verifies that the
+first archive remains browsable before retrying with a valid file. It also
+checks the size of individual reads and the resulting saved archive.
 
 Public libraries are intentionally independent:
 
