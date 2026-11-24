@@ -438,11 +438,24 @@ pub(crate) fn shell() -> impl IntoElement {
         }))
 }
 
+fn topbar_height(narrow: bool) -> f32 {
+    if narrow { 58.0 } else { 64.0 }
+}
+
+/// The shared drawer extends to the viewport's left margin. Only a
+/// sidebar docked beside the workspaces displaces that margin.
+pub(crate) fn drawer_workspace_origin(viewport_width: f32, content_width: f32) -> [f32; 2] {
+    [
+        (viewport_width - content_width - 24.0).max(0.0),
+        24.0 + topbar_height(viewport_width <= 720.0),
+    ]
+}
+
 fn topbar(shell: Shell, palette: Palette, i18n: &I18n, open: bool, narrow: bool) -> View {
     let route = shell.route.get();
     island(palette)
         .test_id("toolkit-topbar")
-        .h(px(if narrow { 58.0 } else { 64.0 }))
+        .h(px(topbar_height(narrow)))
         .flex_shrink_0()
         .px(px(13.0))
         .flex_row()

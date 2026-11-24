@@ -33,7 +33,7 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
         Kind::Pak => "松开以打开 PAK / TV ZIP",
         Kind::Dzip => "松开以打开 DZip 归档和分卷",
     };
-    let page = ui::frame(width, 10.0)
+    let page = ui::drawer_frame(width, 10.0, state.drawer)
         .pt(px(3.0))
         .capture_keys(KeyCapture::keys(
             ["ctrl+s", "cmd+s", "ctrl+o", "cmd+o"]

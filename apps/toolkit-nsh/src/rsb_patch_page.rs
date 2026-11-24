@@ -20,7 +20,7 @@ const PACKAGE: &str = "m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9v9M4 7.5l8 4.5 8-4
 const SEARCH: &str = "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 4 6 6";
 
 pub fn page(state: Workspace, palette: Palette, width: f32) -> View {
-    let page = ui::frame(width, 10.0)
+    let page = ui::drawer_frame(width, 10.0, state.drawer)
         .pt(px(3.0))
         .pr(px(if width > 720.0 { 10.0 } else { 8.0 }))
         .gap(px(10.0))

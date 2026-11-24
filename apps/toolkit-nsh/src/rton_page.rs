@@ -33,11 +33,13 @@ pub(crate) fn rton_page(
         if shown.get()
             && !state.files_open.get()
             && !state.new_open.get()
+            && !state.drawer.open.get_untracked()
             && let Some(tab) = state.active.get()
         {
             after_answer(move || {
                 if shown.get()
                     && state.active.get() == Some(tab)
+                    && !state.drawer.open.get_untracked()
                     && let Some(api) = tab.editor.api::<EditorApi>()
                 {
                     api.focus();
@@ -60,7 +62,13 @@ pub(crate) fn rton_page(
         .min_h(px(0.0))
         .min_w(px(0.0))
         .mx(move || px(if width.get() <= 720.0 { 0.0 } else { -12.0 }))
-        .px(move || px(if width.get() <= 720.0 { 8.0 } else { 22.0 }))
+        .pl(move || {
+            let width = width.get();
+            state
+                .drawer
+                .content_padding(width, if width <= 720.0 { 8.0 } else { 22.0 }, 0.0)
+        })
+        .pr(move || px(if width.get() <= 720.0 { 8.0 } else { 22.0 }))
         .pb(px(10.0))
         .gap(px(9.0))
         .capture_keys(KeyCapture::keys(
@@ -172,14 +180,19 @@ pub(crate) fn rton_page(
                     },
                 )),
         )
-        .child(dynamic(move || {
-            state
-                .drawer
-                .overlay(Palette::current(), width.get(), move || {
-                    tool_controls(state, Palette::current(), localize())
-                        .child(status_bar(state, locale))
+        .child(when(
+            move || shown.get(),
+            move || {
+                dynamic(move || {
+                    state
+                        .drawer
+                        .overlay(Palette::current(), width.get(), move || {
+                            tool_controls(state, Palette::current(), localize())
+                                .child(status_bar(state, locale))
+                        })
                 })
-        }))
+            },
+        ))
         .child(when(
             move || state.new_open.get(),
             move || dynamic(move || new_menu(state, Palette::current(), localize())),

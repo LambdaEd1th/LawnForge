@@ -4,7 +4,10 @@ use std::{future::Future, sync::Arc};
 use nsh_base::{SliderValue, slider};
 use nsh_core::prelude::*;
 
-use crate::ui::{Palette, button, card, icon, label};
+use crate::{
+    tool_drawer::ToolDrawer,
+    ui::{Palette, button, card, icon, label},
+};
 
 pub const FILE: &str = "M6 3h8l4 4v14H6V3Zm8 0v5h4";
 pub const FOLDER: &str = "M3 7V5h7l2 2h9v12H3V7Z";
@@ -261,6 +264,12 @@ pub fn frame(width: f32, inset: f32) -> View {
         .pr(px(if width < 720.0 { 8.0 } else { 12.0 }))
         .py(px(10.0))
         .gap(px(9.0))
+}
+
+pub fn drawer_frame(width: f32, inset: f32, drawer: ToolDrawer) -> View {
+    let resting = if width < 720.0 { 8.0 } else { inset };
+    // These pages mount the drawer 12 points left of the padded frame.
+    frame(width, inset).pl(move || drawer.content_padding(width, resting, -12.0))
 }
 
 pub fn workspace_card(palette: Palette, io: FileIo, prompt: &'static str) -> View {

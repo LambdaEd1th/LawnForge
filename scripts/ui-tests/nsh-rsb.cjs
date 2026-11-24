@@ -1344,7 +1344,12 @@ async function textureViewer(page, engine) {
   const down = canvas.x + canvas.width / 2;
   await page.mouse.move(down, y);
   await page.mouse.down();
-  await page.mouse.move(down + 70, y, { steps: 14 });
+  // Pace the drag like a physical pointer: WebKit can deliver interpolated
+  // moves faster than NSH updates the responder.
+  for (let dx = 5; dx <= 70; dx += 5) {
+    await page.mouse.move(down + dx, y);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  }
   await page.mouse.up();
   const dragged = await image.boundingBox();
   assert.ok(dragged.x - zoomed.x > 55, `pointer drag did not move the image (${dragged.x - zoomed.x} px)`);

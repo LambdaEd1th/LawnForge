@@ -43,7 +43,12 @@ pub(crate) fn pam_page(state: PamWorkspace, palette: Palette, width: f32, langua
         .min_h(px(0.0))
         .min_w(px(0.0))
         .mx(px(if narrow { 0.0 } else { -12.0 }))
-        .p(px(if narrow { 8.0 } else { 22.0 }))
+        .pl(move || {
+            state
+                .drawer
+                .content_padding(width, if narrow { 8.0 } else { 22.0 }, 0.0)
+        })
+        .pr(px(if narrow { 8.0 } else { 22.0 }))
         .pt(px(0.0))
         .pb(px(10.0))
         .gap(px(8.0))

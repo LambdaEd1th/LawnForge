@@ -26,6 +26,9 @@ async function run(engine, launchOptions) {
     const tool = () => page.getByTestId('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true });
     const button = name => app.getByRole('button', { name, exact: true });
     const id = name => app.getByTestId(name);
+    // The compact toolbar is a modal portalled outside the workspace.
+    const panel = page.getByTestId('tool-drawer-panel').filter({ visible: true });
+    const action = name => panel.getByTestId(name);
     const editor = () => app.locator('[data-testid^="rton-code-editor-"]:visible');
     await tool().click();
     if (screenshots) {
@@ -36,8 +39,9 @@ async function run(engine, launchOptions) {
     const shortcut = key => page.keyboard.press(`${mod}+${key}`);
 
     async function drawer(open) {
-      const panel = id('tool-drawer-panel');
-      if (await panel.isVisible() !== open) await id('tool-drawer-handle').click();
+      if (await panel.isVisible() !== open) {
+        await (open ? id('tool-drawer-handle') : action('tool-drawer-close')).click();
+      }
       await panel.waitFor({ state: open ? 'visible' : 'hidden' });
     }
     async function pick(name, data) {
@@ -45,7 +49,7 @@ async function run(engine, launchOptions) {
       const emptyVisible = await empty.isVisible();
       if (!emptyVisible) await drawer(true);
       const choosing = page.waitForEvent('filechooser');
-      await (emptyVisible ? empty : id('rton-open')).click();
+      await (emptyVisible ? empty : action('rton-open')).click();
       await (await choosing).setFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(data) });
       await id('rton-files').getByRole('button', { name, exact: true }).click();
       await app.getByRole('tab', { name, exact: true }).waitFor();
@@ -59,14 +63,14 @@ async function run(engine, launchOptions) {
       return readFile(await result.path());
     }
     async function save(name) {
-      if (!(await id('rton-save').isVisible())) await drawer(true);
-      const result = await download(id('rton-save'), name);
+      if (!(await action('rton-save').isVisible())) await drawer(true);
+      const result = await download(action('rton-save'), name);
       await drawer(false);
       return result;
     }
     async function toggle(name) {
-      if (!(await id(name).isVisible())) await drawer(true);
-      await id(name).click();
+      if (!(await action(name).isVisible())) await drawer(true);
+      await action(name).click();
       await drawer(false);
     }
     async function clickLineEnd() {
@@ -160,7 +164,7 @@ async function run(engine, launchOptions) {
     const value = { name: '向日葵', levels: [1, 2, 3] };
     await pick('roundtrip.json', JSON.stringify(value, null, 2));
     await drawer(true);
-    const binary = await download(id('rton-export-binary'), 'roundtrip.rton');
+    const binary = await download(action('rton-export-binary'), 'roundtrip.rton');
     await drawer(false);
     assert.equal(binary.subarray(0, 4).toString(), 'RTON');
     await pick('roundtrip.rton', binary);
@@ -182,7 +186,9 @@ async function run(engine, launchOptions) {
     assert.ok(await editor().locator('*').count() < 1500, 'NSH virtualizes offscreen text');
     await toggle('rton-wrap');
     await page.setViewportSize({ width: 390, height: 844 });
-    await toggle('rton-find');
+    await drawer(true);
+    await action('rton-find').click();
+    await panel.waitFor({ state: 'hidden' });
     const find = id('rton-find-bar').getByRole('textbox', { name: '查找', exact: true });
     await find.fill('TARGETTAIL987654');
     await button('下一个').click();

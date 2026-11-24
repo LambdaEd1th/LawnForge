@@ -31,7 +31,7 @@ const SECTIONS: [BrowserSection; 4] = [
 ];
 
 pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
-    let page = ui::frame(width, if width <= 480.0 { 5.0 } else { 10.0 })
+    let page = ui::drawer_frame(width, if width <= 480.0 { 5.0 } else { 10.0 }, state.drawer)
         .pt(px(4.0))
         .capture_keys(KeyCapture::keys(
             ["ctrl+s", "cmd+s", "ctrl+o", "cmd+o"]

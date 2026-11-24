@@ -29,7 +29,7 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
             state.export_menu.set(false);
         }
     });
-    let frame = ui::frame(width, 10.0)
+    let frame = ui::drawer_frame(width, 10.0, state.drawer)
         .pt(px(4.0))
         .capture_keys(KeyCapture::keys(
             ["ctrl+s", "cmd+s", "ctrl+o", "cmd+o"]

@@ -38,7 +38,12 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
         .min_w(px(0.0))
         .min_h(px(0.0))
         .mx(px(if narrow { 0.0 } else { -12.0 }))
-        .px(px(if narrow { 8.0 } else { 22.0 }))
+        .pl(move || {
+            state
+                .drawer
+                .content_padding(width, if narrow { 8.0 } else { 22.0 }, 0.0)
+        })
+        .pr(px(if narrow { 8.0 } else { 22.0 }))
         .pb(px(10.0))
         .gap(px(7.0))
         .capture_keys(KeyCapture::keys(

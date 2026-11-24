@@ -30,7 +30,7 @@ async function check(engine) {
     const tab = name => page.getByRole('tab', { name, exact: true });
     const workspace = id('rsb-patch-workspace');
     const handle = workspace.getByTestId('tool-drawer-handle');
-    const panel = workspace.getByTestId('tool-drawer-panel');
+    const panel = id('tool-drawer-panel').filter({ visible: true });
     const dialog = id('rsb-patch-workflow');
     const record = button('Data_Common');
     const details = id('rsb-patch-details');

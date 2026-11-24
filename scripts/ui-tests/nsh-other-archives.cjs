@@ -40,7 +40,7 @@ function controls(page, engine, workspace) {
   const id = name => app.getByTestId(name);
   const button = (name, scope = app) => scope.getByRole('button', { name, exact: true });
   const tab = name => app.getByRole('tab', { name, exact: true });
-  const panel = id('tool-drawer-panel');
+  const panel = page.getByTestId('tool-drawer-panel').filter({ visible: true });
   const handle = id('tool-drawer-handle');
   const inspector = id('archive-inspector');
   const search = id('archive-search').locator('input');
@@ -59,7 +59,9 @@ function controls(page, engine, workspace) {
     await (await pending).setFiles(files);
   };
   const drawer = async open => {
-    if (open !== await panel.isVisible()) await handle.click();
+    if (open !== await panel.isVisible()) {
+      await (open ? handle : panel.getByTestId('tool-drawer-close')).click();
+    }
     await panel.waitFor({ state: open ? 'visible' : 'hidden' });
   };
   const run = async name => {

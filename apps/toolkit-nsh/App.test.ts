@@ -108,6 +108,43 @@ test("mounts the PAK workspace and creates a DZip archive", async () => {
   await app.waitFor("archive.dz");
 });
 
+test("docks the native tool drawer and restores keyboard focus at narrow widths", async () => {
+  const app = await open(".", { locale: "en-US" });
+  const handle = "id:tool-drawer-handle";
+  const panel = "id:tool-drawer-panel";
+  const close = "id:tool-drawer-close";
+  await app.setViewport(1440, 960);
+  await app.press("PAK Archive");
+  await app.waitFor("id:pak-workspace");
+  await app.press(handle);
+  await app.waitFor(panel);
+  expect(app.shows(handle)).toBe(true);
+  expect(app.shows(close)).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor(panel, { state: "gone" });
+  // Reopen without touching the pointer: Escape returned focus to the handle.
+  await app.keyboard.press("enter");
+  await app.waitFor(panel);
+
+  await app.setViewport(390, 844);
+  await app.waitFor(handle, { state: "gone" });
+  await app.waitFor(close);
+  // The compact modal opens with the close button focused.
+  await app.keyboard.press("enter");
+  await app.waitFor(panel, { state: "gone" });
+  await app.waitFor(handle);
+  await app.keyboard.press("enter");
+  await app.waitFor(panel);
+  await app.keyboard.press("escape");
+  await app.waitFor(panel, { state: "gone" });
+  await app.waitFor(handle);
+
+  await app.press(handle);
+  await app.waitFor(close);
+  await app.press(close);
+  await app.waitFor(panel, { state: "gone" });
+});
+
 test("opens both RSBP workflow dialogs", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);
