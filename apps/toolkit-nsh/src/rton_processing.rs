@@ -1,9 +1,39 @@
 //! Keep RTON parsing/serialization off the UI thread. Both hosts use the
 //! existing runtime protocol; the Web host also reuses its module worker.
 use rton_editor_core::{
-    TextFormat, WorkerModeSwitchRequest, WorkerModeSwitchResponse, WorkerParseRequest,
-    WorkerParseResponse, WorkerSurface, WorkerTextSurfaceResponse,
+    ByteDocument, HexSearchResult, TextFormat, WorkerModeSwitchRequest, WorkerModeSwitchResponse,
+    WorkerParseRequest, WorkerParseResponse, WorkerSurface, WorkerTextSurfaceResponse,
 };
+
+pub(crate) async fn find_bytes(
+    document: ByteDocument,
+    pattern: Vec<u8>,
+    folded: bool,
+) -> Result<HexSearchResult, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use rton_editor_core::{
+            WorkerHexSearchRequest, WorkerHexSearchResponse, WorkerSurfaceSearchSource,
+        };
+        let response: WorkerHexSearchResponse = web::request(
+            "hex-search",
+            &WorkerHexSearchRequest {
+                source: WorkerSurfaceSearchSource::Bytes(document.to_vec()),
+                pattern,
+                ascii_insensitive: folded,
+            },
+        )
+        .await?;
+        Ok(response.result)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    cpu(move || {
+        Ok(rton_editor_core::find_hex_search_result(
+            &document, &pattern, folded,
+        ))
+    })
+    .await
+}
 
 pub(crate) async fn convert(
     request: WorkerModeSwitchRequest,

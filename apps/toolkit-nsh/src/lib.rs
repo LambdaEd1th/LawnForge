@@ -45,6 +45,8 @@ mod rsb_preview_geometry;
 mod rsb_resources;
 mod rsb_texture_dialog;
 mod rsb_workspace;
+mod rton_hex;
+mod rton_hex_workspace;
 mod rton_page;
 mod rton_processing;
 mod rton_workspace;

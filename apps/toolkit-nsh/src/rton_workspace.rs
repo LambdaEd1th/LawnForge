@@ -1,15 +1,17 @@
-use std::{future::Future, sync::Arc};
+use std::{future::Future, ops::Range, sync::Arc};
 
 use nsh_base::{Editor, EditorApi, EditorCommand, EditorSearchResult, EditorSelection};
 use nsh_core::{element::create_root, prelude::*};
 use rton_editor_core::{
-    BinaryEncoding, ENCRYPTED_RTON_PREFIX, EncodeOptions, SourceFormat, TextFormat, TreeRows,
-    ValueStats, WorkerDocumentSource, WorkerEditorMode, WorkerModeSwitchRequest,
+    BinaryEncoding, ByteDocument, ENCRYPTED_RTON_PREFIX, EncodeOptions, SourceFormat, TextFormat,
+    TreeRows, ValueStats, WorkerDocumentSource, WorkerEditorMode, WorkerModeSwitchRequest,
     WorkerParseRequest, WorkerSurface,
 };
 use rton_tool::file_paths;
 
-use crate::{i18n::RtonI18n as I18n, rton_processing, tool_drawer::ToolDrawer};
+use crate::{
+    i18n::RtonI18n as I18n, rton_hex_workspace::HexBuffer, rton_processing, tool_drawer::ToolDrawer,
+};
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Surface {
@@ -32,6 +34,13 @@ impl Surface {
         match self {
             Self::Text { initial, .. } => Some(initial.clone()),
             Self::Bytes(_) => None,
+        }
+    }
+
+    fn binary(&self) -> Option<&Arc<[u8]>> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Text { .. } => None,
         }
     }
 }
@@ -72,6 +81,7 @@ pub(crate) struct RtonTab {
     pub name: Signal<String>,
     pub surface: Signal<Surface>,
     pub editor: ComponentRef<Editor>,
+    pub hex: HexBuffer,
     pub dirty: Signal<bool>,
     pub undo: Signal<bool>,
     pub redo: Signal<bool>,
@@ -107,10 +117,50 @@ impl RtonTab {
     }
 
     pub fn command(self, command: EditorCommand) {
+        if self.hex.current.with_untracked(Option::is_some) {
+            if matches!(command, EditorCommand::Undo | EditorCommand::Redo) {
+                batch(|| {
+                    if self.hex.history(matches!(command, EditorCommand::Redo)) {
+                        self.hex_changed();
+                    }
+                });
+            }
+            return;
+        }
         if let Some(api) = self.editor.api::<EditorApi>() {
             api.run(command);
             api.focus();
         }
+    }
+
+    pub(crate) fn edit_bytes(self, range: Range<usize>, bytes: Arc<[u8]>) {
+        batch(|| {
+            if self.hex.splice(range, bytes) {
+                self.hex_changed();
+            }
+        });
+    }
+
+    pub(crate) fn replace_byte_matches(
+        self,
+        ranges: impl IntoIterator<Item = Range<usize>>,
+        bytes: Arc<[u8]>,
+    ) {
+        batch(|| {
+            if self.hex.splice_batch(ranges, bytes) {
+                self.hex_changed();
+            }
+        });
+    }
+
+    fn hex_changed(self) {
+        let (undo, redo) = self.hex.history_available();
+        self.undo.set(undo);
+        self.redo.set(redo);
+        self.revision.update(|value| *value = value.wrapping_add(1));
+        self.index.set(None);
+        self.dirty
+            .set(self.dirty_at_switch.get_untracked() || self.hex.dirty());
     }
 
     fn source(self) -> Result<WorkerDocumentSource, String> {
@@ -123,9 +173,11 @@ impl RtonTab {
                     .value();
                 Ok(WorkerDocumentSource::Text { text, format })
             }
-            None => self.surface.with(|surface| match surface {
-                Surface::Bytes(bytes) => Ok(WorkerDocumentSource::RtonBytes(bytes.to_vec())),
-                _ => unreachable!("text mode checked above"),
+            None => self.hex.current.with_untracked(|document| {
+                document
+                    .as_ref()
+                    .map(|doc| WorkerDocumentSource::RtonBytes(doc.to_vec()))
+                    .ok_or_else(|| "RTON byte editor has no document".to_owned())
             }),
         }
     }
@@ -133,6 +185,7 @@ impl RtonTab {
     fn replace_surface(self, surface: Surface) {
         self.dirty_at_switch.set(self.dirty.get());
         self.saved.set(surface.baseline());
+        self.hex.reset(surface.binary());
         self.surface.set(surface);
         self.undo.set(false);
         self.redo.set(false);
@@ -140,11 +193,21 @@ impl RtonTab {
         self.selection.set(None);
     }
 
-    fn saved_as(self, expected_revision: u64, baseline: Option<SharedString>) {
+    fn saved_as(
+        self,
+        expected_revision: u64,
+        baseline: Option<SharedString>,
+        binary: Option<ByteDocument>,
+    ) {
         self.dirty_at_switch.set(false);
         self.saved.set(baseline);
+        if let Some(snapshot) = binary {
+            self.hex.mark_saved(snapshot);
+        }
         if self.revision.get() == expected_revision {
             self.dirty.set(false);
+        } else if self.hex.current.with_untracked(Option::is_some) {
+            self.dirty.set(self.hex.dirty());
         }
     }
 }
@@ -246,6 +309,7 @@ impl RtonWorkspace {
         let (owner, create_tab) = self.owner.run(|| {
             create_root(|| {
                 let name = signal(name);
+                let hex = HexBuffer::new(surface.binary());
                 let surface = signal(surface);
                 let editor = component_ref::<Editor>();
                 let dirty = signal(false);
@@ -262,6 +326,7 @@ impl RtonWorkspace {
                     name,
                     surface,
                     editor,
+                    hex,
                     dirty,
                     undo,
                     redo,
@@ -628,6 +693,9 @@ impl RtonWorkspace {
         };
         let revision = tab.revision.get();
         let mode = export_as.unwrap_or_else(|| tab.surface.with(Surface::mode));
+        let binary_baseline = (export_as.is_none() && mode == WorkerEditorMode::RtonHex)
+            .then(|| tab.hex.current.get_untracked())
+            .flatten();
         let source_name = tab.name.get();
         let name = match mode.text_format() {
             Some(format)
@@ -680,7 +748,7 @@ impl RtonWorkspace {
                 match result {
                     Ok((true, clean)) => {
                         if export_as.is_none() && tab.owner.is_live() {
-                            tab.saved_as(revision, clean);
+                            tab.saved_as(revision, clean, binary_baseline);
                         }
                         self.notice(
                             i18n.t_args("status-exported-file", &[("name", name)]),

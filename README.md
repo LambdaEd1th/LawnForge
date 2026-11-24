@@ -90,6 +90,12 @@ operation status. PTX entries can be decoded from their archive metadata and
 previewed without extracting them first. None of the tools creates a second app
 navigation shell.
 
+In RTON, structured JSON, YAML and TOML use the NSH code editor. The binary
+view is a virtualized Hex/ASCII editor with insert and overwrite modes,
+byte search and replacement, and undo/redo. Saving in binary mode writes the
+edited bytes directly; switching to a structured format validates and decodes
+the edited document on a background worker.
+
 The shell and workspaces share the color, typography, button and drawer
 components in `apps/toolkit-nsh/src/`. Both desktop and Web use these Rust
 views; the legacy interface and its CSS remain available in Git history for

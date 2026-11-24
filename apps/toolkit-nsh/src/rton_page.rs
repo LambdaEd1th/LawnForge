@@ -149,7 +149,16 @@ pub(crate) fn rton_page(
                                 Surface::Text { initial, format } => {
                                     text_editor(state, tab, locale, initial, format).into_element()
                                 }
-                                Surface::Bytes(bytes) => hex_preview(bytes).into_element(),
+                                Surface::Bytes(_) => crate::rton_hex::surface(
+                                    tab,
+                                    width,
+                                    locale,
+                                    state.search_open,
+                                    computed(move || {
+                                        shown.get() && state.active.get() == Some(tab)
+                                    }),
+                                )
+                                .into_element(),
                             }))
                     },
                 ))
@@ -495,45 +504,6 @@ pub(super) fn editor_styles(palette: Palette) -> EditorStyles {
     styles.caret =
         Some(Style::from(StyleRefinement::default().bg(rgb(palette.accent_text))).into());
     styles
-}
-
-fn hex_preview(bytes: std::sync::Arc<[u8]>) -> VirtualList {
-    let rows = bytes.len().div_ceil(16);
-    virtual_list(rows, move |position| {
-        let offset = position.index().saturating_mul(16);
-        let row = &bytes[offset..(offset + 16).min(bytes.len())];
-        let hex = row
-            .iter()
-            .map(|value| format!("{value:02X}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let ascii = row
-            .iter()
-            .map(|&value| {
-                if (0x20..=0x7e).contains(&value) {
-                    value as char
-                } else {
-                    '·'
-                }
-            })
-            .collect::<String>();
-        let palette = Palette::current();
-        view()
-            .h(px(24.0))
-            .px(px(12.0))
-            .flex_row()
-            .items_center()
-            .gap(px(14.0))
-            .child(
-                label(format!("{offset:08X}"), 11.0, 650, palette.faint).font_family("monospace"),
-            )
-            .child(label(format!("{hex:<47}"), 12.0, 530, palette.ink).font_family("monospace"))
-            .child(label(ascii, 12.0, 530, palette.muted).font_family("monospace"))
-    })
-    .estimated_item_size(Points(24.0))
-    .flex_1()
-    .min_h(px(0.0))
-    .test_id("rton-hex")
 }
 
 fn status_bar(state: RtonWorkspace, locale: Signal<&'static str>) -> View {

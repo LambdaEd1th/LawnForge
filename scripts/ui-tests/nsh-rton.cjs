@@ -161,18 +161,94 @@ async function run(engine, launchOptions) {
 
     // Exercise a real conversion in the existing Wasm worker, then open the
     // produced file as binary and switch back to its structured representation.
-    const value = { name: '向日葵', levels: [1, 2, 3] };
+    const marker = 'raw-payload-xyz-xyz';
+    const value = { name: '向日葵', levels: [1, 2, 3], marker };
     await pick('roundtrip.json', JSON.stringify(value, null, 2));
     await drawer(true);
     const binary = await download(action('rton-export-binary'), 'roundtrip.rton');
     await drawer(false);
     assert.equal(binary.subarray(0, 4).toString(), 'RTON');
     await pick('roundtrip.rton', binary);
-    await id('rton-hex').waitFor();
+    const hex = id('rton-hex');
+    await hex.waitFor();
     assert.deepEqual(await save('roundtrip.rton'), binary, 'unedited RTON saves exact bytes');
+    const address = binary.indexOf(Buffer.from(marker));
+    assert.ok(address >= 0, 'fixture keeps a direct ASCII payload in the binary');
+    const selected = id('rton-hex-byte-' + address);
+    const inspect = id('rton-hex-inspector');
+    const place = await hex.elementHandle();
+    await selected.click();
+    await page.keyboard.type('52');
+    await selected.getByText('52', { exact: true }).waitFor();
+    await inspect.getByText('0x61', { exact: true }).waitFor(); // selection advances after a byte
+    await selected.click();
+    await inspect.getByText('0x52', { exact: true }).waitFor();
+    await shortcut('z');
+    await selected.getByText('72', { exact: true }).waitFor();
+    await shortcut('Shift+z');
+    await selected.getByText('52', { exact: true }).waitFor();
+    assert.equal(await place.evaluate(el => el.isConnected), true, 'byte edits preserve the mounted grid');
+    if (screenshots) await page.screenshot({ path: join(screenshots, "rton-" + engine.name() + "-hex-wide.png") });
+    const edited = Buffer.from(binary);
+    edited[address] = 0x52;
+    assert.deepEqual(await save('roundtrip.rton'), edited, 'hex edit saves exactly one changed byte');
+
+    await id('rton-ascii-byte-' + (address + 1)).click();
+    await page.keyboard.type('A');
+    await id('rton-hex-byte-' + (address + 1)).getByText('41', { exact: true }).waitFor();
+    await shortcut('z');
+    await id('rton-hex-byte-' + (address + 1)).getByText('61', { exact: true }).waitFor();
+
+    await id('rton-hex-mode').click();
+    await selected.click();
+    await page.keyboard.type('21');
+    await selected.getByText('21', { exact: true }).waitFor();
+    const inserted = Buffer.concat([edited.subarray(0, address), Buffer.of(0x21), edited.subarray(address)]);
+    assert.deepEqual(await save('roundtrip.rton'), inserted, 'insert mode does not overwrite or re-encode');
+    await selected.click();
+    await shortcut('z');
+    await selected.getByText('52', { exact: true }).waitFor();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await inspect.waitFor({ state: 'hidden' });
+    await selected.click();
+    await page.keyboard.type('23');
+    await selected.getByText('23', { exact: true }).waitFor();
+    if (screenshots) await page.screenshot({ path: join(screenshots, "rton-" + engine.name() + "-hex-narrow.png") });
+    // The narrow editor uses the same byte document; undo the extra insertion
+    // before the worker validates the record's original length fields.
+    await shortcut('z');
+    await page.setViewportSize({ width: 1440, height: 960 });
+
+    await selected.click();
+    await shortcut('f');
+    const hexFind = id('rton-hex-find-bar');
+    await hexFind.waitFor();
+    await id('rton-hex-find-mode-ascii').click();
+    await id('rton-hex-find-input').getByRole('textbox').fill('xyz');
+    await page.waitForFunction(() => /2\s*个匹配/.test(
+      (document.querySelector('[data-testid="rton-hex-find-count"]')?.textContent || '').replace(/[\u2066-\u2069]/g, '')));
+    await id('rton-hex-find-next').click();
+    await page.waitForFunction(() => /选区.*3\s*字节/.test(
+      (document.querySelector('[data-testid="rton-hex-status"]')?.textContent || '').replace(/[\u2066-\u2069]/g, '')));
+    await id('rton-hex-find-replacement').getByRole('textbox').fill('XYZ');
+    await id('rton-hex-find-replace-all').click();
+    const replaced = Buffer.from(edited);
+    for (let offset = replaced.indexOf('xyz', address); offset >= 0; offset = replaced.indexOf('xyz', offset + 3)) {
+      replaced.write('XYZ', offset, 'ascii');
+    }
+    await id('rton-hex-find-close').click();
+    await hexFind.waitFor({ state: 'hidden' });
+    assert.deepEqual(await save('roundtrip.rton'), replaced, 'binary Replace All covers both ASCII matches');
+    await selected.click();
+    await shortcut('z');
+    assert.deepEqual(await save('roundtrip.rton'), edited, 'binary Replace All is one history entry');
+
     await toggle('rton-mode-json');
     await editor().waitFor();
-    assert.deepEqual(JSON.parse((await save('roundtrip.json')).toString()), value);
+    assert.deepEqual(JSON.parse((await save('roundtrip.json')).toString()), {
+      ...value, marker: 'Raw-payload-xyz-xyz',
+    });
     assert.ok(workers.some(url => url.endsWith('/assets/rton/worker/rton-worker-runtime.js')));
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-loaded-dark.png`) });
 
@@ -197,7 +273,7 @@ async function run(engine, launchOptions) {
     assert.deepEqual(await save('long.yaml'), changed, 'wrapped large file edits and saves at the found selection');
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-long-dark-390.png`) });
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()}: NSH Editor input, drag, history, exact save, Worker round trip and ${Buffer.byteLength(long)} B soft-wrapped document in ${Date.now() - openAt} ms`);
+    console.log(`${engine.name()}: NSH Editor input/drag/history, Hex+ASCII edits, binary search/replace/undo, exact save and ${Buffer.byteLength(long)} B soft-wrapped document in ${Date.now() - openAt} ms`);
   } catch (error) {
     console.error('RTON PAGE:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1600));
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-failure.png`) }).catch(() => {});

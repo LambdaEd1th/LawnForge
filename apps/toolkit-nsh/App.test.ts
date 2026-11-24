@@ -236,6 +236,29 @@ test("keeps the native RTON code editor and undo history on navigation", async (
   await app.waitFor("text:abc中文");
 });
 
+test("edits binary RTON bytes and undoes on the native desktop", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  await app.press("id:rton-new");
+  await app.press("id:rton-new-yaml");
+  await app.type("id:rton-code-editor-1", "name: example");
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:rton-mode-rton");
+  await app.waitFor("id:rton-hex-byte-0");
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:rton-hex-byte-0");
+  await app.keyboard.press("5");
+  await app.keyboard.press("1");
+  await app.press("id:rton-hex-byte-0");
+  await app.waitFor("text:0x51");
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:rton-undo");
+  await app.waitFor("text:0x52");
+  await app.press("id:rton-redo");
+  await app.waitFor("text:0x51");
+});
+
 test("opens the NSH RSB workspace at desktop and mobile widths", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);

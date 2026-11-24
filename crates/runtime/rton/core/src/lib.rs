@@ -1,6 +1,7 @@
 pub use serde_rton::Value as RtonValue;
 
 mod batch_export;
+mod byte_document;
 mod byte_read;
 mod document;
 mod error;
@@ -19,6 +20,7 @@ pub use batch_export::{
     BatchExportMode, ZipArchiveBuilder, ZipFileEntry, batch_output_path, create_zip_archive,
     encode_batch_export_document, unique_zip_path,
 };
+pub use byte_document::ByteDocument;
 pub use byte_read::ByteRead;
 pub use document::{DecodedDocument, ValueStats};
 pub use error::{CoreError, Result};
