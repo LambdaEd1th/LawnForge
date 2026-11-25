@@ -16,7 +16,7 @@ use crate::{
     file_io::with_drop,
     ui::workspace::{self as ui, ARCHIVE, CODE, DOWNLOAD, FILE, FOLDER, SETTINGS, SHIELD},
     ui::{
-        CHEVRON_UP as UP, Palette, button, card,
+        Palette, button, card,
         form::{input_field, select_field},
         icon, label,
         list::{live_rows, row_layout},
@@ -143,125 +143,314 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
 }
 
 fn drawer(state: Workspace, palette: Palette) -> View {
-    let (open, save, validate, properties) = match state.kind {
-        Kind::Pak => ("打开 PAK", "另存为", "校验归档", "归档属性"),
-        Kind::Dzip => ("打开 DZip", "保存", "检查归档", "归档设置"),
+    let pak = state.kind == Kind::Pak;
+    let (open, save, validate, properties) = if pak {
+        ("打开 PAK", "另存为", "校验归档", "归档属性")
+    } else {
+        ("打开 DZip", "保存", "检查归档", "归档设置")
     };
+    let glyph = move |pak_glyph, dzip_glyph| if pak { pak_glyph } else { dzip_glyph };
+    // The shell already remounts the drawer layout on resize. These legacy
+    // media queries use the window, not the post-sidebar workspace width.
+    let viewport_width = untracked(window).width.0;
+    let show_divider = !pak || viewport_width > 680.0;
+    let show_format = viewport_width > if pak { 680.0 } else { 1100.0 };
+    let busy = move || state.io.busy.get();
+    let no_archive = move || state.active.get().is_none();
+    let inactive = move || busy() || no_archive();
     view()
-        .gap(px(7.0))
-        .child(toggle(
+        .test_id("archive-drawer-actions")
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .child(drawer_toggle(
             palette,
+            "目录",
             "显示或隐藏目录",
-            TREE,
+            glyph(
+                "M7 4v16 M7 8h7 M7 15h7 M14 6v4 M14 13v4",
+                "M6 3v12 M6 7h6 M6 13h6 M12 5h6v4h-6z M12 11h6v4h-6z M6 17h6v4H6z",
+            ),
             state.tree,
-            move || state.active.get().is_none(),
+            no_archive,
         ))
         .child(
-            ui::action(palette, open, Some(FOLDER), true, move || state.choose())
-                .disabled(move || state.io.busy.get()),
+            drawer_action(
+                palette,
+                open,
+                glyph(
+                    "M3 7h6l2 2h10v10H3z M3 7V5h6l2 2",
+                    "M3 7h6l2 2h10l-2 10H5z M5 7V4h5l2 2h6v3",
+                ),
+                Some(state.kind),
+                move || state.choose(),
+            )
+            .test_id("archive-drawer-open")
+            .disabled(busy),
         )
-        .child(dynamic(move || {
-            let tab = state.active.get();
-            let busy = move || state.io.busy.get();
+        .child(
+            drawer_action(
+                palette,
+                "返回上级",
+                glyph("M6 15l6-6 6 6", "M12 19V5 M6 11l6-6 6 6"),
+                None,
+                move || {
+                    if let Some(tab) = state.active.get_untracked() {
+                        tab.up(state.kind);
+                    }
+                },
+            )
+            .disabled(move || {
+                busy()
+                    || state
+                        .active
+                        .get()
+                        .is_none_or(|tab| tab.directory.with(String::is_empty))
+            }),
+        )
+        .child(
+            drawer_action(
+                palette,
+                "提取",
+                glyph(
+                    "M12 3v12 M7 10l5 5 5-5 M4 20h16",
+                    "M12 3v12 M7 10l5 5 5-5 M4 19h16",
+                ),
+                None,
+                move || {
+                    if let Some(tab) = state.active.get_untracked() {
+                        state.extract(tab, tab.selection.get_untracked());
+                    }
+                },
+            )
+            .disabled(inactive),
+        )
+        .child(show_divider.then(|| {
+            // The separator consumes a full row with 4px above and below its rule.
             view()
-                .gap(px(7.0))
-                .child(
-                    ui::action(palette, "返回上级", Some(UP), false, move || {
-                        if let Some(tab) = tab {
-                            tab.up(state.kind);
-                        }
-                    })
-                    .disabled(move || {
-                        busy() || tab.is_none_or(|tab| tab.directory.with(String::is_empty))
-                    }),
-                )
-                .child(
-                    ui::action(palette, "提取", Some(DOWNLOAD), false, move || {
-                        if let Some(tab) = tab {
-                            state.extract(tab, tab.selection.get_untracked());
-                        }
-                    })
-                    .disabled(move || busy() || tab.is_none()),
-                )
-                .child(
-                    ui::action(palette, "添加文件", Some(FILE), false, move || {
-                        if let Some(tab) = tab {
-                            state.import(tab);
-                        }
-                    })
-                    .disabled(move || busy() || tab.is_none()),
-                )
-                .child((state.kind == Kind::Pak).then(|| {
-                    ui::action(palette, "新建文件夹", Some(NEW), false, move || {
-                        if let Some(tab) = tab {
-                            state.show(Dialog::Folder(tab));
-                        }
-                    })
-                    .disabled(move || busy() || tab.is_none())
-                }))
-                .child(
-                    ui::action(palette, save, Some(DOWNLOAD), true, move || {
-                        if let Some(tab) = tab {
-                            state.save(tab);
-                        }
-                    })
-                    .disabled(move || {
-                        busy() || tab.is_none_or(|tab| !tab.doc.with(Document::can_save))
-                    }),
-                )
-                .child(tab.map(|tab| {
-                    label(
-                        tab.doc.with(Document::format),
-                        10.0,
-                        630,
-                        palette.accent_text,
-                    )
-                }))
-                .child((state.kind == Kind::Dzip).then(|| {
-                    ui::action(palette, "新建归档", Some(NEW), false, move || {
-                        state.blank();
-                        state.drawer.open.set(false);
-                    })
-                    .disabled(busy)
-                }))
-                .child(
-                    ui::action(palette, validate, Some(SHIELD), false, move || {
-                        if let Some(tab) = tab {
-                            state.validate(tab);
-                        }
-                    })
-                    .disabled(move || busy() || tab.is_none()),
-                )
-                .child(
-                    ui::action(palette, properties, Some(SETTINGS), false, move || {
-                        if let Some(tab) = tab {
-                            state.show(Dialog::Properties(tab));
-                        }
-                    })
-                    .disabled(move || busy() || tab.is_none()),
-                )
-                .child(toggle(
-                    palette,
-                    "显示或隐藏属性",
-                    PANELS,
-                    state.inspector,
-                    move || tab.is_none(),
-                ))
+                .test_id("archive-drawer-divider")
+                .w_full()
+                .h(px(9.0))
+                .flex_shrink_0()
+                .justify_center()
+                .accessible(false)
+                .child(view().w_full().h(px(1.0)).bg(rgb(palette.border)))
         }))
+        .child(
+            drawer_action(
+                palette,
+                "添加文件",
+                glyph(
+                    "M5 3h9l5 5v13H5z M14 3v5h5 M12 11v6 M9 14h6",
+                    "M6 3h8l4 4v14H6z M14 3v5h5 M12 11v6 M9 14h6",
+                ),
+                None,
+                move || {
+                    if let Some(tab) = state.active.get_untracked() {
+                        state.import(tab);
+                    }
+                },
+            )
+            .disabled(inactive),
+        )
+        .child(pak.then(|| {
+            drawer_action(
+                palette,
+                "新建文件夹",
+                "M3 7h7l2 2h9v10H3z M12 11v6 M9 14h6",
+                None,
+                move || {
+                    if let Some(tab) = state.active.get_untracked() {
+                        state.show(Dialog::Folder(tab));
+                    }
+                },
+            )
+            .disabled(inactive)
+        }))
+        .child(
+            drawer_action(
+                palette,
+                save,
+                glyph(
+                    "M5 3h12l2 2v16H5z M8 3v6h8V3 M8 14h8v7",
+                    "M5 3h12l3 3v15H4V3z M8 3v6h8V3 M8 14h8v7H8z",
+                ),
+                None,
+                move || {
+                    if let Some(tab) = state.active.get_untracked() {
+                        state.save(tab);
+                    }
+                },
+            )
+            .test_id("archive-drawer-save")
+            .disabled(move || {
+                busy()
+                    || state
+                        .active
+                        .get()
+                        .is_none_or(|tab| !tab.doc.with(Document::can_save))
+            })
+            .child(dynamic(move || {
+                state
+                    .active
+                    .get()
+                    .filter(|tab| tab.doc.with(|doc| doc.dirty))
+                    .map(|_| {
+                        crate::ui::document_tabs::unsaved_dot(palette)
+                            .absolute()
+                            .right(px(5.0))
+                            .top(px(5.0))
+                    })
+            })),
+        )
+        .child(show_format.then(|| {
+            dynamic(move || {
+                state.active.get().map(|tab| {
+                    view()
+                        .test_id("archive-drawer-format")
+                        .flex_row()
+                        .items_center()
+                        .flex_shrink_0()
+                        .px(px(12.0))
+                        .h(px(28.0))
+                        .max_w(px(if pak { 170.0 } else { 190.0 }))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgba((palette.accent << 8) | 0x42))
+                        .bg(rgba((palette.accent_soft << 8) | 0xc2))
+                        .child(
+                            label(
+                                tab.doc.with(Document::format),
+                                10.0,
+                                700,
+                                palette.accent_text,
+                            )
+                            .font_family("monospace")
+                            .letter_spacing(px(0.4))
+                            .number_of_lines(1),
+                        )
+                })
+            })
+        }))
+        .child((!pak).then(|| {
+            drawer_action(palette, "新建归档", NEW, None, move || {
+                state.blank();
+                state.drawer.open.set(false);
+            })
+            .disabled(busy)
+        }))
+        .child(
+            drawer_action(
+                palette,
+                validate,
+                glyph(
+                    "M12 3l8 4v5c0 5-3 8-8 10-5-2-8-5-8-10V7z M8 12l3 3 5-6",
+                    "M5 12l4 4L19 6",
+                ),
+                None,
+                move || {
+                    if let Some(tab) = state.active.get_untracked() {
+                        state.validate(tab);
+                    }
+                },
+            )
+            .disabled(inactive),
+        )
+        .child(
+            drawer_action(
+                palette,
+                properties,
+                glyph(
+                    "M4 5h16 M4 12h16 M4 19h16 M8 3v4 M16 10v4 M10 17v4",
+                    "M4 7h10 M18 7h2 M4 17h2 M10 17h10 M14 4v6 M6 14v6",
+                ),
+                None,
+                move || {
+                    if let Some(tab) = state.active.get_untracked() {
+                        state.show(Dialog::Properties(tab));
+                    }
+                },
+            )
+            .disabled(inactive),
+        )
+        .child(drawer_toggle(
+            palette,
+            "属性",
+            "显示或隐藏属性",
+            glyph(
+                "M4 4h16v16H4z M14 4v16 M7 8h4 M7 12h4",
+                "M4 4h16v16H4z M14 4v16 M7 8h4 M7 12h4 M7 16h3",
+            ),
+            state.inspector,
+            no_archive,
+        ))
 }
 
-fn toggle(
+fn drawer_action(
     palette: Palette,
     title: &'static str,
+    glyph: &'static str,
+    primary: Option<Kind>,
+    action: impl Fn() + 'static,
+) -> View {
+    let (fill, ink, border) = match primary {
+        Some(Kind::Pak) => (palette.accent, 0x052d34, (palette.accent << 8) | 0xa3),
+        Some(Kind::Dzip) => (palette.accent, 0x17181a, (palette.accent << 8) | 0xb3),
+        None => (palette.control, palette.muted, (palette.border << 8) | 0xff),
+    };
+    button(title, action)
+        .relative()
+        .h(px(36.0))
+        .min_w(px(36.0))
+        .flex_shrink_0()
+        .px(px(10.0))
+        .gap(px(6.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgba(border))
+        .bg(rgb(fill))
+        .when(primary == Some(Kind::Pak), |view| {
+            view.bg_linear_to_br()
+                .gradient_from(rgb(0x54d4c6))
+                .gradient_to(rgb(palette.accent_text))
+        })
+        .focusable(true)
+        .hover(move |style| {
+            if primary.is_some() {
+                style.opacity(0.9)
+            } else {
+                style
+                    .bg(rgb(palette.control_hover))
+                    .border_color(rgba((palette.accent << 8) | 0x7a))
+            }
+        })
+        .disabled_style(|style| style.opacity(0.38))
+        .child(icon(glyph, ink, 17.0))
+        .child(label(title, 11.0, 650, ink).number_of_lines(1))
+}
+
+fn drawer_toggle(
+    palette: Palette,
+    title: &'static str,
+    accessibility_label: &'static str,
     glyph: &'static str,
     value: Signal<bool>,
     disabled: impl Fn() -> bool + 'static,
 ) -> ToggleElement {
     let focus = element_ref();
+    let ink = move || {
+        if value.get() {
+            palette.accent_text
+        } else {
+            palette.muted
+        }
+    };
     nsh_toggle()
         .element_ref(&focus)
         .pressed(value)
-        .accessibility_label(title)
+        .accessibility_label(accessibility_label)
         .on_change(move |pressed: &bool| {
             value.set(*pressed);
             focus.focus();
@@ -271,12 +460,20 @@ fn toggle(
         .items_center()
         .justify_center()
         .cursor(Cursor::Pointer)
-        .h(px(34.0))
+        .h(px(36.0))
+        .min_w(px(36.0))
+        .flex_shrink_0()
         .px(px(10.0))
         .gap(px(6.0))
-        .rounded(px(10.0))
+        .rounded_full()
         .border_1()
-        .border_color(rgb(palette.border))
+        .border_color(move || {
+            if value.get() {
+                rgba((palette.accent << 8) | 0x6b)
+            } else {
+                rgb(palette.border)
+            }
+        })
         .bg(move || {
             rgb(if value.get() {
                 palette.accent_soft
@@ -286,9 +483,13 @@ fn toggle(
         })
         .hover(|style| style.opacity(0.85))
         .active(|style| style.opacity(0.75))
-        .disabled_style(|style| style.opacity(0.45))
-        .child(icon(glyph, palette.ink, 14.0))
-        .child(label(title, 11.0, 650, palette.ink).number_of_lines(1))
+        .disabled_style(|style| style.opacity(0.38))
+        .child(dynamic(move || icon(glyph, ink(), 17.0)))
+        .child(
+            label(title, 11.0, 650, palette.muted)
+                .text_color(move || rgb(ink()))
+                .number_of_lines(1),
+        )
 }
 
 fn empty(state: Workspace, palette: Palette, width: f32) -> View {

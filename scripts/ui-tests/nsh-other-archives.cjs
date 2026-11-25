@@ -138,6 +138,45 @@ async function directoryTree(h, name) {
   await crumb.waitFor({ state: 'hidden' });
 }
 
+async function drawerLayout(h, kind, { narrow = false, format = true } = {}) {
+  const pak = kind === 'PAK';
+  const actions = h.panel.getByTestId('archive-drawer-actions');
+  const divider = actions.getByTestId('archive-drawer-divider');
+  const pill = actions.getByTestId('archive-drawer-format');
+  await actions.waitFor();
+  await pill.waitFor({ state: format ? 'visible' : 'hidden' });
+  await divider.waitFor({ state: pak && narrow ? 'hidden' : 'visible' });
+  // Sample all boxes in one frame; the enclosing drawer can still be sliding.
+  const [bounds, rule, tree, open, up, extract, add] = await actions.evaluate((element, names) => {
+    const rect = node => node?.getBoundingClientRect().toJSON();
+    const buttons = [...element.querySelectorAll('button, [role="button"]')];
+    return [rect(element), rect(element.querySelector('[data-testid="archive-drawer-divider"]')),
+      ...names.map(name => rect(buttons.find(button => button.getAttribute('aria-label') === name)))];
+  }, [
+    '显示或隐藏目录', `打开 ${kind}`, '返回上级', '提取', '添加文件',
+  ]);
+  assert.ok([bounds, tree, open, up, extract, add].every(Boolean), `${kind} drawer and its opening actions are visible`);
+  const near = (actual, expected, what) => assert.ok(Math.abs(actual - expected) <= 1,
+    `${kind} ${narrow ? 'narrow' : 'wide'} ${what}: got ${actual}, expected ${expected}`);
+  for (const rect of [tree, open, up, extract, add]) {
+    near(rect.height, 36, 'compact button height');
+    assert.ok(rect.width < bounds.width / 2, `${kind} action does not fill the row`);
+  }
+  near(tree.y, open.y, 'tree and open share one row');
+  near(tree.y, up.y, 'up stays in the opening row');
+  near(open.x - tree.x - tree.width, 8, 'gap before open');
+  near(up.x - open.x - open.width, 8, 'gap before up');
+  near(extract.y - tree.y, 44, 'extract wraps to the next row');
+  if (pak && narrow) {
+    near(extract.y, add.y, 'without a divider, add shares the extract row');
+  } else {
+    assert.ok(rule, `${kind} divider is visible`);
+    near(rule.width, bounds.width, 'divider spans the action group');
+    near(rule.y - extract.y - extract.height, 8, 'gap above divider');
+    near(add.y - rule.y - rule.height, 8, 'gap below divider');
+  }
+}
+
 async function pak(page, h) {
   await h.route('PAK Archive');
   await h.id('archive-open').waitFor();
@@ -148,6 +187,7 @@ async function pak(page, h) {
   await h.run('校验归档');
   await h.status.getByText('sample.pak 已通过结构与元数据校验', { exact: true }).waitFor();
   await h.drawer(true);
+  await drawerLayout(h, 'PAK');
   const treeToggle = h.button('显示或隐藏目录', h.panel);
   assert.equal(await treeToggle.getAttribute('aria-pressed'), 'true');
   await treeToggle.click();
@@ -157,6 +197,13 @@ async function pak(page, h) {
   await h.id('archive-native-tree').waitFor();
   assert.equal(await treeToggle.getAttribute('aria-pressed'), 'true');
   await h.drawer(false);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="pak-workspace"]').getBoundingClientRect().width <= 390);
+  await h.drawer(true);
+  await drawerLayout(h, 'PAK', { narrow: true, format: false });
+  await h.drawer(false);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="pak-workspace"]').getBoundingClientRect().width > 800);
   await directoryTree(h, 'assets');
   await h.enter('assets');
   await h.row('config.txt').click();
@@ -281,6 +328,9 @@ async function dzip(page, h) {
   assert.equal(await h.id('archive-volume-warning').count(), 0);
   await h.run('检查归档');
   await h.status.getByText('split.dz 已通过路径、分卷和编辑状态检查', { exact: true }).waitFor();
+  await h.drawer(true);
+  await drawerLayout(h, 'DZip');
+  await h.drawer(false);
   await directoryTree(h, 'scene');
   await h.enter('scene');
   await h.capture('dzip-loaded');
@@ -313,8 +363,20 @@ async function dzip(page, h) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width <= 390);
   await h.capture('dzip-narrow');
+  await h.drawer(true);
+  await drawerLayout(h, 'DZip', { narrow: true, format: false });
+  await h.drawer(false);
   await h.button('关闭 roundtrip.dzip').click();
-  await h.id('archive-new').click();
+  await h.drawer(true);
+  // A modal first focuses its close button on the next render. After that
+  // the two enabled actions on an empty DZip are Open and New Archive.
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'tool-drawer-close');
+  await page.keyboard.press('Tab');
+  assert.ok(await h.button('打开 DZip', h.panel).evaluate(el => document.activeElement === el));
+  await page.keyboard.press('Tab');
+  assert.ok(await h.button('新建归档', h.panel).evaluate(el => document.activeElement === el));
+  await page.keyboard.press('Enter');
+  await h.panel.waitFor({ state: 'hidden' });
   await h.tab('archive.dz').waitFor();
   await h.blank.getByText('此目录为空', { exact: true }).waitFor();
   await h.blank.click({ button: 'right' });
@@ -412,9 +474,9 @@ async function check(engine) {
     await page.getByTestId('toolkit-sidebar').waitFor();
     const helpers = workspace => controls(page, engine.name(), workspace);
     await pak(page, helpers('pak-workspace'));
-    console.log(engine.name(), 'PAK edits, ZIP metadata, validated save/reopen, RTON handoff: OK');
+    console.log(engine.name(), 'PAK responsive drawer, edits, ZIP metadata, validated save/reopen, RTON handoff: OK');
     await dzip(page, helpers('dzip-workspace'));
-    console.log(engine.name(), 'DZip partial/full volumes, edits, algorithms, split and single save: OK');
+    console.log(engine.name(), 'DZip responsive drawer and keyboard creation, partial/full volumes, edits and save: OK');
     await archiveLogs(page);
     console.log(engine.name(), 'PAK and DZip operation logs, failed Save As and redaction: OK');
     await nested(page, helpers('pak-workspace'));
