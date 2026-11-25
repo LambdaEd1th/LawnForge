@@ -3,6 +3,7 @@ use nsh_core::prelude::*;
 
 pub(crate) mod controls;
 pub(crate) mod dialog;
+pub(crate) mod document_tabs;
 pub(crate) mod editor;
 pub(crate) mod form;
 pub(crate) mod list;

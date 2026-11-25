@@ -261,7 +261,7 @@ pub fn page(state: SmfWorkspace, palette: Palette, width: f32) -> View {
     let page = ui::frame(width, 52.0)
         .child(when(
             move || state.tabs.with(|tabs| !tabs.is_empty()),
-            move || tabs(state, palette),
+            move || tabs(state, palette, width),
         ))
         .child(
             ui::workspace_card(palette, state.io, "松开以打开文件或 SMF")
@@ -278,40 +278,34 @@ pub fn page(state: SmfWorkspace, palette: Palette, width: f32) -> View {
     })
 }
 
-fn tabs(state: SmfWorkspace, palette: Palette) -> View {
-    ui::tab_row(palette).child(
-        scroll().horizontal().w_full().h_full().child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .px(px(6.0))
-                .child(each(
-                    state.tabs,
-                    |tab| tab.id,
-                    move |tab, _| {
-                        let tab = tab.get_untracked();
-                        dynamic(move || {
-                            tab.model.with(|model| {
-                                ui::file_tab(
-                                    palette,
-                                    model.document.name.clone(),
-                                    state.active.get() == Some(tab),
-                                    model.dirty(),
-                                    move || state.active.set(Some(tab)),
-                                    move || state.close(tab),
-                                )
-                            })
-                        })
-                    },
-                ))
-                .child(
-                    ui::add_tab(palette, move || state.choose())
-                        .test_id("smf-open-tab")
-                        .disabled(move || state.io.busy.get()),
-                ),
-        ),
-    )
+fn tabs(state: SmfWorkspace, palette: Palette, width: f32) -> View {
+    ui::tab_row(palette, |row| {
+        row.child(each(
+            state.tabs,
+            |tab| tab.id,
+            move |tab, _| {
+                let tab = tab.get_untracked();
+                dynamic(move || {
+                    tab.model.with(|model| {
+                        ui::file_tab(
+                            palette,
+                            width,
+                            model.document.name.clone(),
+                            state.active.get() == Some(tab),
+                            model.dirty(),
+                            move || state.active.set(Some(tab)),
+                            move || state.close(tab),
+                        )
+                    })
+                })
+            },
+        ))
+        .child(
+            ui::add_tab(palette, move || state.choose())
+                .test_id("smf-open-tab")
+                .disabled(move || state.io.busy.get()),
+        )
+    })
 }
 
 fn empty(state: SmfWorkspace, palette: Palette) -> View {

@@ -17,8 +17,6 @@ pub const SETTINGS: &str = "M4 7h16M4 17h16M8 4v6m8 4v6";
 pub const CODE: &str = "M9 6L3 12L9 18M15 6L21 12L15 18M14 4L10 20";
 pub const SHIELD: &str = "M12 3 5 6v6c0 5 7 9 7 9s7-4 7-9V6l-7-3Zm-3 9 2 2 4-4";
 pub const TEXT: &str = "M5 3h14v18H5V3Zm3 5h8m-8 4h8m-8 4h5";
-const PLUS: &str = "M12 5v14M5 12h14";
-const CLOSE: &str = "m6 6 12 12M18 6 6 18";
 
 pub fn frame(width: f32, inset: f32) -> View {
     view()
@@ -81,19 +79,15 @@ pub fn status(io: FileIo, palette: Palette) -> View {
     }))
 }
 
-pub fn tab_row(palette: Palette) -> View {
-    view()
-        .flex_row()
-        .gap(px(4.0))
-        .h(px(34.0))
-        .items_center()
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .role(AccessibilityRole::Tablist)
+pub fn tab_row(palette: Palette, contents: impl FnOnce(View) -> View) -> View {
+    super::document_tabs::strip(palette).child(
+        super::document_tabs::scroll("打开的文件").child(contents(super::document_tabs::list())),
+    )
 }
 
 pub fn file_tab(
     palette: Palette,
+    viewport_width: f32,
     name: String,
     selected: bool,
     dirty: bool,
@@ -101,75 +95,27 @@ pub fn file_tab(
     close: impl Fn() + 'static,
 ) -> View {
     let close_name = format!("关闭 {name}");
-    card(palette, 8.0)
-        .w(px(240.0))
-        .h(px(31.0))
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
-        .px(px(8.0))
-        .bg(rgb(if selected {
-            palette.control_hover
-        } else {
-            palette.control
-        }))
-        .child(
-            button(name.clone(), activate)
-                .role(AccessibilityRole::Tab)
-                .focusable(true)
-                .accessibility_state(AccessibilityState {
-                    selected,
-                    ..Default::default()
-                })
-                .h_full()
-                .flex_1()
-                .min_w(px(0.0))
-                .justify_start()
-                .child(dot(if selected {
-                    palette.accent
-                } else {
-                    palette.faint
-                }))
-                .child(label(name, 11.0, 650, palette.ink).number_of_lines(1))
-                .child(dirty.then(|| dot(palette.warning))),
-        )
-        .child(
-            button(close_name, close)
-                .h_full()
-                .w(px(22.0))
-                .focusable(true)
-                .child(icon(CLOSE, palette.muted, 11.0)),
-        )
-        .child(selected.then(|| {
-            view()
-                .absolute()
-                .left(px(8.0))
-                .right(px(8.0))
-                .bottom(px(0.0))
-                .h(px(2.0))
-                .rounded(px(1.0))
-                .bg(rgb(palette.accent))
-                .pointer_events(PointerEvents::None)
-        }))
-}
-
-fn dot(color: u32) -> View {
-    view()
-        .w(px(6.0))
-        .h(px(6.0))
-        .rounded(px(3.0))
-        .flex_shrink_0()
-        .bg(rgb(color))
+    let name = SharedString::from(name);
+    let tab_label = super::document_tabs::tab_label(
+        palette,
+        move || name.clone(),
+        move || selected,
+        move || dirty,
+        activate,
+    )
+    .focusable(true)
+    .child(dirty.then(|| super::document_tabs::unsaved_dot(palette)));
+    super::document_tabs::tab(
+        palette,
+        super::document_tabs::width(viewport_width),
+        move || selected,
+        tab_label,
+        super::document_tabs::close_button(palette, close_name, move || selected, close),
+    )
 }
 
 pub fn add_tab(palette: Palette, select_file: impl Fn() + 'static) -> View {
-    button("打开文件", select_file)
-        .h(px(30.0))
-        .w(px(30.0))
-        .focusable(true)
-        .rounded(px(9.0))
-        .bg(rgb(palette.control))
-        .child(icon(PLUS, palette.muted, 15.0))
+    super::document_tabs::add_button(palette, "打开文件", select_file)
 }
 
 pub fn action(

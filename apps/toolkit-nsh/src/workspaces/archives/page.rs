@@ -73,7 +73,7 @@ pub(crate) fn page(state: Workspace, palette: Palette, width: f32) -> View {
                 }
             }
         })
-        .child(tabs(state, palette))
+        .child(tabs(state, palette, width))
         .child(
             ui::workspace_card(palette, state.io, drop_hint)
                 .test_id("archive-workspace-card")
@@ -107,46 +107,39 @@ pub(crate) fn page(state: Workspace, palette: Palette, width: f32) -> View {
     })
 }
 
-fn tabs(state: Workspace, palette: Palette) -> View {
-    ui::tab_row(palette).flex_shrink_0().child(
-        scroll().horizontal().w_full().h_full().child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .px(px(8.0))
-                .child(each(
-                    state.tabs,
-                    |tab| tab.id,
-                    move |tab, _| {
-                        let tab = tab.get_untracked();
-                        dynamic(move || {
-                            tab.doc.with(|doc| {
-                                ui::file_tab(
-                                    palette,
-                                    doc.name.clone(),
-                                    state.active.get() == Some(tab),
-                                    doc.dirty,
-                                    move || state.activate(tab),
-                                    move || state.close_request(tab),
-                                )
-                                .test_id(if doc.dirty {
-                                    "archive-dirty-tab"
-                                } else {
-                                    "archive-tab"
-                                })
-                                .w(px(250.0))
-                            })
+fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
+    ui::tab_row(palette, |row| {
+        row.child(each(
+            state.tabs,
+            |tab| tab.id,
+            move |tab, _| {
+                let tab = tab.get_untracked();
+                dynamic(move || {
+                    tab.doc.with(|doc| {
+                        ui::file_tab(
+                            palette,
+                            width,
+                            doc.name.clone(),
+                            state.active.get() == Some(tab),
+                            doc.dirty,
+                            move || state.activate(tab),
+                            move || state.close_request(tab),
+                        )
+                        .test_id(if doc.dirty {
+                            "archive-dirty-tab"
+                        } else {
+                            "archive-tab"
                         })
-                    },
-                ))
-                .child(
-                    ui::add_tab(palette, move || state.choose())
-                        .test_id("archive-open-tab")
-                        .disabled(move || state.io.busy.get()),
-                ),
-        ),
-    )
+                    })
+                })
+            },
+        ))
+        .child(
+            ui::add_tab(palette, move || state.choose())
+                .test_id("archive-open-tab")
+                .disabled(move || state.io.busy.get()),
+        )
+    })
 }
 
 fn drawer(state: Workspace, palette: Palette) -> View {

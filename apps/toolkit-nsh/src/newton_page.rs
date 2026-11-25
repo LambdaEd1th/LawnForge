@@ -60,7 +60,7 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
                 _ => {}
             }
         })
-        .child(tabs(state, palette, compact))
+        .child(tabs(state, palette, width))
         .child(
             ui::workspace_card(palette, state.io, "拖放 NEWTON / JSON / YAML / TOML 以打开")
                 .child(dynamic(move || match state.active.get() {
@@ -271,40 +271,33 @@ fn divider(palette: Palette) -> View {
         .my(px(2.0))
 }
 
-fn tabs(state: Workspace, palette: Palette, compact: bool) -> View {
-    ui::tab_row(palette).child(
-        scroll().horizontal().h_full().w_full().child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .px(px(8.0))
-                .child(each(
-                    state.tabs,
-                    |tab| tab.id,
-                    move |entry, _| {
-                        let tab = entry.get_untracked();
-                        let name = tab.name.with(|name| name.to_string());
-                        dynamic(move || {
-                            ui::file_tab(
-                                palette,
-                                name.clone(),
-                                state.active.get() == Some(tab),
-                                tab.modified(),
-                                move || state.activate(tab),
-                                move || state.close_request(tab),
-                            )
-                            .w(px(if compact { 150.0 } else { 260.0 }))
-                        })
-                    },
-                ))
-                .child(
-                    ui::add_tab(palette, move || state.choose())
-                        .test_id("newton-open-tab")
-                        .disabled(move || state.io.busy.get()),
-                ),
-        ),
-    )
+fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
+    ui::tab_row(palette, |row| {
+        row.child(each(
+            state.tabs,
+            |tab| tab.id,
+            move |entry, _| {
+                let tab = entry.get_untracked();
+                let name = tab.name.with(|name| name.to_string());
+                dynamic(move || {
+                    ui::file_tab(
+                        palette,
+                        width,
+                        name.clone(),
+                        state.active.get() == Some(tab),
+                        tab.modified(),
+                        move || state.activate(tab),
+                        move || state.close_request(tab),
+                    )
+                })
+            },
+        ))
+        .child(
+            ui::add_tab(palette, move || state.choose())
+                .test_id("newton-open-tab")
+                .disabled(move || state.io.busy.get()),
+        )
+    })
 }
 
 fn empty(state: Workspace, palette: Palette) -> View {

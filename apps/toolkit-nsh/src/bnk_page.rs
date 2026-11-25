@@ -162,42 +162,31 @@ fn status(state: Workspace, palette: Palette, compact: bool) -> View {
 }
 
 fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
-    ui::tab_row(palette).child(
-        scroll().horizontal().w_full().h_full().child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .px(px(8.0))
-                .child(each(
-                    state.tabs,
-                    |tab| tab.id,
-                    move |tab, _| {
-                        let tab = tab.get_untracked();
-                        dynamic(move || {
-                            ui::file_tab(
-                                palette,
-                                tab.doc.with(|doc| doc.name.clone()),
-                                state.active.get() == Some(tab),
-                                tab.dirty.get(),
-                                move || state.activate(tab),
-                                move || state.close_request(tab),
-                            )
-                            .w(px(if width <= 480.0 {
-                                150.0
-                            } else {
-                                260.0
-                            }))
-                        })
-                    },
-                ))
-                .child(
-                    ui::add_tab(palette, move || state.choose())
-                        .test_id("bnk-open-tab")
-                        .disabled(move || state.io.busy.get()),
-                ),
-        ),
-    )
+    ui::tab_row(palette, |row| {
+        row.child(each(
+            state.tabs,
+            |tab| tab.id,
+            move |tab, _| {
+                let tab = tab.get_untracked();
+                dynamic(move || {
+                    ui::file_tab(
+                        palette,
+                        width,
+                        tab.doc.with(|doc| doc.name.clone()),
+                        state.active.get() == Some(tab),
+                        tab.dirty.get(),
+                        move || state.activate(tab),
+                        move || state.close_request(tab),
+                    )
+                })
+            },
+        ))
+        .child(
+            ui::add_tab(palette, move || state.choose())
+                .test_id("bnk-open-tab")
+                .disabled(move || state.io.busy.get()),
+        )
+    })
 }
 
 fn empty(state: Workspace, palette: Palette) -> View {

@@ -93,43 +93,32 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
 }
 
 fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
-    ui::tab_row(palette).child(
-        scroll().horizontal().h_full().w_full().child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .px(px(8.0))
-                .child(each(
-                    state.tabs,
-                    |tab| tab.id(),
-                    move |tab, _| {
-                        let tab = tab.get_untracked();
-                        let doc = tab.document.get();
-                        dynamic(move || {
-                            ui::file_tab(
-                                palette,
-                                doc.name.clone(),
-                                state.active.get() == Some(tab),
-                                false,
-                                move || state.activate(tab),
-                                move || state.close(tab),
-                            )
-                            .w(px(if width <= 560.0 {
-                                150.0
-                            } else {
-                                260.0
-                            }))
-                        })
-                    },
-                ))
-                .child(
-                    ui::add_tab(palette, move || state.choose())
-                        .test_id("wem-open-tab")
-                        .disabled(move || state.io.busy.get()),
-                ),
-        ),
-    )
+    ui::tab_row(palette, |row| {
+        row.child(each(
+            state.tabs,
+            |tab| tab.id(),
+            move |tab, _| {
+                let tab = tab.get_untracked();
+                let doc = tab.document.get();
+                dynamic(move || {
+                    ui::file_tab(
+                        palette,
+                        width,
+                        doc.name.clone(),
+                        state.active.get() == Some(tab),
+                        false,
+                        move || state.activate(tab),
+                        move || state.close(tab),
+                    )
+                })
+            },
+        ))
+        .child(
+            ui::add_tab(palette, move || state.choose())
+                .test_id("wem-open-tab")
+                .disabled(move || state.io.busy.get()),
+        )
+    })
 }
 
 fn empty(state: Workspace, palette: Palette, width: f32) -> View {

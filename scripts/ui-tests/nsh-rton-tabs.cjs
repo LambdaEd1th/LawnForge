@@ -10,11 +10,11 @@ async function captureActiveTab(page, strip, engineName) {
   if (!screenshots) return;
   await page.mouse.move(2, 2);
   await page.waitForFunction(() => {
-    const accent = document.querySelector('[data-testid="rton-tab-accent"]');
+    const accent = document.querySelector('[data-testid="rton-tab-strip"] [data-testid="document-tab-accent"]');
     return accent && getComputedStyle(accent).opacity === '1';
   });
   const rail = await strip.boundingBox();
-  const tab = await strip.getByTestId('rton-tab-frame').first().boundingBox();
+  const tab = await strip.getByTestId('document-tab-frame').first().boundingBox();
   assert.ok(rail && tab);
   const x = Math.floor(rail.x);
   await mkdir(screenshots, { recursive: true });
@@ -29,10 +29,10 @@ async function checkLegacyRail(page, strip, engineName) {
   await page.mouse.move(2, 2);
   // Inactive fills and indicators fade, so wait for the resting state.
   await page.waitForFunction(() => {
-    const frames = [...document.querySelectorAll('[data-testid="rton-tab-frame"]')];
+    const frames = [...document.querySelectorAll('[data-testid="rton-tab-strip"] [data-testid="document-tab-frame"]')];
     const active = frames.find(frame => frame.querySelector('[role="tab"][aria-selected="true"]'));
     return frames.length === 3 && active && frames.every(frame => {
-      const accent = frame.querySelector('[data-testid="rton-tab-accent"]');
+      const accent = frame.querySelector('[data-testid="document-tab-accent"]');
       const close = frame.querySelector('[role="button"]');
       const expected = Number(frame === active);
       return accent && close
@@ -44,8 +44,8 @@ async function checkLegacyRail(page, strip, engineName) {
     const list = root.querySelector('[role="tablist"]');
     const rect = el => el.getBoundingClientRect().toJSON();
     const read = frame => {
-      const accent = frame.querySelector('[data-testid="rton-tab-accent"]');
-      const dot = frame.querySelector('[data-testid="rton-tab-dot"]');
+      const accent = frame.querySelector('[data-testid="document-tab-accent"]');
+      const dot = frame.querySelector('[data-testid="document-tab-dot"]');
       const close = frame.querySelector('[role="button"]');
       const style = getComputedStyle(frame);
       return {
@@ -67,7 +67,7 @@ async function checkLegacyRail(page, strip, engineName) {
     return {
       rail: rect(root),
       list: rect(list),
-      tabs: [...list.querySelectorAll('[data-testid="rton-tab-frame"]')].map(read),
+      tabs: [...list.querySelectorAll('[data-testid="document-tab-frame"]')].map(read),
     };
   });
   const near = (actual, expected, message) => {

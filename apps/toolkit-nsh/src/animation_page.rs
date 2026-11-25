@@ -133,7 +133,7 @@ pub(super) fn page<D: Model>(
         })
         .child(when(
             move || !state.tabs.with(|tabs| tabs.is_empty()),
-            move || dynamic(move || tabs(state, Palette::current(), narrow)),
+            move || dynamic(move || tabs(state, Palette::current(), width.get())),
         ))
         .child(panel)
         .child(dynamic(move || {
@@ -152,41 +152,34 @@ pub(super) fn page<D: Model>(
     })
 }
 
-fn tabs<D: Model>(state: Workspace<D>, palette: Palette, narrow: Memo<bool>) -> View {
-    ui::tab_row(palette).child(
-        scroll().horizontal().w_full().h_full().child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .px(px(8.0))
-                .child(each(
-                    state.tabs,
-                    |tab| tab.id,
-                    move |entry, _| {
-                        let tab = entry.get_untracked();
-                        let name = tab.name.with(|name| name.to_string());
-                        dynamic(move || {
-                            ui::file_tab(
-                                palette,
-                                name.clone(),
-                                state.active.get() == Some(tab),
-                                tab.unsaved(),
-                                move || state.activate(tab),
-                                move || state.request_close(tab),
-                            )
-                            .w(move || px(if narrow.get() { 150.0 } else { 260.0 }))
-                        })
-                    },
-                ))
-                .child(
-                    ui::add_tab(palette, move || state.choose())
-                        .label("打开文件")
-                        .test_id("animation-open-tab")
-                        .disabled(move || state.io.busy.get()),
-                ),
-        ),
-    )
+fn tabs<D: Model>(state: Workspace<D>, palette: Palette, width: f32) -> View {
+    ui::tab_row(palette, |row| {
+        row.child(each(
+            state.tabs,
+            |tab| tab.id,
+            move |entry, _| {
+                let tab = entry.get_untracked();
+                let name = tab.name.with(|name| name.to_string());
+                dynamic(move || {
+                    ui::file_tab(
+                        palette,
+                        width,
+                        name.clone(),
+                        state.active.get() == Some(tab),
+                        tab.unsaved(),
+                        move || state.activate(tab),
+                        move || state.request_close(tab),
+                    )
+                })
+            },
+        ))
+        .child(
+            ui::add_tab(palette, move || state.choose())
+                .label("打开文件")
+                .test_id("animation-open-tab")
+                .disabled(move || state.io.busy.get()),
+        )
+    })
 }
 
 fn discard<D: Model>(

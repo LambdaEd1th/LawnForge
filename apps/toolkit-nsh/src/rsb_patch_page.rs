@@ -51,7 +51,7 @@ pub fn page(state: Workspace, palette: Palette, width: f32) -> View {
         })
         .child(when(
             move || state.tabs.with(|tabs| !tabs.is_empty()),
-            move || tabs(state, palette),
+            move || tabs(state, palette, width),
         ))
         .child(
             ui::workspace_card(palette, state.io, "松开以打开 RSBP 补丁")
@@ -89,44 +89,37 @@ pub fn page(state: Workspace, palette: Palette, width: f32) -> View {
     })
 }
 
-fn tabs(state: Workspace, palette: Palette) -> View {
-    ui::tab_row(palette).child(
-        scroll().horizontal().w_full().h_full().child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .px(px(8.0))
-                .child(each(
-                    state.tabs,
-                    |tab| tab.id,
-                    move |tab, _| {
-                        let tab = tab.get_untracked();
-                        dynamic(move || {
-                            ui::file_tab(
-                                palette,
-                                tab.summary().name.clone(),
-                                state.active.get() == Some(tab),
-                                false,
-                                move || {
-                                    state.active.set(Some(tab));
-                                    if !state.io.busy.get_untracked() {
-                                        state.io.status.set(None);
-                                    }
-                                },
-                                move || state.close(tab),
-                            )
-                            .w(px(260.0))
-                        })
-                    },
-                ))
-                .child(
-                    ui::add_tab(palette, move || state.choose())
-                        .test_id("rsb-patch-open-tab")
-                        .disabled(move || state.io.busy.get()),
-                ),
-        ),
-    )
+fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
+    ui::tab_row(palette, |row| {
+        row.child(each(
+            state.tabs,
+            |tab| tab.id,
+            move |tab, _| {
+                let tab = tab.get_untracked();
+                dynamic(move || {
+                    ui::file_tab(
+                        palette,
+                        width,
+                        tab.summary().name.clone(),
+                        state.active.get() == Some(tab),
+                        false,
+                        move || {
+                            state.active.set(Some(tab));
+                            if !state.io.busy.get_untracked() {
+                                state.io.status.set(None);
+                            }
+                        },
+                        move || state.close(tab),
+                    )
+                })
+            },
+        ))
+        .child(
+            ui::add_tab(palette, move || state.choose())
+                .test_id("rsb-patch-open-tab")
+                .disabled(move || state.io.busy.get()),
+        )
+    })
 }
 
 fn drawer_actions(state: Workspace, palette: Palette) -> View {

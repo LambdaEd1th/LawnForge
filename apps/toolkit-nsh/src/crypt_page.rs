@@ -11,7 +11,7 @@ use toolkit_ui::{ToolFile, push_application_log};
 
 use crate::{
     file_io::log_file_name,
-    ui::{Palette, button, card, icon, label},
+    ui::{Palette, button, card, document_tabs as tabs, icon, label},
 };
 
 const LOG: &str = "CRYPT-DATA";
@@ -347,9 +347,10 @@ pub(crate) fn crypt_page(state: CryptWorkspace, palette: Palette, width: f32) ->
         .min_h(px(0.0))
         .p(px(12.0))
         .gap(px(10.0))
-        .child(dynamic(move || {
-            (!state.tabs.with(Vec::is_empty)).then(|| tab_strip(state, palette))
-        }))
+        .child(when(
+            move || !state.tabs.with(Vec::is_empty),
+            move || tab_strip(state, palette, width),
+        ))
         .child(
             card(palette, 24.0)
                 .flex_1()
@@ -396,61 +397,59 @@ pub(crate) fn crypt_page(state: CryptWorkspace, palette: Palette, width: f32) ->
     page
 }
 
-fn tab_strip(state: CryptWorkspace, palette: Palette) -> Scroll {
-    let selected = state.active.get();
-    scroll()
-        .horizontal()
-        .h(px(34.0))
-        .flex_shrink_0()
-        .gap(px(3.0))
-        .role(AccessibilityRole::Tablist)
-        .children(state.tabs.get().iter().map(|tab| {
-            let id = tab.id;
-            let name = tab.document.name.clone();
-            let active = selected == Some(id);
-            card(palette, 12.0)
-                .bg(rgb(if active {
-                    palette.accent_soft
-                } else {
-                    palette.control
-                }))
-                .flex_row()
-                .items_center()
-                .max_w(px(250.0))
-                .px(px(10.0))
+fn tab_strip(state: CryptWorkspace, palette: Palette, width: f32) -> View {
+    let width = tabs::width(width);
+    tabs::strip(palette).child(
+        tabs::scroll("打开的 Crypt-Data 文件").child(
+            tabs::list()
+                .child(each(
+                    state.tabs,
+                    |tab| tab.id,
+                    move |tab, _| {
+                        let id = tab.with_untracked(|tab| tab.id);
+                        let name = computed(move || {
+                            tab.with(|tab| SharedString::from(tab.document.name.clone()))
+                        });
+                        let selected = move || state.active.get() == Some(id);
+                        let busy = move || state.busy.get();
+                        let dirty = move || tab.with(CryptTab::dirty);
+                        tabs::tab(
+                            palette,
+                            width,
+                            selected,
+                            tabs::tab_label(
+                                palette,
+                                move || name.get(),
+                                selected,
+                                dirty,
+                                move || {
+                                    if !state.busy.get() {
+                                        state.active.set(Some(id));
+                                        state.status.set(None);
+                                    }
+                                },
+                            )
+                            .focusable(true)
+                            .disabled(busy)
+                            .child(when(dirty, move || {
+                                tabs::unsaved_dot(palette).test_id("crypt-tab-unsaved")
+                            })),
+                            tabs::close_button(
+                                palette,
+                                move || SharedString::from(format!("关闭 {}", name.get())),
+                                selected,
+                                move || state.close(id),
+                            )
+                            .disabled(busy),
+                        )
+                    },
+                ))
                 .child(
-                    button(name.clone(), move || {
-                        if !state.busy.get() {
-                            state.active.set(Some(id));
-                            state.status.set(None);
-                        }
-                    })
-                    .disabled(move || state.busy.get())
-                    .role(AccessibilityRole::Tab)
-                    .justify_start()
-                    .min_w(px(0.0))
-                    .h(px(32.0))
-                    .child(label(name.clone(), 12.0, 650, palette.ink).number_of_lines(1))
-                    .child(
-                        tab.dirty()
-                            .then(|| label("•", 10.0, 800, palette.accent_text)),
-                    ),
-                )
-                .child(
-                    button(format!("关闭 {name}"), move || state.close(id))
-                        .disabled(move || state.busy.get())
-                        .w(px(24.0))
-                        .h(px(24.0))
-                        .child(glyph("close", palette.muted, 14.0)),
-                )
-        }))
-        .child(
-            button("添加文件", move || state.open())
-                .disabled(move || state.busy.get())
-                .w(px(34.0))
-                .h(px(34.0))
-                .child(glyph("add", palette.muted, 16.0)),
-        )
+                    tabs::add_button(palette, "添加文件", move || state.open())
+                        .disabled(move || state.busy.get()),
+                ),
+        ),
+    )
 }
 
 fn empty_view(state: CryptWorkspace, palette: Palette) -> View {

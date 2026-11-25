@@ -21,6 +21,7 @@ use crate::ui::{
     Palette, button, card,
     controls::{action, icon_action, primary},
     dialog::dialog_layer,
+    document_tabs as tabs,
     form::input_field,
     icon, label,
     list::{live_rows, row_layout},
@@ -32,8 +33,6 @@ pub(super) const FILE: &str = "M6 3h8l4 4v14H6V3Zm8 0v5h4";
 pub(super) const LEFT: &str = "m14 6-6 6 6 6";
 pub(super) const RIGHT: &str = "m10 6 6 6-6 6";
 pub(super) const PACKAGE: &str = "m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.5 8-4.5M12 12v9";
-const CLOSE: &str = "M6 6l12 12M18 6 6 18";
-const PLUS: &str = "M12 5v14M5 12h14";
 
 pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> View {
     #[cfg(target_arch = "wasm32")]
@@ -194,107 +193,53 @@ fn watch_drops(state: RsbWorkspace) {
 }
 
 fn archive_tabs(state: RsbWorkspace, palette: Palette, width: f32) -> View {
-    view()
-        .h(px(36.0))
-        .flex_shrink_0()
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .child(
-            scroll()
-                .horizontal()
-                .h_full()
-                .w_full()
-                .role(AccessibilityRole::Tablist)
-                .label("RSB 归档")
+    let width = tabs::width(width);
+    tabs::strip(palette).child(
+        tabs::scroll("RSB 归档").child(
+            tabs::list()
+                .child(each(
+                    state.tabs,
+                    |tab| tab.id,
+                    move |tab, _| {
+                        let tab = tab.get_untracked();
+                        let name = computed(move || {
+                            tab.data
+                                .with(|data| SharedString::from(data.document.display_name.clone()))
+                        });
+                        let selected = move || state.active.get() == Some(tab);
+                        let dirty = move || tab.data.with(ArchiveSnapshot::dirty);
+                        tabs::tab(
+                            palette,
+                            width,
+                            selected,
+                            tabs::tab_label(
+                                palette,
+                                move || name.get(),
+                                selected,
+                                dirty,
+                                move || state.activate(tab),
+                            )
+                            .test_id("rsb-tab")
+                            .focusable(true)
+                            .child(when(dirty, move || {
+                                tabs::unsaved_dot(palette).test_id("rsb-unsaved")
+                            })),
+                            tabs::close_button(
+                                palette,
+                                move || SharedString::from(format!("关闭 {}", name.get())),
+                                selected,
+                                move || state.request_close(tab),
+                            )
+                            .disabled(move || tab.busy()),
+                        )
+                    },
+                ))
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(5.0))
-                        .child(each(
-                            state.tabs,
-                            |tab| tab.id,
-                            move |tab, _| {
-                                let tab = tab.get_untracked();
-                                let name = move || {
-                                    tab.data.with(|data| data.document.display_name.clone())
-                                };
-                                let active = move || state.active.get() == Some(tab);
-                                card(palette, 9.0)
-                                    .w(px((width * 0.20).clamp(132.0, 235.0)))
-                                    .h(px(31.0))
-                                    .flex_shrink_0()
-                                    .flex_row()
-                                    .items_center()
-                                    .px(px(6.0))
-                                    .bg(move || {
-                                        rgb(if active() {
-                                            palette.control_hover
-                                        } else {
-                                            palette.control
-                                        })
-                                    })
-                                    .child(
-                                        button("RSB", move || state.activate(tab))
-                                            .role(AccessibilityRole::Tab)
-                                            .label(move || SharedString::from(name()))
-                                            .test_id("rsb-tab")
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .h_full()
-                                            .justify_start()
-                                            .px(px(4.0))
-                                            .focusable(true)
-                                            .child(icon(ARCHIVE, palette.accent_text, 13.0))
-                                            .child(dynamic(move || {
-                                                label(name(), 12.0, 620, palette.ink)
-                                                    .number_of_lines(1)
-                                            }))
-                                            .child(when(
-                                                move || tab.data.with(ArchiveSnapshot::dirty),
-                                                move || {
-                                                    view()
-                                                        .w(px(6.0))
-                                                        .h(px(6.0))
-                                                        .rounded(px(3.0))
-                                                        .test_id("rsb-unsaved")
-                                                        .bg(rgb(palette.warning))
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        button("关闭归档", move || state.request_close(tab))
-                                            .label(move || {
-                                                SharedString::from(format!("关闭 {}", name()))
-                                            })
-                                            .disabled(move || tab.busy())
-                                            .w(px(24.0))
-                                            .h(px(29.0))
-                                            .child(icon(CLOSE, palette.faint, 12.0)),
-                                    )
-                                    .child(when(active, move || {
-                                        view()
-                                            .absolute()
-                                            .left(px(10.0))
-                                            .right(px(10.0))
-                                            .bottom(px(0.0))
-                                            .h(px(2.0))
-                                            .bg(rgb(palette.accent))
-                                            .pointer_events(PointerEvents::None)
-                                    }))
-                            },
-                        ))
-                        .child(
-                            button("打开新标签页", move || state.choose())
-                                .test_id("rsb-new-tab")
-                                .w(px(31.0))
-                                .h(px(31.0))
-                                .flex_shrink_0()
-                                .focusable(true)
-                                .child(icon(PLUS, palette.muted, 15.0)),
-                        ),
+                    tabs::add_button(palette, "打开新标签页", move || state.choose())
+                        .test_id("rsb-new-tab"),
                 ),
-        )
+        ),
+    )
 }
 
 fn empty_stage(state: RsbWorkspace, palette: Palette) -> View {
