@@ -6,6 +6,22 @@ async function selectRtonMode(app, title: string) {
   await app.press("label:" + title);
 }
 
+test("lays out the home sunflower at its display size on the native desktop", async () => {
+  const app = await open(".");
+  for (const [width, height, side] of [[1440, 960, 403.2], [390, 844, 294.4]]) {
+    await app.setViewport(width, height);
+    await app.waitUntil(() => {
+      const image = app.layout("id:toolkit-home-sunflower");
+      const stage = app.layout("id:toolkit-home-preview-stage");
+      if (!image || !stage) return false;
+      const near = (a, b) => Math.abs(a - b) <= 1;
+      return near(image.width, side) && near(image.height, side)
+        && near(image.x + image.width / 2, stage.x + stage.width / 2)
+        && near(image.y + image.height / 2, stage.y + stage.height / 2);
+    });
+  }
+});
+
 test("opens the About and settings pages on the native desktop", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);

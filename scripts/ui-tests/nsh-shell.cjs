@@ -9,6 +9,25 @@ const snapshots = process.env.NSH_SCREENSHOT_DIR;
 const repository = 'https://github.com/LambdaEd1th/ed1ths-pvz-toolkit';
 const api = 'https://api.github.com/repos/LambdaEd1th/ed1ths-pvz-toolkit/releases/latest';
 
+async function checkSunflower(page, expectedSize) {
+  await page.waitForFunction(side => {
+    const image = document.querySelector('[data-testid="toolkit-home-sunflower"]');
+    const stage = document.querySelector('[data-testid="toolkit-home-preview-stage"]');
+    const bitmap = image?.matches('img') ? image : image?.querySelector('img');
+    if (!stage || !bitmap?.complete || bitmap.naturalWidth !== 390 || bitmap.naturalHeight !== 390) {
+      return false;
+    }
+    const a = image.getBoundingClientRect(), b = stage.getBoundingClientRect();
+    const near = (x, y) => Math.abs(x - y) <= 1;
+    // Inspect the layout box, not just the projected size: a small image
+    // scaled up to this size looks identical to getBoundingClientRect().
+    return ['clip', 'hidden'].includes(getComputedStyle(stage).overflow)
+      && near(image.offsetWidth, side) && near(image.offsetHeight, side)
+      && near(a.x + a.width / 2, b.x + b.width / 2)
+      && near(a.y + a.height / 2, b.y + b.height / 2);
+  }, expectedSize);
+}
+
 async function check(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
     ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
@@ -95,6 +114,7 @@ async function check(engine) {
     };
 
     await page.goto(url);
+    await checkSunflower(page, 403.2);
     await navigate('About');
     const about = id('toolkit-about');
     await about.waitFor();
@@ -220,7 +240,7 @@ async function check(engine) {
 
     // An override opposite to the system theme must also survive the
     // first render in a fresh context (where no settings dialog is mounted).
-    const cold = await browser.newPage({ viewport: { width: 390, height: 844 }, colorScheme: 'light' });
+    const cold = await browser.newPage({ viewport: { width: 390, height: 844 }, colorScheme: 'light', deviceScaleFactor: 2 });
     try {
       const panics = [];
       cold.on('console', message => {
@@ -230,6 +250,7 @@ async function check(engine) {
       await cold.goto(url);
       await cold.getByTestId('toolkit-nav-toggle').waitFor();
       await cold.locator('.nsh-root.nsh-scheme-dark').waitFor();
+      await checkSunflower(cold, 294.4);
       assert.deepEqual(panics, []);
     } finally {
       await cold.close();

@@ -269,6 +269,9 @@ fn preview_window(palette: Palette, narrow: bool) -> View {
         format!("data:image/webp;base64,{}", STANDARD.encode(bytes))
     });
     let stage = if palette.dark { 0x1b2926 } else { 0xe5efeb };
+    // NSH decodes at the layout size, before transforms. Lay out the
+    // square WebP at its displayed size instead of scaling a thumbnail.
+    let sunflower_side = if narrow { 294.4 } else { 403.2 };
     card(palette, 24.0)
         .bg(rgb(palette.control))
         .overflow_hidden()
@@ -310,6 +313,7 @@ fn preview_window(palette: Palette, narrow: bool) -> View {
                 )
                 .child(
                     view()
+                        .test_id("toolkit-home-preview-stage")
                         .bg(rgb(stage))
                         .overflow_hidden()
                         .flex_1()
@@ -325,10 +329,15 @@ fn preview_window(palette: Palette, narrow: bool) -> View {
                         )
                         .child(
                             image(src.clone())
-                                .w(px(if narrow { 92.0 } else { 126.0 }))
-                                .h(px(if narrow { 112.0 } else { 153.0 }))
+                                .test_id("toolkit-home-sunflower")
+                                .absolute()
+                                .left(percentage(0.5))
+                                .top(percentage(0.5))
+                                .ml(px(-sunflower_side / 2.0))
+                                .mt(px(-sunflower_side / 2.0))
+                                .size(px(sunflower_side))
                                 .object_fit(ResizeMode::Contain)
-                                .scale(3.2),
+                                .pointer_events(PointerEvents::None),
                         ),
                 )
                 .child(
