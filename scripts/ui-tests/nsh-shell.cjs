@@ -28,6 +28,31 @@ async function checkSunflower(page, expectedSize) {
   }, expectedSize);
 }
 
+async function checkResponsiveHome(page) {
+  for (const [width, columns, stacked, side] of [
+    [720, 1, true, 403.2], [721, 2, true, 403.2],
+    [920, 2, true, 403.2], [921, 2, false, 362.88],
+    [1120, 2, false, 362.88], [1121, 4, false, 403.2],
+  ]) {
+    await page.setViewportSize({ width, height: 960 });
+    const frameWidth = Math.min(1040, width - (width <= 720 ? 12 : 32));
+    await page.waitForFunction(({ columns, stacked, frameWidth }) => {
+      const home = document.querySelector('[data-testid="toolkit-welcome"]')?.getBoundingClientRect();
+      const actions = document.querySelector('[data-testid="toolkit-home-actions"]')?.getBoundingClientRect();
+      const stage = document.querySelector('[data-testid="toolkit-home-preview-stage"]')?.getBoundingClientRect();
+      const cards = Array.from(document.querySelectorAll('[data-testid^="toolkit-home-workspace-card-"]'),
+        card => card.getBoundingClientRect());
+      return home && actions && stage && cards.length === 14
+        && Math.abs(home.width - frameWidth) <= 1
+        && Math.abs(home.x + home.width / 2 - window.innerWidth / 2) <= 1
+        && cards.filter(card => Math.abs(card.y - cards[0].y) <= 1).length === columns
+        && (stacked ? stage.y > actions.bottom : stage.x > actions.right);
+    }, { columns, stacked, frameWidth });
+    await checkSunflower(page, side);
+  }
+  await page.setViewportSize({ width: 1440, height: 960 });
+}
+
 async function check(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
     ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
@@ -121,6 +146,7 @@ async function check(engine) {
 
     await page.goto(url);
     await checkSunflower(page, 403.2);
+    await checkResponsiveHome(page);
     await navigate('About');
     const about = id('toolkit-about');
     await about.waitFor();

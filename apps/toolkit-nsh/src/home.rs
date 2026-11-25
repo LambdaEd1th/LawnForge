@@ -15,21 +15,33 @@ use crate::{
 mod library_page;
 pub(crate) use library_page::page as libraries;
 
+const NARROW_MAX: f32 = 720.0;
+const COMPACT_MAX: f32 = 1120.0;
+
 pub(crate) fn dashboard(
     shell: Shell,
     palette: Palette,
     i18n: &I18n,
     content_width: f32,
-    narrow: bool,
+    viewport_width: f32,
 ) -> impl IntoElement {
+    let narrow = viewport_width <= NARROW_MAX;
+    // Unlike the tool pages, the legacy Home scroll surface extends to the
+    // screen edges while the sidebar is in overlay mode.
+    let full_width = !narrow && viewport_width <= 1200.0;
     let columns = if narrow {
         1
-    } else if content_width < 840.0 {
+    } else if viewport_width <= COMPACT_MAX {
         2
     } else {
         4
     };
-    let frame_width = (content_width - if narrow { 12.0 } else { 32.0 }).min(1040.0);
+    let available_width = if full_width {
+        viewport_width
+    } else {
+        content_width
+    };
+    let frame_width = (available_width - if narrow { 12.0 } else { 32.0 }).clamp(0.0, 1040.0);
     let workspace = view()
         .gap(px(16.0))
         .children(TOOLS.chunks(columns).map(|tools| {
@@ -48,13 +60,14 @@ pub(crate) fn dashboard(
         .flex_1()
         .test_id("toolkit-home")
         .items_center()
+        .when(full_width, |s| s.mx(px(-12.0)))
         .child(
             view()
-                .w(px(frame_width.max(0.0)))
+                .w(px(frame_width))
                 .pt(px(if narrow { 6.0 } else { 12.0 }))
-                .pb(px(48.0))
+                .pb(px(if narrow { 28.0 } else { 48.0 }))
                 .gap(px(16.0))
-                .child(welcome(shell, palette, i18n, frame_width, narrow))
+                .child(welcome(shell, palette, i18n, frame_width, viewport_width))
                 .child(
                     view()
                         .mt(px(32.0))
@@ -102,13 +115,57 @@ pub(crate) fn dashboard(
         )
 }
 
-fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, narrow: bool) -> View {
-    let stacked = width < 800.0;
-    let padding = if narrow { 23.0 } else { 42.0 };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewLayout {
+    Wide,
+    Compact,
+    Stacked,
+    Miniature,
+}
+
+impl PreviewLayout {
+    fn at_width(width: f32) -> Self {
+        if width <= 480.0 {
+            Self::Miniature
+        } else if width <= 920.0 {
+            Self::Stacked
+        } else if width <= COMPACT_MAX {
+            Self::Compact
+        } else {
+            Self::Wide
+        }
+    }
+
+    fn stacked(self) -> bool {
+        matches!(self, Self::Stacked | Self::Miniature)
+    }
+}
+
+fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, viewport_width: f32) -> View {
+    // These are viewport breakpoints, independent of sidebar visibility.
+    let narrow = viewport_width <= NARROW_MAX;
+    let preview = PreviewLayout::at_width(viewport_width);
+    let stacked = preview.stacked();
+    let compact = preview == PreviewLayout::Compact;
+    let (padding, top, bottom) = if narrow {
+        (23.0, 30.0, 19.0)
+    } else if stacked {
+        (34.0, 38.0, 25.0)
+    } else if compact {
+        (34.0, 38.0, 38.0)
+    } else {
+        (42.0, 46.0, 46.0)
+    };
+    // The legacy compact grid has a 320 px preview track with a 4 px inset.
+    let preview_width = if compact {
+        316.0
+    } else {
+        (width - 2.0 * (padding + 1.0)).max(0.0)
+    };
     let hero_size = if narrow {
         36.0
     } else {
-        (width * 0.052).clamp(34.0, 54.0)
+        (viewport_width * 0.043).clamp(34.0, 54.0)
     };
     let quick_actions = [
         AppRoute::Rsb,
@@ -127,15 +184,15 @@ fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, narrow: bool
         .test_id("toolkit-welcome")
         .overflow_hidden()
         .px(px(padding))
-        .pt(px(if narrow { 30.0 } else { 46.0 }))
-        .pb(px(if narrow {
-            19.0
-        } else if stacked {
-            25.0
+        .pt(px(top))
+        .pb(px(bottom))
+        .gap(px(if stacked {
+            6.0
+        } else if compact {
+            4.0
         } else {
-            46.0
+            22.0
         }))
-        .gap(px(if stacked { 6.0 } else { 22.0 }))
         .when(!stacked, |s| s.flex_row().items_center())
         .child(
             // The Dioxus hero's first wash is centered at 12% along the top
@@ -166,7 +223,8 @@ fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, narrow: bool
         .child(
             view()
                 .min_w(px(0.0))
-                .when(!stacked, |s| s.w(relative(0.525)))
+                .when(preview == PreviewLayout::Wide, |s| s.w(relative(0.525)))
+                .when(compact, |s| s.flex_1())
                 .child(
                     view()
                         .flex_row()
@@ -193,6 +251,7 @@ fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, narrow: bool
                 )
                 .child(
                     label(i18n.t("home-title"), hero_size, 800, palette.ink)
+                        .max_w(px(590.0))
                         .line_height(px(hero_size * 1.08))
                         .letter_spacing(px(-hero_size * 0.055)),
                 )
@@ -203,11 +262,13 @@ fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, narrow: bool
                         400,
                         palette.muted,
                     )
+                    .max_w(px(560.0))
                     .line_height(px(if narrow { 20.64 } else { 24.08 }))
                     .mt(px(19.0)),
                 )
                 .child(
                     view()
+                        .test_id("toolkit-home-actions")
                         .when(!narrow, |s| s.flex_row().flex_wrap())
                         .gap(px(10.0))
                         .mt(px(27.0))
@@ -254,70 +315,72 @@ fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, narrow: bool
                         ),
                 ),
         )
-        .child(welcome_preview(
-            palette,
-            width - 2.0 * (padding + 1.0),
-            stacked,
-            narrow && width <= 468.0,
-        ))
+        .child(welcome_preview(palette, preview_width, preview))
 }
 
-fn welcome_preview(palette: Palette, width: f32, stacked: bool, miniature: bool) -> View {
-    // The legacy preview group shrinks around its top center on small screens.
-    // Lay out the smaller chrome directly so the animation is not resampled.
-    let scale = if miniature { 0.83 } else { 1.0 };
+fn welcome_preview(palette: Palette, width: f32, layout: PreviewLayout) -> View {
+    let stacked = layout.stacked();
+    let compact = layout == PreviewLayout::Compact;
+    let miniature = layout == PreviewLayout::Miniature;
+    // The legacy preview scales around its right center on tablets and its
+    // top center on phones. Apply that geometry before decoding the image.
+    let (height, scale, origin_x, origin_y) = match layout {
+        PreviewLayout::Wide => (280.0, 1.0, 0.0, 0.0),
+        PreviewLayout::Compact => (280.0, 0.9, width, 140.0),
+        PreviewLayout::Stacked => (248.0, 1.0, 0.0, 0.0),
+        PreviewLayout::Miniature => (210.0, 0.83, width / 2.0, 0.0),
+    };
+    let left = |x: f32| origin_x + (x - origin_x) * scale;
+    let right = |x: f32| width - left(width - x);
+    let top = |y: f32| origin_y + (y - origin_y) * scale;
     let window_width = 390.0 * scale;
-    let outside = width * (1.0 - scale) / 2.0;
     let (rsb_left, rton_right) = if miniature {
-        (width / 2.0 - 190.0 * scale, width / 2.0 - 200.0 * scale)
+        (width / 2.0 - 190.0, width / 2.0 - 200.0)
     } else if stacked {
         (width / 2.0 - 205.0, width / 2.0 - 215.0)
     } else {
         (0.0, -12.0)
     };
-    let (height, window_top) = if miniature {
-        (210.0, 21.0 * scale)
-    } else if stacked {
-        (248.0, 21.0)
-    } else {
-        (280.0, 40.0)
-    };
     view()
         .h(px(height))
         .pointer_events(PointerEvents::None)
-        .when(!stacked, |s| s.flex_1())
+        .when(layout == PreviewLayout::Wide, |s| s.flex_1())
+        .when(compact, |s| s.w(px(width)).flex_shrink_0())
         .child(
             preview_window(palette, scale)
                 .absolute()
-                .top(px(window_top))
+                .top(px(top(if stacked { 21.0 } else { 40.0 })))
                 .w(px(window_width))
                 .when(stacked, |s| s.left(px((width - window_width) / 2.0)))
-                .when(!stacked, |s| s.right(px(-62.0)).rotate(deg(1.5)))
+                .when(!stacked, |s| {
+                    s.right(px(right(if compact { -55.0 } else { -62.0 })))
+                        .rotate(deg(1.5))
+                })
                 .when(stacked && !miniature, |s| s.rotate(deg(1.0))),
         )
         .child(
             format_badge(palette, "RSB", "Archive", "▤", scale)
                 .absolute()
-                .left(px(rsb_left))
-                .top(px(13.0 * scale)),
+                .left(px(left(rsb_left)))
+                .top(px(top(13.0))),
         )
         .child(
             format_badge(palette, "RTON", "Data", "{ }", scale)
                 .absolute()
-                .right(px(rton_right))
-                .top(px((height - 49.0 + 12.0) * scale)),
+                .right(px(right(rton_right)))
+                .top(px(top(height - 49.0 + 12.0))),
         )
         .child(
             format_badge(palette, "PAM", "Animation", "▶", scale)
                 .absolute()
-                .right(px(outside - 4.0 * scale))
-                .top(px(73.0 * scale)),
+                .right(px(right(-4.0)))
+                .top(px(top(73.0))),
         )
         .child(
             format_badge(palette, "WEM", "Audio", "♫", scale)
                 .absolute()
-                .left(px(outside - 8.0 * scale))
-                .top(px((height - 49.0 - 15.0) * scale)),
+                .left(px(left(-8.0)))
+                .top(px(top(height - 49.0 - 15.0))),
         )
 }
 
@@ -528,6 +591,7 @@ fn workspace_card(
         (0xf3f0e8, 0xbfb39a)
     };
     glass_card(palette, 16.0)
+        .test_id(&format!("toolkit-home-workspace-card-{}", tool.slug))
         .min_h(px(if narrow { 286.0 } else { 296.0 }))
         .flex_1()
         .overflow_hidden()

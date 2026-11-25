@@ -366,7 +366,7 @@ pub(crate) fn shell() -> impl IntoElement {
                             let content_width = content_width.get();
                             match shell.route.get() {
                                 AppRoute::Home => {
-                                    dashboard(shell, palette, &i18n, content_width, narrow.get())
+                                    dashboard(shell, palette, &i18n, content_width, width.get())
                                         .into_element()
                                 }
                                 AppRoute::Libraries => {
