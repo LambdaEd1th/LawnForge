@@ -17,7 +17,13 @@ try {
     $exe = Join-Path (Join-Path $probe.FullName $name) "$name.exe"
     # Start outside the application directory: NSH must find its sibling
     # metadata and assets relative to the packaged executable.
-    $process = Start-Process -FilePath $exe -WorkingDirectory $probe.FullName -PassThru
+    $start = [System.Diagnostics.ProcessStartInfo]::new($exe)
+    $start.WorkingDirectory = $probe.FullName
+    $start.UseShellExecute = $false
+    $start.Environment['PVZ_TOOLKIT_CONFIG_DIR'] = Join-Path $probe.FullName 'app-settings'
+    $null = $start.Environment.Remove('NSH_APP_DIR')
+    $null = $start.Environment.Remove('NSH_CHUNK_DIR')
+    $process = [System.Diagnostics.Process]::Start($start)
     $elapsed = [System.Diagnostics.Stopwatch]::StartNew()
     $ready = 0
     while ($elapsed.Elapsed.TotalSeconds -lt 45) {

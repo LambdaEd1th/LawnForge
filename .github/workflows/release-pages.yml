@@ -112,6 +112,18 @@ jobs:
         shell: bash
         run: bash scripts/package-nsh-desktop.sh '${{ matrix.platform }}' '${{ matrix.artifact }}' "$RELEASE_TAG" target/nsh-release
 
+      - name: Verify the installed Linux package opens
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        shell: bash
+        env:
+          LINUX_ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          archive="$PWD/target/nsh-release/$LINUX_ARTIFACT-$RELEASE_TAG.deb"
+          sudo apt-get install -y --no-install-recommends dbus-daemon x11-utils xauth xvfb "$archive"
+          xvfb-run -a -s '-screen 0 1600x960x24' dbus-run-session -- \
+            bash scripts/ui-tests/test-nsh-linux-package.sh "$archive"
+
       - name: Verify the Windows portable app opens
         if: runner.os == 'Windows'
         timeout-minutes: 3
