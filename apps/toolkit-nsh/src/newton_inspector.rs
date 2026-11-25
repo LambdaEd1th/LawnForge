@@ -1,7 +1,7 @@
 use newton_manifest::{ResourceGroup, ResourceType, ValidationSeverity};
 use newton_tool::model::{self, ManifestSelection};
-use nsh_base::{SelectItem, input};
-use nsh_core::{Checked, prelude::*};
+use nsh_base::{SelectItem, input, switch};
+use nsh_core::prelude::*;
 
 use crate::{
     archive_forms, converter as ui,
@@ -263,8 +263,7 @@ fn resource_fields(
                         });
                     },
                 ))
-                .child(atlas_switch(palette, state, atlas, move || {
-                    let next = !atlas.get_untracked();
+                .child(atlas_switch(palette, state, atlas, move |next| {
                     tab.change_resource(group, index, |item| item.atlas = next);
                 })),
         )
@@ -313,48 +312,45 @@ fn atlas_switch(
     palette: Palette,
     state: Workspace,
     atlas: Memo<bool>,
-    toggle: impl Fn() + 'static,
-) -> View {
-    button("图集资源", toggle)
-        .focusable(true)
-        .role(AccessibilityRole::Switch)
+    change: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    switch()
+        .accessibility_label("图集资源")
+        .checked(move || atlas.get())
+        .on_change(move |&checked: &bool| change(checked))
         .disabled(move || state.io.busy.get())
+        .flex_row_reverse()
+        .items_center()
+        .cursor(Cursor::Pointer)
+        .active(|style| style.opacity(0.75))
         .h(px(34.0))
+        .gap(px(8.0))
         .justify_between()
-        .accessibility_state(move || AccessibilityState {
-            checked: Some(if atlas.get() {
-                Checked::True
-            } else {
-                Checked::False
-            }),
-            ..Default::default()
-        })
-        .child(label("图集资源", 11.0, 630, palette.muted))
-        .child(
-            view()
+        .track_class(format!(
+            "bg-[#{:06x}] checked:bg-[#{:06x}]",
+            palette.control_hover, palette.accent
+        ))
+        .track_style(|style| {
+            style
                 .w(px(35.0))
                 .h(px(20.0))
                 .rounded(px(10.0))
                 .border_1()
                 .border_color(rgb(palette.border))
-                .bg(move || {
-                    rgb(if atlas.get() {
-                        palette.accent
-                    } else {
-                        palette.control_hover
-                    })
-                })
-                .child(
-                    view()
-                        .absolute()
-                        .top(px(3.0))
-                        .w(px(12.0))
-                        .h(px(12.0))
-                        .rounded(px(6.0))
-                        .left(move || px(if atlas.get() { 18.0 } else { 3.0 }))
-                        .bg(move || rgb(if atlas.get() { 0x07342f } else { palette.faint })),
-                ),
-        )
+        })
+        .thumb_class(format!(
+            "left-[3px] checked:left-[18px] bg-[#{:06x}] checked:bg-[#07342f]",
+            palette.faint
+        ))
+        .thumb_style(|style| {
+            style
+                .absolute()
+                .top(px(3.0))
+                .w(px(12.0))
+                .h(px(12.0))
+                .rounded(px(6.0))
+        })
+        .child(label("图集资源", 11.0, 630, palette.muted))
 }
 
 fn section(palette: Palette, title: &'static str) -> View {

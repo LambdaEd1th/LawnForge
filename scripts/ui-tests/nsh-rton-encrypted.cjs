@@ -127,17 +127,21 @@ async function controls(page) {
     await sheet.getByTestId('rton-inspector-index-tab').click();
     const panel = id('rton-index-panel');
     await panel.getByTestId('rton-index-count').waitFor();
-    await panel.getByRole('textbox', { name: 'Search', exact: true }).fill(marker);
+    const search = panel.getByRole('textbox', { name: 'Search', exact: true });
+    await search.fill(marker);
     const hit = panel.getByRole('button', { name: '$.marker', exact: true });
     await hit.getByText(marker, { exact: false }).waitFor();
+    assert.ok(await search.evaluate(node => node === document.activeElement), 'opening Index does not retake focus from the encrypted search');
     await hit.click();
-    await sheet.waitFor({ state: 'hidden' });
     const address = offset.toString(16).padStart(8, '0').toUpperCase();
     await id('rton-hex-status').filter({ hasText: new RegExp(`${address} · ${hexValue(tag)}`) }).waitFor();
-    await page.waitForFunction(offset => {
-      const grid = document.activeElement;
-      return grid?.dataset.testid === 'rton-hex-grid' && !!grid.querySelector(`[data-testid="rton-hex-byte-${offset}"]`);
-    }, offset);
+    await byte(offset).waitFor();
+    assert.ok(await sheet.isVisible(), 'encrypted Hex jump leaves Inspector open');
+    assert.ok(await hit.evaluate(node => node === document.activeElement), 'focus stays on the selected encrypted result');
+    await sheet.getByTestId('rton-close-index').click();
+    await sheet.waitFor({ state: 'hidden' });
+    await grid.focus();
+    await page.waitForFunction(() => document.activeElement?.dataset.testid === 'rton-hex-grid');
   };
 
   const route = async name => {

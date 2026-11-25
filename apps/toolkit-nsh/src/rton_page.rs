@@ -1,9 +1,8 @@
 use nsh_base::{
     EditorApi, EditorCommand, EditorSearch, EditorSearchResult, EditorSelection, EditorStyles,
-    editor, input,
+    MenuEvent, MenuItemElement, ToggleElement, editor, input, menu, menu_item, toggle,
 };
 use nsh_core::{
-    Checked,
     element::{Style, StyleRefinement},
     keymap::Keystroke,
     prelude::*,
@@ -13,7 +12,7 @@ use rton_editor_core::{TextFormat, WorkerEditorMode};
 use crate::{
     i18n::RtonI18n as I18n,
     rton_workspace::{RtonTab, RtonWorkspace, Surface, mode_name, text_mode},
-    ui::{Palette, button, card, icon, island, label},
+    ui::{Palette, button, card, icon, label},
 };
 
 mod files;
@@ -228,10 +227,6 @@ pub(crate) fn rton_page(
                         })
                 })
             },
-        ))
-        .child(when(
-            move || state.new_open.get(),
-            move || dynamic(move || new_menu(state, Palette::current(), localize())),
         ))
         .child(when(
             move || shown.get() && state.files_open.get(),
@@ -654,6 +649,36 @@ fn control(
         )
 }
 
+fn toggle_control(
+    palette: Palette,
+    title: impl Into<SharedString>,
+    pressed: impl Fn() -> bool + Copy + 'static,
+    action: impl Fn() + 'static,
+) -> ToggleElement {
+    let title = title.into();
+    toggle()
+        .pressed(pressed)
+        .on_change(move |_: &bool| action())
+        .accessibility_label(title.clone())
+        .items_center()
+        .justify_center()
+        .h(px(32.0))
+        .flex_shrink_0()
+        .rounded(px(8.0))
+        .px(px(10.0))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(move || {
+            rgb(if pressed() {
+                palette.accent_soft
+            } else {
+                palette.control
+            })
+        })
+        .hover(|style| style.opacity(0.85))
+        .child(label(title, 12.0, 630, palette.ink).number_of_lines(1))
+}
+
 fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
     let no_tab = move || {
         state.busy.get()
@@ -757,25 +782,12 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                 ]
                 .map(|target| {
                     let extension = target.text_format().map_or("rton", TextFormat::extension);
-                    let active = move || state.indicated_mode() == Some(target);
-                    control(palette, mode_name(target), false, move || {
-                        state.switch(target, i18n)
-                    })
-                    .accessibility_state(move || AccessibilityState {
-                        pressed: Some(if active() {
-                            Checked::True
-                        } else {
-                            Checked::False
-                        }),
-                        ..Default::default()
-                    })
-                    .bg(move || {
-                        rgb(if active() {
-                            palette.accent_soft
-                        } else {
-                            palette.control
-                        })
-                    })
+                    toggle_control(
+                        palette,
+                        mode_name(target),
+                        move || state.indicated_mode() == Some(target),
+                        move || state.switch(target, i18n),
+                    )
                     .test_id(&format!("rton-mode-{extension}"))
                     .disabled(move || state.busy.get())
                 }),
@@ -819,48 +831,24 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                     .disabled(no_tab),
                 )
                 .child(
-                    control(palette, i18n.t("toolbar-compact"), false, move || {
-                        state.toggle_compact(i18n)
-                    })
+                    toggle_control(
+                        palette,
+                        i18n.t("toolbar-compact"),
+                        move || state.compact.get(),
+                        move || state.toggle_compact(i18n),
+                    )
                     .test_id("rton-compact")
-                    .disabled(move || state.busy.get())
-                    .accessibility_state(move || AccessibilityState {
-                        pressed: Some(if state.compact.get() {
-                            nsh_core::Checked::True
-                        } else {
-                            nsh_core::Checked::False
-                        }),
-                        ..Default::default()
-                    })
-                    .bg(move || {
-                        rgb(if state.compact.get() {
-                            palette.accent_soft
-                        } else {
-                            palette.control
-                        })
-                    }),
+                    .disabled(move || state.busy.get()),
                 )
                 .child(
-                    control(palette, i18n.t("toolbar-encrypted"), false, move || {
-                        state.encrypted.update(|value| *value = !*value)
-                    })
+                    toggle_control(
+                        palette,
+                        i18n.t("toolbar-encrypted"),
+                        move || state.encrypted.get(),
+                        move || state.encrypted.update(|value| *value = !*value),
+                    )
                     .test_id("rton-encrypted")
-                    .disabled(move || state.busy.get())
-                    .accessibility_state(move || AccessibilityState {
-                        pressed: Some(if state.encrypted.get() {
-                            nsh_core::Checked::True
-                        } else {
-                            nsh_core::Checked::False
-                        }),
-                        ..Default::default()
-                    })
-                    .bg(move || {
-                        rgb(if state.encrypted.get() {
-                            palette.accent_soft
-                        } else {
-                            palette.control
-                        })
-                    }),
+                    .disabled(move || state.busy.get()),
                 ),
         )
         .child(label(
@@ -875,25 +863,13 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                 .flex_wrap()
                 .gap(px(5.0))
                 .child(
-                    control(palette, i18n.t("toolbar-wrap"), false, move || {
-                        state.toggle_wrap()
-                    })
-                    .test_id("rton-wrap")
-                    .accessibility_state(move || AccessibilityState {
-                        pressed: Some(if state.wrap.get() {
-                            Checked::True
-                        } else {
-                            Checked::False
-                        }),
-                        ..Default::default()
-                    })
-                    .bg(move || {
-                        rgb(if state.wrap.get() {
-                            palette.accent_soft
-                        } else {
-                            palette.control
-                        })
-                    }),
+                    toggle_control(
+                        palette,
+                        i18n.t("toolbar-wrap"),
+                        move || state.wrap.get(),
+                        move || state.toggle_wrap(),
+                    )
+                    .test_id("rton-wrap"),
                 )
                 .child(
                     control(palette, i18n.t("toolbar-search"), false, move || {
@@ -913,38 +889,70 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
         )
 }
 
-fn new_menu(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
-    view()
-        .absolute()
-        .inset_0()
-        .child(
+fn new_menu(
+    state: RtonWorkspace,
+    palette: Palette,
+    i18n: I18n,
+    glyph: &'static str,
+) -> impl IntoElement {
+    let choice = |title: String| -> MenuItemElement {
+        menu_item()
+            .h(px(32.0))
+            .w_full()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.0))
+            .px(px(10.0))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.control))
+            .hover(|style| style.opacity(0.85))
+            .child(label(title, 12.0, 630, palette.ink).number_of_lines(1))
+    };
+    menu()
+        .open(move || Some(state.new_open.get()))
+        .on_open_change(move |event: &MenuEvent| {
+            if let MenuEvent::OpenChange(open, _) = event {
+                state.new_open.set(*open);
+            }
+        })
+        .trigger(
             view()
-                .absolute()
-                .inset_0()
-                .on_press(move || state.new_open.set(false)),
+                .test_id("rton-new-menu")
+                .role(AccessibilityRole::Button)
+                .label(i18n.t("toolbar-group-file"))
+                .w(px(24.0))
+                .h(px(32.0))
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .items_center()
+                .justify_center()
+                .disabled(move || state.busy.get())
+                .child(icon(glyph, palette.muted, 12.0)),
         )
-        .child(
-            island(palette)
-                .absolute()
-                .top(px(39.0))
-                .left(px(29.0))
+        .popup_style(|style| {
+            style
+                .w(px(218.0))
                 .p(px(8.0))
                 .gap(px(5.0))
-                .w(px(218.0))
-                .child(control(palette, i18n.t("toolbar-open"), false, move || {
-                    state.new_open.set(false);
-                    state.choose(false, i18n);
-                }))
-                .children(FORMATS.map(|format| {
-                    control(
-                        palette,
-                        i18n.t_args("tabs-new-file", &[("format", format.label().to_owned())]),
-                        false,
-                        move || state.new_document(format, i18n),
-                    )
-                    .test_id(&format!("rton-new-{}", format.extension()))
-                })),
+                .rounded(px(28.0))
+                .border_1()
+                .border_color(rgb(palette.border))
+                .bg(rgba((palette.card << 8) | 0xc2))
+                .backdrop_blur(px(20.0))
+                .backdrop_saturate(1.7)
+                .shadow_sm()
+        })
+        .child(
+            choice(i18n.t("toolbar-open"))
+                .test_id("rton-open-menu")
+                .on_select(move || state.choose(false, i18n)),
         )
+        .children(FORMATS.map(|format| {
+            choice(i18n.t_args("tabs-new-file", &[("format", format.label().to_owned())]))
+                .test_id(&format!("rton-new-{}", format.extension()))
+                .on_select(move || state.new_document(format, i18n))
+        }))
 }
 
 fn discard_dialog(

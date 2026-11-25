@@ -72,7 +72,6 @@ async function run(engine) {
     const target = panel.getByRole('button', { name: '$.duplicate.leaf', exact: true });
     await target.getByText(token, { exact: false }).waitFor();
     await target.click();
-    await sheet.waitFor({ state: 'hidden' });
 
     const address = offset.toString(16).toUpperCase().padStart(8, '0');
     await id('rton-hex-status').filter({ hasText: new RegExp(`${address} · 81`) }).waitFor();
@@ -94,18 +93,24 @@ async function run(engine) {
     await page.waitForFunction(({ offset }) => {
       const grid = document.querySelector('[data-testid="rton-hex-grid"]');
       const byte = document.querySelector(`[data-testid="rton-hex-byte-${offset}"]`);
-      if (!grid || !byte || document.activeElement !== grid) return false;
+      if (!grid || !byte) return false;
       const bounds = grid.getBoundingClientRect();
       const target = byte.getBoundingClientRect();
       return target.top >= bounds.top && target.bottom <= bounds.bottom;
     }, { offset });
+    assert.ok(await sheet.isVisible(), 'the byte jump leaves Inspector open');
+    assert.ok(await target.evaluate(node => node === document.activeElement), 'focus stays on the clicked result, not the Hex grid');
     assert.ok(await grid.evaluate((node, previous) => node === previous, original), 'the jump reuses the mounted grid');
+    await sheet.getByTestId('rton-close-index').click();
+    await sheet.waitFor({ state: 'hidden' });
+    await grid.focus();
+    await page.waitForFunction(() => document.activeElement?.dataset.testid === 'rton-hex-grid');
     if (screenshots) {
       await mkdir(screenshots, { recursive: true });
       await page.screenshot({ path: resolve(screenshots, `nsh-${engine.name()}-rton-hex-index.png`), animations: 'disabled' });
     }
 
-    // Without another click, keyboard input operates on the selected value tag.
+    // Focusing the grid without another byte click keeps the jump selection.
     await page.keyboard.type('80');
     await byte.getByText('80', { exact: true }).waitFor();
     await openToolbar();

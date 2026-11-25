@@ -80,6 +80,13 @@ async function check(engine, options) {
     assert.ok(total > 2, initial);
     const first = await stage.screenshot();
     assert.ok(await sunflowerPixels(page, first) > 100, 'WGPU presented sunflower pixels');
+    const reverse = page.getByRole('switch', { name: '反向', exact: true });
+    assert.equal(await reverse.getAttribute('aria-checked'), 'false');
+    await reverse.focus();
+    await page.keyboard.press('Space');
+    await reverse.and(page.locator('[aria-checked=true]')).waitFor();
+    await reverse.click();
+    await reverse.and(page.locator('[aria-checked=false]')).waitFor();
     await button('下一帧').click();
     await frame.getByText(`2/${total}`, { exact: true }).waitFor();
     assert.notDeepEqual(await stage.screenshot(), first, 'rendered frame changed');

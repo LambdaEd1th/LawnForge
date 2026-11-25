@@ -107,6 +107,27 @@ async function blank(h) {
 async function edit(page, h) {
   await h.open('resources.json', Buffer.from(JSON.stringify(sample)));
   await h.dirty('已保存');
+  await h.drawer(true);
+  const exportButton = h.id('newton-export');
+  const exportMenu = h.id('newton-export-menu');
+  const menuFocus = label => page.waitForFunction(label =>
+    document.activeElement?.getAttribute('role') === 'menuitem'
+      && document.activeElement?.getAttribute('aria-label') === label, label);
+  // Tab to the trigger so NSH observes keyboard focus (pointer focus by
+  // itself deliberately does not register the menu's ArrowDown binding).
+  await h.id('newton-validate').focus();
+  await page.keyboard.press('Tab');
+  assert.ok(await exportButton.evaluate(node => node === document.activeElement));
+  await page.keyboard.press('ArrowDown');
+  await exportMenu.waitFor();
+  await menuFocus('NEWTON');
+  await page.keyboard.press('ArrowDown');
+  await menuFocus('JSON');
+  await page.keyboard.press('Escape');
+  await exportMenu.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.dataset.testid === 'newton-export');
+  await h.drawer(false);
+
   await h.button(h.id('newton-groups'), '复合组').click();
   await h.group('NEW_COMPOSITE').waitFor();
   await h.button(h.inspector, '删除资源组').click();
@@ -123,7 +144,8 @@ async function edit(page, h) {
   await h.record('IMAGE_ATLAS').click();
   const toggle = h.inspector.getByRole('switch', { name: '图集资源' });
   assert.equal(await toggle.getAttribute('aria-checked'), 'true');
-  await toggle.click();
+  await toggle.focus();
+  await page.keyboard.press('Space');
   assert.equal(await toggle.getAttribute('aria-checked'), 'false');
   await toggle.click();
   await h.field('Width').fill('256');
@@ -236,8 +258,13 @@ async function paging(h) {
   }, JSON.stringify(doc));
   await h.tab('paging.json').waitFor();
   await h.group('PAGE_ROOT').waitFor();
-  await h.button(h.id('newton-groups'), '资源组下一页').click();
+  const groupPager = h.id('newton-groups').getByRole('navigation', { name: '资源组' });
+  const prevPage = h.button(groupPager, '资源组上一页');
+  const nextPage = h.button(groupPager, '资源组下一页');
+  assert.equal(await prevPage.isDisabled(), true);
+  await nextPage.press('Space');
   await h.group('TAIL_121').waitFor();
+  assert.equal(await nextPage.isDisabled(), true);
   await h.id('newton-group-search').locator('input').fill('page_root');
   await h.group('PAGE_ROOT').click();
   await h.button(h.id('newton-records'), '资源记录下一页').click();

@@ -220,26 +220,7 @@ pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f
                                         .disabled(move || state.busy.get())
                                         .child(icon(PLUS, palette.muted, 15.0)),
                                 )
-                                .child(
-                                    button(i18n.t("toolbar-group-file"), move || {
-                                        state.new_open.update(|open| *open = !*open)
-                                    })
-                                    .test_id("rton-new-menu")
-                                    .accessibility_state(move || AccessibilityState {
-                                        expanded: Some(state.new_open.get()),
-                                        has_popup: true,
-                                        ..Default::default()
-                                    })
-                                    .w(px(24.0))
-                                    .h(px(32.0))
-                                    .focusable(true)
-                                    .disabled(move || state.busy.get())
-                                    .child(icon(
-                                        CHEVRON,
-                                        palette.muted,
-                                        12.0,
-                                    )),
-                                ),
+                                .child(super::new_menu(state, palette, i18n, CHEVRON)),
                         ),
                 ),
         )

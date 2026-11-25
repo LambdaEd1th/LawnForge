@@ -18,6 +18,9 @@ async function touchScroll(browser) {
       await id('rton-new-menu').click();
       await id('rton-new-yaml').click();
       await id('rton-tab-' + i).waitFor();
+      // On a touch viewport NSH presents Menu as a sheet. The tab already
+      // exists while the sheet backdrop is finishing its exit animation.
+      await id('rton-new-yaml').waitFor({ state: 'detached' });
     }
     const strip = id('rton-tab-strip');
     const list = strip.getByRole('tablist');

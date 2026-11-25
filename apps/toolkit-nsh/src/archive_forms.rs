@@ -1,5 +1,5 @@
 use dzip::Compression;
-use nsh_base::{SelectItem, SelectValue, select};
+use nsh_base::{SelectItem, SelectValue, checkbox, select};
 use nsh_core::prelude::*;
 use pak_archive::EncodeOptions;
 use pak_tool::model as pak;
@@ -310,43 +310,36 @@ fn dzip_properties(
                 move |next| compression.set(next),
             ))
             .child(
-                button("DZ Common Buffer", move || {
-                    common.update(|value| *value = !*value)
-                })
-                .role(AccessibilityRole::Checkbox)
-                .accessibility_state(move || AccessibilityState {
-                    checked: Some(if common.get() {
-                        nsh_core::Checked::True
-                    } else {
-                        nsh_core::Checked::False
-                    }),
-                    ..Default::default()
-                })
-                .focusable(true)
-                .justify_start()
-                .gap(px(8.0))
-                .child(
-                    view()
-                        .w(px(16.0))
-                        .h(px(16.0))
-                        .rounded(px(4.0))
-                        .border_1()
-                        .border_color(rgb(palette.border))
-                        .bg(move || {
-                            rgb(if common.get() {
-                                palette.accent_soft
-                            } else {
-                                palette.surface
+                checkbox()
+                    .checked(move || common.get())
+                    .on_change(move |&checked: &bool| common.set(checked))
+                    .accessibility_label(SharedString::from("DZ Common Buffer"))
+                    .flex_row()
+                    .items_center()
+                    .justify_start()
+                    .gap(px(8.0))
+                    .indicator(
+                        view()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(rgb(palette.border))
+                            .bg(move || {
+                                rgb(if common.get() {
+                                    palette.accent_soft
+                                } else {
+                                    palette.surface
+                                })
                             })
-                        })
-                        .items_center()
-                        .justify_center()
-                        .child(when(
-                            move || common.get(),
-                            move || label("✓", 11.0, 700, palette.accent_text),
-                        )),
-                )
-                .child(label("DZ Common Buffer", 11.0, 650, palette.ink)),
+                            .items_center()
+                            .justify_center()
+                            .child(when(
+                                move || common.get(),
+                                move || label("✓", 11.0, 700, palette.accent_text),
+                            )),
+                    )
+                    .child(label("DZ Common Buffer", 11.0, 650, palette.ink)),
             )
             .child(hint(
                 palette,

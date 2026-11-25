@@ -2,6 +2,9 @@ use newton_manifest::ResourceGroup;
 use newton_tool::model::{
     self, GROUP_PAGE_SIZE, ManifestFormat, ManifestSelection, RECORD_PAGE_SIZE,
 };
+use nsh_base::{
+    MenuEvent, PaginationItemKind, PaginationItemState, menu, menu_item, pagination as pager,
+};
 use nsh_core::{keymap::Keystroke, prelude::*};
 
 use crate::{
@@ -115,6 +118,7 @@ fn status(state: Workspace, palette: Palette, compact: bool) -> View {
 
 fn toolbar(state: Workspace, palette: Palette) -> View {
     let inactive = move || state.io.busy.get() || state.active.get().is_none();
+    let export_width = signal(250.0_f32);
     view()
         .gap(px(7.0))
         .child(ui::panel_heading(
@@ -175,60 +179,84 @@ fn toolbar(state: Workspace, palette: Palette) -> View {
             .test_id("newton-validate"),
         )
         .child(
-            ui::action(palette, "导出清单", Some(DOWNLOAD), true, move || {
-                state.export_menu.update(|open| *open = !*open)
-            })
-            .accessibility_state(move || AccessibilityState {
-                expanded: Some(state.export_menu.get()),
-                ..Default::default()
-            })
-            .disabled(inactive)
-            .test_id("newton-export"),
-        )
-        .child(when(
-            move || state.export_menu.get(),
-            move || {
-                card(palette, 12.0)
-                    .p(px(5.0))
-                    .gap(px(3.0))
-                    .role(AccessibilityRole::Menu)
-                    .label("导出格式")
-                    .test_id("newton-export-menu")
-                    .children(ManifestFormat::ALL.map(|format| {
-                        button(format.label(), move || {
-                            if let Some(tab) = state.active.get_untracked() {
-                                state.export(tab, format);
+            menu()
+                .open(move || Some(state.export_menu.get()))
+                .on_open_change(move |event: &MenuEvent| {
+                    if let MenuEvent::OpenChange(open, _) = *event {
+                        state.export_menu.set(open);
+                    }
+                })
+                .trigger(
+                    ui::action(palette, "导出清单", Some(DOWNLOAD), true, || {})
+                        .disabled(inactive)
+                        .test_id("newton-export")
+                        .on_layout(move |bounds: &Bounds<Points>| {
+                            if bounds.size.width.0 > 0.0 {
+                                export_width.set(bounds.size.width.0);
                             }
-                        })
-                        .role(AccessibilityRole::Menuitem)
-                        .focusable(true)
-                        .h(px(41.0))
-                        .px(px(6.0))
-                        .justify_start()
-                        .rounded(px(8.0))
-                        .hover(move |style| style.bg(rgb(palette.control)))
-                        .child(ui::badge(
-                            palette,
-                            if format == ManifestFormat::Newton {
-                                FILE
-                            } else {
-                                CODE
-                            },
-                            28.0,
-                        ))
-                        .child(
-                            view()
-                                .min_w(px(0.0))
-                                .gap(px(2.0))
-                                .child(label(format.label(), 11.0, 700, palette.ink))
-                                .child(
-                                    label(format.description(), 10.0, 530, palette.muted)
-                                        .number_of_lines(1),
-                                ),
-                        )
-                    }))
+                        }),
+                )
+                .offset(px(7.0))
+                .popup_class(move || {
+                    Some(SharedString::from(format!("w-[{}px]", export_width.get())))
+                })
+                .popup_style(move |style| {
+                    style
+                        .p(px(5.0))
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(rgb(palette.border))
+                        .bg(rgb(palette.card))
+                })
+                .child(
+                    view()
+                        .gap(px(3.0))
+                        .role(AccessibilityRole::Group)
+                        .label("导出格式")
+                        .test_id("newton-export-menu")
+                        .children(
+                            ManifestFormat::ALL.map(|format| export_item(state, palette, format)),
+                        ),
+                ),
+        )
+}
+
+fn export_item(state: Workspace, palette: Palette, format: ManifestFormat) -> impl IntoElement {
+    menu_item()
+        .accessibility_label(format.label())
+        .accessibility_description(format.description())
+        .on_select(move || {
+            if let Some(tab) = state.active.get_untracked() {
+                state.export(tab, format);
+            }
+        })
+        .flex_row()
+        .items_center()
+        .cursor(Cursor::Pointer)
+        .active(|style| style.opacity(0.75))
+        .h(px(41.0))
+        .px(px(6.0))
+        .gap(px(8.0))
+        .justify_start()
+        .rounded(px(8.0))
+        .hover(move |style| style.bg(rgb(palette.control)))
+        .focus(move |style| style.bg(rgb(palette.control)))
+        .child(ui::badge(
+            palette,
+            if format == ManifestFormat::Newton {
+                FILE
+            } else {
+                CODE
             },
+            28.0,
         ))
+        .child(
+            view()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(label(format.label(), 11.0, 700, palette.ink))
+                .child(label(format.description(), 10.0, 530, palette.muted).number_of_lines(1)),
+        )
 }
 
 fn divider(palette: Palette) -> View {
@@ -970,46 +998,45 @@ fn pagination(
             })
         }))
         .child(
-            view()
-                .flex_row()
+            pager()
+                // Keep the same compact previous/current/next shape at
+                // both widths; only the separate range summary is desktop.
+                .compact(true)
+                .page(move || u32::try_from(status().0 + 1).unwrap_or(u32::MAX))
+                .total_pages(move || u32::try_from(status().1).unwrap_or(u32::MAX))
+                .accessibility_label(scope)
+                .previous_accessibility_label(format!("{scope}上一页"))
+                .next_accessibility_label(format!("{scope}下一页"))
+                .item_class("disabled:opacity-[0.38]")
+                .item_style(move |style| {
+                    style
+                        .w(px(25.0))
+                        .h(px(25.0))
+                        .rounded(px(7.0))
+                        .bg(rgb(palette.control))
+                        .items_center()
+                        .justify_center()
+                        .cursor(Cursor::Pointer)
+                })
+                .render_item(move |item: &PaginationItemState| {
+                    icon(
+                        if item.kind == PaginationItemKind::Previous {
+                            PREVIOUS
+                        } else {
+                            NEXT
+                        },
+                        palette.muted,
+                        12.0,
+                    )
+                })
+                .on_change(move |&page: &u32| change(page.saturating_sub(1) as usize))
                 .gap(px(5.0))
                 .items_center()
-                .child(
-                    page_button(palette, format!("{scope}上一页"), PREVIOUS, move || {
-                        change(status().0.saturating_sub(1))
-                    })
-                    .disabled(move || status().0 == 0),
-                )
                 .child(dynamic(move || {
                     let (page, total, ..) = status();
                     label(format!("{} / {total}", page + 1), 10.0, 580, palette.muted)
-                }))
-                .child(
-                    page_button(palette, format!("{scope}下一页"), NEXT, move || {
-                        change(status().0 + 1)
-                    })
-                    .disabled(move || {
-                        let (page, total, ..) = status();
-                        page + 1 >= total
-                    }),
-                ),
+                })),
         )
-}
-
-fn page_button(
-    palette: Palette,
-    title: String,
-    glyph: &'static str,
-    run: impl Fn() + 'static,
-) -> View {
-    button(title, run)
-        .focusable(true)
-        .w(px(25.0))
-        .h(px(25.0))
-        .rounded(px(7.0))
-        .bg(rgb(palette.control))
-        .disabled_style(|style| style.opacity(0.38))
-        .child(icon(glyph, palette.muted, 12.0))
 }
 
 fn list_empty(palette: Palette, message: &'static str) -> View {

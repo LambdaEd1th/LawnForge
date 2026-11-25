@@ -321,9 +321,9 @@ pub(crate) fn surface(
         // the visit that produced it, not the next time the tab is selected.
         tab.hex.jump_to.set(None);
         if active.get_untracked() && offset < grid.len() {
+            // The Inspector stays open and owns focus during source jumps.
             grid.go(offset, Lane::Hex, false, false);
             grid.reveal(offset);
-            grid.focus.focus();
         }
     });
     view()

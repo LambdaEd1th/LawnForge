@@ -1,6 +1,12 @@
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    sync::Arc,
+};
 
-use nsh_base::{SelectItem, context_menu, menu_item, menu_separator};
+use nsh_base::{
+    SelectItem, SelectValue, ToggleElement, TreeEntry, TreeItem, context_menu, menu_item,
+    menu_separator, toggle as nsh_toggle, tree,
+};
 use nsh_core::{keymap::Keystroke, prelude::*};
 use pak_archive::PakEntryKind;
 use pak_tool::model as pak;
@@ -9,16 +15,19 @@ use rsb_tool::view_model::BrowserSortKey;
 use crate::{
     archive_forms,
     archive_model::{
-        Data, Document, Kind, Row, Target, compression_label, leaf, parse_compression,
+        Data, Document, Kind, Row, Target, compression_label, leaf, parent, parse_compression,
     },
     archive_workspace::{Dialog, Tab, Workspace},
     converter::{self as ui, ARCHIVE, CODE, DOWNLOAD, FILE, FOLDER, SETTINGS, SHIELD},
+    rsb_file_panes::directory_tree::{FOCUS_CLASS, NODE_LIMIT, bounded_items},
     rsb_page::{UP, input_field, live_rows, row_layout},
     ui::{Palette, button, card, icon, label},
 };
 
 const PANELS: &str = "M3 4h18v16H3V4Zm6 0v16m6-16v16";
 const TREE: &str = "M4 4v16m0-12h5m-5 8h5m2-10h9v4h-9V6Zm0 8h9v4h-9v-4Z";
+const TREE_RIGHT: &str = "m9 6 6 6-6 6";
+const TREE_DOWN: &str = "m6 9 6 6 6-6";
 const NEW: &str = "M12 5v14M5 12h14";
 const REPLACE: &str = "M4 7h16l-4-4m4 14H4l4 4";
 const PENCIL: &str = "m4 16 11-11 4 4L8 20H4v-4Zm9-9 4 4";
@@ -248,22 +257,39 @@ fn toggle(
     glyph: &'static str,
     value: Signal<bool>,
     disabled: impl Fn() -> bool + 'static,
-) -> View {
-    ui::action(palette, title, Some(glyph), false, move || {
-        value.update(|value| *value = !*value)
-    })
-    .accessibility_state(move || AccessibilityState {
-        selected: value.get(),
-        ..Default::default()
-    })
-    .bg(move || {
-        rgb(if value.get() {
-            palette.accent_soft
-        } else {
-            palette.control
+) -> ToggleElement {
+    let focus = element_ref();
+    nsh_toggle()
+        .element_ref(&focus)
+        .pressed(value)
+        .accessibility_label(title)
+        .on_change(move |pressed: &bool| {
+            value.set(*pressed);
+            focus.focus();
         })
-    })
-    .disabled(disabled)
+        .disabled(disabled)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .cursor(Cursor::Pointer)
+        .h(px(34.0))
+        .px(px(10.0))
+        .gap(px(6.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(move || {
+            rgb(if value.get() {
+                palette.accent_soft
+            } else {
+                palette.control
+            })
+        })
+        .hover(|style| style.opacity(0.85))
+        .active(|style| style.opacity(0.75))
+        .disabled_style(|style| style.opacity(0.45))
+        .child(icon(glyph, palette.ink, 14.0))
+        .child(label(title, 11.0, 650, palette.ink).number_of_lines(1))
 }
 
 fn empty(state: Workspace, palette: Palette) -> View {
@@ -431,6 +457,21 @@ fn directory_tree(state: Workspace, tab: Tab, palette: Palette, compact: bool) -
         tab.doc
             .with(|doc| Arc::new(doc.catalog.directories.iter().cloned().collect::<Vec<_>>()))
     });
+    let items = computed(move || directories.with(|paths| archive_tree_items(paths)));
+    // Previously every directory was visible. Start the Tree expanded and
+    // store only the branches the user intentionally closes.
+    let collapsed = signal(BTreeSet::<String>::new());
+    effect(move || {
+        let mut current = tab.directory.get();
+        if !current.is_empty() {
+            collapsed.update(|closed| {
+                while !current.is_empty() {
+                    current.truncate(parent(&current).len());
+                    closed.remove(&current);
+                }
+            });
+        }
+    });
     card(palette, 14.0)
         .bg(rgb(palette.surface))
         .w(px(if compact {
@@ -452,19 +493,171 @@ fn directory_tree(state: Workspace, tab: Tab, palette: Palette, compact: bool) -
                 palette.faint,
             )
         })))
-        .child(directory_button(state, tab, palette, String::new()))
-        .child(live_rows(
-            move || directories.with(|dirs| dirs.len()),
-            29.0,
-            move |row| {
-                directories
-                    .with(|dirs| dirs.get(row).cloned())
-                    .map_or_else(view, |path| directory_button(state, tab, palette, path))
-            },
-        ))
+        .child(dynamic(move || {
+            let Some((items, folders)) = items.get() else {
+                return view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(directory_button(state, tab, palette, String::new(), false))
+                    .child(live_rows(
+                        move || directories.with(|dirs| dirs.len()),
+                        29.0,
+                        move |row| {
+                            directories
+                                .with(|dirs| dirs.get(row).cloned())
+                                .map_or_else(view, |path| {
+                                    directory_button(state, tab, palette, path, false)
+                                })
+                        },
+                    ))
+                    .into_element();
+            };
+            let branches = folders.clone();
+            tree()
+                .items(items)
+                .item_class(FOCUS_CLASS)
+                .test_id("archive-native-tree")
+                .accessibility_label("归档目录")
+                .flex_1()
+                .min_h(px(0.0))
+                .expanded(move || {
+                    Some(collapsed.with(|closed| {
+                        folders
+                            .iter()
+                            .filter(|id| !closed.contains(id.as_ref()))
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    }))
+                })
+                .on_expanded_change(move |opened: &Vec<SharedString>| {
+                    let opened: HashSet<&str> = opened.iter().map(SharedString::as_ref).collect();
+                    collapsed.set(
+                        branches
+                            .iter()
+                            .filter(|id| !opened.contains(id.as_ref()))
+                            .map(ToString::to_string)
+                            .collect(),
+                    );
+                })
+                .selected(move || SelectValue::from(tab.directory.get()))
+                .on_selected_change(move |path: &SharedString| {
+                    tab.navigate(state.kind, path.to_string())
+                })
+                .render_item(move |entry: &TreeEntry| {
+                    styled_archive_tree_row(state, tab, palette, collapsed, entry)
+                })
+                .into_element()
+        }))
 }
 
-fn directory_button(state: Workspace, tab: Tab, palette: Palette, path: String) -> View {
+fn archive_tree_items(paths: &[String]) -> Option<(Vec<TreeItem>, Arc<Vec<SharedString>>)> {
+    if paths.len() >= NODE_LIMIT {
+        return None;
+    }
+    let mut children = BTreeMap::<&str, Vec<&str>>::new();
+    for path in paths {
+        children.entry(parent(path)).or_default().push(path);
+    }
+    let items = bounded_items("", paths.len() + 1, |path| {
+        let label = if path.is_empty() {
+            "归档根目录"
+        } else {
+            leaf(path)
+        };
+        Some((label, children.get(path).into_iter().flatten().copied()))
+    })?;
+    Some((
+        items,
+        Arc::new(
+            children
+                .keys()
+                .map(|path| SharedString::from((*path).to_owned()))
+                .collect(),
+        ),
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn archive_directory_tree_preserves_paths_and_includes_empty_directories() {
+    let paths = ["audio", "audio/empty", "images"].map(String::from);
+    let (items, opened) = archive_tree_items(&paths).unwrap();
+    let root = &items[0];
+    assert_eq!(root.children[0].id.as_ref(), "audio");
+    assert_eq!(root.children[0].children[0].id.as_ref(), "audio/empty");
+    assert!(root.children[0].children[0].children.is_empty());
+    assert_eq!(root.children[1].id.as_ref(), "images");
+    assert_eq!(
+        opened.iter().map(SharedString::as_ref).collect::<Vec<_>>(),
+        ["", "audio"]
+    );
+    assert!(archive_tree_items(&["missing/parent".into()]).is_none());
+}
+
+fn styled_archive_tree_row(
+    state: Workspace,
+    tab: Tab,
+    palette: Palette,
+    collapsed: Signal<BTreeSet<String>>,
+    entry: &TreeEntry,
+) -> View {
+    let path = entry.id.to_string();
+    let active = path.clone();
+    let depth = entry.depth.saturating_sub(1).min(5) as f32;
+    view()
+        .h(px(29.0))
+        .mx(px(5.0))
+        .pl(px(3.0 + 11.0 * depth))
+        .pr(px(6.0))
+        .flex_row()
+        .items_center()
+        .rounded(px(8.0))
+        .bg(move || {
+            rgb(if tab.directory.with(|directory| *directory == active) {
+                palette.accent_soft
+            } else {
+                palette.surface
+            })
+        })
+        .child(if entry.folder {
+            let toggle = path.clone();
+            let expanded = path.clone();
+            button("切换目录展开", move || {
+                collapsed.update(|closed| {
+                    if !closed.remove(&toggle) {
+                        closed.insert(toggle.clone());
+                    }
+                });
+            })
+            .test_id("archive-directory-toggle")
+            .w(px(18.0))
+            .h(px(25.0))
+            .flex_shrink_0()
+            .focusable(true)
+            .child(dynamic(move || {
+                icon(
+                    if collapsed.with(|closed| closed.contains(&expanded)) {
+                        TREE_RIGHT
+                    } else {
+                        TREE_DOWN
+                    },
+                    palette.muted,
+                    11.0,
+                )
+            }))
+        } else {
+            view().w(px(18.0)).flex_shrink_0()
+        })
+        .child(directory_button(state, tab, palette, path, true))
+}
+
+fn directory_button(
+    state: Workspace,
+    tab: Tab,
+    palette: Palette,
+    path: String,
+    native: bool,
+) -> View {
     let name = if path.is_empty() {
         "归档根目录".to_owned()
     } else {
@@ -474,14 +667,17 @@ fn directory_button(state: Workspace, tab: Tab, palette: Palette, path: String) 
     let active = path.clone();
     let glyph = if path.is_empty() { ARCHIVE } else { FOLDER };
     button(name.clone(), move || tab.navigate(state.kind, path.clone()))
-        .role(AccessibilityRole::TreeItem)
+        .when(!native, |v| {
+            v.role(AccessibilityRole::TreeItem)
+                .mx(px(5.0))
+                .pr(px(6.0))
+                .pl(px(9.0 + 11.0 * depth))
+        })
+        .when(native, |v| v.flex_1().min_w(px(0.0)))
         .focusable(true)
         .h(px(29.0))
-        .mx(px(5.0))
         .rounded(px(8.0))
         .gap(px(6.0))
-        .pl(px(9.0 + 11.0 * depth))
-        .pr(px(6.0))
         .flex_shrink_0()
         .justify_start()
         .bg(move || {

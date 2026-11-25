@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use nsh_base::input;
+use nsh_base::{PaginationItemKind, PaginationItemState, input, pagination};
 use nsh_core::prelude::*;
 use reanim_tool::model::{self, FRAMES_PER_PAGE};
 
@@ -10,7 +10,7 @@ use crate::{
     converter::{self as ui, CODE, DOWNLOAD, FILE, FOLDER},
     reanim_workspace::{Change, Numeric, ReanimTab, ReanimWorkspace, Text},
     rsb_page::live_rows,
-    ui::{Palette, button, label},
+    ui::{Palette, button, icon, label},
 };
 
 const TRACKS: &str = "M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-4 2v4";
@@ -459,20 +459,52 @@ fn frame_panel(state: ReanimWorkspace, tab: ReanimTab, palette: Palette) -> View
         .child(when(
             move || length.get().is_some(),
             move || {
-                view()
+                pagination()
+                    .compact(true)
+                    .page(move || u32::try_from(slice.get().0 + 1).unwrap_or(u32::MAX))
+                    .total_pages(move || u32::try_from(slice.get().1 + 1).unwrap_or(u32::MAX))
+                    .accessibility_label("变换帧分页")
+                    .previous_accessibility_label("上一页")
+                    .next_accessibility_label("下一页")
+                    .item_class(format!(
+                        "bg-[#{:06x}] hover:bg-[#{:06x}] disabled:opacity-[0.38]",
+                        palette.control, palette.control_hover
+                    ))
+                    .item_style(move |style| {
+                        style
+                            .w(px(29.0))
+                            .h(px(29.0))
+                            .rounded(px(8.0))
+                            .flex_shrink_0()
+                            .border_1()
+                            .border_color(rgb(palette.border))
+                            .items_center()
+                            .justify_center()
+                            .cursor(Cursor::Pointer)
+                    })
+                    .render_item(move |item: &PaginationItemState| {
+                        let (id, glyph) = if item.kind == PaginationItemKind::Previous {
+                            ("reanim-prev-page", PREV)
+                        } else {
+                            ("reanim-next-page", NEXT)
+                        };
+                        view()
+                            .test_id(id)
+                            .w_full()
+                            .h_full()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(glyph, palette.ink, 13.0))
+                    })
+                    .on_change(move |&page: &u32| {
+                        choose((page.saturating_sub(1) as usize) * FRAMES_PER_PAGE)
+                    })
+                    .test_id("reanim-frame-pagination")
                     .h(px(43.0))
-                    .flex_row()
                     .items_center()
                     .justify_center()
                     .gap(px(16.0))
                     .px(px(9.0))
-                    .child(
-                        surface::symbol_button(palette, "上一页", PREV, move || {
-                            choose(slice.get_untracked().2.saturating_sub(FRAMES_PER_PAGE))
-                        })
-                        .disabled(move || slice.get().0 == 0)
-                        .test_id("reanim-prev-page"),
-                    )
                     .child(dynamic(move || {
                         let (page, final_page, _, _) = slice.get();
                         label(
@@ -482,16 +514,6 @@ fn frame_panel(state: ReanimWorkspace, tab: ReanimTab, palette: Palette) -> View
                             palette.muted,
                         )
                     }))
-                    .child(
-                        surface::symbol_button(palette, "下一页", NEXT, move || {
-                            choose(slice.get_untracked().3)
-                        })
-                        .disabled(move || {
-                            let (page, final_page, _, _) = slice.get();
-                            page >= final_page
-                        })
-                        .test_id("reanim-next-page"),
-                    )
             },
         ))
 }

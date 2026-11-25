@@ -53,6 +53,7 @@ pub(super) fn overlay(
     nsh_core::element::modal()
         .animation(ModalAnimation::None)
         .pointer_events(PointerEvents::Auto)
+        .role(AccessibilityRole::Dialog)
         .label(title)
         .capture_keys(KeyCapture::keys(
             Keystroke::parse_with("escape", false).ok(),

@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
-use nsh_base::input;
-use nsh_core::{keymap::Keystroke, prelude::*};
+use nsh_base::{SelectValue, TabElement, TreeEntry, input, tab, tabs, tree};
+use nsh_core::prelude::*;
 use rton_editor_core::{INSPECTOR_QUERY_LIMIT, ValueRow, ValueSearchResult, ValueStats};
 
 use super::{CLOSE, I18n, Palette, RtonTab, RtonWorkspace, button, card, icon, label};
 use crate::rton_workspace::InspectorSearch;
 
 mod shell;
+mod tree_projection;
 
 const FILE_ARCHIVE: &str = "M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z M14 2v6h6 M10 12v-1 M10 15v-1 M10 18h2";
 const LIST_TREE: &str = "M9 6h11M12 12h8M12 18h8M4 6v12h4m-4-6h4";
@@ -24,11 +25,20 @@ enum Section {
     Index,
 }
 
+#[derive(Clone, Copy)]
+struct TabFocus {
+    tab: Signal<Option<Section>>,
+    elsewhere: Signal<u64>,
+}
+
 pub(super) fn panel(
     state: RtonWorkspace,
     width: Memo<f32>,
     locale: Signal<&'static str>,
 ) -> impl IntoElement {
+    // A locate request belongs to this opening of the Inspector, not to a
+    // virtual row or the reactive layout that happened to launch it.
+    let panel_owner = Owner::current();
     #[cfg(target_arch = "wasm32")]
     shell::keep_web_focus_inside();
     let section = signal(Section::Properties);
@@ -49,6 +59,19 @@ pub(super) fn panel(
         let i18n = I18n::new(locale.get());
         let properties_ref = element_ref();
         let index_ref = element_ref();
+        let section_ref = element_ref();
+        let close_ref = element_ref();
+        let focused = TabFocus {
+            tab: signal(None),
+            elsewhere: signal(0),
+        };
+        let focus_control = move || {
+            focused
+                .elsewhere
+                .update(|epoch| *epoch = epoch.wrapping_add(1))
+        };
+        section_ref.on_focus_in(focus_control);
+        close_ref.on_focus_in(focus_control);
         let body = view()
             .flex_1()
             .min_h(px(0.0))
@@ -61,15 +84,15 @@ pub(super) fn panel(
                     .gap(px(5.0))
                     .flex_shrink_0()
                     .child(
-                        view()
+                        tabs()
                             .flex_1()
                             .min_w(px(0.0))
                             .flex_row()
                             .gap(px(5.0))
-                            .role(AccessibilityRole::Tablist)
-                            .label(i18n.t("panel-inspector-tabs"))
+                            .accessibility_label(i18n.t("panel-inspector-tabs"))
                             .child(section_tab(
                                 section,
+                                focused,
                                 Section::Properties,
                                 properties_ref,
                                 index_ref,
@@ -78,6 +101,7 @@ pub(super) fn panel(
                             ))
                             .child(section_tab(
                                 section,
+                                focused,
                                 Section::Index,
                                 index_ref,
                                 properties_ref,
@@ -90,6 +114,7 @@ pub(super) fn panel(
                             state.index_open.set(false)
                         })
                         .test_id("rton-close-index")
+                        .element_ref(&close_ref)
                         .w(px(28.0))
                         .h(px(28.0))
                         .flex_shrink_0()
@@ -100,8 +125,12 @@ pub(super) fn panel(
                     ),
             )
             .child(dynamic(move || match section.get() {
-                Section::Properties => properties(state, tab, palette, i18n).into_element(),
-                Section::Index => index_panel(state, tab, palette, i18n).into_element(),
+                Section::Properties => properties(state, tab, palette, i18n)
+                    .element_ref(&section_ref)
+                    .into_element(),
+                Section::Index => index_panel(state, tab, palette, i18n, panel_owner)
+                    .element_ref(&section_ref)
+                    .into_element(),
             }));
         shell::overlay(
             palette,
@@ -138,12 +167,13 @@ fn compact_height(section: Section, tab: Option<RtonTab>) -> f32 {
 
 fn section_tab(
     section: Signal<Section>,
+    focused: TabFocus,
     target: Section,
     reference: ElementRef,
     other_ref: ElementRef,
     palette: Palette,
     i18n: I18n,
-) -> View {
+) -> TabElement {
     let (id, key, glyph) = match target {
         Section::Properties => (
             "rton-inspector-properties-tab",
@@ -153,19 +183,52 @@ fn section_tab(
         Section::Index => ("rton-inspector-index-tab", "panel-inspector", LIST_TREE),
     };
     let title = i18n.t(key);
-    let select = move || section.set(target);
     let selected = move || section.get() == target;
-    button(title.clone(), select)
-        .role(AccessibilityRole::Tab)
+    reference.on_focus_in(move || focused.tab.set(Some(target)));
+    reference.on_focus_out(move || {
+        if focused.tab.get_untracked() == Some(target) {
+            focused.tab.set(None);
+        }
+    });
+    tab()
+        .selected(selected)
+        .on_press(move || {
+            let epoch = focused.elsewhere.get_untracked();
+            section.set(target);
+            reference.focus();
+            spawn(async move {
+                let still_requested = || {
+                    section.get_untracked() == target
+                        && focused.tab.get_untracked() != Some(target)
+                        && focused.elsewhere.get_untracked() == epoch
+                };
+                // Arrow navigation already moves the focus. If a pointer
+                // left it on the old tab, release that roving stop and wait
+                // for the selected tab to take its place before moving focus.
+                // Never retake focus from a control entered in the meantime.
+                next_frame().await;
+                if !still_requested() {
+                    return;
+                }
+                if focused.tab.get_untracked().is_some() {
+                    other_ref.blur();
+                    next_frame().await;
+                }
+                if still_requested() {
+                    reference.focus();
+                }
+            });
+        })
+        .accessibility_label(title.clone())
         .test_id(id)
         .element_ref(&reference)
-        .focusable(true)
-        .accessibility_state(move || AccessibilityState {
-            selected: selected(),
-            ..Default::default()
-        })
+        .cursor(Cursor::Pointer)
+        .active(|style| style.opacity(0.75))
         .flex_1()
         .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .justify_center()
         .h(px(36.0))
         .gap(px(5.0))
         .px(px(4.0))
@@ -178,26 +241,6 @@ fn section_tab(
             } else {
                 palette.control
             })
-        })
-        .capture_keys(KeyCapture::keys(
-            ["left", "right", "home", "end"]
-                .into_iter()
-                .filter_map(|key| Keystroke::parse_with(key, false).ok()),
-        ))
-        .on_key_down(move |event: &KeyEvent| {
-            let next = match event.key.as_str() {
-                "Home" => Section::Properties,
-                "End" => Section::Index,
-                "ArrowLeft" | "ArrowRight" if target == Section::Properties => Section::Index,
-                "ArrowLeft" | "ArrowRight" => Section::Properties,
-                _ => return,
-            };
-            section.set(next);
-            if next == target {
-                reference.focus()
-            } else {
-                other_ref.focus()
-            }
         })
         .child(icon(glyph, palette.accent_text, 14.0))
         .child(label(title, 11.0, 700, palette.ink).number_of_lines(1))
@@ -334,7 +377,13 @@ fn stats_grid(stats: &ValueStats, palette: Palette, i18n: I18n) -> View {
         )
 }
 
-fn index_panel(state: RtonWorkspace, tab: Option<RtonTab>, palette: Palette, i18n: I18n) -> View {
+fn index_panel(
+    state: RtonWorkspace,
+    tab: Option<RtonTab>,
+    palette: Palette,
+    i18n: I18n,
+    panel_owner: Owner,
+) -> View {
     view()
         .test_id("rton-index-panel")
         .flex_1()
@@ -362,6 +411,7 @@ fn index_panel(state: RtonWorkspace, tab: Option<RtonTab>, palette: Palette, i18
                     tab,
                     palette,
                     i18n,
+                    panel_owner,
                 };
                 let has_index = computed(move || tab.index.with(Option::is_some));
                 dynamic(move || {
@@ -490,17 +540,29 @@ struct Target {
     tab: RtonTab,
     palette: Palette,
     i18n: I18n,
+    panel_owner: Owner,
 }
 
 fn index_rows(target: Target) -> View {
     let index = target.tab.index;
     let inspector = target.tab.inspector;
     let palette = target.palette;
+    let projection = computed(move || {
+        index.with(|index| {
+            index.as_ref().map_or_else(Default::default, |index| {
+                tree_projection::Projection::from_rows(&index.rows.rows)
+            })
+        })
+    });
     card(palette, 16.0)
         .bg(rgb(palette.surface))
         .flex_1()
         .min_h(px(0.0))
         .overflow_hidden()
+        .accessibility_state(move || AccessibilityState {
+            busy: inspector.tree_pending.get(),
+            ..Default::default()
+        })
         .child(dynamic(move || {
             inspector.tree_error.get().map(|error| {
                 label(error, 11.0, 550, palette.error)
@@ -510,43 +572,28 @@ fn index_rows(target: Target) -> View {
             })
         }))
         .child(
-            virtual_list(
-                move || index.with(|value| value.as_ref().map_or(0, |i| i.rows.rows.len())),
-                move |position| {
-                    // A recycled slot must update both its row and its action
-                    // closures. Equal rows retain their controls and focus when
-                    // a different branch is refreshed by the worker.
-                    let row = computed(move || {
-                        index.with(|value| {
-                            value
-                                .as_ref()
-                                .and_then(|i| i.rows.rows.get(position.index()).cloned())
-                        })
-                    });
-                    dynamic(move || row.get().map_or_else(view, |row| target.tree_row(row)))
-                },
-            )
-            .keys(move || {
-                index.with(|value| {
-                    value.as_ref().map_or_else(Vec::new, |i| {
-                        i.rows
-                            .rows
-                            .iter()
-                            .map(|row| row.path.clone())
-                            .collect::<Vec<_>>()
-                    })
+            tree()
+                .items(move || projection.with(|projection| projection.items.clone()))
+                .expanded(move || Some(projection.with(|projection| projection.expanded.clone())))
+                .selected(move || SelectValue::from(inspector.selected_path.get()))
+                .on_expand(move |id: &SharedString| target.set_expanded(id, true))
+                .on_collapse(move |id: &SharedString| target.set_expanded(id, false))
+                .on_selected_change(move |id: &SharedString| {
+                    inspector.selected_path.set(id.to_string());
                 })
-            })
-            .estimated_item_size(px(INDEX_ROW_HEIGHT))
-            .flex_1()
-            .min_h(px(0.0))
-            .role(AccessibilityRole::Tree)
-            .label(target.i18n.t("panel-inspector"))
-            .accessibility_state(move || AccessibilityState {
-                busy: inspector.tree_pending.get(),
-                ..Default::default()
-            })
-            .test_id("rton-index-rows"),
+                .on_action(move |id: &SharedString| target.locate(id.to_string()))
+                .render_item(move |entry: &TreeEntry| {
+                    let id = entry.id.clone();
+                    // The component keeps an equal TreeEntry during branch
+                    // updates; a matching row memo keeps the focused controls.
+                    let row = computed(move || projection.with(|tree| tree.rows.get(&id).cloned()));
+                    dynamic(move || row.get().map_or_else(view, |row| target.tree_row(row)))
+                })
+                .flex_1()
+                .min_h(px(0.0))
+                .accessibility_label(target.i18n.t("panel-inspector"))
+                .item_class("h-7 shrink-0 focus-visible:outline-2 focus-visible:-outline-offset-2")
+                .test_id("rton-index-rows"),
         )
         .child(when(
             move || index.with(|value| value.as_ref().is_some_and(|i| i.rows.truncated)),
@@ -580,6 +627,11 @@ fn matches(target: Target, result: Arc<ValueSearchResult>) -> View {
             &[("matches", count), ("scanned", scanned)],
         )
     };
+    let keys = result
+        .matches
+        .iter()
+        .map(|hit| hit.path.clone())
+        .collect::<Vec<_>>();
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -588,19 +640,14 @@ fn matches(target: Target, result: Arc<ValueSearchResult>) -> View {
         .child(
             virtual_list(result.matches.len(), move |position| {
                 let result = result.clone();
+                let hit = computed(move || result.matches.get(position.index()).cloned());
                 dynamic(move || {
-                    result
-                        .matches
-                        .get(position.index())
-                        .map_or_else(view, |hit| {
-                            target.match_row(
-                                hit.path.clone(),
-                                hit.display_path.clone(),
-                                hit.preview.clone(),
-                            )
-                        })
+                    hit.get().map_or_else(view, |hit| {
+                        target.match_row(hit.path, hit.display_path, hit.preview)
+                    })
                 })
             })
+            .keys(move || keys.clone())
             .estimated_item_size(px(MATCH_ROW_HEIGHT))
             .flex_1()
             .min_h(px(0.0))
@@ -637,15 +684,14 @@ impl Target {
         } else {
             row.preview
         };
+        let action = element_ref();
         view()
-            .role(AccessibilityRole::TreeItem)
-            .accessibility_level(u32::try_from(depth.saturating_add(1)).unwrap_or(u32::MAX))
-            .accessibility_state(move || AccessibilityState {
-                selected: selected.get(),
-                expanded: container.then(|| expanded.get()),
-                ..Default::default()
-            })
             .test_id("rton-index-row")
+            // NSH's default row press selects AND toggles a folder. Consume
+            // presses in the gap without exposing a second button.
+            .role(AccessibilityRole::Group)
+            .focusable(false)
+            .on_press(|| {})
             .flex_row()
             .items_center()
             .h(px(INDEX_ROW_HEIGHT))
@@ -663,10 +709,13 @@ impl Target {
             })
             .child(if container {
                 let toggle = path.clone();
+                let disclosure = element_ref();
                 button(path.clone(), move || {
-                    self.tab.toggle_inspector_path(toggle.to_string())
+                    disclosure.focus();
+                    self.tab.toggle_inspector_path(toggle.to_string());
                 })
                 .test_id("rton-index-disclosure")
+                .element_ref(&disclosure)
                 .accessibility_state(move || AccessibilityState {
                     expanded: Some(expanded.get()),
                     ..Default::default()
@@ -693,10 +742,10 @@ impl Target {
             })
             .child(
                 button(title.clone(), move || {
-                    self.state
-                        .jump_from_inspector(self.tab, path.to_string(), self.i18n)
+                    self.jump(path.to_string(), action);
                 })
                 .test_id("rton-index-select-path")
+                .element_ref(&action)
                 .focusable(true)
                 .flex_1()
                 .min_w(px(0.0))
@@ -735,10 +784,11 @@ impl Target {
 
     fn match_row(self, path: String, title: String, preview: String) -> View {
         let palette = self.palette;
+        let action = element_ref();
         button(title.clone(), move || {
-            self.state
-                .jump_from_inspector(self.tab, path.clone(), self.i18n)
+            self.jump(path.clone(), action);
         })
+        .element_ref(&action)
         .focusable(true)
         .hover(move |style| style.bg(rgb(palette.control_hover)))
         .focus_visible(move |style| {
@@ -757,5 +807,28 @@ impl Target {
         .gap(px(1.0))
         .child(label(title, 12.0, 650, palette.ink).number_of_lines(1))
         .child(label(preview, 10.0, 550, palette.muted).number_of_lines(1))
+    }
+
+    fn jump(self, path: String, action: ElementRef) {
+        action.focus();
+        self.locate(path);
+    }
+
+    fn locate(self, path: String) {
+        self.state
+            .jump_from_inspector(self.tab, path, self.i18n, self.panel_owner);
+    }
+
+    fn set_expanded(self, id: &str, expanded: bool) {
+        let requested = self
+            .tab
+            .inspector
+            .expanded
+            .with_untracked(|ids| ids.contains(id));
+        // The component sees applied worker rows, so a repeated Right key
+        // while an expansion is pending must not undo the first request.
+        if expanded != requested {
+            self.tab.toggle_inspector_path(id.to_owned());
+        }
     }
 }

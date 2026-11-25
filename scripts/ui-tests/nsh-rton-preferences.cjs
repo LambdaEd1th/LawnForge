@@ -122,7 +122,7 @@ async function controls(page) {
     ? new RegExp(`marker:\\s*${value}`) : new RegExp(`marker\\s*=\\s*"${value}"`) }).waitFor();
   const blank = async (format, explicit = false) => {
     await app.getByTestId(explicit ? 'rton-new-menu' : 'rton-new').click();
-    if (explicit) await app.getByTestId(`rton-new-${format}`).click();
+    if (explicit) await page.getByTestId(`rton-new-${format}`).click();
     const active = tab(new RegExp(`^untitled-\\d+\\.${format}$`))
       .and(app.getByRole('tab', { selected: true }));
     await active.waitFor();

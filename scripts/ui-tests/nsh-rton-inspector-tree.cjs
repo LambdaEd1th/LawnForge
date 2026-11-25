@@ -23,6 +23,7 @@ async function controls(page) {
   const indexTab = sheet.getByTestId('rton-inspector-index-tab');
   const tab = name => app.getByRole('tab', { name, exact: true });
   const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
+  const sink = editor.locator('textarea');
   const query = index.getByRole('textbox', { name: 'Search', exact: true });
   const row = label => list.getByTestId('rton-index-row').filter({ has: page.getByText(label, { exact: true }) });
   const preview = text => list.getByTestId('rton-index-row').filter({ hasText: text });
@@ -54,6 +55,8 @@ async function controls(page) {
     await indexTab.click();
     await index.waitFor();
     assert.equal(await indexTab.getAttribute('aria-selected'), 'true');
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-index-tab');
+    assert.ok(await indexTab.evaluate(node => node === document.activeElement), 'click focuses the Index tab');
   };
   const close = async () => {
     await sheet.getByTestId('rton-close-index').click();
@@ -79,24 +82,47 @@ async function controls(page) {
     await page.keyboard.press(`${modifier}+a`);
     await page.keyboard.insertText(source);
   };
+  const caret = async () => {
+    const at = await sink.boundingBox();
+    assert.ok(at, 'the native Editor input is mounted');
+    return { x: at.x, y: at.y };
+  };
+  const jump = async target => {
+    const input = await sink.elementHandle();
+    const { x, y } = await caret();
+    await target.click();
+    await page.waitForFunction(({ input, x, y }) => {
+      const at = input.getBoundingClientRect();
+      return Math.hypot(at.x - x, at.y - y) > 4;
+    }, { input, x, y });
+    assert.ok(await sheet.isVisible(), 'source navigation leaves the Inspector open');
+    assert.ok(await target.evaluate(node => node === document.activeElement), 'focus remains on the clicked row');
+    if (await target.getAttribute('data-testid') === 'rton-index-select-path') {
+      assert.equal(await target.evaluate(node =>
+        node.closest('[role="treeitem"]')?.getAttribute('aria-selected')), 'true', 'the chosen NSH Tree item is selected');
+    }
+  };
 
   await page.goto(url);
   const nav = id('toolkit-nav-toggle');
   await nav.waitFor();
   if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
   await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
-  return { sheet, index, properties, row, preview, tab, editor, query, load, open, showIndex, close, toggle, save, replace };
+  return {
+    sheet, index, list, properties, row, preview, tab, editor, query, load, open, showIndex, close, toggle, save, replace,
+    caret, jump, focusEditor: () => sink.focus(),
+  };
 }
 
-async function gateTree(page) {
+async function gateInspector(page) {
   await page.addInitScript(() => {
-    const gate = window.inspectorTreeGate = { pause: false, held: null };
+    const gate = window.inspectorGate = { requestKind: null, held: null };
     const post = Worker.prototype.postMessage;
     const terminate = Worker.prototype.terminate;
     Worker.prototype.postMessage = function (message, ...args) {
       const request = message.request;
-      const tree = request instanceof Map ? request.has('Tree') : Object.hasOwn(request ?? {}, 'Tree');
-      if (!gate.pause || gate.held || message.kind !== 'inspect' || !tree) return post.call(this, message, ...args);
+      const matches = request instanceof Map ? request.has(gate.requestKind) : Object.hasOwn(request ?? {}, gate.requestKind);
+      if (!gate.requestKind || gate.held || message.kind !== 'inspect' || !matches) return post.call(this, message, ...args);
       const hold = gate.held = { worker: this, send: () => post.call(this, message, ...args), settled: false };
       this.addEventListener('message', () => { hold.settled = true; }, { once: true });
     };
@@ -107,25 +133,29 @@ async function gateTree(page) {
   });
 }
 
+async function releaseInspector(page) {
+  await page.evaluate(() => {
+    const gate = window.inspectorGate;
+    gate.requestKind = null;
+    if (!gate.held.settled) gate.held.send();
+  });
+  await page.waitForFunction(() => window.inspectorGate.held.settled);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
 async function treeAfterEdit(page, h) {
   await h.load('stale-tree.json', '{"branch":{"leaf":"stale_tree_value"}}');
   await h.open();
   await h.showIndex();
   const disclosure = h.row('branch').getByTestId('rton-index-disclosure');
   await disclosure.waitFor();
-  await page.evaluate(() => { window.inspectorTreeGate.pause = true; });
+  await page.evaluate(() => { window.inspectorGate.requestKind = 'Tree'; });
   await disclosure.click();
-  await page.waitForFunction(() => window.inspectorTreeGate.held !== null);
+  await page.waitForFunction(() => window.inspectorGate.held !== null);
   await h.close();
   await h.replace('{"branch":{"leaf":"fresh_tree_value"}}');
   await h.editor.getByText(/fresh_tree_value/).waitFor();
-  await page.evaluate(() => {
-    const gate = window.inspectorTreeGate;
-    gate.pause = false;
-    if (!gate.held.settled) gate.held.send();
-  });
-  await page.waitForFunction(() => window.inspectorTreeGate.held.settled);
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await releaseInspector(page);
 
   await h.open();
   await h.showIndex();
@@ -139,6 +169,39 @@ async function treeAfterEdit(page, h) {
   await h.preview('fresh_tree_value').waitFor();
   assert.equal(await h.preview('stale_tree_value').count(), 0);
   await h.close();
+}
+
+async function jumpAfterReopen(page) {
+  const h = await controls(page);
+  const name = 'stale-jump.json';
+  const text = '{\n  "old": "closed_request",\n' + '\n'.repeat(100) + '  "fresh": "current_request"\n}';
+  await h.load(name, text);
+  const freshText = h.editor.getByText(/current_request/);
+  assert.equal(await freshText.count(), 0, 'the new source target starts outside the virtual editor rows');
+  await h.open();
+  await h.showIndex();
+  const sourcePath = name => h.row(name).getByTestId('rton-index-select-path');
+  const origin = await h.caret();
+  await page.evaluate(() => { window.inspectorGate.requestKind = 'LocateText'; });
+  await sourcePath('old').click();
+  await page.waitForFunction(() => window.inspectorGate.held !== null);
+  await h.close();
+  await h.open();
+  await h.showIndex();
+  await releaseInspector(page);
+  const after = await h.caret();
+  assert.ok(await h.sheet.isVisible(), 'the old modal session cannot dismiss the newly opened Inspector');
+  assert.ok(Math.hypot(after.x - origin.x, after.y - origin.y) <= 1, 'the old session cannot move the caret after reopening');
+
+  await h.jump(sourcePath('fresh'));
+  await freshText.waitFor();
+  assert.ok(await h.sheet.isVisible(), 'the fresh source line scrolls into view under the reopened sheet');
+  assert.ok(await sourcePath('fresh').evaluate(node => node === document.activeElement), 'source reveal does not take focus back');
+  await h.close();
+  await h.focusEditor();
+  await page.keyboard.insertText(' ');
+  const target = text.indexOf('"fresh"');
+  assert.equal(await h.save(name), text.slice(0, target) + ' ' + text.slice(target), 'a new row jump still targets its exact source');
 }
 
 async function testTree(page) {
@@ -163,6 +226,7 @@ async function testTree(page) {
 
   await h.showIndex();
   await h.preview('root_sibling').waitFor();
+  assert.equal(await h.list.getAttribute('role'), 'tree');
   const dup = h.row('dup');
   assert.equal(await dup.count(), 2, 'duplicate keys remain separate tree nodes');
   assert.equal(await h.row('leaves').count(), 0, 'only the root starts expanded');
@@ -227,6 +291,12 @@ async function testTree(page) {
   };
   await compactHeight(492); // legacy Properties size with parsed statistics
   await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-properties-tab');
+  await page.keyboard.press('ArrowRight');
+  await h.index.waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-index-tab');
+  await page.keyboard.press('ArrowLeft');
+  await h.properties.waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-properties-tab');
   for (const key of ['Shift+Tab', 'Tab', 'Tab', 'Tab', 'Tab']) {
     await page.keyboard.press(key);
     assert.ok(await h.sheet.evaluate(sheet => sheet.contains(document.activeElement)), `${key} retains focus within Inspector`);
@@ -253,14 +323,60 @@ async function testTree(page) {
   await h.query.fill('second_duplicate');
   const match = h.index.getByTestId('rton-index-match').and(h.index.getByRole('button', { name: '$.dup.leaf', exact: true }));
   await match.getByText('second_duplicate', { exact: false }).waitFor();
-  await match.click();
-  await h.sheet.waitFor({ state: 'hidden' });
-  await page.waitForFunction(() => document.activeElement?.closest('[data-testid^="rton-code-editor-"]'));
+  await h.jump(match);
+  await h.close();
+  await h.focusEditor();
   assert.ok(await h.editor.evaluate((node, previous) => node === previous, mountedEditor), 'Inspector jump retains the original Editor');
   await page.keyboard.insertText(' ');
   const offset = source.lastIndexOf('"leaf"');
   assert.equal(await h.save(first), source.slice(0, offset) + ' ' + source.slice(offset),
     'the exact caret target lies in the second duplicate branch, after the UTF-16 character');
+}
+
+async function treeKeyboard(page) {
+  const h = await controls(page);
+  await h.load('keyboard-tree.json', '{\n  "branch": {\n    "leaf": "keyboard_target"\n  }\n}');
+  await h.open();
+  await h.sheet.getByTestId('rton-inspector-index-tab').click();
+  // Do not wait for the tab's pointer-focus handoff before entering the
+  // search box: a delayed Tab focus must not interrupt live editing.
+  await h.query.fill('keyboard_target');
+  await h.index.getByTestId('rton-index-match').getByText('keyboard_target', { exact: false }).waitFor();
+  assert.ok(await h.query.evaluate(node => node === document.activeElement), 'typing immediately after clicking Index retains search focus');
+  await h.query.fill('');
+  await h.showIndex();
+  await page.keyboard.press('Home');
+  await h.properties.waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-properties-tab');
+  await page.keyboard.press('End');
+  await h.index.waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-index-tab');
+  const branch = h.row('branch');
+  await branch.waitFor();
+  assert.equal(await h.list.getByRole('treeitem').count(), 2, 'unprojected children are not visible Tree items');
+  const item = row => row.locator('xpath=ancestor::*[@role="treeitem"][1]');
+  await h.query.click();
+  await page.keyboard.press('Tab');
+  assert.ok(await h.list.evaluate(node => node === document.activeElement), 'Tab enters the native Tree');
+  await page.keyboard.press('ArrowDown');
+  await item(branch).and(h.list.locator('[aria-selected="true"]')).waitFor();
+  assert.equal(await item(branch).getAttribute('aria-expanded'), 'false');
+  await page.keyboard.press('ArrowRight');
+  const leaf = h.row('leaf');
+  await leaf.waitFor();
+  assert.equal(await h.list.getByRole('treeitem').count(), 3, 'expanding adds only the projected value');
+  assert.equal(await item(branch).getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('ArrowRight');
+  await item(leaf).and(h.list.locator('[aria-selected="true"]')).waitFor();
+  const input = await h.editor.locator('textarea').elementHandle();
+  const { x, y } = await h.caret();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(({ input, x, y }) => {
+    const at = input.getBoundingClientRect();
+    return Math.hypot(at.x - x, at.y - y) > 4;
+  }, { input, x, y });
+  assert.ok(await h.sheet.isVisible(), 'keyboard activation keeps the Inspector open');
+  assert.ok(await h.list.evaluate(node => node === document.activeElement), 'source jump leaves keyboard focus in the native Tree');
 }
 
 async function run(engine) {
@@ -271,10 +387,12 @@ async function run(engine) {
     page.setDefaultTimeout(15_000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await gateTree(page);
+    await gateInspector(page);
+    await treeKeyboard(page);
     await testTree(page);
+    await jumpAfterReopen(page);
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()} RTON Inspector: default properties/stats, nested and duplicate disclosure, tab-local tree, stale edit guard, compact focus and exact source jump passed`);
+    console.log(`${engine.name()} RTON Inspector: native Tree keyboard navigation, properties/stats, nested and duplicate disclosure, tab-local tree, stale edit/jump guards and exact source navigation with retained focus passed`);
   } finally {
     await browser.close();
   }

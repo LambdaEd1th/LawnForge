@@ -22,12 +22,16 @@ async function check(engine) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     let calls = 0;
-    await context.route(api, route => {
+    let completeFirstCheck;
+    const firstResponse = new Promise(resolve => { completeFirstCheck = resolve; });
+    await context.route(api, async route => {
       assert.equal(route.request().method(), 'GET');
-      const version = ['v0.1.7', 'v99.1.10'][calls - 1];
+      const attempt = calls++;
+      if (attempt === 0) await firstResponse;
+      const version = ['v0.1.7', 'v99.1.10'][attempt - 1];
       return route.fulfill({
         headers: { 'Access-Control-Allow-Origin': '*' },
-        status: calls++ === 0 ? 503 : 200,
+        status: attempt === 0 ? 503 : 200,
         json: { tag_name: version },
       });
     });
@@ -106,6 +110,15 @@ async function check(engine) {
     await settingsLayout({ width: 1440, height: 960 }, 448);
     assert.equal(await id('toolkit-settings-general').getAttribute('aria-selected'), 'true');
     assert.equal(await id('toolkit-appearance-system').getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('Tab');
+    await focus('toolkit-settings-general');
+    await page.keyboard.press('ArrowRight');
+    await focus('toolkit-settings-logs');
+    await id('toolkit-log-viewer').waitFor();
+    await page.keyboard.press('ArrowLeft');
+    await focus('toolkit-settings-general');
+    await id('toolkit-settings-appearance').waitFor();
+    await id('toolkit-settings-close').focus();
     await page.keyboard.press('Shift+Tab');
     await focus('toolkit-settings-update');
     await page.keyboard.press('Tab');
@@ -113,6 +126,18 @@ async function check(engine) {
     assert.equal(calls, 0, 'checking for a release is user-triggered');
     await capture('settings-desktop');
     await id('toolkit-settings-update').click();
+    await update('Checking for updates');
+    try {
+      assert.equal(await id('toolkit-settings-update').isDisabled(), true);
+      await id('toolkit-settings-close').focus();
+      await page.keyboard.press('Shift+Tab');
+      await focus('toolkit-appearance-dark');
+      await page.keyboard.press('Tab');
+      await focus('toolkit-settings-close');
+      assert.equal(await id('toolkit-appearance-system').getAttribute('aria-pressed'), 'true');
+    } finally {
+      completeFirstCheck();
+    }
     await update('Check failed');
     await id('toolkit-settings-update').click();
     await update("You're up to date");
@@ -179,6 +204,7 @@ async function check(engine) {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.reload();
+    await page.locator('.nsh-root.nsh-scheme-light').waitFor();
     await navigate('关于');
     await about.waitFor();
     await id('toolkit-home').getByText('关于', { exact: true }).waitFor();
@@ -191,6 +217,23 @@ async function check(engine) {
     await id('toolkit-settings-close').click();
     await focus('toolkit-settings-open');
     assert.deepEqual(errors, []);
+
+    // An override opposite to the system theme must also survive the
+    // first render in a fresh context (where no settings dialog is mounted).
+    const cold = await browser.newPage({ viewport: { width: 390, height: 844 }, colorScheme: 'light' });
+    try {
+      const panics = [];
+      cold.on('console', message => {
+        if (message.text().includes('nsh panicked')) panics.push(message.text());
+      });
+      await cold.addInitScript(() => localStorage.setItem('ed1ths-pvz-toolkit-appearance', 'dark'));
+      await cold.goto(url);
+      await cold.getByTestId('toolkit-nav-toggle').waitFor();
+      await cold.locator('.nsh-root.nsh-scheme-dark').waitFor();
+      assert.deepEqual(panics, []);
+    } finally {
+      await cold.close();
+    }
     console.log(engine.name(), 'About, settings, keyboard focus, release check, logs, clipboard and narrow layout: OK');
   } finally {
     await browser.close();

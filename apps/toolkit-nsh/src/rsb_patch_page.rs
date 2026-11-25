@@ -1,11 +1,15 @@
 use std::sync::Arc;
 
-use nsh_core::{keymap::Keystroke, prelude::*};
+use nsh_base::{
+    DataTableCell, DataTableColumn, DataTableHeaderCell, DataTableRows, DataTableSelection,
+    DataTableStyles, data_table,
+};
+use nsh_core::{Color, PropertyValue, StyleKey, element::Style, keymap::Keystroke, prelude::*};
 use rsb_patch_worker::{PatchMode, PatchRecordSummary, PatchSummary};
 
 use crate::{
     converter::{self as ui, ARCHIVE, DOWNLOAD, FILE, FOLDER},
-    rsb_page::{column, dialog_layer, input_field, live_rows, row_layout},
+    rsb_page::{dialog_layer, input_field},
     rsb_patch_workspace::{
         ARCHIVE_ACCEPT, Input, PATCH_ACCEPT, RECORD_PAGE, Tab, Workflow, Workspace,
     },
@@ -357,8 +361,6 @@ fn metric(
 
 fn records(tab: Tab, summary: Arc<PatchSummary>, palette: Palette, width: f32) -> View {
     let show_size = width > 520.0;
-    let status_width = if width > 720.0 { 92.0 } else { 66.0 };
-    let size_width = if width > 720.0 { 92.0 } else { 76.0 };
     let total = summary.records.len();
     let all = summary.clone();
     let filtered = computed(move || {
@@ -372,7 +374,10 @@ fn records(tab: Tab, summary: Arc<PatchSummary>, palette: Palette, width: f32) -
             .map(|(index, _)| index)
             .collect::<Vec<_>>()
     });
-    let length = computed(move || filtered.with(Vec::len).min(tab.limit.get()));
+    let displayed = computed(move || {
+        let limit = tab.limit.get();
+        filtered.with(|indices| indices[..limit.min(indices.len())].to_vec())
+    });
     card(palette, 15.0)
         .bg(rgb(palette.surface))
         .flex_1()
@@ -422,42 +427,9 @@ fn records(tab: Tab, summary: Arc<PatchSummary>, palette: Palette, width: f32) -
                         ),
                 ),
         )
-        .child(
-            row_layout(palette, 31.0)
-                .flex_shrink_0()
-                .bg(rgb(palette.surface))
-                .child(
-                    label("RSG", 11.0, 650, palette.muted)
-                        .flex_1()
-                        .min_w(px(0.0)),
-                )
-                .child(column(palette, "状态", status_width))
-                .child(show_size.then(|| column(palette, "Delta", size_width))),
-        )
-        .child(live_rows(length, 37.0, move |row| {
-            let Some(index) = filtered.with(|indices| indices.get(row).copied()) else {
-                return view();
-            };
-            record_row(
-                tab,
-                index,
-                &summary.records[index],
-                palette,
-                status_width,
-                show_size.then_some(size_width),
-            )
-        }))
+        .child(record_table(tab, summary, displayed, palette, width))
         .child(when(
-            move || length.get() == 0,
-            move || {
-                label("没有匹配的 RSG 记录", 11.0, 530, palette.muted)
-                    .absolute()
-                    .top(px(if width > 520.0 { 99.0 } else { 124.0 }))
-                    .left(px(12.0))
-            },
-        ))
-        .child(when(
-            move || length.get() < filtered.with(Vec::len),
+            move || displayed.with(Vec::len) < filtered.with(Vec::len),
             move || {
                 ui::action(palette, "再显示 500 项", None, false, move || {
                     tab.limit
@@ -470,54 +442,190 @@ fn records(tab: Tab, summary: Arc<PatchSummary>, palette: Palette, width: f32) -
         ))
 }
 
-fn record_row(
+fn record_table(
     tab: Tab,
-    index: usize,
-    record: &PatchRecordSummary,
+    summary: Arc<PatchSummary>,
+    displayed: Memo<Vec<usize>>,
     palette: Palette,
-    status_width: f32,
-    size_width: Option<f32>,
+    width: f32,
 ) -> View {
-    let selected = tab.selected.get() == Some(index);
-    row_layout(palette, 37.0)
-        .test_id(&format!("rsb-patch-record-{index}"))
-        .label(record.name.clone())
-        .role(AccessibilityRole::Button)
-        .focusable(true)
-        .accessibility_state(AccessibilityState {
-            selected,
-            ..Default::default()
+    let show_size = width > 520.0;
+    let full = width > 720.0;
+    let status = if full { 92.0 } else { 66.0 } + if show_size { 8.0 } else { 12.0 };
+    let delta = if show_size {
+        if full { 104.0 } else { 88.0 }
+    } else {
+        0.0
+    };
+    // The surrounding drawer and details pane can take width independently
+    // of the page breakpoint; size the leading column from the actual table.
+    let measured_width = signal((width - 48.0).max(140.0));
+    let rows = {
+        let summary = summary.clone();
+        computed(move || {
+            displayed.with(|indices| {
+                let records = || indices.iter().map(|&index| &summary.records[index]);
+                let rows = DataTableRows::new(indices.len())
+                    .texts("rsg", records().map(|record| record.name.as_str()))
+                    .texts("status", records().map(record_status));
+                if show_size {
+                    rows.texts(
+                        "delta",
+                        records().map(|record| ui::units(record.delta_size)),
+                    )
+                } else {
+                    rows
+                }
+            })
         })
-        .on_press(move || tab.selected.set(Some(index)))
-        .hover(move |style| style.bg(rgb(palette.accent_soft)))
-        .when(selected, |row| row.bg(rgb(palette.accent_soft)))
+    };
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .on_layout(move |frame: &Bounds<Points>| {
+            let measured = frame.size.width.0;
+            if measured > 0.0 {
+                measured_width.set(measured);
+            }
+        })
         .child(
-            view()
+            data_table()
+                .test_id("rsb-patch-records-table")
+                .accessibility_label("Packet records")
                 .flex_1()
+                .min_h(px(0.0))
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(icon(PACKAGE, palette.accent_text, 13.0))
-                .child(label(record.name.clone(), 11.0, 560, palette.ink).number_of_lines(1)),
+                .header_height(px(31.0))
+                .row_height(px(37.0))
+                .row_header(false)
+                .resizable_columns(false)
+                .movable_columns(false)
+                .column_selectable(false)
+                .scrollbar(false)
+                .columns(move || {
+                    let name = (measured_width.get() - status - delta).max(20.0);
+                    let mut columns = vec![
+                        record_column("rsg", "RSG", name),
+                        record_column("status", "状态", status),
+                    ];
+                    if show_size {
+                        columns.push(record_column("delta", "Delta", delta));
+                    }
+                    columns
+                })
+                .data(move || rows.get())
+                .selection(move || {
+                    let mut selection = DataTableSelection::default();
+                    selection.row = tab
+                        .selected
+                        .get()
+                        .and_then(|selected| {
+                            displayed.with(|rows| rows.iter().position(|index| *index == selected))
+                        })
+                        .and_then(|row| u32::try_from(row).ok());
+                    Some(selection)
+                })
+                .on_selection_change(move |selection: &Option<DataTableSelection>| {
+                    let original = selection
+                        .and_then(|selection| selection.row)
+                        .and_then(|row| {
+                            displayed.with_untracked(|indices| indices.get(row as usize).copied())
+                        });
+                    tab.selected.set(original);
+                })
+                .styles(packet_table_styles(palette))
+                .render_header_cell(move |cell: &DataTableHeaderCell| {
+                    let name = cell.key.as_str() == "rsg";
+                    label(
+                        cell.title.clone(),
+                        11.0,
+                        if name { 650 } else { 530 },
+                        palette.muted,
+                    )
+                    .pl(px(if name { 12.0 } else { 0.0 }))
+                    .number_of_lines(1)
+                })
+                .render_cell(move |cell: &DataTableCell| {
+                    let summary = summary.clone();
+                    let key = cell.key.clone();
+                    let row = cell.row as usize;
+                    dynamic(move || {
+                        displayed
+                            .with(|indices| indices.get(row).copied())
+                            .map(|index| {
+                                record_cell(index, &summary.records[index], key.as_str(), palette)
+                            })
+                    })
+                })
+                .empty(
+                    label("没有匹配的 RSG 记录", 11.0, 530, palette.muted)
+                        .pl(px(12.0))
+                        .pt(px(12.0)),
+                ),
         )
-        .child(
-            view()
-                .w(px(status_width))
-                .items_start()
-                .child(change_badge(
-                    palette,
-                    if record.changed { "Changed" } else { "Reused" },
-                    record.changed,
-                ))
-                .flex_shrink_0(),
+}
+
+fn record_column(key: &'static str, title: &'static str, width: f32) -> DataTableColumn {
+    let mut column = DataTableColumn::default();
+    column.key = key.into();
+    column.title = Some(title.into());
+    column.width = Some(px(width));
+    column.max_width = Some(px(width.max(1200.0)));
+    column
+}
+
+fn packet_table_styles(palette: Palette) -> DataTableStyles {
+    let background = |color: u32| {
+        Style::default().with(
+            StyleKey::BackgroundColor,
+            PropertyValue::Color(Some(Color((color << 8) | 0xff))),
         )
-        .child(size_width.map(|width| {
-            label(ui::units(record.delta_size), 10.0, 540, palette.muted)
-                .w(px(width))
-                .flex_shrink_0()
-                .text_right()
-        }))
+    };
+    let divider = |style: Style| {
+        style
+            .with(StyleKey::BorderBottomWidth, PropertyValue::Points(px(1.0)))
+            .with(
+                StyleKey::BorderBottomColor,
+                PropertyValue::Color(Some(Color((palette.border << 8) | 0xff))),
+            )
+    };
+    let mut styles = DataTableStyles::default();
+    styles.header = Some(divider(background(palette.surface)).into());
+    styles.row = Some(divider(Style::default()).into());
+    styles.row_hover = Some(background(palette.accent_soft).into());
+    styles.row_selected = Some(background(palette.accent_soft).into());
+    styles
+}
+
+fn record_status(record: &PatchRecordSummary) -> &'static str {
+    if record.changed { "Changed" } else { "Reused" }
+}
+
+fn record_cell(index: usize, record: &PatchRecordSummary, key: &str, palette: Palette) -> View {
+    match key {
+        "rsg" => view()
+            .test_id(&format!("rsb-patch-record-{index}"))
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .pl(px(12.0))
+            .pr(px(8.0))
+            .child(icon(PACKAGE, palette.accent_text, 13.0).flex_shrink_0())
+            .child(
+                label(record.name.clone(), 11.0, 560, palette.ink)
+                    .number_of_lines(1)
+                    .min_w(px(0.0)),
+            ),
+        "status" => view()
+            .test_id(&format!("rsb-patch-record-status-{index}"))
+            .items_start()
+            .child(change_badge(palette, record_status(record), record.changed)),
+        "delta" => view()
+            .pr(px(12.0))
+            .child(label(ui::units(record.delta_size), 10.0, 540, palette.muted).text_right()),
+        _ => view(),
+    }
 }
 
 fn change_badge(palette: Palette, text: &'static str, changed: bool) -> View {

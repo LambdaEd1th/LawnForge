@@ -99,12 +99,48 @@ function controls(page, engine, workspace) {
     enter, route, pick, drawer, run, download, save, select, submit, capture };
 }
 
+async function directoryTree(h, name) {
+  const tree = h.id('archive-native-tree').and(h.app.getByRole('tree', { name: '归档目录', exact: true }));
+  const root = tree.getByRole('treeitem', { name: '归档根目录', exact: true });
+  const folder = tree.getByRole('treeitem', { name, exact: true });
+  const toggle = root.getByTestId('archive-directory-toggle');
+  const crumb = h.id('archive-breadcrumb').getByRole('button', { name, exact: true });
+
+  await folder.getByRole('button', { name, exact: true }).click();
+  await crumb.waitFor();
+  assert.equal(await root.getAttribute('aria-expanded'), 'true');
+
+  // Collapsing and reopening a directory never changes the active path.
+  await toggle.click();
+  await folder.waitFor({ state: 'hidden' });
+  assert.equal(await root.getAttribute('aria-expanded'), 'false');
+  await crumb.waitFor();
+  await toggle.click();
+  await folder.waitFor();
+  assert.equal(await root.getAttribute('aria-expanded'), 'true');
+  await crumb.waitFor();
+
+  await root.getByRole('button', { name: '归档根目录', exact: true }).click();
+  await crumb.waitFor({ state: 'hidden' });
+}
+
 async function pak(page, h) {
   await h.route('PAK Archive');
   await h.id('archive-open').waitFor();
   await h.capture('pak-empty');
   await h.pick(h.id('archive-open'), [path('sample.pak')]);
   await h.tab('sample.pak').waitFor();
+  await h.drawer(true);
+  const treeToggle = h.button('显示或隐藏目录', h.panel);
+  assert.equal(await treeToggle.getAttribute('aria-pressed'), 'true');
+  await treeToggle.click();
+  await h.id('archive-native-tree').waitFor({ state: 'hidden' });
+  assert.equal(await treeToggle.getAttribute('aria-pressed'), 'false');
+  await treeToggle.click();
+  await h.id('archive-native-tree').waitFor();
+  assert.equal(await treeToggle.getAttribute('aria-pressed'), 'true');
+  await h.drawer(false);
+  await directoryTree(h, 'assets');
   await h.enter('assets');
   await h.row('config.txt').click();
   await h.inspector.getByText('1970-01-01 00:00:00', { exact: true }).waitFor();
@@ -187,6 +223,7 @@ async function dzip(page, h) {
   await h.pick(h.id('archive-open'), [path('split.001'), path('split.dz')]);
   await h.tab('split.dz').waitFor();
   assert.equal(await h.id('archive-volume-warning').count(), 0);
+  await directoryTree(h, 'scene');
   await h.enter('scene');
   await h.capture('dzip-loaded');
   await h.row('extra.txt').click();

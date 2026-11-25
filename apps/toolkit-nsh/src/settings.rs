@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use nsh_base::{SelectItem, SelectValue, editor, select};
+use nsh_base::{SelectItem, SelectValue, editor, select, tab, tabs, toggle};
 use nsh_core::{
     element::{ElementRef, Style, StyleRefinement, after_answer, element_ref, modal},
     keymap::Keystroke,
@@ -123,20 +123,22 @@ impl Settings {
 
     // Preserve the platform's usual Tab order; only wrap at the two edges.
     fn last_tab_stop(self, view: View, tail: FocusTail) -> View {
-        view.element_ref(&self.tail_buttons[tail as usize])
-            .capture_keys(move || {
-                if self.current_tail() == tail {
-                    capture_tab("tab")
-                } else {
-                    KeyCapture::None
-                }
-            })
-            .on_key_down(move |event: &KeyEvent| {
-                if event.key.as_str() == "Tab" && event.default_prevented && !event.modifiers.shift
-                {
-                    self.close_button.focus();
-                }
-            })
+        self.wrap_tail_tab(view.element_ref(&self.tail_buttons[tail as usize]), tail)
+    }
+
+    fn wrap_tail_tab(self, view: View, tail: FocusTail) -> View {
+        view.capture_keys(move || {
+            if self.current_tail() == tail {
+                capture_tab("tab")
+            } else {
+                KeyCapture::None
+            }
+        })
+        .on_key_down(move |event: &KeyEvent| {
+            if event.key.as_str() == "Tab" && event.default_prevented && !event.modifiers.shift {
+                self.close_button.focus();
+            }
+        })
     }
 
     fn change_page(self, page: Page) {
@@ -292,21 +294,28 @@ pub(crate) fn panel(
                         ),
                 )
                 .child(
-                    segmented(palette)
+                    tabs()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .min_w(px(0.0))
+                        .rounded(px(12.0))
+                        .p(px(4.0))
+                        .border_1()
+                        .border_color(rgb(palette.border))
+                        .bg(rgb(palette.control))
                         .gap(px(4.0))
                         .mx(px(20.0))
                         .mt(px(14.0))
                         .test_id("toolkit-settings-tabs")
-                        .role(AccessibilityRole::Tablist)
-                        .label(i18n.t("settings-pages"))
-                        .child(tab(
+                        .accessibility_label(i18n.t("settings-pages"))
+                        .child(settings_tab(
                             state,
                             palette,
                             i18n.t("settings-general"),
                             Page::General,
                             "toolkit-settings-general",
                         ))
-                        .child(tab(
+                        .child(settings_tab(
                             state,
                             palette,
                             i18n.t("settings-logs"),
@@ -328,27 +337,29 @@ pub(crate) fn panel(
         )
 }
 
-fn tab(state: Settings, palette: Palette, name: String, page: Page, id: &'static str) -> View {
-    button(name.clone(), move || state.change_page(page))
-        .focusable(true)
-        .role(AccessibilityRole::Tab)
-        .accessibility_state(move || AccessibilityState {
-            selected: state.page.get() == page,
-            ..Default::default()
-        })
+fn settings_tab(
+    state: Settings,
+    palette: Palette,
+    name: String,
+    page: Page,
+    id: &'static str,
+) -> impl IntoElement {
+    tab()
+        .selected(move || state.page.get() == page)
+        .selected_style(move |style| style.bg(rgb(palette.accent_soft)))
+        .accessibility_label(name.clone())
+        .on_press(move || state.change_page(page))
         .test_id(id)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .cursor(Cursor::Pointer)
+        .active(|style| style.opacity(0.75))
         .flex_1()
         .min_w(px(0.0))
         .h(px(36.0))
         .px(px(12.0))
         .rounded(px(8.0))
-        .bg(move || {
-            if state.page.get() == page {
-                rgb(palette.accent_soft)
-            } else {
-                rgba(0)
-            }
-        })
         .child(dynamic(move || {
             label(
                 name.clone(),
@@ -411,49 +422,55 @@ fn general(
                         ]
                         .map(|(mode, key, id)| {
                             let name = i18n.t(key);
-                            button(name.clone(), move || {
-                                appearance.set(mode);
-                                set_color_scheme(mode);
-                                preferences::save_appearance(mode);
-                            })
-                            .focusable(true)
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .min_h(px(36.0))
-                            .px(px(4.0))
-                            .rounded(px(8.0))
-                            .accessibility_state(move || AccessibilityState {
-                                pressed: Some(if appearance.get() == mode {
-                                    nsh_core::Checked::True
-                                } else {
-                                    nsh_core::Checked::False
-                                }),
-                                ..Default::default()
-                            })
-                            .bg(move || {
-                                if appearance.get() == mode {
-                                    rgb(palette.accent)
-                                } else {
-                                    rgba(0)
-                                }
-                            })
-                            .child(dynamic(move || {
-                                label(
-                                    name.clone(),
-                                    12.0,
-                                    600,
-                                    if appearance.get() == mode {
-                                        0x17181a
-                                    } else {
-                                        palette.muted
-                                    },
+                            // Keep independent tab stops: Dark is the focus
+                            // wrap target while the update button is disabled.
+                            let control = toggle()
+                                .pressed(move || appearance.get() == mode)
+                                .pressed_style(move |style| style.bg(rgb(palette.accent)))
+                                .accessibility_label(name.clone())
+                                .on_change(move |_: &bool| {
+                                    appearance.set(mode);
+                                    set_color_scheme(mode);
+                                    preferences::save_appearance(mode);
+                                })
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .cursor(Cursor::Pointer)
+                                .active(|style| style.opacity(0.75))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .min_h(px(36.0))
+                                .px(px(4.0))
+                                .rounded(px(8.0))
+                                .child(dynamic(move || {
+                                    label(
+                                        name.clone(),
+                                        12.0,
+                                        600,
+                                        if appearance.get() == mode {
+                                            0x17181a
+                                        } else {
+                                            palette.muted
+                                        },
+                                    )
+                                    .text_center()
+                                }))
+                                .test_id(id);
+                            // Each flex column has the same basis, including
+                            // the one that listens for Tab around Dark.
+                            let column = view().flex_1().min_w(px(0.0));
+                            if mode == Appearance::Dark {
+                                let tail = FocusTail::DarkAppearance;
+                                state.wrap_tail_tab(
+                                    column.child(
+                                        control.element_ref(&state.tail_buttons[tail as usize]),
+                                    ),
+                                    tail,
                                 )
-                                .text_center()
-                            }))
-                            .test_id(id)
-                            .when(mode == Appearance::Dark, |view| {
-                                state.last_tab_stop(view, FocusTail::DarkAppearance)
-                            })
+                            } else {
+                                column.child(control)
+                            }
                         }),
                     ),
             ),

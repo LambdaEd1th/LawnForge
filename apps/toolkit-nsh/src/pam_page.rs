@@ -1,4 +1,4 @@
-use nsh_base::{SliderValue, input, slider};
+use nsh_base::{SliderValue, input, slider, switch};
 use nsh_core::prelude::*;
 use pam_editor_core::SpriteKey;
 use pam_tool::model::{EditorTab, Locale};
@@ -729,42 +729,46 @@ fn playback(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool)
         )
 }
 
-fn toggle(palette: Palette, title: String, value: Signal<bool>) -> View {
-    button(title.clone(), move || {
-        value.update(|value| *value = !*value)
-    })
-    .focusable(true)
-    .h(px(28.0))
-    .px(px(7.0))
-    .gap(px(5.0))
-    .rounded(px(20.0))
-    .border_1()
-    .border_color(rgb(palette.border))
-    .bg(rgb(palette.control))
-    .child(label(title, 11.0, 550, palette.ink).number_of_lines(1))
-    .child(
-        view()
-            .w(px(28.0))
-            .h(px(16.0))
-            .rounded(px(8.0))
-            .p(px(2.0))
-            .flex_row()
-            .bg(move || {
-                rgb(if value.get() {
-                    palette.accent
-                } else {
-                    palette.border
-                })
-            })
-            .child(
-                view()
-                    .w(px(12.0))
-                    .h(px(12.0))
-                    .rounded(px(6.0))
-                    .bg(rgb(0xffffff))
-                    .ml(move || px(if value.get() { 12.0 } else { 0.0 })),
-            ),
-    )
+fn toggle(palette: Palette, title: String, value: Signal<bool>) -> impl IntoElement {
+    switch()
+        .checked(value)
+        .on_change(move |&checked: &bool| value.set(checked))
+        .accessibility_label(title.clone())
+        // Switch places the track before its content; the PAM controls show
+        // the label first without moving the thumb's direction inside it.
+        .flex_row_reverse()
+        .items_center()
+        .justify_center()
+        .cursor(Cursor::Pointer)
+        .active(|style| style.opacity(0.75))
+        .h(px(28.0))
+        .px(px(7.0))
+        .gap(px(5.0))
+        .rounded(px(20.0))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.control))
+        .track_class(format!(
+            "bg-[#{:06x}] checked:bg-[#{:06x}]",
+            palette.border, palette.accent
+        ))
+        .track_style(|style| {
+            style
+                .w(px(28.0))
+                .h(px(16.0))
+                .rounded(px(8.0))
+                .p(px(2.0))
+                .flex_row()
+        })
+        .thumb_class("checked:ml-[12px]")
+        .thumb_style(|style| {
+            style
+                .w(px(12.0))
+                .h(px(12.0))
+                .rounded(px(6.0))
+                .bg(rgb(0xffffff))
+        })
+        .child(label(title, 11.0, 550, palette.ink).number_of_lines(1))
 }
 
 fn number_field(

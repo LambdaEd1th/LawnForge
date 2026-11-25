@@ -1,5 +1,6 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
+use nsh_base::{TreeEntry, TreeItem, tree as nsh_tree};
 use nsh_core::prelude::*;
 use rsb_tool::{
     domain::{
@@ -22,6 +23,8 @@ use crate::{
     rsb_workspace::{RsbTab, RsgEditMode},
     ui::{Palette, button, card, icon, label},
 };
+
+pub(crate) mod directory_tree;
 
 pub(super) fn address(tab: RsbTab, palette: Palette, narrow: bool) -> View {
     view()
@@ -134,8 +137,116 @@ fn crumb(
 
 #[derive(Clone, PartialEq, Eq)]
 enum TreeRow {
+    Archive(String, usize),
     Packet(usize, String),
     Directory(PacketTreeRow),
+}
+
+impl TreeRow {
+    fn title(&self) -> &str {
+        match self {
+            Self::Archive(name, _) | Self::Packet(_, name) => name,
+            Self::Directory(row) => &row.name,
+        }
+    }
+
+    fn navigate(&self, tab: RsbTab) {
+        match self {
+            Self::Archive(..) => tab.open_archive_root(),
+            Self::Packet(index, _) => tab.open_packet(*index),
+            Self::Directory(row) => tab.open_file_directory(row.path.clone()),
+        }
+    }
+}
+
+const ARCHIVE_TREE_ROOT: &str = "archive";
+
+fn tree_item_id(packet: usize, directory: &[String]) -> String {
+    if directory.is_empty() {
+        packet.to_string()
+    } else {
+        format!("{packet}/{}", directory.join("/"))
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct PhysicalTree {
+    items: Vec<TreeItem>,
+    expanded: Vec<SharedString>,
+    rows: BTreeMap<String, TreeRow>,
+}
+
+fn physical_tree(root: TreeRow, rows: &[TreeRow]) -> Option<PhysicalTree> {
+    if rows.len() >= directory_tree::NODE_LIMIT {
+        return None;
+    }
+    let mut entries = BTreeMap::from([(ARCHIVE_TREE_ROOT.to_owned(), root)]);
+    let mut children = BTreeMap::<String, Vec<String>>::new();
+    let mut packet = None;
+    for row in rows {
+        let (id, parent) = match row {
+            TreeRow::Archive(..) => return None,
+            TreeRow::Packet(index, _) => {
+                packet = Some(*index);
+                (index.to_string(), ARCHIVE_TREE_ROOT.to_owned())
+            }
+            TreeRow::Directory(row) => {
+                let packet = packet?;
+                let (_, parent) = row.path.split_last()?;
+                (
+                    tree_item_id(packet, &row.path),
+                    tree_item_id(packet, parent),
+                )
+            }
+        };
+        children.entry(parent).or_default().push(id.clone());
+        if entries.insert(id, row.clone()).is_some() {
+            return None;
+        }
+    }
+    let items = directory_tree::bounded_items(ARCHIVE_TREE_ROOT, entries.len(), |id| {
+        Some((
+            entries.get(id)?.title(),
+            children.get(id).into_iter().flatten().map(String::as_str),
+        ))
+    })?;
+    Some(PhysicalTree {
+        items,
+        expanded: children.into_keys().map(SharedString::from).collect(),
+        rows: entries,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn physical_directory_tree_does_not_supply_unloaded_packet_children() {
+    let directory = |path: &[&str]| {
+        TreeRow::Directory(PacketTreeRow {
+            name: path.last().unwrap().to_string(),
+            path: path.iter().copied().map(String::from).collect(),
+            depth: path.len() + 1,
+            file_count: 1,
+            is_current: false,
+            is_expanded: false,
+        })
+    };
+    let model = physical_tree(
+        TreeRow::Archive("test.rsb".into(), 2),
+        &[
+            TreeRow::Packet(0, "pending".into()),
+            TreeRow::Packet(1, "loaded".into()),
+            directory(&["textures"]),
+            directory(&["sounds"]),
+            directory(&["textures", "atlas"]),
+        ],
+    )
+    .unwrap();
+    let root = &model.items[0];
+    assert!(root.children[0].children.is_empty());
+    let directories = &root.children[1].children;
+    assert_eq!(directories[0].children[0].id.as_ref(), "1/textures/atlas");
+    assert_eq!(directories[1].id.as_ref(), "1/sounds");
+    assert!(model.expanded.iter().any(|id| id.as_ref() == "1/textures"));
 }
 
 pub(super) fn tree(tab: RsbTab, palette: Palette, width: f32) -> View {
@@ -176,6 +287,27 @@ pub(super) fn tree(tab: RsbTab, palette: Palette, width: f32) -> View {
             Arc::new(rows)
         })
     });
+    let root = computed(move || {
+        TreeRow::Archive(
+            tab.data.with(|data| data.document.display_name.clone()),
+            records.with(|records| records.len()),
+        )
+    });
+    let model = computed(move || {
+        rows.with(|rows| physical_tree(root.get(), rows))
+            .map(Arc::new)
+    });
+    let native = computed(move || model.with(Option::is_some));
+    let cursor = signal(Some(SharedString::from(ARCHIVE_TREE_ROOT)));
+    effect(move || {
+        let id = tab.packet.with(|packet| match packet {
+            Some(packet) => tab
+                .packet_dir
+                .with(|dir| tree_item_id(packet.record.index, dir)),
+            None => ARCHIVE_TREE_ROOT.to_owned(),
+        });
+        cursor.set(Some(id.into()));
+    });
     view()
         .w(px(width))
         .flex_shrink_0()
@@ -184,8 +316,6 @@ pub(super) fn tree(tab: RsbTab, palette: Palette, width: f32) -> View {
         .bg(rgb(palette.surface))
         .border_r_1()
         .border_color(rgb(palette.border))
-        .role(AccessibilityRole::Tree)
-        .label("归档目录")
         .test_id("rsb-file-tree")
         .child(
             view()
@@ -215,75 +345,148 @@ pub(super) fn tree(tab: RsbTab, palette: Palette, width: f32) -> View {
                 })),
         )
         .child(dynamic(move || {
-            let archive = tab.data.with(|data| data.document.display_name.clone());
-            let count = records.with(|records| records.len());
-            tree_button(
-                palette,
-                archive,
-                ARCHIVE,
-                7.0,
-                Some(count),
-                move || !tab.packet.with(Option::is_some),
-                move || tab.open_archive_root(),
-            )
-            .test_id("rsb-tree-archive")
-        }))
-        .child(
-            live_rows(
-                move || rows.with(|rows| rows.len()),
-                33.0,
-                move |visual| {
-                    let row = rows.with(|rows| rows.get(visual).cloned());
-                    match row {
-                        Some(TreeRow::Packet(index, name)) => tree_button(
-                            palette,
-                            name,
-                            PACKAGE,
-                            16.0,
-                            None,
-                            move || {
-                                tab.packet.with(|packet| {
-                                    packet
-                                        .as_ref()
-                                        .is_some_and(|packet| packet.record.index == index)
-                                })
+            if !native.get() {
+                return view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .role(AccessibilityRole::Tree)
+                    .label("归档目录")
+                    .child(dynamic(move || {
+                        physical_tree_row(tab, palette, root.get(), false)
+                    }))
+                    .child(
+                        live_rows(
+                            move || rows.with(|rows| rows.len()),
+                            33.0,
+                            move |visual| {
+                                rows.with(|rows| rows.get(visual).cloned())
+                                    .map_or_else(view, |row| {
+                                        physical_tree_row(tab, palette, row, false)
+                                    })
                             },
-                            move || tab.open_packet(index),
                         )
-                        .test_id("rsb-tree-packet"),
-                        Some(TreeRow::Directory(row)) => tree_button(
-                            palette,
-                            row.name,
-                            FOLDER,
-                            8.0 + 10.0 * row.depth.min(9) as f32,
-                            Some(row.file_count),
-                            move || row.is_current,
-                            move || tab.open_file_directory(row.path.clone()),
-                        )
-                        .test_id("rsb-tree-directory"),
-                        None => view(),
+                        .test_id("rsb-file-tree-rows"),
+                    )
+                    .into_element();
+            }
+
+            // Inactive packets remain metadata-only leaves. A real open
+            // action (not keyboard selection) loads the packet as before.
+            nsh_tree()
+                .item_class(directory_tree::FOCUS_CLASS)
+                .items(move || {
+                    model.with(|m| m.as_ref().map_or_else(Vec::new, |m| m.items.clone()))
+                })
+                .expanded(move || model.with(|m| m.as_ref().map(|m| m.expanded.clone())))
+                .selected(move || cursor.get())
+                .on_selected_change(move |id: &SharedString| cursor.set(Some(id.clone())))
+                .on_action(move |id: &SharedString| {
+                    let row = model.with_untracked(|m| {
+                        m.as_ref().and_then(|m| m.rows.get(id.as_ref()).cloned())
+                    });
+                    if let Some(row) = row {
+                        row.navigate(tab);
                     }
-                },
-            )
-            .test_id("rsb-file-tree-rows"),
+                })
+                .accessibility_label("归档目录")
+                .test_id("rsb-file-tree-rows")
+                .flex_1()
+                .min_h(px(0.0))
+                .render_item(move |entry: &TreeEntry| {
+                    let id = entry.id.clone();
+                    let row = computed(move || {
+                        model.with(|m| m.as_ref().and_then(|m| m.rows.get(id.as_ref()).cloned()))
+                    });
+                    dynamic(move || {
+                        row.get().map_or_else(view, |row| {
+                            let root = matches!(row, TreeRow::Archive(..));
+                            view()
+                                .h(px(if root { 30.0 } else { 33.0 }))
+                                .child(physical_tree_row(tab, palette, row, true))
+                        })
+                    })
+                })
+                .into_element()
+        }))
+}
+
+fn physical_tree_row(tab: RsbTab, palette: Palette, row: TreeRow, native: bool) -> View {
+    match row {
+        TreeRow::Archive(name, count) => tree_button(
+            palette,
+            name,
+            TreeButtonStyle {
+                glyph: ARCHIVE,
+                inset: 7.0,
+                count: Some(count),
+                native,
+            },
+            move || !tab.packet.with(Option::is_some),
+            move || tab.open_archive_root(),
         )
+        .test_id("rsb-tree-archive"),
+        TreeRow::Packet(index, name) => tree_button(
+            palette,
+            name,
+            TreeButtonStyle {
+                glyph: PACKAGE,
+                inset: 16.0,
+                count: None,
+                native,
+            },
+            move || {
+                tab.packet.with(|packet| {
+                    packet
+                        .as_ref()
+                        .is_some_and(|packet| packet.record.index == index)
+                })
+            },
+            move || tab.open_packet(index),
+        )
+        .test_id("rsb-tree-packet"),
+        TreeRow::Directory(row) => tree_button(
+            palette,
+            row.name,
+            TreeButtonStyle {
+                glyph: FOLDER,
+                inset: 8.0 + 10.0 * row.depth.min(9) as f32,
+                count: Some(row.file_count),
+                native,
+            },
+            move || row.is_current,
+            move || tab.open_file_directory(row.path.clone()),
+        )
+        .test_id("rsb-tree-directory"),
+    }
+}
+
+struct TreeButtonStyle {
+    glyph: &'static str,
+    inset: f32,
+    count: Option<usize>,
+    native: bool,
 }
 
 fn tree_button(
     palette: Palette,
     name: String,
-    glyph: &'static str,
-    inset: f32,
-    count: Option<usize>,
+    TreeButtonStyle {
+        glyph,
+        inset,
+        count,
+        native,
+    }: TreeButtonStyle,
     active: impl Fn() -> bool + Clone + 'static,
     click: impl Fn() + 'static,
 ) -> View {
     let selected = active.clone();
     button(name.clone(), click)
-        .role(AccessibilityRole::TreeItem)
-        .accessibility_state(move || AccessibilityState {
-            selected: selected(),
-            ..Default::default()
+        .when(!native, |v| {
+            v.role(AccessibilityRole::TreeItem)
+                .accessibility_state(move || AccessibilityState {
+                    selected: selected(),
+                    ..Default::default()
+                })
         })
         .focusable(true)
         .h(px(30.0))

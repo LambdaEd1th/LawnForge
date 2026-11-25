@@ -19,7 +19,6 @@ async function check(engine) {
     page.setDefaultTimeout(20_000);
     const id = name => page.getByTestId(name);
     const text = name => page.getByText(name, { exact: true });
-    const button = name => page.getByRole('button', { name, exact: true });
     const editor = id('rton-code-editor-1');
     const choose = async (language, title) => {
       await id('toolkit-settings-open').click();
@@ -48,7 +47,7 @@ async function check(engine) {
     await text('让 PvZ 资源处理回到一个工作区。').waitFor();
     await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     await id('rton-new-menu').click();
-    await button('新建空白 YAML 文件').click();
+    await page.getByRole('menuitem', { name: '新建空白 YAML 文件', exact: true }).click();
     await editor.waitFor();
     await editor.evaluate(el => { el.localeTestInstance = true; });
 

@@ -304,6 +304,25 @@ async function interactions(page, engine) {
   await ready();
   await id('rsb-resource-table').waitFor();
 
+  const tree = id('rsb-resource-native-tree').and(page.getByRole('tree', { name: '资源目录树', exact: true }));
+  const treeRoot = tree.getByRole('treeitem', { name: '逻辑资源', exact: true });
+  const rootToggle = treeRoot.getByTestId('rsb-resource-directory-toggle');
+  const treeAtlases = tree.getByRole('treeitem', { name: 'atlases', exact: true });
+  const atlasCrumb = id('rsb-resource-path').getByRole('button', { name: 'atlases', exact: true });
+  await treeAtlases.getByRole('button', { name: 'atlases', exact: true }).click();
+  await atlasCrumb.waitFor();
+  await rootToggle.click();
+  await treeAtlases.waitFor({ state: 'hidden' });
+  assert.equal(await treeRoot.getAttribute('aria-expanded'), 'false');
+  await atlasCrumb.waitFor();
+  await row('ATLAS').waitFor();
+  await rootToggle.click();
+  await treeAtlases.waitFor();
+  assert.equal(await treeRoot.getAttribute('aria-expanded'), 'true');
+  await atlasCrumb.waitFor();
+  await treeRoot.getByRole('button', { name: '逻辑资源', exact: true }).click();
+  await atlasCrumb.waitFor({ state: 'hidden' });
+
   // A browser may keep incrementing click detail at the old coordinates
   // even though navigation replaced the row. Select, don't open, on press 3.
   await folder('atlases').dblclick();
@@ -677,7 +696,7 @@ async function fileNavigation(page, engine) {
   const packets = name => id('rsb-packet-row').and(page.getByRole('row', { name }));
   const directories = name => id('rsb-packet-directory-row').and(page.getByRole('row', { name }));
   const files = name => id('rsb-packet-file-row').and(page.getByRole('row', { name }));
-  const tree = (testId, name) => id(testId).and(page.getByRole('treeitem', { name }));
+  const tree = (testId, name) => id('rsb-file-tree').getByRole('treeitem', { name }).getByTestId(testId);
   const thumb = where => where.getByTestId('rsb-physical-ptx-thumbnail');
   const before = () => page.evaluate(() => window.rsbReads.calls);
   assert.ok(fs.existsSync(widePtxFixture), 'Generate the wide PTX fixture with scripts/ui-tests/build-nsh-fixtures.sh');

@@ -271,8 +271,15 @@ impl RtonTab {
 }
 
 impl RtonWorkspace {
-    pub(crate) fn jump_from_inspector(self, tab: RtonTab, path: String, i18n: I18n) {
-        if self.active.get_untracked() != Some(tab)
+    pub(crate) fn jump_from_inspector(
+        self,
+        tab: RtonTab,
+        path: String,
+        i18n: I18n,
+        panel_owner: Owner,
+    ) {
+        if !panel_owner.is_live()
+            || self.active.get_untracked() != Some(tab)
             || !self.index_open.get_untracked()
             || tab.index.with_untracked(Option::is_none)
         {
@@ -285,8 +292,20 @@ impl RtonWorkspace {
             task.cancel();
         }
         let generation = inspector.generation.get_untracked();
-        let task = tab.owner.run(|| {
+        // A jump belongs to this visit to the panel, not the next time it
+        // opens. Disposing the panel also cancels its in-flight Worker.
+        let task = panel_owner.run(|| {
             spawn(async move {
+                let is_current = || {
+                    panel_owner.is_live()
+                        && tab.owner.is_live()
+                        && self.index_open.get_untracked()
+                        && inspector.generation.get_untracked() == generation
+                        && self.active.get_untracked() == Some(tab)
+                };
+                if !is_current() {
+                    return;
+                }
                 let (request, not_found) = match tab.inspector_source() {
                     Ok(WorkerDocumentSource::Text { text, format }) => (
                         WorkerInspectRequest::LocateText { text, format, path },
@@ -297,19 +316,18 @@ impl RtonWorkspace {
                         "status-offset-not-found",
                     ),
                     Err(error) => {
+                        inspector.jump.replace(None);
                         inspector.jump_error.set(Some(error));
                         return;
                     }
                 };
                 let result = rton_processing::inspect(request).await;
-                let is_current = move || {
-                    tab.owner.is_live()
-                        && inspector.generation.get_untracked() == generation
-                        && self.active.get_untracked() == Some(tab)
-                };
-                if !is_current() || !self.index_open.get_untracked() {
+                if !is_current() {
                     return;
                 }
+                inspector.jump.replace(None);
+                // Like the original Inspector, show the source location
+                // without dismissing the panel or focusing the source editor.
                 match result {
                     Ok(WorkerInspectResponse::LocateText(Some(position))) => {
                         let Ok(line) = u32::try_from(position.line.saturating_sub(1)) else {
@@ -318,7 +336,11 @@ impl RtonWorkspace {
                         let Ok(column) = u32::try_from(position.utf16_column) else {
                             return;
                         };
-                        self.index_open.set(false);
+                        if let Some(editor) = tab.editor.api::<EditorApi>() {
+                            editor.set_selections(vec![EditorSelection::caret(
+                                EditorPosition::new(line, column),
+                            )]);
+                        }
                         self.notice(
                             i18n.t_args(
                                 "status-jumped-line",
@@ -326,20 +348,9 @@ impl RtonWorkspace {
                             ),
                             false,
                         );
-                        after_answer(move || {
-                            if is_current()
-                                && !self.index_open.get_untracked()
-                                && let Some(editor) = tab.editor.api::<EditorApi>()
-                            {
-                                editor.set_selections(vec![EditorSelection::caret(
-                                    EditorPosition::new(line, column),
-                                )]);
-                                editor.focus();
-                            }
-                        });
                     }
                     Ok(WorkerInspectResponse::LocateBytes(Some(offset))) => {
-                        self.index_open.set(false);
+                        tab.hex.jump_to.set(Some(offset));
                         self.notice(
                             i18n.t_args(
                                 "status-jumped-offset",
@@ -347,11 +358,6 @@ impl RtonWorkspace {
                             ),
                             false,
                         );
-                        after_answer(move || {
-                            if is_current() && !self.index_open.get_untracked() {
-                                tab.hex.jump_to.set(Some(offset));
-                            }
-                        });
                     }
                     Ok(_) => inspector.jump_error.set(Some(i18n.t(not_found))),
                     Err(error) => {

@@ -212,8 +212,13 @@ async function reanimation(page, h) {
   await h.replace(app, JSON.stringify(document));
   await h.apply(app);
   await h.status(app, 'reanim', /JSON 已通过校验并应用/);
-  await h.active(app, 'reanim-next-page').click();
+  const pager = h.active(app, 'reanim-frame-pagination');
+  const previous = h.button(pager, '上一页');
+  const next = h.button(pager, '下一页');
+  assert.equal(await previous.isDisabled(), true);
+  await next.press('Space');
   await h.button(app, 'Frame 38').click();
+  assert.equal(await next.isDisabled(), true);
   assert.equal(await h.cell('X').inputValue(), '38');
   await h.active(app, 'reanim-prev-page').click();
   assert.equal(await h.cell('X').inputValue(), '0');
@@ -222,6 +227,7 @@ async function reanimation(page, h) {
   await h.capture('reanim-mobile');
   await h.active(app, 'reanim-next-page').click();
   assert.equal(await h.cell('X').inputValue(), '36');
+  assert.equal(await previous.isDisabled(), false);
   await page.setViewportSize({ width: 1440, height: 960 });
 }
 

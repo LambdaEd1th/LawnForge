@@ -32,7 +32,24 @@ async function check(engine) {
     const handle = workspace.getByTestId('tool-drawer-handle');
     const panel = id('tool-drawer-panel').filter({ visible: true });
     const dialog = id('rsb-patch-workflow');
-    const record = button('Data_Common');
+    const table = id('rsb-patch-records-table');
+    const recordCell = name => table.locator('[data-testid^="rsb-patch-record-"]:not([data-testid^="rsb-patch-record-status-"])')
+      .filter({ has: page.getByText(name, { exact: true }) });
+    const record = recordCell('Data_Common');
+    const textures = recordCell('Textures_768');
+    const recordBadge = async (cell, value) => {
+      const name = await cell.getAttribute('data-testid');
+      const badge = name.replace('record-', 'record-status-');
+      await table.getByTestId(badge).getByText(value, { exact: true }).waitFor();
+    };
+    const pressRecord = async cell => {
+      await cell.waitFor();
+      const [body, row] = await Promise.all([table.boundingBox(), cell.boundingBox()]);
+      assert.ok(body && row, 'the grid and its rendered record are visible');
+      // DataTable has a hit layer above its cells: send an actual press to
+      // the record's coordinates through the grid, just as a user does.
+      await table.click({ position: { x: row.x - body.x + row.width / 2, y: row.y - body.y + row.height / 2 } });
+    };
     const details = id('rsb-patch-details');
     const status = id('rsb-patch-status');
     const search = id('rsb-patch-search').locator('input');
@@ -79,18 +96,35 @@ async function check(engine) {
     await button('创建补丁', dialog).click();
     await tab('after.rsbpatch').waitFor();
     await dialog.waitFor({ state: 'hidden' });
-    await record.getByText('Changed', { exact: true }).waitFor();
-    await button('Textures_768').getByText('Reused', { exact: true }).waitFor();
-    await record.click();
+    assert.equal(await table.getAttribute('role'), 'grid');
+    const deltaHeader = table.getByRole('columnheader', { name: 'Delta', exact: true });
+    await deltaHeader.waitFor();
+    await recordBadge(record, 'Changed');
+    await recordBadge(textures, 'Reused');
+    const headerBounds = await deltaHeader.boundingBox();
+    const cellBounds = await record.locator('xpath=ancestor::*[@role="cell"][1]').boundingBox();
+    assert.equal(Math.round(headerBounds.height), 31, 'records title row keeps its original height');
+    assert.equal(Math.round(cellBounds.height), 37, 'records body row keeps its original height');
+    await pressRecord(record);
     await details.getByText('Before MD5', { exact: true }).waitFor();
     await details.getByText(/^[\da-f]{32}$/).waitFor();
+    await search.focus();
+    await page.keyboard.press('Tab');
+    assert.ok(await table.evaluate(node => node.contains(document.activeElement)), 'Tab enters the native records grid');
+    await page.keyboard.press('ArrowUp');
+    await details.getByText('Textures_768', { exact: true }).waitFor();
+    await page.keyboard.press('ArrowDown');
+    await details.getByText('Data_Common', { exact: true }).waitFor();
     if (screenshots) {
       await page.screenshot({ path: resolve(screenshots, `rsb-patch-${engine.name()}-loaded.png`) });
     }
     await search.fill('not-a-packet');
     await record.waitFor({ state: 'hidden' });
+    await search.fill('textures');
+    await pressRecord(textures);
+    await details.getByText('Textures_768', { exact: true }).waitFor();
     await search.fill('data');
-    await button('Textures_768').waitFor({ state: 'hidden' });
+    await textures.waitFor({ state: 'hidden' });
     await record.waitFor();
     await route('SMF Container');
     await route('RSB Patch');
@@ -132,6 +166,7 @@ async function check(engine) {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await details.waitFor({ state: 'hidden' });
+    await table.getByRole('columnheader', { name: 'Delta', exact: true }).waitFor({ state: 'hidden' });
     await record.waitFor();
     await drawer('应用补丁');
     await dialog.waitFor();

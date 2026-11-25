@@ -33,8 +33,14 @@ async function run(engine) {
     const scrollToEnd = async list => {
       await list.waitFor();
       assert.ok(await list.evaluate(node => {
-        node.scrollTop = node.scrollHeight;
-        return node.scrollTop > 0;
+        // A native NSH Tree owns a Scroll inside its accessibility root;
+        // a plain VirtualList can be the scroll viewport itself.
+        const viewport = [node, ...node.querySelectorAll('*')].find(el =>
+          /^(auto|scroll)$/.test(getComputedStyle(el).overflowY)
+          && el.clientHeight > 0 && el.scrollHeight > el.clientHeight);
+        if (!viewport) return false;
+        viewport.scrollTop = viewport.scrollHeight;
+        return viewport.scrollTop > 0;
       }), 'the virtual list has offscreen rows');
     };
 
@@ -100,8 +106,10 @@ async function run(engine) {
     await inspect('Inspector');
     assert.equal(await query().inputValue(), '', 'search text belongs to its document tab');
     const rows = index.getByTestId('rton-index-rows');
+    const lastRow = rows.getByRole('button', { name: 'entry319', exact: true });
+    assert.equal(await lastRow.count(), 0, 'the last value starts offscreen');
     await scrollToEnd(rows);
-    await rows.getByRole('button', { name: 'entry319', exact: true }).waitFor();
+    await lastRow.waitFor();
     await query().fill('only_other');
     await summary('Showing first 256 matches').waitFor();
     const hits = index.getByTestId('rton-index-matches');
@@ -123,9 +131,22 @@ async function run(engine) {
       await mkdir(screenshots, { recursive: true });
       await page.screenshot({ path: resolve(screenshots, `nsh-${engine.name()}-rton-inspector-mobile.png`), animations: 'disabled' });
     }
-    await hit.and(index.getByRole('button', { name: '$.dup', exact: true })).click();
-    await sheet.waitFor({ state: 'hidden' });
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const sink = editor().locator('textarea');
+    const input = await sink.elementHandle();
+    const origin = await sink.boundingBox();
+    assert.ok(origin, 'the source editor caret is mounted');
+    const target = hit.and(index.getByRole('button', { name: '$.dup', exact: true }));
+    await target.click();
+    // NSH positions its hidden input at the actual editor caret, even when
+    // the Inspector holds keyboard focus. The final Save proves the exact column.
+    await page.waitForFunction(({ input, x, y }) => {
+      const position = input.getBoundingClientRect();
+      return Math.hypot(position.x - x, position.y - y) > 4;
+    }, { input, ...origin });
+    assert.ok(await sheet.isVisible(), 'jumping does not dismiss Inspector');
+    assert.ok(await target.evaluate(node => node === document.activeElement), 'focus stays on the clicked search result');
+    await closeInspector();
+    await sink.focus();
     assert.ok(await editor().evaluate((node, previous) => node === previous, originalEditor), 'source navigation uses the existing editor');
     await page.keyboard.insertText(' ');
     const position = documentText.lastIndexOf('"dup"');

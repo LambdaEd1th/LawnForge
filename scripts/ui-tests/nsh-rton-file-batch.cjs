@@ -150,8 +150,11 @@ async function recycler(page) {
   const rows = h.list.getByTestId('rton-file-row');
   assert.ok(await rows.count() < n / 2, 'only a bounded virtual window is rendered');
   assert.ok(await h.list.evaluate(el => {
-    el.scrollTop = el.scrollHeight;
-    return el.scrollTop > 0;
+    const viewport = [...el.querySelectorAll('*')].find(node =>
+      /^(auto|scroll)$/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight);
+    if (!viewport) return false;
+    viewport.scrollTop = viewport.scrollHeight;
+    return viewport.scrollTop > 0;
   }), 'the File List itself scrolls to offscreen files');
   await last.waitFor();
   await first.waitFor({ state: 'detached' });
@@ -252,11 +255,16 @@ async function batch(page, directory) {
   await h.folder('bundle').waitFor();
   await deep.waitFor();
   await keep.waitFor();
+  assert.equal(await h.id('rton-files').getAttribute('role'), 'tree');
+  const selectedTabs = page.getByTestId('rton-workspace').locator('[role="tab"][aria-selected="true"]');
+  const activeTabBeforeChecks = await selectedTabs.count();
   await nested.getByTestId('rton-file-collapse').click();
   await deep.waitFor({ state: 'hidden' });
   await keep.waitFor({ state: 'hidden' });
+  assert.equal(await nested.evaluate(el => el.closest('[role="treeitem"]').getAttribute('aria-expanded')), 'false');
   await nested.getByTestId('rton-file-subtree-select').click();
   await h.selectCount(4);
+  assert.equal(await selectedTabs.count(), activeTabBeforeChecks, 'selecting a branch does not open a file');
   await nested.getByTestId('rton-file-collapse').click();
   await keep.waitFor();
   assert.ok(await fileSelect('keep.yaml').isChecked(), 'a collapsed folder selects even its deeper descendants');

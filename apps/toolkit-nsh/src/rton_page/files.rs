@@ -1,6 +1,7 @@
 //! The RTON file list shows staged files and open tabs in the same tree.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use nsh_base::{CheckboxElement, SelectValue, TreeEntry, TreeItem, checkbox as nsh_checkbox, tree};
 use nsh_core::{Checked, keymap::Keystroke, prelude::*};
 use rton_editor_core::BatchExportMode;
 
@@ -9,6 +10,7 @@ use crate::rton_workspace::{FileListItem, FileListKey, RtonWorkspace};
 use crate::ui::island;
 
 const ROW_HEIGHT: f32 = 54.0;
+const MAX_TREE_FOLDER_DEPTH: usize = 64;
 const CHEVRON_RIGHT: &str = "m9 6 6 6-6 6";
 const CHEVRON_DOWN: &str = "m6 9 6 6 6-6";
 const FILE_ARCHIVE: &str = "M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z M14 2v6h6 M10 12v-1 M10 15v-1 M10 18h2";
@@ -20,6 +22,7 @@ const SELECT_NONE: &str = "M5 5h14v14H5z";
 pub(super) struct Panel {
     query: Signal<String>,
     collapsed: Signal<HashSet<String>>,
+    cursor: Signal<Option<SharedString>>,
 }
 
 impl Panel {
@@ -27,22 +30,26 @@ impl Panel {
         Self {
             query: signal(String::new()),
             collapsed: signal(HashSet::new()),
+            cursor: signal(None),
         }
     }
 
     fn toggle_folder(self, path: &str) {
+        let expanded = self
+            .collapsed
+            .with_untracked(|collapsed| collapsed.contains(path));
+        self.set_folder_expanded(path, expanded);
+    }
+
+    fn set_folder_expanded(self, path: &str, expanded: bool) {
         self.collapsed.update(|collapsed| {
-            if !collapsed.remove(path) {
+            if expanded {
+                collapsed.remove(path);
+            } else {
                 collapsed.insert(path.to_owned());
             }
         });
     }
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum RowKey {
-    Folder(String),
-    File(FileListKey),
 }
 
 #[derive(Clone, PartialEq)]
@@ -64,11 +71,30 @@ enum Row {
 }
 
 impl Row {
-    fn key(&self) -> RowKey {
+    fn key(&self) -> SharedString {
         match self {
-            Self::Folder { path, .. } => RowKey::Folder(path.clone()),
-            Self::File { item, .. } => RowKey::File(item.key),
+            Self::Folder { path, .. } => format!("folder:{path}").into(),
+            Self::File { item, .. } => file_row_key(item.key),
         }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Folder { name, .. } | Self::File { name, .. } => name,
+        }
+    }
+
+    fn depth(&self) -> usize {
+        match self {
+            Self::Folder { depth, .. } | Self::File { depth, .. } => *depth,
+        }
+    }
+}
+
+fn file_row_key(key: FileListKey) -> SharedString {
+    match key {
+        FileListKey::File(id) => format!("file:{id}").into(),
+        FileListKey::Tab(id) => format!("tab:{id}").into(),
     }
 }
 
@@ -106,11 +132,16 @@ fn tree_rows(
     for item in items {
         let mut parts = path_parts(&item.path).peekable();
         let mut directory = 0;
+        let mut depth = 0;
         while let Some(part) = parts.next() {
-            if parts.peek().is_none() {
-                directories[directory]
-                    .files
-                    .push((part.to_owned(), item.clone()));
+            if parts.peek().is_none() || depth == MAX_TREE_FOLDER_DEPTH {
+                // NSH flattens nested items recursively. Keep unusual dropped
+                // paths accessible as files without making a deep widget tree.
+                let name = std::iter::once(part)
+                    .chain(parts)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                directories[directory].files.push((name, item.clone()));
                 break;
             }
             let key = (part.to_lowercase(), part.to_owned());
@@ -132,6 +163,7 @@ fn tree_rows(
                 child
             };
             directory = child;
+            depth += 1;
             directories[directory].count += 1;
             directories[directory].selected += usize::from(selected.contains(&item.key));
         }
@@ -194,6 +226,23 @@ fn tree_rows(
     rows
 }
 
+fn tree_items(rows: &[Row]) -> Vec<TreeItem> {
+    fn level(rows: &[Row], next: &mut usize, depth: usize) -> Vec<TreeItem> {
+        let mut items = Vec::new();
+        while let Some(row) = rows.get(*next).filter(|row| row.depth() == depth) {
+            *next += 1;
+            let item = TreeItem::new(row.key(), row.name().to_owned());
+            items.push(if matches!(row, Row::Folder { .. }) {
+                item.children(level(rows, next, depth + 1))
+            } else {
+                item
+            });
+        }
+        items
+    }
+    level(rows, &mut 0, 0)
+}
+
 #[derive(Clone, Copy)]
 struct List {
     state: RtonWorkspace,
@@ -249,11 +298,17 @@ pub(super) fn panel(
     });
     let rows = computed(move || {
         filtered.with(|items| {
-            state.file_selection.with(|selected| {
-                panel
-                    .collapsed
-                    .with(|collapsed| tree_rows(items, selected, collapsed))
-            })
+            state
+                .file_selection
+                .with(|selected| tree_rows(items, selected, &HashSet::new()))
+        })
+    });
+    let nodes = computed(move || rows.with(|rows| tree_items(rows)));
+    let by_id = computed(move || {
+        rows.with(|rows| {
+            rows.iter()
+                .map(|row| (row.key(), row.clone()))
+                .collect::<HashMap<_, _>>()
         })
     });
     let list = List {
@@ -349,28 +404,85 @@ pub(super) fn panel(
                                 },
                             ))
                             .child(
-                                virtual_list(
-                                    move || rows.with(Vec::len),
-                                    move |position| {
-                                        // A holder is reused at a new position. Both its labels and
-                                        // action closures must follow the current row.
-                                        dynamic(move || {
-                                            rows.with(|rows| rows.get(position.index()).cloned())
-                                                .map_or_else(view, |row| {
-                                                    row_view(list, row, palette, i18n)
+                                tree()
+                                    .test_id("rton-files")
+                                    .accessibility_label(SharedString::from(
+                                        i18n.t("file-list-loaded-files"),
+                                    ))
+                                    .items(move || nodes.get())
+                                    .expanded(move || {
+                                        Some(rows.with(|rows| {
+                                            panel.collapsed.with(|collapsed| {
+                                                rows.iter()
+                                                    .filter_map(|row| match row {
+                                                        Row::Folder { path, .. }
+                                                            if !collapsed.contains(path) =>
+                                                        {
+                                                            Some(row.key())
+                                                        }
+                                                        _ => None,
+                                                    })
+                                                    .collect::<Vec<_>>()
+                                            })
+                                        }))
+                                    })
+                                    .selected(move || {
+                                        SelectValue::Controlled(
+                                            panel
+                                                .cursor
+                                                .get()
+                                                .filter(|id| {
+                                                    by_id.with(|rows| rows.contains_key(id))
                                                 })
+                                                .or_else(|| {
+                                                    rows.with(|rows| {
+                                                        rows.iter().find_map(|row| match row {
+                                                            Row::File { item, .. }
+                                                                if item.active =>
+                                                            {
+                                                                Some(row.key())
+                                                            }
+                                                            _ => None,
+                                                        })
+                                                    })
+                                                }),
+                                        )
+                                    })
+                                    .on_selected_change(move |id: &SharedString| {
+                                        panel.cursor.set(Some(id.clone()))
+                                    })
+                                    .on_expand(move |id: &SharedString| {
+                                        if let Some(path) = id.as_str().strip_prefix("folder:") {
+                                            panel.set_folder_expanded(path, true);
+                                        }
+                                    })
+                                    .on_collapse(move |id: &SharedString| {
+                                        if let Some(path) = id.as_str().strip_prefix("folder:") {
+                                            panel.set_folder_expanded(path, false);
+                                        }
+                                    })
+                                    .on_action(move |id: &SharedString| {
+                                        let key = by_id.with_untracked(|rows| match rows.get(id) {
+                                            Some(Row::File { item, .. }) => Some(item.key),
+                                            _ => None,
+                                        });
+                                        if let Some(key) = key {
+                                            state.open_list_item(key, i18n);
+                                        }
+                                    })
+                                    .render_item(move |entry: &TreeEntry| {
+                                        let key = entry.id.clone();
+                                        let row = computed(move || {
+                                            by_id.with(|rows| rows.get(&key).cloned())
+                                        });
+                                        dynamic(move || {
+                                            row.get().map_or_else(view, |row| {
+                                                row_view(list, row, palette, i18n)
+                                            })
                                         })
-                                    },
-                                )
-                                .keys(move || {
-                                    rows.with(|rows| rows.iter().map(Row::key).collect::<Vec<_>>())
-                                })
-                                .estimated_item_size(Points(ROW_HEIGHT))
-                                .flex_1()
-                                .min_h(px(0.0))
-                                .role(AccessibilityRole::Tree)
-                                .label(i18n.t("file-list-loaded-files"))
-                                .test_id("rton-files"),
+                                    })
+                                    .flex_1()
+                                    .min_h(px(0.0)),
                             ),
                     )
                     .child(batch_status(state, palette, i18n)),
@@ -378,6 +490,7 @@ pub(super) fn panel(
         nsh_core::element::modal()
             .animation(ModalAnimation::None)
             .pointer_events(PointerEvents::Auto)
+            .role(AccessibilityRole::Dialog)
             .label(i18n.t("file-list-title"))
             .capture_keys(KeyCapture::keys(
                 Keystroke::parse_with("escape", false).ok(),
@@ -752,7 +865,7 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
             depth,
             count,
             selected,
-            collapsed,
+            ..
         } => {
             let checked = match selected {
                 0 => Checked::False,
@@ -761,13 +874,10 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
             };
             let selection_path = path.clone();
             let collapse_path = path.clone();
+            let shape_path = path.clone();
             let removal_path = path.clone();
             row_shell(depth)
                 .test_id("rton-file-folder")
-                .accessibility_state(AccessibilityState {
-                    expanded: Some(!collapsed),
-                    ..Default::default()
-                })
                 .child(
                     button(path.clone(), move || {
                         list.panel.toggle_folder(&collapse_path)
@@ -779,15 +889,21 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
                     .h(px(26.0))
                     .rounded(px(4.0))
                     .hover(move |style| style.bg(rgb(palette.control_hover)))
-                    .child(icon(
-                        if collapsed {
-                            CHEVRON_RIGHT
-                        } else {
-                            CHEVRON_DOWN
-                        },
-                        palette.muted,
-                        12.0,
-                    )),
+                    .child(dynamic(move || {
+                        let collapsed = list
+                            .panel
+                            .collapsed
+                            .with(|paths| paths.contains(&shape_path));
+                        icon(
+                            if collapsed {
+                                CHEVRON_RIGHT
+                            } else {
+                                CHEVRON_DOWN
+                            },
+                            palette.muted,
+                            12.0,
+                        )
+                    })),
                 )
                 .child(checkbox(
                     state,
@@ -843,7 +959,6 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
             };
             row_shell(depth).child(
                 card(palette, 10.0)
-                    .role(AccessibilityRole::TreeItem)
                     .bg(rgb(if item.active {
                         palette.accent_soft
                     } else {
@@ -858,10 +973,6 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
                     .gap(px(7.0))
                     .pl(px(8.0))
                     .test_id("rton-file-row")
-                    .accessibility_state(AccessibilityState {
-                        selected: item.active,
-                        ..Default::default()
-                    })
                     .child(checkbox(
                         state,
                         palette,
@@ -878,24 +989,26 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
                         },
                     ))
                     .child(
-                        button(name, move || state.open_list_item(key, i18n))
-                            .test_id("rton-file-open-row")
-                            .focusable(true)
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .justify_start()
-                            .h(px(44.0))
-                            .disabled(move || state.busy.get())
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .child(label(title, 13.0, 650, palette.ink).number_of_lines(1))
-                                    .child(
-                                        label(item.detail, 11.0, 500, palette.muted)
-                                            .number_of_lines(1),
-                                    ),
-                            ),
+                        button(name, move || {
+                            list.panel.cursor.set(Some(file_row_key(key)));
+                            state.open_list_item(key, i18n);
+                        })
+                        .test_id("rton-file-open-row")
+                        .focusable(true)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .justify_start()
+                        .h(px(44.0))
+                        .disabled(move || state.busy.get())
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(label(title, 13.0, 650, palette.ink).number_of_lines(1))
+                                .child(
+                                    label(item.detail, 11.0, 500, palette.muted).number_of_lines(1),
+                                ),
+                        ),
                     )
                     .child(
                         remove_button(
@@ -915,7 +1028,6 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
 
 fn row_shell(depth: usize) -> View {
     view()
-        .role(AccessibilityRole::TreeItem)
         .flex_row()
         .items_center()
         .w_full()
@@ -934,16 +1046,16 @@ fn checkbox(
     checked: Checked,
     id: &'static str,
     action: impl Fn() + 'static,
-) -> View {
+) -> CheckboxElement {
     let title = i18n.t_args("aria-select-file", &[("name", path.to_owned())]);
-    button(title, action)
-        .role(AccessibilityRole::Checkbox)
+    nsh_checkbox()
+        .accessibility_label(SharedString::from(title))
+        .checked(checked == Checked::True)
+        .indeterminate(checked == Checked::Mixed)
+        .on_change(move |_: &bool| action())
         .test_id(id)
-        .accessibility_state(AccessibilityState {
-            checked: Some(checked),
-            ..Default::default()
-        })
-        .focusable(true)
+        .items_center()
+        .justify_center()
         .w(px(16.0))
         .h(px(16.0))
         .flex_shrink_0()
@@ -956,11 +1068,11 @@ fn checkbox(
             palette.accent_soft
         }))
         .disabled(move || state.busy.get())
-        .child(match checked {
+        .indicator(view().child(match checked {
             Checked::False => None,
             Checked::Mixed => Some(label("−", 12.0, 700, palette.accent_text)),
             Checked::True => Some(label("✓", 12.0, 700, palette.accent_text)),
-        })
+        }))
 }
 
 fn remove_button(
@@ -1126,5 +1238,28 @@ mod tests {
         assert!(matches_query(&file, "world/"));
         assert!(matches_query(&file, "unopened"));
         assert!(!matches_query(&file, "rton"));
+    }
+
+    #[test]
+    fn native_tree_uses_stable_ids_and_bounds_dropped_path_depth() {
+        let long = format!(
+            "{}nested.rton",
+            "folder/".repeat(MAX_TREE_FOLDER_DEPTH + 10)
+        );
+        let items = vec![item(3, "Zone/same.json", "JSON"), item(4, &long, "RTON")];
+        let rows = tree_rows(&items, &HashSet::new(), &HashSet::new());
+        let nodes = tree_items(&rows);
+        assert_eq!(nodes[0].id.as_str(), "folder:folder");
+        assert_eq!(nodes[1].id.as_str(), "folder:Zone");
+        assert_eq!(nodes[1].children[0].id.as_str(), "file:3");
+        let mut node = &nodes[0];
+        for _ in 0..MAX_TREE_FOLDER_DEPTH {
+            assert_eq!(node.children.len(), 1);
+            node = &node.children[0];
+        }
+        assert!(node.children.is_empty());
+        assert_eq!(node.id.as_str(), "file:4");
+        assert!(node.label.as_str().ends_with("/nested.rton"));
+        assert_ne!(file_row_key(FileListKey::Tab(3)), nodes[1].children[0].id);
     }
 }

@@ -176,9 +176,6 @@ pub(crate) fn shell() -> impl IntoElement {
     preferences::window();
     let language = i18n::initialize();
     let appearance = preferences::appearance();
-    if appearance != Appearance::System {
-        set_color_scheme(appearance);
-    }
     crate::tool_drawer::provide_handle_position();
     let open_in_tool = OpenInTool::new();
     let shell = Shell {
@@ -203,6 +200,12 @@ pub(crate) fn shell() -> impl IntoElement {
         compiled: compiled_workspace::Workspace::new(),
         pam: PamWorkspace::new(),
     };
+    if appearance != Appearance::System {
+        // A host appearance change can invalidate reactive component props.
+        // Wait for the first commit instead of re-entering Rust UI startup
+        // while the control tree is still being mounted.
+        after_answer(move || set_color_scheme(shell.appearance.get_untracked()));
+    }
     effect(move || {
         if let Some(kind) = open_in_tool.next()
             && !shell.destination_busy(kind)

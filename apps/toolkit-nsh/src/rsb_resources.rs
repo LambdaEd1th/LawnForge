@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use nsh_base::{SelectElement, SelectItem, SelectValue, input, select};
+use nsh_base::{
+    SelectElement, SelectItem, SelectValue, TreeEntry, checkbox as nsh_checkbox, input, select,
+    tree,
+};
 use nsh_core::{keymap::Keystroke, prelude::*};
 use rsb_tool::{
     domain::format_bytes,
@@ -14,6 +17,7 @@ use rsb_tool::{
 
 use crate::{
     open_in_tool::OpenInTool,
+    rsb_file_panes::directory_tree::{FOCUS_CLASS, bounded_items},
     rsb_page::{
         ARCHIVE, FILE, LEFT, RIGHT, UP, action, column, dialog_layer, heading, icon_action,
         input_field, live_rows, primary, row_layout, table_header,
@@ -559,13 +563,71 @@ fn operations(
 }
 
 fn folder_tree(tab: RsbTab, palette: Palette, ready: Arc<CatalogView>, compact: bool) -> View {
-    let folders = computed({
-        let ready = ready.clone();
-        move || {
-            tab.expanded
-                .with(|expanded| ready.tree.visible_tree(expanded))
-        }
+    let items = bounded_items("", ready.tree.directories.len(), |path| {
+        let folder = ready.tree.directories.get(path)?;
+        Some((
+            folder.name.as_str(),
+            folder.children.iter().map(String::as_str),
+        ))
     });
+    let native = items.is_some();
+    let contents = if let Some(items) = items {
+        let for_navigation = ready.clone();
+        tree()
+            .items(items)
+            .item_class(FOCUS_CLASS)
+            .test_id("rsb-resource-native-tree")
+            .flex_1()
+            .min_h(px(0.0))
+            .accessibility_label("资源目录树")
+            .expanded(move || {
+                Some(tab.expanded.with(|opened| {
+                    opened
+                        .iter()
+                        .cloned()
+                        .map(SharedString::from)
+                        .collect::<Vec<_>>()
+                }))
+            })
+            .on_expanded_change(move |opened: &Vec<SharedString>| {
+                tab.expanded
+                    .set(opened.iter().map(ToString::to_string).collect());
+            })
+            .selected(move || {
+                SelectValue::from(tab.history.with(|history| history.current().to_owned()))
+            })
+            .on_selected_change(move |path: &SharedString| {
+                tab.navigate(path.to_string(), &for_navigation);
+            })
+            .render_item(move |entry: &TreeEntry| {
+                folder_row(
+                    tab,
+                    palette,
+                    ready.clone(),
+                    entry.id.as_ref(),
+                    entry.depth as usize,
+                    true,
+                )
+            })
+            .into_element()
+    } else {
+        let folders = computed({
+            let ready = ready.clone();
+            move || tab.expanded.with(|opened| ready.tree.visible_tree(opened))
+        });
+        live_rows(
+            move || folders.with(Vec::len),
+            27.0,
+            move |position| {
+                folders.with(|folders| {
+                    folders.get(position).map_or_else(view, |(path, depth)| {
+                        folder_row(tab, palette, ready.clone(), path, *depth, false)
+                    })
+                })
+            },
+        )
+        .into_element()
+    };
     view()
         .w(px(if compact { 168.0 } else { 220.0 }))
         .min_h(px(0.0))
@@ -573,104 +635,101 @@ fn folder_tree(tab: RsbTab, palette: Palette, ready: Arc<CatalogView>, compact: 
         .bg(rgb(palette.surface))
         .border_r_1()
         .border_color(rgb(palette.border))
-        .role(AccessibilityRole::Tree)
-        .label("资源目录树")
+        .when(!native, |v| {
+            v.role(AccessibilityRole::Tree).label("资源目录树")
+        })
         .child(
             view()
                 .px(px(10.0))
                 .py(px(7.0))
                 .child(label("目录", 11.0, 680, palette.muted)),
         )
-        .child(live_rows(
-            move || folders.with(Vec::len),
-            27.0,
-            move |position| {
-                let Some((path, depth)) = folders.with(|folders| folders.get(position).cloned())
-                else {
-                    return view();
-                };
-                let folder = &ready.tree.directories[&path];
-                let name = folder.name.clone();
-                let count = folder.resources;
-                let expandable = !folder.children.is_empty();
-                let toggle_path = path.clone();
-                let expanded = path.clone();
-                let selected = path.clone();
-                let ready = ready.clone();
-                view()
-                    .h(px(27.0))
-                    .px(px(4.0))
-                    .pl(px(4.0 + depth.min(10) as f32 * 10.0))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(3.0))
-                    .bg(move || {
-                        rgb(
-                            if tab.history.with(|history| history.current() == selected) {
-                                palette.accent_soft
-                            } else {
-                                palette.surface
-                            },
-                        )
-                    })
-                    .child(
-                        button("切换目录展开", move || {
-                            tab.expanded.update(|opened| {
-                                if !opened.remove(&toggle_path) {
-                                    opened.insert(toggle_path.clone());
-                                }
-                            })
-                        })
-                        .w(px(20.0))
-                        .h(px(25.0))
-                        .flex_shrink_0()
-                        .disabled(!expandable)
-                        .child(when(
-                            move || expandable,
-                            move || {
-                                dynamic({
-                                    let expanded = expanded.clone();
-                                    move || {
-                                        icon(
-                                            if tab
-                                                .expanded
-                                                .with(|opened| opened.contains(&expanded))
-                                            {
-                                                COLLAPSE
-                                            } else {
-                                                RIGHT
-                                            },
-                                            palette.muted,
-                                            12.0,
-                                        )
-                                    }
-                                })
-                            },
-                        )),
-                    )
-                    .child(
-                        button(name.clone(), move || tab.navigate(path.clone(), &ready))
-                            .role(AccessibilityRole::TreeItem)
-                            .flex_1()
-                            .h_full()
-                            .min_w(px(0.0))
-                            .justify_start()
-                            .focusable(true)
-                            .child(icon(
-                                RESOURCE_FOLDER,
-                                if depth == 0 {
-                                    palette.accent_text
-                                } else {
-                                    FOLDER_INK
-                                },
-                                15.0,
-                            ))
-                            .child(label(name, 11.0, 570, palette.ink).number_of_lines(1))
-                            .child(view().flex_1())
-                            .child(label(count.to_string(), 9.0, 500, palette.faint)),
-                    )
-            },
-        ))
+        .child(contents)
+}
+
+fn folder_row(
+    tab: RsbTab,
+    palette: Palette,
+    ready: Arc<CatalogView>,
+    path: &str,
+    depth: usize,
+    native: bool,
+) -> View {
+    let Some(folder) = ready.tree.directories.get(path) else {
+        return view();
+    };
+    let name = folder.name.clone();
+    let count = folder.resources;
+    let expandable = !folder.children.is_empty();
+    let path = path.to_owned();
+    let toggle_path = path.clone();
+    let expanded = path.clone();
+    let selected = path.clone();
+    view()
+        .h(px(27.0))
+        .w_full()
+        .px(px(4.0))
+        .pl(px(4.0 + depth.min(10) as f32 * 10.0))
+        .flex_row()
+        .items_center()
+        .gap(px(3.0))
+        .bg(move || {
+            rgb(
+                if tab.history.with(|history| history.current() == selected) {
+                    palette.accent_soft
+                } else {
+                    palette.surface
+                },
+            )
+        })
+        .child(if expandable {
+            button("切换目录展开", move || {
+                tab.expanded.update(|opened| {
+                    if !opened.remove(&toggle_path) {
+                        opened.insert(toggle_path.clone());
+                    }
+                });
+            })
+            .test_id("rsb-resource-directory-toggle")
+            .w(px(20.0))
+            .h(px(25.0))
+            .flex_shrink_0()
+            .focusable(true)
+            .child(dynamic(move || {
+                icon(
+                    if tab.expanded.with(|opened| opened.contains(&expanded)) {
+                        COLLAPSE
+                    } else {
+                        RIGHT
+                    },
+                    palette.muted,
+                    12.0,
+                )
+            }))
+        } else {
+            view().w(px(20.0)).flex_shrink_0()
+        })
+        .child(
+            button(name.clone(), move || tab.navigate(path.clone(), &ready))
+                .when(!native, |v| v.role(AccessibilityRole::TreeItem))
+                .flex_1()
+                .h_full()
+                .min_w(px(0.0))
+                .justify_start()
+                .focusable(true)
+                .child(icon(
+                    RESOURCE_FOLDER,
+                    if depth == 0 {
+                        palette.accent_text
+                    } else {
+                        FOLDER_INK
+                    },
+                    15.0,
+                ))
+                .child(label(name, 11.0, 570, palette.ink).number_of_lines(1))
+                .child(view().flex_1())
+                .child(label(count.to_string(), 9.0, 500, palette.faint)),
+        )
 }
 
 fn resource_list(
@@ -859,38 +918,36 @@ fn resource_item(
     let checkbox = {
         let target = target.clone();
         let marked = selected.clone();
-        let checked = selected.clone();
-        button(format!("选择 {name}"), move || {
-            items.with(|rows| {
-                if rows.get(index).is_some_and(|item| item.target == target) {
-                    tab.selection
-                        .update(|selection| selection.select(rows, index, true, false));
-                }
-            });
-        })
-        .role(AccessibilityRole::Checkbox)
-        .accessibility_state(move || AccessibilityState {
-            checked: Some(checked_state(checked())),
-            ..Default::default()
-        })
-        .test_id("rsb-resource-check")
-        .focusable(true)
-        .w(px(17.0))
-        .h(px(17.0))
-        .flex_shrink_0()
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(move || {
-            rgb(if marked() {
-                palette.accent_soft
-            } else {
-                palette.surface
+        nsh_checkbox()
+            .accessibility_label(SharedString::from(format!("选择 {name}")))
+            .checked(selected.clone())
+            .on_change(move |_: &bool| {
+                items.with(|rows| {
+                    if rows.get(index).is_some_and(|item| item.target == target) {
+                        tab.selection
+                            .update(|selection| selection.select(rows, index, true, false));
+                    }
+                });
             })
-        })
-        .child(when(selected.clone(), move || {
-            label("✓", 12.0, 690, palette.accent_text)
-        }))
+            .test_id("rsb-resource-check")
+            .items_center()
+            .justify_center()
+            .w(px(17.0))
+            .h(px(17.0))
+            .flex_shrink_0()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .bg(move || {
+                rgb(if marked() {
+                    palette.accent_soft
+                } else {
+                    palette.surface
+                })
+            })
+            .indicator(when(selected.clone(), move || {
+                label("✓", 12.0, 690, palette.accent_text)
+            }))
     };
     let subtitle = (!sub.is_empty()).then(|| {
         label(sub, 10.0, 500, palette.muted)
@@ -1287,6 +1344,10 @@ fn definition_fields(tab: RsbTab, palette: Palette) -> View {
         ("语言（可留空）", |e| &e.language, |e| &mut e.language),
         ("父图集 ID（可留空）", |e| &e.parent, |e| &mut e.parent),
     ];
+    let atlas = move || {
+        tab.draft
+            .with(|draft| draft.as_ref().is_some_and(|d| d.entry.atlas))
+    };
     view()
         .gap(px(8.0))
         .child(
@@ -1305,47 +1366,26 @@ fn definition_fields(tab: RsbTab, palette: Palette) -> View {
                 })),
         )
         .child(
-            button("这是父图集", move || {
-                tab.draft.update(|draft| {
-                    if let Some(draft) = draft {
-                        draft.entry.atlas = !draft.entry.atlas;
-                    }
+            nsh_checkbox()
+                .accessibility_label("这是父图集")
+                .checked(atlas)
+                .on_change(move |checked: &bool| {
+                    tab.draft.update(|draft| {
+                        if let Some(draft) = draft {
+                            draft.entry.atlas = *checked;
+                        }
+                    })
                 })
-            })
-            .role(AccessibilityRole::Checkbox)
-            .accessibility_state(move || AccessibilityState {
-                checked: Some(
-                    if tab
-                        .draft
-                        .with(|draft| draft.as_ref().is_some_and(|d| d.entry.atlas))
-                    {
-                        nsh_core::Checked::True
-                    } else {
-                        nsh_core::Checked::False
-                    },
-                ),
-                disabled: tab.busy(),
-                ..Default::default()
-            })
-            .h(px(29.0))
-            .justify_start()
-            .focusable(true)
-            .disabled(move || tab.busy())
-            .child(dynamic(move || {
-                label(
-                    if tab
-                        .draft
-                        .with(|draft| draft.as_ref().is_some_and(|d| d.entry.atlas))
-                    {
-                        "☑  这是父图集"
-                    } else {
-                        "☐  这是父图集"
-                    },
-                    12.0,
-                    580,
-                    palette.ink,
-                )
-            })),
+                .h(px(29.0))
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .gap(px(6.0))
+                .disabled(move || tab.busy())
+                .indicator(dynamic(move || {
+                    label(if atlas() { "☑" } else { "☐" }, 12.0, 580, palette.ink)
+                }))
+                .child(label("这是父图集", 12.0, 580, palette.ink)),
         )
         .child(when(
             move || {

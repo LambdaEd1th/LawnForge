@@ -44,12 +44,18 @@ async function run(engine, launchOptions) {
       }
       await panel.waitFor({ state: open ? 'visible' : 'hidden' });
     }
-    async function pick(name, data) {
+    async function pick(name, data, viaMenu = false) {
       const empty = id('rton-open-empty');
       const emptyVisible = await empty.isVisible();
-      if (!emptyVisible) await drawer(true);
+      if (viaMenu) {
+        await drawer(false);
+        await id('rton-new-menu').click();
+        await page.getByTestId('rton-open-menu').waitFor();
+      } else if (!emptyVisible) {
+        await drawer(true);
+      }
       const choosing = page.waitForEvent('filechooser');
-      await (emptyVisible ? empty : action('rton-open')).click();
+      await (viaMenu ? page.getByTestId('rton-open-menu') : emptyVisible ? empty : action('rton-open')).click();
       await (await choosing).setFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(data) });
       // File List is an accessible modal in its own NSH layer.
       const files = page.getByTestId('rton-file-sheet');
@@ -139,7 +145,7 @@ async function run(engine, launchOptions) {
     // Tab and tool navigation must never unmount the built-in Editor.
     const firstEditor = await editor().elementHandle();
     await id('rton-new-menu').click();
-    await app.getByRole('button', { name: /新建空白.*JSON.*文件/ }).click();
+    await page.getByRole('menuitem', { name: /新建空白.*JSON.*文件/ }).click();
     await app.getByRole('tab', { name: 'untitled-2.json', exact: true }).waitFor();
     await app.getByRole('tab', { name: 'typing.yaml', exact: true }).click();
     assert.equal(await firstEditor.evaluate(el => el.isConnected), true);
@@ -165,7 +171,7 @@ async function run(engine, launchOptions) {
     // produced file as binary and switch back to its structured representation.
     const marker = 'raw-payload-xyz-xyz';
     const value = { name: '向日葵', levels: [1, 2, 3], marker };
-    await pick('roundtrip.json', JSON.stringify(value, null, 2));
+    await pick('roundtrip.json', JSON.stringify(value, null, 2), true);
     await drawer(true);
     const binary = await download(action('rton-export-binary'), 'roundtrip.rton');
     await drawer(false);

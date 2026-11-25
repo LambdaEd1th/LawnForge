@@ -287,7 +287,12 @@ test("shows RTON Inspector properties and expands a branch on native desktop", a
   await app.press(app.texts().includes("Validate") ? "Validate" : "校验");
   await app.waitFor("id:rton-inspector-properties");
   expect(app.shows("id:rton-index-panel")).toBe(false);
-  await app.press("id:rton-inspector-index-tab");
+  await app.press("id:rton-inspector-properties-tab");
+  await app.keyboard.press("right");
+  await app.waitFor("id:rton-index-panel");
+  await app.keyboard.press("left");
+  await app.waitFor("id:rton-inspector-properties");
+  await app.keyboard.press("right");
   await app.waitFor("id:rton-index-panel");
   expect(app.shows("text:leaf")).toBe(false);
   await app.press("$.nested#0");
@@ -302,7 +307,7 @@ test("jumps from an RTON Inspector match to native editor source", async () => {
   await app.press("RTON Editor");
   await app.press("id:rton-new-menu");
   await app.press("id:rton-new-json");
-  await app.type("id:rton-code-editor-1", '{\n  "needle": "sunflower"\n}');
+  await app.type("id:rton-code-editor-1", '{\n  "🌻": 0, "needle": "sunflower"\n}');
   await app.press("id:tool-drawer-handle");
   await app.press(app.texts().includes("Validate") ? "Validate" : "校验");
   await app.press("id:rton-inspector-index-tab");
@@ -310,11 +315,14 @@ test("jumps from an RTON Inspector match to native editor source", async () => {
   await app.type("id:rton-index-search", "sunflower");
   await app.waitFor("id:rton-index-match");
   await app.press("id:rton-index-match");
+  expect(app.shows("id:rton-inspector-sheet")).toBe(true);
+  await app.press("id:rton-close-index");
   await app.waitFor("id:rton-inspector-sheet", { state: "gone" });
   await app.press("id:tool-drawer-handle");
   await app.waitFor("id:rton-caret");
+  // The preceding 🌻 takes two UTF-16 units. The quote before needle is column 12.
   expect(app.texts().some(text =>
-    /Ln 2, Col 3|第 2 行，第 3 列/.test(text.replace(/[\u2066-\u2069]/g, "")),
+    /Ln 2, Col 12|第 2 行，第 12 列/.test(text.replace(/[\u2066-\u2069]/g, "")),
   )).toBe(true);
 });
 
@@ -357,17 +365,22 @@ test("jumps from an RTON Inspector match to native binary bytes", async () => {
   await app.type("id:rton-index-search", "leaf");
   await app.waitFor("id:rton-index-match");
   await app.press("id:rton-index-match");
+  // Standard RTON places the nested `true` tag at byte 0x17 in this fixture.
+  await app.waitFor("text:/^00000017 · 01 · /");
+  expect(app.shows("id:rton-inspector-sheet")).toBe(true);
+  // Moving backward from the focused match reaches the preceding Clear button.
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:rton-index-match", { state: "gone" });
+  expect(app.value("id:rton-index-search")).toBe("");
+  await app.press("id:rton-close-index");
   await app.waitFor("id:rton-inspector-sheet", { state: "gone" });
-  await app.waitFor("text:0x01");
-  const selected = app.texts()
-    .map(text => text.replace(/[\u2066-\u2069]/g, ""))
-    .find(text => /^[0-9A-F]{8} · 01 · /.test(text));
-  expect(Boolean(selected)).toBe(true);
-  const offset = Number.parseInt(selected!.slice(0, 8), 16);
+  const byte = "id:rton-hex-byte-" + 0x17;
+  await app.press(byte);
   await app.keyboard.press("0");
   await app.keyboard.press("0");
-  await app.press("id:rton-hex-byte-" + offset);
-  await app.waitFor("text:0x00");
+  await app.press(byte);
+  await app.waitFor("text:/^00000017 · 00 · /");
 });
 
 test("keeps native RTON mode clear with the encrypted output option", async () => {
