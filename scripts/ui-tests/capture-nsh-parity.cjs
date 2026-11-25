@@ -105,6 +105,8 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
         topbar: await topbar.boundingBox(),
         drawerHandle,
         drawerHandleBox: drawerHandle ? await handle.boundingBox() : null,
+        drawerHandlePreference: drawerHandle ? await page.evaluate(() =>
+          localStorage.getItem('ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1')) : null,
       });
     };
     const navigate = async (slug, label) => {
