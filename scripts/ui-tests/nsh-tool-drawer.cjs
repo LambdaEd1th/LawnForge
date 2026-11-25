@@ -5,6 +5,18 @@ const { chromium, webkit } = require('playwright');
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const positionKey = 'ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1';
 
+async function openTool(page, name) {
+  const sidebar = page.getByTestId('toolkit-sidebar');
+  const toggle = page.getByTestId('toolkit-nav-toggle');
+  await toggle.waitFor();
+  // The node stays mounted while closed. After a breakpoint crossing, wait
+  // for the deferred shell layout before deciding whether it needs opening.
+  await page.waitForFunction(() => Math.round(document.querySelector('[data-testid="toolkit-sidebar"]')
+    ?.getBoundingClientRect().width) === (innerWidth <= 1200 ? Math.min(280, innerWidth - 34) : 256));
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  await sidebar.getByRole('button', { name, exact: true }).click();
+}
+
 async function checkPosition(browser) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'en-US' });
   try {
@@ -17,10 +29,7 @@ async function checkPosition(browser) {
     const equalY = (actual, expected, label) =>
       assert.ok(Math.abs(actual - expected) <= 1, `${label}: got y=${actual}, expected ${expected}`);
     const go = async (name, workspace) => {
-      const sidebar = id('toolkit-sidebar');
-      await id('toolkit-nav-toggle').waitFor();
-      if (!(await sidebar.isVisible())) await id('toolkit-nav-toggle').click();
-      await sidebar.getByRole('button', { name, exact: true }).click();
+      await openTool(page, name);
       const handle = id(workspace).getByTestId('tool-drawer-handle');
       await handle.waitFor();
       await settle();
@@ -103,12 +112,7 @@ async function check(engine) {
     const focus = name => page.waitForFunction(
       name => document.activeElement?.getAttribute('data-testid') === name, name,
     );
-    const go = async name => {
-      const sidebar = id('toolkit-sidebar');
-      await id('toolkit-nav-toggle').waitFor();
-      if (!(await sidebar.isVisible())) await id('toolkit-nav-toggle').click();
-      await sidebar.getByRole('button', { name, exact: true }).click();
-    };
+    const go = name => openTool(page, name);
     const handle = workspace => id(workspace).getByTestId('tool-drawer-handle');
 
     await page.goto(url);

@@ -28,7 +28,9 @@ async function controls(page, engine) {
     const sidebar = id('toolkit-sidebar');
     const toggle = id('toolkit-nav-toggle');
     await toggle.waitFor();
-    if (!await sidebar.isVisible()) await toggle.click();
+    await page.waitForFunction(() => Math.round(document.querySelector('[data-testid="toolkit-sidebar"]')
+      ?.getBoundingClientRect().width) === (innerWidth <= 1200 ? Math.min(280, innerWidth - 34) : 256));
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await button(sidebar, name).click();
   };
   const pick = async (trigger, name, bytes) => {

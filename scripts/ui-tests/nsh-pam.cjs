@@ -168,7 +168,11 @@ async function check(engine, options) {
     assert.equal(Number((await frame.innerText()).split('/')[1]), total + 1);
     await button("Ed1th's PvZ Toolkit").click();
     await page.setViewportSize({ width: 390, height: 844 });
-    await id('toolkit-nav-toggle').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')
+      ?.getBoundingClientRect().width === 280);
+    const toggle = id('toolkit-nav-toggle');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    await toggle.click();
     await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
     await reopened.waitFor();
     await id('pam-gpu-ready').waitFor({ timeout: 45_000 });

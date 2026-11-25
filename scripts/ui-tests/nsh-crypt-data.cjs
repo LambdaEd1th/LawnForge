@@ -80,12 +80,19 @@ async function roundTrip(engine, options) {
     await page.getByRole('button', { name: '关闭 synthetic.bin.cdat', exact: true }).click();
     assert.equal(await page.getByRole('tab').count(), 1);
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')
+      ?.getBoundingClientRect().width === 280);
     await page.getByRole('button', { name: "Ed1th's PvZ Toolkit", exact: true }).click();
-    await page.getByRole('button', { name: '切换导航', exact: true }).click();
-    await page.getByTestId('toolkit-sidebar')
-      .getByRole('button', { name: 'Crypt-Data', exact: true }).click();
+    const sidebar = page.getByTestId('toolkit-sidebar');
+    const toggle = page.getByTestId('toolkit-nav-toggle');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    await toggle.click();
+    const mounted = await sidebar.elementHandle();
+    await sidebar.getByRole('button', { name: 'Crypt-Data', exact: true }).click();
     await page.getByRole('tab', { name: 'synthetic.bin', exact: true }).waitFor();
-    await page.getByTestId('toolkit-sidebar').waitFor({ state: 'detached' });
+    await sidebar.waitFor({ state: 'hidden' });
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.ok(await sidebar.evaluate((node, previous) => node === previous, mounted));
     if (screenshots && engine === chromium) {
       await page.screenshot({ path: join(screenshots, 'crypt-data-dark-390.png') });
     }

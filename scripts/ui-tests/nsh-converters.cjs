@@ -16,7 +16,9 @@ function helpers(page, label) {
   const button = name => page.getByRole('button', { name, exact: true });
   const tab = name => page.getByRole('tab', { name, exact: true });
   const route = async name => {
-    if (!await id('toolkit-sidebar').isVisible()) await id('toolkit-nav-toggle').click();
+    const toggle = id('toolkit-nav-toggle');
+    await toggle.waitFor();
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await id('toolkit-sidebar').getByRole('button', { name, exact: true }).click();
   };
   const pick = async (trigger, ...files) => {
@@ -95,6 +97,8 @@ async function smf(page, h) {
 
 async function compiled(page, h) {
   await page.setViewportSize({ width: 1440, height: 960 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')
+    ?.getBoundingClientRect().width === 256);
   await h.route('Compiled Text');
   await h.id('compiled-open').waitFor();
   await h.capture('compiled-empty');

@@ -39,7 +39,7 @@ function controls(page, engine) {
     // Wait for the Web shell before testing whether the sidebar opened
     // automatically at the current width.
     await toggle.waitFor();
-    if (!await sidebar.isVisible()) await toggle.click();
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await button(sidebar, name).click();
   };
   const pick = async (trigger, name, buffer) => {
@@ -353,6 +353,8 @@ async function archiveHandoffs(page, h, engine) {
   let downloads = 0;
   page.on('download', () => downloads++);
   await page.setViewportSize({ width: 1440, height: 960 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')
+    ?.getBoundingClientRect().width === 256);
   await h.route('PAK Archive');
   await h.pick(h.id('archive-open'), 'audio.pak', pakBytes);
   await h.id('archive-file-row').and(h.button(h.id('pak-workspace'), 'pak-audio.wem')).dblclick();

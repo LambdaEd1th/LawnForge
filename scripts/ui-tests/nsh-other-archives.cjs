@@ -50,7 +50,9 @@ function controls(page, engine, workspace) {
   const enter = name => row(name, true).dblclick();
   const route = async name => {
     const sidebar = page.getByTestId('toolkit-sidebar');
-    if (!await sidebar.isVisible()) await page.getByTestId('toolkit-nav-toggle').click();
+    const toggle = page.getByTestId('toolkit-nav-toggle');
+    await toggle.waitFor();
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await button(name, sidebar).click();
   };
   const pick = async (trigger, files) => {
@@ -230,6 +232,8 @@ async function dzip(page, h) {
 async function nested(page, h) {
   if (!await access(path('nested.rsb')).then(() => true, () => false)) return;
   await page.setViewportSize({ width: 1440, height: 960 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')
+    ?.getBoundingClientRect().width === 256);
   await h.route('RSB Archive');
   await h.pick(page.getByTestId('rsb-open'), [path('nested.rsb')]);
   await page.getByRole('tab', { name: 'nested.rsb', exact: true }).waitFor();
