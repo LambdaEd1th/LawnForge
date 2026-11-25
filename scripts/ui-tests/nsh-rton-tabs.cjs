@@ -6,6 +6,110 @@ const { chromium, webkit } = require('playwright');
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
 
+async function captureActiveTab(page, strip, engineName) {
+  if (!screenshots) return;
+  await page.mouse.move(2, 2);
+  await page.waitForFunction(() => {
+    const accent = document.querySelector('[data-testid="rton-tab-accent"]');
+    return accent && getComputedStyle(accent).opacity === '1';
+  });
+  const rail = await strip.boundingBox();
+  const tab = await strip.getByTestId('rton-tab-frame').first().boundingBox();
+  assert.ok(rail && tab);
+  const x = Math.floor(rail.x);
+  await mkdir(screenshots, { recursive: true });
+  await page.screenshot({
+    path: join(screenshots, `rton-tabs-${engineName}-dark-active.png`),
+    clip: { x, y: Math.floor(rail.y), width: Math.ceil(tab.x + tab.width - x + 3), height: Math.ceil(rail.height) },
+    animations: 'disabled',
+  });
+}
+
+async function checkLegacyRail(page, strip, engineName) {
+  await page.mouse.move(2, 2);
+  // Inactive fills and indicators fade, so wait for the resting state.
+  await page.waitForFunction(() => {
+    const frames = [...document.querySelectorAll('[data-testid="rton-tab-frame"]')];
+    const active = frames.find(frame => frame.querySelector('[role="tab"][aria-selected="true"]'));
+    return frames.length === 3 && active && frames.every(frame => {
+      const accent = frame.querySelector('[data-testid="rton-tab-accent"]');
+      const close = frame.querySelector('[role="button"]');
+      const expected = Number(frame === active);
+      return accent && close
+        && Number(getComputedStyle(accent).opacity) === expected
+        && Number(getComputedStyle(close).opacity) === expected;
+    });
+  });
+  const geometry = await strip.evaluate(root => {
+    const list = root.querySelector('[role="tablist"]');
+    const rect = el => el.getBoundingClientRect().toJSON();
+    const read = frame => {
+      const accent = frame.querySelector('[data-testid="rton-tab-accent"]');
+      const dot = frame.querySelector('[data-testid="rton-tab-dot"]');
+      const close = frame.querySelector('[role="button"]');
+      const style = getComputedStyle(frame);
+      return {
+        active: !!frame.querySelector('[role="tab"][aria-selected="true"]'),
+        box: rect(frame),
+        background: style.backgroundColor,
+        border: [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth],
+        corners: [style.borderTopLeftRadius, style.borderTopRightRadius,
+          style.borderBottomRightRadius, style.borderBottomLeftRadius],
+        accent: rect(accent),
+        accentOpacity: Number(getComputedStyle(accent).opacity),
+        accentColor: getComputedStyle(accent).backgroundColor,
+        dot: rect(dot),
+        dotColor: getComputedStyle(dot).backgroundColor,
+        close: rect(close),
+        closeOpacity: Number(getComputedStyle(close).opacity),
+      };
+    };
+    return {
+      rail: rect(root),
+      list: rect(list),
+      tabs: [...list.querySelectorAll('[data-testid="rton-tab-frame"]')].map(read),
+    };
+  });
+  const near = (actual, expected, message) => {
+    assert.ok(Math.abs(actual - expected) <= 1, `${message}: expected ${expected}, got ${actual}`);
+  };
+  const { rail, list, tabs } = geometry;
+  near(rail.height, 34, 'legacy rail height');
+  near(list.left - rail.left, 8, 'list inset');
+  near(tabs[0].box.left, list.left, 'first tab and list share a left edge');
+  near(rail.bottom - list.bottom, 1, 'list sits above the divider');
+  for (const [index, tab] of tabs.entries()) {
+    near(tab.box.height, 33, 'legacy tab height');
+    near(tab.box.bottom, list.bottom, 'tab is bottom-aligned');
+    if (index > 0) near(tab.box.left - tabs[index - 1].box.right, 1, 'gap between tabs');
+    assert.deepEqual(tab.border, ['0px', '0px', '0px', '0px']);
+    assert.deepEqual(tab.corners, ['8px', '8px', '0px', '0px']);
+    near(tab.dot.left - tab.box.left, 13, 'dot inset');
+    near(tab.dot.width, 6, 'dot width');
+    near(tab.dot.height, 6, 'dot height');
+    near(tab.close.width, 28, 'close hit width');
+    near(tab.close.height, 28, 'close hit height');
+    near(tab.box.right - tab.close.right, 3, 'close inset');
+    assert.equal(tab.closeOpacity, Number(tab.active), 'close button is hidden on unhovered inactive tabs');
+    if (tab.active) {
+      assert.equal(tab.background, 'rgb(39, 41, 43)');
+      assert.equal(tab.accentColor, 'rgb(51, 204, 187)');
+      assert.equal(tab.dotColor, 'rgb(51, 204, 187)');
+      near(tab.accent.left - tab.box.left, 10, 'accent start inset');
+      near(tab.box.right - tab.accent.right, 10, 'accent end inset');
+      near(tab.accent.height, 3, 'accent height');
+      near(tab.accent.bottom - list.bottom, 1, 'accent extends past the clipped edge');
+    } else {
+      assert.equal(tab.background, 'rgba(0, 0, 0, 0)', 'inactive tab has no card background');
+      assert.equal(tab.accentOpacity, 0);
+    }
+  }
+  if (screenshots) {
+    await mkdir(screenshots, { recursive: true });
+    await strip.screenshot({ path: join(screenshots, `rton-tabs-${engineName}-dark-rail.png`) });
+  }
+}
+
 async function touchScroll(browser) {
   const page = await browser.newPage({ locale: 'zh-CN', hasTouch: true, viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(12_000);
@@ -57,7 +161,7 @@ async function check(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
     ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
   try {
-    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 960 } });
+    const page = await browser.newPage({ locale: 'zh-CN', colorScheme: 'dark', viewport: { width: 1440, height: 960 } });
     page.setDefaultTimeout(12_000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -80,7 +184,9 @@ async function check(engine) {
       await page.keyboard.insertText(texts[i]);
       await editor().getByText(texts[i], { exact: true }).waitFor();
       elements.push(await editor().elementHandle());
+      if (i === 0) await captureActiveTab(page, strip, engine.name());
     }
+    await checkLegacyRail(page, strip, engine.name());
 
     async function order(indices) {
       const namesInOrder = indices.map(index => names[index]);
@@ -139,7 +245,7 @@ async function check(engine) {
     await strip.getByRole('button', { name: '关闭标签 ' + names[0], exact: true }).click();
     await page.getByText('放弃未保存的更改？', { exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    console.log(engine.name(), 'RTON stable-ID drag reorder, cancel, keyboard, compact layout and retained edits: OK');
+    console.log(engine.name(), 'RTON legacy rail, stable-ID drag reorder, cancel, keyboard, compact layout and retained edits: OK');
     if (engine === chromium) await touchScroll(browser);
   } finally {
     await browser.close();

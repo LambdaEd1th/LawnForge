@@ -8,12 +8,12 @@ use super::EDITOR_MODES;
 use crate::{
     i18n::RtonI18n as I18n,
     tab_order::{self, Insertion, TabOrder},
-    ui::{Palette, button, card, icon, label},
+    ui::{Palette, button, card, icon, icon_with_stroke, label},
     workspaces::rton::workspace::{RtonTab, RtonWorkspace, mode_name},
 };
 
-const GAP: f32 = 4.0;
-const TAB_HEIGHT: f32 = 32.0;
+const GAP: f32 = 1.0;
+const TAB_HEIGHT: f32 = 33.0;
 const PLUS: &str = "M12 5v14m-7-7h14";
 const CHEVRON: &str = "m6 9 6 6 6-6";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
@@ -23,10 +23,13 @@ pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f
     let reorder = TabOrder::new(state.tabs, |tab| tab.id, tab_width, GAP);
     let insertion = reorder.insertion();
     view()
-        .h(px(38.0))
+        .h(px(TAB_HEIGHT + 1.0))
         .flex_shrink_0()
         .flex_row()
-        .items_center()
+        .items_end()
+        // Keep the inset outside the Scroll so tab drag hit testing still
+        // starts at the first tab, even when the list has scrolled.
+        .px(px(8.0))
         .gap(px(6.0))
         .border_b_1()
         .border_color(rgb(palette.border))
@@ -36,9 +39,10 @@ pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f
                 .viewport(
                     scroll()
                         .horizontal()
-                        .h_full()
+                        .h(px(TAB_HEIGHT))
                         .flex_1()
                         .min_w(px(0.0))
+                        .scrollbar(false)
                         .role(AccessibilityRole::Tablist)
                         .label(i18n.t("tabs-open-files")),
                 )
@@ -86,11 +90,19 @@ pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f
                                             )
                                         })
                                         .test_id("rton-new")
-                                        .w(px(32.0))
-                                        .h(px(32.0))
+                                        .w(px(30.0))
+                                        .h(px(30.0))
+                                        .ml(px(2.0))
+                                        .mb(px(1.0))
+                                        .rounded(px(10.0))
+                                        .bg(rgba((palette.control << 8) | 0x94))
+                                        .hover(move |style| style.bg(rgb(palette.accent_soft)))
+                                        .focus_visible(move |style| {
+                                            style.bg(rgb(palette.accent_soft))
+                                        })
                                         .focusable(true)
                                         .disabled(move || state.busy.get())
-                                        .child(icon(PLUS, palette.muted, 15.0)),
+                                        .child(icon_with_stroke(PLUS, palette.muted, 16.0, 2.0)),
                                 )
                                 .child(super::new_menu(state, palette, i18n, CHEVRON)),
                         ),
@@ -147,7 +159,7 @@ fn mode_select(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                 card(palette, 9.0)
                     .test_id("rton-mode-select")
                     .w(px(86.0))
-                    .h(px(TAB_HEIGHT))
+                    .h(px(32.0))
                     .px(px(9.0))
                     .flex_row()
                     .items_center()
@@ -204,6 +216,7 @@ fn header(
     i18n: I18n,
 ) -> View {
     let activate = move || state.active.get() == Some(tab);
+    let lit_dot = move || activate() || tab.dirty.get();
     let name = file_paths::leaf_display_name(&tab.name.get_untracked());
     let select_tab = button(name.clone(), move || {
         if reorder.allows_press(tab.id) {
@@ -221,35 +234,79 @@ fn header(
     .min_w(px(0.0))
     .justify_start()
     .h_full()
-    .px(px(4.0))
+    .pl(px(13.0))
+    .pr(px(5.0))
+    .focus_visible(move |style| {
+        style
+            .rounded_tl(px(10.0))
+            .rounded_tr(px(8.0))
+            .inset_ring(px(2.0))
+            .inset_ring_color(rgba((palette.accent << 8) | 0x8a))
+    })
     .child(
         view()
+            .test_id("rton-tab-dot")
             .w(px(6.0))
             .h(px(6.0))
             .rounded(px(3.0))
             .flex_shrink_0()
             .bg(move || {
-                rgb(if activate() || tab.dirty.get() {
-                    palette.accent
+                if lit_dot() {
+                    rgb(palette.accent)
                 } else {
-                    palette.faint
-                })
+                    rgba((palette.muted << 8) | 0x6b)
+                }
+            })
+            .style_when(lit_dot, move |style| {
+                style.shadow([BoxShadow {
+                    blur: px(8.0),
+                    color: rgba((palette.accent << 8) | 0x6b).into(),
+                    ..Default::default()
+                }])
             }),
     )
-    .child(label(name.clone(), 12.0, 600, palette.ink).number_of_lines(1));
-    card(palette, 10.0)
+    .child(
+        label(name.clone(), 11.0, 700, palette.muted)
+            .flex_1()
+            .truncate()
+            .text_color(move || {
+                rgb(if activate() {
+                    palette.ink
+                } else {
+                    palette.muted
+                })
+            })
+            .group_hover(move |style| style.text_color(rgb(palette.ink))),
+    );
+    view()
+        .test_id("rton-tab-frame")
+        .group()
+        .relative()
+        .min_w(px(0.0))
         .w(px(width))
         .h(px(TAB_HEIGHT))
+        .rounded_tl(px(8.0))
+        .rounded_tr(px(8.0))
         .flex_shrink_0()
         .flex_row()
         .items_center()
-        .px(px(8.0))
+        .transition()
+        .duration(150.0)
         .style_when(move || reorder.dragging(tab.id), |style| style.opacity(0.5))
         .bg(move || {
-            rgb(if activate() {
-                palette.control_hover
+            if activate() {
+                rgb(palette.control_hover)
             } else {
-                palette.control
+                rgba(0)
+            }
+        })
+        .hover(move |style| {
+            style.bg(move || {
+                rgb(if activate() {
+                    palette.control_hover
+                } else {
+                    palette.control
+                })
             })
         })
         .child(reorder.handle(select_tab, tab.id))
@@ -257,21 +314,45 @@ fn header(
             button(format!("{} {name}", i18n.t("title-close-tab")), move || {
                 state.request_close(tab)
             })
-            .w(px(24.0))
+            .w(px(28.0))
             .h(px(28.0))
-            .child(icon(CLOSE, palette.muted, 12.0)),
+            .mr(px(3.0))
+            .flex_shrink_0()
+            .focusable(true)
+            .rounded(px(9.0))
+            .opacity(move || if activate() { 1.0_f32 } else { 0.0 })
+            .transition()
+            .duration(140.0)
+            .group_hover(|style| style.opacity(1.0))
+            .hover(move |style| style.bg(rgba((palette.control << 8) | 0xcc)))
+            .focus_visible(move |style| {
+                style
+                    .opacity(1.0)
+                    .inset_ring(px(2.0))
+                    .inset_ring_color(rgb(palette.accent))
+            })
+            .child(icon_with_stroke(CLOSE, palette.faint, 13.0, 2.0)),
         )
-        .child(when(activate, move || {
+        .child(
             view()
+                .test_id("rton-tab-accent")
                 .absolute()
-                .left(px(12.0))
-                .right(px(12.0))
-                .bottom(px(0.0))
-                .h(px(2.0))
-                .rounded(px(1.0))
-                .bg(rgb(palette.accent))
-                .pointer_events(PointerEvents::None)
-        }))
+                .left(px(10.0))
+                .right(px(10.0))
+                .bottom(px(-1.0))
+                .h(px(3.0))
+                .rounded_tl(px(3.0))
+                .rounded_tr(px(3.0))
+                .bg(rgb(if palette.dark {
+                    palette.accent
+                } else {
+                    palette.accent_text
+                }))
+                .opacity(move || if activate() { 1.0_f32 } else { 0.0 })
+                .transition_opacity()
+                .duration(150.0)
+                .pointer_events(PointerEvents::None),
+        )
         .child(tab_order::marker(
             insertion,
             tab.id,
