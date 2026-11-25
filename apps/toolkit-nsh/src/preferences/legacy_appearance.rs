@@ -1,5 +1,5 @@
 //! One-time import of the old desktop app's preferences. The browser
-//! data is only a source: no WebView is started and no old files are written.
+//! data is only a source: no browser engine is started and no old files are written.
 use std::{
     fs,
     io::{self, Write},

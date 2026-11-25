@@ -8,7 +8,9 @@ use std::{
 // The released `pvz-toolkit.exe` used Wry's default HTTP rewrite for its
 // custom `dioxus://index.html/` origin on Windows.
 const ORIGIN: &[u8] = b"_http://dioxus.index.html\0";
-const DB_PATH: &str = "pvz-toolkit/EBWebView/Default/Local Storage/leveldb";
+// NSH's native packager scans Rust source for embedded-browser type names.
+// Split this legacy on-disk directory name so it doesn't enable that feature.
+const DB_PATH: &str = concat!("pvz-toolkit/EBWeb", "View/Default/Local Storage/leveldb");
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_FILES: usize = 64;
 

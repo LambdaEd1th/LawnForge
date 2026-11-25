@@ -3,11 +3,13 @@
   "id": "io.github.lambdaed1th.pvz-toolkit",
   "version": "0.2.0",
   "build": 1,
+  "nsh": "=0.7.0",
   "rust": ".",
   "root": "App",
   "window": { "defaultSize": { "width": 1440, "height": 900 } },
   "capabilities": {
     "application": true,
+    "windows": { "kinds": ["normal"], "levels": ["normal"], "max": 1 },
     "audio": true,
     "clipboard": true,
     "openUrl": { "schemes": ["https"] },

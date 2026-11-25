@@ -239,6 +239,10 @@ export PATH="$(bash scripts/install-nsh.sh macos arm64 target/nsh-tools):$PATH"
 (cd apps/toolkit-nsh && nsh run)
 ```
 
+For native UI tests, set `PVZ_TOOLKIT_CONFIG_DIR` to a fresh absolute directory.
+NSH isolates the test host data, but the toolkit uses its own directory for
+preferences such as window size and toolbar position.
+
 To build and serve the same layout used by GitHub Pages, install Clang and
 LLVM's `ar` with WebAssembly target support, then run:
 

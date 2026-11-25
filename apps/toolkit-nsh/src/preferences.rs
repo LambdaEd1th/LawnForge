@@ -195,7 +195,7 @@ mod window_size {
         desktop::{WindowFrame, WindowMode},
         element::{
             Spawned,
-            desktop::{display, main_window},
+            desktop::{current_window, display},
             stored,
         },
         prelude::*,
@@ -237,7 +237,7 @@ mod window_size {
     }
 
     pub(crate) fn mount() {
-        let main = main_window();
+        let main = current_window();
         let saved = read(Preference::WindowSize)
             .as_deref()
             .and_then(WindowSize::parse);

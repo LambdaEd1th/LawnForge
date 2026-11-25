@@ -1,7 +1,7 @@
 import { open, test } from "nsh/test";
 import { platform } from "process";
 
-// The NSH 0.6 native IME driver sends AppKit NSTextInputClient operations.
+// The NSH native IME driver sends AppKit NSTextInputClient operations.
 const appKitTest = platform === "macos" ? test : test.skip;
 
 appKitTest("applies PAM frame source after cancelling AppKit marked text", async () => {

@@ -11,7 +11,7 @@ test("opens the About and settings pages on the native desktop", async () => {
   await app.setViewport(1440, 960);
   await app.press("id:toolkit-nav-about");
   await app.waitFor("id:toolkit-about");
-  expect(app.texts()).toContain("Native Shell 0.6");
+  expect(app.texts()).toContain("Native Shell 0.7.0");
   await app.press("id:toolkit-settings-open");
   await app.waitFor("id:toolkit-settings-language");
   await app.waitFor("id:toolkit-settings-update");
@@ -422,7 +422,7 @@ test("keeps the native RTON code editor and undo history on navigation", async (
   await app.waitFor("text:abc中文");
 });
 
-// NSH 0.6's native IME driver uses AppKit's NSTextInputClient; GTK does
+// NSH's native IME driver uses AppKit's NSTextInputClient; GTK does
 // not expose this operation to nsh/test.
 const appKitTest = platform === "macos" ? test : test.skip;
 appKitTest("preserves the RTON caret through AppKit marked text and cancellation", async () => {
@@ -598,6 +598,7 @@ test("jumps from an RTON Inspector match to native binary bytes", async () => {
   await app.type("id:rton-code-editor-1", '{"nested":{"leaf":true}}');
   await selectRtonMode(app, "RTON");
   await app.waitFor("id:rton-hex-grid");
+  await app.press("id:tool-drawer-handle");
   await app.press("id:rton-inspector");
   await app.press("id:rton-inspector-index-tab");
   await app.waitFor("id:rton-index-count");

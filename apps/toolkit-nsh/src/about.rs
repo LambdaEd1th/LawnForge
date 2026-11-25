@@ -9,14 +9,6 @@ use crate::{
 const REPOSITORY: &str = "https://github.com/LambdaEd1th/ed1ths-pvz-toolkit";
 const PROFILE: &str = "https://space.bilibili.com/8217621";
 const AVATAR: &str = "https://github.com/LambdaEd1th.png?size=192";
-const TECHNOLOGIES: [&str; 6] = [
-    "Rust",
-    "Native Shell 0.6",
-    "WGPU 30",
-    "WebAssembly",
-    "Serde",
-    "WebGPU",
-];
 const CREDITS: [(&str, &str, &str); 3] = [
     (
         "Twinning",
@@ -248,6 +240,14 @@ fn maintainer(palette: Palette, i18n: I18n, narrow: bool) -> View {
 }
 
 fn stack(palette: Palette, i18n: I18n, narrow: bool) -> View {
+    let technologies: [SharedString; 6] = [
+        "Rust".into(),
+        format!("Native Shell {}", nsh_core::element::description::VERSION).into(),
+        "WGPU 30".into(),
+        "WebAssembly".into(),
+        "Serde".into(),
+        "WebGPU".into(),
+    ];
     panel(palette, narrow)
         .min_h(px(if narrow { 205.0 } else { 250.0 }))
         .child(kicker(palette, i18n.t("about-tech-stack")))
@@ -257,7 +257,7 @@ fn stack(palette: Palette, i18n: I18n, narrow: bool) -> View {
                 .flex_row()
                 .flex_wrap()
                 .gap(px(7.0))
-                .children(TECHNOLOGIES.map(|label| chip(palette, label, true))),
+                .children(technologies.map(|label| chip(palette, label, true))),
         )
         .child(view().flex_1())
         .child(body(palette, i18n.t("about-tech-body")))

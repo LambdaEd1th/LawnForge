@@ -99,7 +99,7 @@ async function check(engine) {
     const about = id('toolkit-about');
     await about.waitFor();
     assert.equal(await about.getByTestId('toolkit-about-format').count(), 14);
-    assert.ok(await about.getByText('Native Shell 0.6', { exact: true }).isVisible());
+    assert.ok(await about.getByText('Native Shell 0.7.0', { exact: true }).isVisible());
     await capture('about-desktop');
     await popup(id('toolkit-repository'), repository);
     await popup(about.getByRole('link', { name: 'Twinning', exact: true }), 'https://github.com/twinstar6980/Twinning');

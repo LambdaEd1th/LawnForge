@@ -730,8 +730,10 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n, narrow: bool) -> View
                         "logs-copy"
                     };
                     action(palette, i18n.t(key), false, move || {
-                        set_clipboard(state.logs.with(|lines| lines.join("\n")));
-                        state.copied.set(true);
+                        let write = set_clipboard(state.logs.with(|lines| lines.join("\n")));
+                        drop(spawn(async move {
+                            state.copied.set(write.await != ClipboardWrite::Failed);
+                        }));
                     })
                     .disabled(disabled)
                     .test_id("toolkit-logs-copy")

@@ -131,7 +131,7 @@ impl Grid {
             .current
             .with_untracked(|doc| doc.as_ref()?.range_to_vec(span.start, span.end));
         if let Some(data) = data {
-            set_clipboard(match cursor.lane {
+            let write = set_clipboard(match cursor.lane {
                 Lane::Hex => data
                     .iter()
                     .map(|byte| format!("{byte:02X}"))
@@ -139,6 +139,9 @@ impl Grid {
                     .join(" "),
                 Lane::Ascii => data.into_iter().map(char::from).collect(),
             });
+            drop(spawn(async move {
+                let _ = write.await;
+            }));
             if cut {
                 self.clear();
             }

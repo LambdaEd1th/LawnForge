@@ -37,6 +37,17 @@ async function run(engine) {
     const page = await browser.newPage({
       locale: 'en-US', colorScheme: 'dark', viewport: { width: 390, height: 844 }, acceptDownloads: true,
     });
+    await page.addInitScript(() => {
+      // NSH tries the synchronous copy command first during a key press.
+      // Force the browser API fallback so both engines use a test clipboard.
+      const execCommand = document.execCommand;
+      document.execCommand = function (command, ...args) {
+        return command === 'copy' ? false : execCommand.call(this, command, ...args);
+      };
+      Object.defineProperty(navigator.clipboard, 'writeText', {
+        async value(text) { window.rtonHexCopied = text; },
+      });
+    });
     page.setDefaultTimeout(15_000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -111,6 +122,12 @@ async function run(engine) {
     }
 
     // Focusing the grid without another byte click keeps the jump selection.
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.press('Control+c');
+    const selected = [...binary.subarray(offset, offset + 2)]
+      .map(value => value.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+    await page.waitForFunction(expected => window.rtonHexCopied === expected, selected);
+    await page.keyboard.press('ArrowLeft');
     await page.keyboard.type('80');
     await byte.getByText('80', { exact: true }).waitFor();
     await openToolbar();
@@ -122,7 +139,7 @@ async function run(engine) {
     expected[offset] = 0x80;
     assert.deepEqual(await readFile(await download.path()), expected);
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()} RTON binary Inspector: exact duplicate-key offset, virtual scroll, focus and unchanged surrounding bytes passed`);
+    console.log(`${engine.name()} RTON binary Inspector: exact duplicate-key offset, virtual scroll, focus, hex clipboard and unchanged surrounding bytes passed`);
   } finally {
     await browser.close();
   }

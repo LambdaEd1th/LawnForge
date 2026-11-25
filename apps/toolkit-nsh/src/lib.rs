@@ -88,5 +88,24 @@ fn register_linux_components(components: &nsh_platform_linux::Components) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    shell::shell()
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    {
+        use nsh_core::{
+            desktop::QuitMode,
+            element::desktop::{set_quit_mode, window},
+        };
+
+        // NSH 0.7's desktop host is invisible. Keep one real window and
+        // retain the standalone app's close-to-quit behavior.
+        set_quit_mode(QuitMode::LastWindowClosed);
+        window()
+            .id("main")
+            .title("Ed1th's PvZ Toolkit")
+            .default_size(size(px(1440.0), px(900.0)))
+            .content(shell::shell)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        shell::shell()
+    }
 }
