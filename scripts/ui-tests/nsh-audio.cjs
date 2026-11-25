@@ -78,23 +78,58 @@ async function wem(page, h) {
   await h.pick(h.id('wem-open'), 'tone.wav', wav);
   await h.id('wem-ready').waitFor();
   assert.equal(await h.id('wem-duration').innerText(), '0:05');
-  await h.id('wem-mute').click();
-  await h.id('wem-play').click();
+  const transport = page.getByRole('group', { name: '音频播放控制', exact: true });
+  const sound = page.getByRole('slider', { name: '音量', exact: true });
+  const mute = h.id('wem-mute');
+  const play = h.id('wem-play');
+  const volumeIs = async value => sound.and(page.locator('[aria-valuenow="' + value + '"]')).waitFor();
+  const muteIs = async label => mute.and(page.getByRole('button', { name: label, exact: true })).waitFor();
+  await transport.press('m');
+  await muteIs('取消静音');
+  await volumeIs(100); // A mute toggle doesn't move the volume slider.
+  await transport.press('k');
   await h.id('wem-playing').waitFor();
   const position = h.id('wem-position');
   await position.filter({ hasText: '0:01' }).waitFor();
   await h.id('wem-rate').click();
   assert.match(await h.id('wem-rate').innerText(), /1\.25/);
+  assert.equal(await h.id('wem-rate').getAttribute('aria-label'), '播放速度 1.25×');
   await h.route('PAK Archive');
   await h.route('WEM Audio');
   await h.id('wem-paused').waitFor();
+  const at = text => position.filter({ hasText: new RegExp(`^${text}$`) }).waitFor();
+  await transport.press('End');
+  await at('0:05');
+  await transport.press('ArrowLeft');
+  await at('0:00');
+  await transport.press('ArrowRight');
+  await at('0:05');
+  await transport.press('Home');
+  await at('0:00');
   const seek = h.id('wem-seek');
   await seek.waitFor();
   // Seek while paused, so the retained position is independent of clocks.
   const area = await seek.boundingBox();
   assert.ok(area?.width > 30);
   await page.mouse.click(area.x + 0.74 * area.width, area.y + area.height / 2);
-  await position.filter({ hasText: '0:03' }).waitFor();
+  await at('0:03');
+
+  // Stock slider keys must not fall through to the transport. Zero mutes;
+  // switching mute off restores the most recent nonzero level for this tab.
+  await sound.press('End');
+  await sound.press('ArrowLeft');
+  await volumeIs(99);
+  await sound.press('Home');
+  await volumeIs(0);
+  await muteIs('取消静音');
+  await at('0:03');
+  await transport.press('m');
+  await muteIs('静音');
+  await volumeIs(99);
+  await mute.press('Space');
+  await muteIs('取消静音');
+  assert.equal(await play.getAttribute('aria-label'), '播放', 'Space on the mute button must not play audio');
+  await volumeIs(99);
 
   const format = page.getByRole('combobox', { name: '输出格式', exact: true });
   const selectedFormat = name => format.getByText(name, { exact: true });
@@ -137,6 +172,13 @@ async function wem(page, h) {
   await h.id('wem-save').waitFor({ state: 'hidden' });
   await h.pick(h.id('wem-open-tab'), 'tone.wem', wire);
   await h.id('wem-ready').waitFor();
+  await volumeIs(100);
+  await muteIs('静音');
+  const workspace = h.id('wem-workspace');
+  await workspace.getByRole('tab', { name: 'tone.wav', exact: true }).click();
+  await volumeIs(99);
+  await muteIs('取消静音');
+  await workspace.getByRole('tab', { name: 'tone.wem', exact: true }).click();
   await h.select('输出格式', 'WAV 音频');
   await h.id('wem-convert').click();
   const restored = await h.download(h.id('wem-save'), 'tone.wav');

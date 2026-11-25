@@ -113,6 +113,16 @@ the edited document on a background worker. Drag document tabs to reorder
 them without switching editors. After **Validate**, the Inspector can search
 keys, paths, and values, and jump to a result in the source text.
 
+In PAK and DZip, right-click a file or folder to select it and open its
+actions. The file list's blank area also has a menu, including when the
+directory is empty or a search has no matches. PAK uses that menu to create
+a folder at the current path.
+
+In WEM, focus the playback controls to use Space or K to play and pause,
+Left and Right to skip five seconds, Home and End to jump to either end, and
+M to mute. Sliders and buttons keep their usual keyboard behavior. Unmuting
+after setting the volume to zero restores the last audible level for that tab.
+
 The shell and workspaces share the color, typography, button and drawer
 components in `apps/toolkit-nsh/src/`. Both desktop and Web use these Rust
 views; the legacy interface and its CSS remain available in Git history for

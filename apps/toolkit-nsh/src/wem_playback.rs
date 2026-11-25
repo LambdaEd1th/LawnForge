@@ -262,14 +262,52 @@ struct Engine {
     _source: Source,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PreviewVolume {
+    pub level: f32,
+    pub muted: bool,
+    last_audible: f32,
+}
+
+impl Default for PreviewVolume {
+    fn default() -> Self {
+        Self {
+            level: 1.0,
+            muted: false,
+            last_audible: 1.0,
+        }
+    }
+}
+
+impl PreviewVolume {
+    fn set_level(&mut self, level: f32) {
+        self.level = level.clamp(0.0, 1.0);
+        self.muted = self.level == 0.0;
+        if !self.muted {
+            self.last_audible = self.level;
+        }
+    }
+
+    fn toggle_mute(&mut self) {
+        if self.muted && self.level == 0.0 {
+            self.set_level(self.last_audible.max(0.1));
+        } else {
+            self.muted = !self.muted;
+        }
+    }
+
+    fn gain(self) -> f32 {
+        if self.muted { 0.0 } else { self.level }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Playback {
     engine: Stored<Option<Engine>>,
     pub state: Signal<ViewState>,
     pub active: Signal<bool>,
     pub desired: Signal<bool>,
-    pub volume: Signal<f32>,
-    pub muted: Signal<bool>,
+    pub volume: Signal<PreviewVolume>,
     pub rate: Signal<f32>,
     pub waveform: Signal<Option<[f32; BARS]>>,
 }
@@ -299,8 +337,7 @@ impl Playback {
                 ..Default::default()
             }),
             desired: signal(false),
-            volume: signal(1.0),
-            muted: signal(false),
+            volume: signal(PreviewVolume::default()),
             rate: signal(1.0),
             waveform: signal(waveform),
         };
@@ -419,15 +456,14 @@ impl Playback {
     }
 
     pub fn set_volume(self, volume: f32) {
-        batch(|| {
-            self.volume.set(volume.clamp(0.0, 1.0));
-            self.muted.set(false);
+        if volume.is_finite() {
+            self.volume.update(|state| state.set_level(volume));
             self.apply_settings();
-        });
+        }
     }
 
     pub fn toggle_mute(self) {
-        self.muted.update(|muted| *muted = !*muted);
+        self.volume.update(PreviewVolume::toggle_mute);
         self.apply_settings();
     }
 
@@ -443,16 +479,44 @@ impl Playback {
 
     fn apply_settings(self) {
         let rate = self.rate.get_untracked();
-        let volume = if self.muted.get_untracked() {
-            0.0
-        } else {
-            self.volume.get_untracked()
-        };
+        let volume = self.volume.get_untracked().gain();
         self.call(|player| {
             let mut settings = player.settings();
             settings.rate = rate;
             settings.volume = volume;
             player.set_settings(settings);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PreviewVolume;
+
+    #[test]
+    fn manual_mute_keeps_slider_level_and_zero_remembers_the_last_audible_level() {
+        let mut volume = PreviewVolume::default();
+        volume.set_level(0.41);
+        volume.toggle_mute();
+        assert!(volume.muted);
+        assert_eq!(volume.level, 0.41);
+        assert_eq!(volume.gain(), 0.0);
+        volume.toggle_mute();
+        assert_eq!(volume.gain(), 0.41);
+        volume.set_level(0.0);
+        assert!(volume.muted);
+        assert_eq!(volume.gain(), 0.0);
+        volume.toggle_mute();
+        assert!(!volume.muted);
+        assert_eq!(volume.gain(), 0.41);
+    }
+
+    #[test]
+    fn unmuting_zero_restores_at_least_ten_percent() {
+        let mut volume = PreviewVolume::default();
+        volume.set_level(0.04);
+        volume.set_level(0.0);
+        volume.toggle_mute();
+        assert_eq!(volume.gain(), 0.1);
     }
 }

@@ -1,5 +1,5 @@
 use nsh_base::{SelectItem, SliderValue, slider};
-use nsh_core::prelude::*;
+use nsh_core::{keymap::Keystroke, prelude::*};
 use wem_audio_worker::ExportTarget;
 use wem_tool::model::{self, TargetOption};
 
@@ -634,13 +634,8 @@ fn controls(palette: Palette, playback: Playback, wide: bool) -> View {
             })
         })
     };
-    let volume = move || {
-        SliderValue::Single(if playback.muted.get() {
-            0.0
-        } else {
-            playback.volume.get() as f64 * 100.0
-        })
-    };
+    let volume =
+        move || SliderValue::Single((f64::from(playback.volume.get().level) * 100.0).round());
     let timeline = view()
         .flex_row()
         .items_center()
@@ -710,7 +705,7 @@ fn controls(palette: Palette, playback: Playback, wide: bool) -> View {
         .child(
             button("", move || playback.toggle_mute())
                 .label(move || {
-                    SharedString::from(if playback.muted.get() {
+                    SharedString::from(if playback.volume.get().muted {
                         "取消静音"
                     } else {
                         "静音"
@@ -722,7 +717,11 @@ fn controls(palette: Palette, playback: Playback, wide: bool) -> View {
                 .test_id("wem-mute")
                 .child(dynamic(move || {
                     icon(
-                        if playback.muted.get() { MUTED } else { VOLUME },
+                        if playback.volume.get().muted {
+                            MUTED
+                        } else {
+                            VOLUME
+                        },
                         palette.muted,
                         14.0,
                     )
@@ -738,6 +737,7 @@ fn controls(palette: Palette, playback: Playback, wide: bool) -> View {
         )))
         .child(
             button("切换播放速度", move || playback.cycle_rate())
+                .label(move || SharedString::from(format!("播放速度 {}×", playback.rate.get())))
                 .w(px(49.0))
                 .h(px(29.0))
                 .rounded(px(7.0))
@@ -753,18 +753,48 @@ fn controls(palette: Palette, playback: Playback, wide: bool) -> View {
         .items_center()
         .gap(px(6.0))
         .justify_between();
+    let focused = signal(false);
+    let shortcuts = KeyCapture::keys(
+        [
+            "space", "k", "shift+k", "left", "right", "m", "shift+m", "home", "end",
+        ]
+        .map(|key| Keystroke::parse_with(key, false).expect("WEM playback shortcut")),
+    );
     card(palette, 12.0)
         .p(px(7.0))
         .gap(px(7.0))
         .focusable(true)
         .role(AccessibilityRole::Group)
         .label("音频播放控制")
-        .on_key_down(move |event: &KeyEvent| match event.key.as_str() {
-            "Space" | " " => playback.toggle(),
-            "ArrowLeft" => playback.relative_seek(-5.0),
-            "ArrowRight" => playback.relative_seek(5.0),
-            "m" | "M" => playback.toggle_mute(),
-            _ => {}
+        .on_focus(move || focused.set(true))
+        .on_blur(move || focused.set(false))
+        // Capture only when the group owns focus. The nested sliders
+        // and buttons keep their own arrow keys and activation.
+        .capture_keys(move || {
+            if focused.get() && playback.active.get() {
+                shortcuts.clone()
+            } else {
+                KeyCapture::None
+            }
+        })
+        .on_key_down(move |event: &KeyEvent| {
+            if !focused.get_untracked()
+                || !playback.active.get_untracked()
+                || event.modifiers.ctrl
+                || event.modifiers.alt
+                || event.modifiers.cmd
+            {
+                return;
+            }
+            match event.key.as_str() {
+                "Space" | " " | "k" | "K" => playback.toggle(),
+                "ArrowLeft" => playback.relative_seek(-5.0),
+                "ArrowRight" => playback.relative_seek(5.0),
+                "m" | "M" => playback.toggle_mute(),
+                "Home" => playback.seek(0.0),
+                "End" => playback.seek(playback.state.with_untracked(|state| state.duration)),
+                _ => {}
+            }
         })
         .child(if wide {
             view().child(

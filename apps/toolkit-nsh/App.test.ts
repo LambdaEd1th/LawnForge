@@ -128,6 +128,8 @@ test("mounts the PAK workspace and creates a DZip archive", async () => {
   await app.press("DZip Archive");
   await app.press("id:archive-new");
   await app.waitFor("archive.dz");
+  await app.waitFor("id:archive-list-blank");
+  await app.waitFor("此目录为空");
   await app.press("归档设置");
   await app.waitFor("id:archive-edit-dialog");
   expect(app.texts()).toContain("分卷数量");

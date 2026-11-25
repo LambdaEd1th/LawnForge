@@ -47,6 +47,9 @@ function controls(page, engine, workspace) {
   const search = id('archive-search').locator('input');
   const status = id('archive-status');
   const dialog = page.getByTestId('archive-edit-dialog');
+  const blank = id('archive-list-blank');
+  const menu = page.getByRole('menu');
+  const item = name => menu.getByRole('menuitem', { name, exact: true });
   const row = (name, directory = false) => id(directory ? 'archive-directory-row' : 'archive-file-row').and(button(name));
   const enter = name => row(name, true).dblclick();
   const route = async name => {
@@ -96,8 +99,16 @@ function controls(page, engine, workspace) {
   const capture = async name => {
     if (screenshots) await page.screenshot({ path: resolve(screenshots, `${engine}-${name}.png`) });
   };
-  return { app, id, button, tab, panel, inspector, search, status, dialog, row,
-    enter, route, pick, drawer, run, download, save, select, submit, capture };
+  const expectEmpty = async message => {
+    const opener = id('archive-open-tab');
+    const notice = id('archive-idle-status');
+    await opener.waitFor();
+    assert.equal(await notice.innerText(), message);
+    const [add, card] = await Promise.all([opener.boundingBox(), id('archive-workspace-card').boundingBox()]);
+    assert.ok(add && card && add.y + add.height <= card.y, 'the empty archive tab opener sits above the workspace');
+  };
+  return { app, id, button, tab, panel, inspector, search, status, dialog, blank, menu, item, row,
+    enter, route, pick, drawer, run, download, save, select, submit, capture, expectEmpty };
 }
 
 async function directoryTree(h, name) {
@@ -128,8 +139,9 @@ async function directoryTree(h, name) {
 async function pak(page, h) {
   await h.route('PAK Archive');
   await h.id('archive-open').waitFor();
+  await h.expectEmpty('打开或拖入一个 PAK 归档');
   await h.capture('pak-empty');
-  await h.pick(h.id('archive-open'), [path('sample.pak')]);
+  await h.pick(h.id('archive-open-tab'), [path('sample.pak')]);
   await h.tab('sample.pak').waitFor();
   await h.drawer(true);
   const treeToggle = h.button('显示或隐藏目录', h.panel);
@@ -150,8 +162,12 @@ async function pak(page, h) {
   await h.id('archive-dirty-tab').waitFor();
 
   // The row menu must operate on the right-clicked file, not an old selection.
+  await h.row('sample.rton').click();
+  await h.inspector.getByText('assets/sample.rton', { exact: true }).waitFor();
   await h.row('config.txt').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '重命名', exact: true }).click();
+  await h.inspector.getByText('assets/config.txt', { exact: true }).waitFor();
+  assert.equal(await h.menu.count(), 1, 'context click on a row does not also open the blank menu');
+  await h.item('重命名').click();
   await h.dialog.getByRole('textbox', { name: '新名称', exact: true }).fill('renamed.txt');
   await h.submit();
   await h.row('renamed.txt').waitFor();
@@ -193,10 +209,25 @@ async function pak(page, h) {
   await h.dialog.getByRole('alert').filter({ hasText: /无法无损转换/ }).waitFor();
   await h.submit('取消');
   assert.equal(await h.id('archive-dirty-tab').count(), 0);
-  await h.run('新建文件夹');
+  // The space below the rows has its own context menu, including in an
+  // empty directory. New Folder uses the current path, not a selected row.
+  await h.blank.click({ button: 'right' });
+  await h.item('重命名').waitFor();
+  assert.ok(await h.item('重命名').isDisabled());
+  assert.ok(await h.item('删除').isDisabled());
+  assert.equal(await h.item('打开').count(), 0);
+  await h.item('新建文件夹').click();
   await h.dialog.getByRole('textbox', { name: '文件夹名称', exact: true }).fill('new-dir');
   await h.submit('创建');
   await h.row('new-dir', true).waitFor();
+  await h.enter('new-dir');
+  await h.blank.getByText('此目录为空', { exact: true }).waitFor();
+  await h.blank.click({ button: 'right' });
+  await h.item('新建文件夹').click();
+  await h.dialog.getByRole('textbox', { name: '文件夹名称', exact: true }).fill('sub-dir');
+  await h.submit('创建');
+  await h.row('sub-dir', true).waitFor();
+  await h.id('archive-breadcrumb').getByRole('button', { name: 'tvsample.zip', exact: true }).click();
   const zip = await h.save('另存为', 'tvsample.zip');
   assert.ok(zip.includes(Buffer.from('keep the archive comment')));
   assert.ok(zip.includes(Buffer.from('keep this entry comment')));
@@ -212,6 +243,7 @@ async function pak(page, h) {
 
 async function dzip(page, h) {
   await h.route('DZip Archive');
+  await h.expectEmpty('打开、拖入或新建一个 DZip 归档');
   await h.capture('dzip-empty');
   await h.pick(h.id('archive-open'), [path('split.dz')]);
   await h.id('archive-volume-warning').waitFor();
@@ -259,10 +291,24 @@ async function dzip(page, h) {
   await h.button('关闭 roundtrip.dzip').click();
   await h.id('archive-new').click();
   await h.tab('archive.dz').waitFor();
+  await h.blank.getByText('此目录为空', { exact: true }).waitFor();
+  await h.blank.click({ button: 'right' });
+  await h.item('提取').waitFor();
+  assert.ok(await h.item('重命名').isDisabled());
+  assert.ok(await h.item('删除').isDisabled());
+  assert.equal(await h.item('新建文件夹').count(), 0);
+  await page.keyboard.press('Escape');
+  await h.menu.waitFor({ state: 'hidden' });
   await h.drawer(true);
   await h.pick(h.button('添加文件', h.panel), payload('small.txt', 'new DZip archive'));
   await h.drawer(false);
   await h.row('small.txt').waitFor();
+  await h.search.fill('wrong-name');
+  await h.blank.getByText('没有匹配项', { exact: true }).waitFor();
+  await h.blank.click({ button: 'right' });
+  const archive = zipEntries(await h.download(h.item('提取'), 'dzip-extracted.zip'));
+  assert.equal(archive.get('small.txt').toString(), 'new DZip archive');
+  await h.search.fill('');
   const single = await h.save('保存', 'archive.dz');
   assert.equal(single.subarray(0, 4).toString(), 'DTRZ');
 }
