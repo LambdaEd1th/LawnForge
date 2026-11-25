@@ -5,11 +5,13 @@ const { mkdir, readFile } = require('node:fs/promises');
 const path = require('node:path');
 const { inflateSync } = require('node:zlib');
 const { chromium, webkit } = require('playwright');
+const { copyConverterLogs } = require('./converter-logs.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshotDir = process.env.NSH_SCREENSHOT_DIR;
 const fixture = Buffer.from('第一行 – Toolkit\nsecond line\n');
 const seed = 'nsh-converter-test-seed';
+const privateSaveError = '/test-only/private/location/smf-secret-error';
 
 function helpers(page, label) {
   const id = name => page.getByTestId(name);
@@ -86,6 +88,17 @@ async function smf(page, h) {
   await h.drop('smf-workspace', 'sample.txt.smf', extended);
   await h.tab('sample.txt.smf').waitFor();
   assert.deepEqual(await h.download('smf-save-payload', 'sample.txt'), fixture);
+  await page.evaluate(message => {
+    const create = URL.createObjectURL;
+    URL.createObjectURL = () => {
+      URL.createObjectURL = create;
+      throw message;
+    };
+  }, privateSaveError);
+  await h.id('smf-save-container').click();
+  await h.id('smf-status').getByRole('alert').getByText(privateSaveError, { exact: true }).waitFor();
+  await h.drop('smf-workspace', 'broken.smf', Buffer.from('not an SMF container'));
+  await h.id('smf-status').getByRole('alert').getByText(/broken\.smf/).waitFor();
   await h.route('Compiled Text');
   await h.route('SMF Container');
   await h.tab('sample.txt.smf').waitFor();
@@ -165,10 +178,32 @@ async function check(engine) {
     await h.id('toolkit-sidebar').waitFor();
     await smf(page, h);
     await compiled(page, h);
+    await page.setViewportSize({ width: 1440, height: 960 });
+    const logs = await copyConverterLogs(page);
+    for (const line of [
+      '[SMF] [INFO] [OPEN] Opened sample.txt',
+      '[SMF] [ERROR] [OPEN] Open broken.smf failed',
+      '[SMF] [INFO] [ENCODE] Rebuilt sample.txt.smf',
+      '[SMF] [INFO] [EXPORT] Exported sample.txt.smf (SMF)',
+      '[SMF] [INFO] [EXPORT] Exported sample.txt.tag.smf (TAG)',
+      '[SMF] [INFO] [EXPORT] Exported sample.txt (PAYLOAD)',
+      '[SMF] [ERROR] [EXPORT] Export sample.txt.smf failed',
+      '[COMPILED-TEXT] [INFO] [OPEN] Opened sample.txt',
+      '[COMPILED-TEXT] [INFO] [ENCODE] Encoded sample.txt',
+      '[COMPILED-TEXT] [ERROR] [DECODE] Decode sample.txt.compiled failed',
+      '[COMPILED-TEXT] [INFO] [DECODE] Decoded sample.txt.compiled',
+      '[COMPILED-TEXT] [INFO] [EXPORT] Exported sample.txt.compiled',
+      '[COMPILED-TEXT] [INFO] [EXPORT] Exported sample.txt',
+    ]) assert.ok(logs.includes(line), 'Missing Settings log: ' + line);
+    const smfExports = logs.match(/\[SMF\] \[INFO\] \[EXPORT\] Exported sample\.txt\.smf \(SMF\)/g);
+    assert.equal(smfExports.length, 2, 'the failed third export must not log success');
+    for (const privateData of [seed, 'incorrect-seed', 'second line', privateSaveError]) {
+      assert.ok(!logs.includes(privateData), 'logs redact all private conversion data');
+    }
     assert.ok(workers.some(url => /\/smf-worker\.js/.test(url)));
     assert.ok(workers.some(url => /\/compiled-text-worker\.js/.test(url)));
     assert.deepEqual(errors, []);
-    console.log(engine.name(), 'SMF 32/64-bit + MD5 + Compiled Text round trips + retained editor: OK');
+    console.log(engine.name(), 'SMF 32/64-bit + MD5 + Compiled Text round trips, retained editor and redacted tool logs: OK');
   } finally {
     await browser.close();
   }

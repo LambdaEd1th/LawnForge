@@ -4,13 +4,15 @@ use nsh_base::{SelectItem, SelectValue, select};
 use nsh_core::{element::create_root, prelude::*};
 use smf_tool::{model::SmfTab, processing};
 use smf_worker::{HeaderVariant, PrepareRequest, RebuildRequest, SourceKind};
-use toolkit_ui::ToolFile;
+use toolkit_ui::{ToolFile, push_application_log};
+
+const LOG: &str = "SMF";
 
 use crate::{
     archive_io::Input,
     converter::{
-        self as ui, ARCHIVE, CODE, DOWNLOAD, FILE, FOLDER, FileIo, SETTINGS, SHIELD, SelectedFile,
-        Tone,
+        self as ui, ARCHIVE, CODE, DOWNLOAD, ExportOutcome, FILE, FOLDER, FileIo, SETTINGS, SHIELD,
+        SelectedFile, Tone, log_file_name,
     },
     ui::{Palette, card, icon, label},
 };
@@ -75,19 +77,29 @@ impl SmfWorkspace {
             let mut opened = 0;
             let mut failures = Vec::new();
             for file in files {
-                let result = async {
-                    let file = file.bytes().await?;
-                    let request = PrepareRequest {
-                        name: file.name.clone(),
-                        data: file.bytes,
-                    };
-                    processing::prepare_document(request)
-                        .await
-                        .map_err(|error| format!("{}：{error}", file.name))
-                }
-                .await;
-                match result {
+                let file = match file.bytes().await {
+                    Ok(file) => file,
+                    Err(error) => {
+                        push_application_log(LOG, "ERROR", "OPEN", "Could not read file");
+                        failures.push(error);
+                        continue;
+                    }
+                };
+                let name = file.name;
+                let logged = log_file_name(&name);
+                match processing::prepare_document(PrepareRequest {
+                    name: name.clone(),
+                    data: file.bytes,
+                })
+                .await
+                {
                     Ok(document) => {
+                        push_application_log(
+                            LOG,
+                            "INFO",
+                            "OPEN",
+                            format!("Opened {logged} ({})", document.payload_kind),
+                        );
                         let id = self.next.get_untracked();
                         self.next.set(id + 1);
                         let (_, tab) = self.owner.run(|| {
@@ -103,7 +115,10 @@ impl SmfWorkspace {
                         });
                         opened += 1;
                     }
-                    Err(error) => failures.push(error),
+                    Err(error) => {
+                        push_application_log(LOG, "ERROR", "OPEN", format!("Open {logged} failed"));
+                        failures.push(format!("{name}：{error}"));
+                    }
                 }
             }
             batch(|| {
@@ -150,6 +165,7 @@ impl SmfWorkspace {
             return;
         }
         let snapshot = tab.model.get_untracked();
+        let name = log_file_name(&snapshot.document.smf_name);
         self.io.task(async move {
             let result = processing::rebuild_document(RebuildRequest {
                 payload: snapshot.document.payload.to_vec(),
@@ -161,6 +177,7 @@ impl SmfWorkspace {
                 self.io.busy.set(false);
                 match result {
                     Ok(rebuilt) => {
+                        push_application_log(LOG, "INFO", "ENCODE", format!("Rebuilt {name}"));
                         tab.model.update(|model| {
                             let doc = Arc::make_mut(&mut model.document);
                             doc.encoded = rebuilt.encoded.into();
@@ -170,7 +187,15 @@ impl SmfWorkspace {
                         });
                         self.io.notice("SMF 已重新压缩，可以导出。", Tone::Normal);
                     }
-                    Err(error) => self.io.notice(error, Tone::Error),
+                    Err(error) => {
+                        push_application_log(
+                            LOG,
+                            "ERROR",
+                            "ENCODE",
+                            format!("Rebuild {name} failed"),
+                        );
+                        self.io.notice(error, Tone::Error);
+                    }
                 }
             });
         });
@@ -182,27 +207,47 @@ impl SmfWorkspace {
             return;
         }
         let doc = &tab.document;
-        let (name, title, extensions, data) = match what {
+        let (name, title, extensions, data, kind) = match what {
             Output::Payload => (
                 doc.payload_name.clone(),
                 "原始文件",
                 &[][..],
                 doc.payload.clone(),
+                "PAYLOAD",
             ),
             Output::Smf => (
                 doc.smf_name.clone(),
                 "SMF 文件",
                 &["smf"][..],
                 doc.encoded.clone(),
+                "SMF",
             ),
             Output::Tag => (
                 doc.tag_name.clone(),
                 "SMF Tag",
                 &["smf"][..],
                 Arc::from(format!("{}\r\n", doc.metadata.md5).into_bytes()),
+                "TAG",
             ),
         };
-        self.io.export(name, title, extensions, data, || {});
+        let logged = log_file_name(&name);
+        self.io.export_observed(
+            name,
+            title,
+            extensions,
+            data,
+            move |outcome| match outcome {
+                ExportOutcome::Saved => push_application_log(
+                    LOG,
+                    "INFO",
+                    "EXPORT",
+                    format!("Exported {logged} ({kind})"),
+                ),
+                ExportOutcome::Failed => {
+                    push_application_log(LOG, "ERROR", "EXPORT", format!("Export {logged} failed"))
+                }
+            },
+        );
     }
 }
 

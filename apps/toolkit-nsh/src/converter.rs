@@ -27,6 +27,21 @@ pub enum Tone {
     Error,
 }
 
+pub(super) fn log_file_name(name: &str) -> String {
+    name.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or("unnamed file")
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(160)
+        .collect()
+}
+
+pub(super) enum ExportOutcome {
+    Saved,
+    Failed,
+}
+
 #[derive(Clone, Copy)]
 pub struct FileIo {
     owner: Owner,
@@ -121,6 +136,21 @@ impl FileIo {
         data: Arc<[u8]>,
         saved: impl FnOnce() + 'static,
     ) {
+        self.export_observed(name, filter, extensions, data, move |outcome| {
+            if matches!(outcome, ExportOutcome::Saved) {
+                saved();
+            }
+        });
+    }
+
+    pub(super) fn export_observed(
+        self,
+        name: String,
+        filter: &'static str,
+        extensions: &'static [&'static str],
+        data: Arc<[u8]>,
+        finished: impl FnOnce(ExportOutcome) + 'static,
+    ) {
         if !self.begin("正在导出…") {
             return;
         }
@@ -130,11 +160,14 @@ impl FileIo {
                 self.busy.set(false);
                 match result {
                     Ok(true) => {
-                        saved();
+                        finished(ExportOutcome::Saved);
                         self.notice(format!("已导出 {name}。"), Tone::Normal);
                     }
                     Ok(false) => self.status.set(None),
-                    Err(error) => self.notice(error, Tone::Error),
+                    Err(error) => {
+                        finished(ExportOutcome::Failed);
+                        self.notice(error, Tone::Error);
+                    }
                 }
             });
         });
@@ -618,5 +651,20 @@ pub fn units(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{value:.2} {}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_file_name;
+
+    #[test]
+    fn operation_logs_keep_only_bounded_single_line_file_names() {
+        assert_eq!(
+            log_file_name("/private/user/folder/example.smf"),
+            "example.smf"
+        );
+        assert_eq!(log_file_name("C:\\private\\pa\ny\rload.bin"), "payload.bin");
+        assert_eq!(log_file_name(&"長".repeat(300)).chars().count(), 160);
     }
 }

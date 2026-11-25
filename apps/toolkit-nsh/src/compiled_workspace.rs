@@ -6,10 +6,12 @@ use compiled_text_tool::{
 };
 use compiled_text_worker::{DecodeRequest, DocumentMetadata, EncodeRequest, HeaderVariant};
 use nsh_core::{element::create_root, prelude::*};
+use toolkit_ui::{ToolFile, push_application_log};
 
-use crate::converter::{self, FileIo, SelectedFile, Tone};
+use crate::converter::{self, FileIo, SelectedFile, Tone, log_file_name};
 
 const MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
+const LOG: &str = "COMPILED-TEXT";
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Model {
@@ -157,7 +159,7 @@ impl Workspace {
             for file in files {
                 match converter::read_file(file).await {
                     Ok((name, bytes)) => {
-                        self.append(name, bytes);
+                        self.append_opened(name, bytes);
                         count += 1;
                     }
                     Err(error) => failures.push(error),
@@ -191,19 +193,30 @@ impl Workspace {
         self.io.notice(format!("已新建 {name}。"), Tone::Normal);
     }
 
-    pub(super) fn open_extracted(self, files: Vec<toolkit_ui::ToolFile>) {
+    pub(super) fn open_extracted(self, files: Vec<ToolFile>) {
         batch(|| {
             for file in files {
                 let name = file.leaf_name().to_owned();
                 let (_, bytes) = file.into_bytes();
-                self.append(name.clone(), bytes);
+                self.append_opened(name.clone(), bytes);
                 self.io
                     .notice(format!("已从归档打开 {name}。"), Tone::Normal);
             }
         });
     }
 
-    fn append(self, name: String, bytes: Vec<u8>) {
+    fn append_opened(self, name: String, bytes: Vec<u8>) {
+        let log_name = log_file_name(&name);
+        let kind = self.append(name, bytes);
+        push_application_log(
+            LOG,
+            "INFO",
+            "OPEN",
+            format!("Opened {log_name} ({})", kind.label()),
+        );
+    }
+
+    fn append(self, name: String, bytes: Vec<u8>) -> SourceKind {
         let kind = detect_source_kind(&name, &bytes);
         let is_plain = kind == SourceKind::Plain;
         let initial: Option<SharedString> =
@@ -240,6 +253,7 @@ impl Workspace {
             self.tabs.update(|tabs| tabs.push(tab));
             self.active.set(Some(tab));
         });
+        kind
     }
 
     pub(super) fn request(self, change: Confirmation) {
@@ -325,6 +339,7 @@ impl Workspace {
         if !self.io.begin(format!("正在解码 {}…", model.name)) {
             return;
         }
+        let name = log_file_name(&model.name);
         self.io.task(async move {
             let result = processing::decode_document(DecodeRequest {
                 data: model.source.to_vec(),
@@ -337,6 +352,12 @@ impl Workspace {
                 self.io.busy.set(false);
                 match result {
                     Ok(response) => {
+                        push_application_log(
+                            LOG,
+                            "INFO",
+                            "DECODE",
+                            format!("Decoded {name} ({} bytes)", response.data.len()),
+                        );
                         let invalid = std::str::from_utf8(&response.data).is_err();
                         tab.model.update(|model| {
                             model.invalid_utf8 = invalid;
@@ -356,7 +377,15 @@ impl Workspace {
                             self.io.notice("解码完成。", Tone::Normal);
                         }
                     }
-                    Err(error) => self.io.notice(format!("解码失败：{error}"), Tone::Error),
+                    Err(error) => {
+                        push_application_log(
+                            LOG,
+                            "ERROR",
+                            "DECODE",
+                            format!("Decode {name} failed"),
+                        );
+                        self.io.notice(format!("解码失败：{error}"), Tone::Error);
+                    }
                 }
             });
         });
@@ -366,6 +395,7 @@ impl Workspace {
         if !self.io.begin(format!("正在编码 {}…", model.name)) {
             return;
         }
+        let name = log_file_name(&model.name);
         let text = tab.text.get_untracked();
         self.io.task(async move {
             let result = processing::encode_document(EncodeRequest {
@@ -379,6 +409,12 @@ impl Workspace {
                 self.io.busy.set(false);
                 match result {
                     Ok(response) => {
+                        push_application_log(
+                            LOG,
+                            "INFO",
+                            "ENCODE",
+                            format!("Encoded {name} ({} bytes)", response.data.len()),
+                        );
                         tab.model.update(|current| {
                             current.encoded = Some(response.data.into());
                             current.metadata = Some(response.metadata);
@@ -387,7 +423,15 @@ impl Workspace {
                         });
                         self.io.notice("编码完成，可以导出编译文件。", Tone::Normal);
                     }
-                    Err(error) => self.io.notice(format!("编码失败：{error}"), Tone::Error),
+                    Err(error) => {
+                        push_application_log(
+                            LOG,
+                            "ERROR",
+                            "ENCODE",
+                            format!("Encode {name} failed"),
+                        );
+                        self.io.notice(format!("编码失败：{error}"), Tone::Error);
+                    }
                 }
             });
         });
@@ -403,23 +447,31 @@ impl Workspace {
             let Some(bytes) = model.encoded else {
                 return;
             };
+            let name = compiled_output_name(&model.name);
+            let logged = log_file_name(&name);
             self.io.export(
-                compiled_output_name(&model.name),
+                name,
                 "Compiled Text",
                 &["compiled", "txt"],
                 bytes,
                 move || {
+                    push_application_log(LOG, "INFO", "EXPORT", format!("Exported {logged}"));
                     tab.saved.set(text);
                     tab.model.update(|model| model.output_pending = false);
                 },
             );
         } else if tab.initial.with_untracked(Option::is_some) {
+            let name = plain_output_name(&model.name);
+            let logged = log_file_name(&name);
             self.io.export(
-                plain_output_name(&model.name),
+                name,
                 "文本文件",
                 &["txt", "json", "xml"],
                 Arc::from(text.as_bytes()),
-                move || tab.saved.set(text),
+                move || {
+                    push_application_log(LOG, "INFO", "EXPORT", format!("Exported {logged}"));
+                    tab.saved.set(text);
+                },
             );
         }
     }

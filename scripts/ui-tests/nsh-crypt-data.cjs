@@ -2,10 +2,12 @@ const assert = require('node:assert/strict');
 const { mkdir, readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { copyConverterLogs } = require('./converter-logs.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
 const raw = Buffer.from(Array.from({ length: 600 }, (_, index) => (index * 17 + 3) % 256));
+const key = 'synthetic-private-key-for-log-test';
 
 async function roundTrip(engine, options) {
   const browser = await engine.launch(options);
@@ -50,6 +52,7 @@ async function roundTrip(engine, options) {
     const exportButton = page.getByRole('button', { name: '导出结果', exact: true });
     assert.ok(await exportButton.isDisabled());
     await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('[data-testid="crypt-export"]')).opacity) < 0.5);
+    await page.getByLabel('密钥', { exact: true }).fill(key);
     await page.getByRole('button', { name: '128', exact: true }).click();
     await page.getByRole('button', { name: '开始加密', exact: true }).click();
     const encrypted = await exportFile('synthetic.bin.cdat');
@@ -74,9 +77,21 @@ async function roundTrip(engine, options) {
       }));
     }, [...encrypted]);
     await page.getByRole('tab', { name: 'synthetic.bin.cdat', exact: true }).waitFor();
+    await page.getByLabel('密钥', { exact: true }).fill(key);
     await page.getByRole('button', { name: '128', exact: true }).click();
     await page.getByRole('button', { name: '开始解密', exact: true }).click();
     assert.deepEqual(await exportFile('synthetic.bin'), raw);
+
+    const logs = await copyConverterLogs(page);
+    for (const line of [
+      '[CRYPT-DATA] [INFO] [OPEN] Opened synthetic.bin (原始文件)',
+      '[CRYPT-DATA] [INFO] [ENCRYPT] Processed synthetic.bin (600 -> 619 bytes)',
+      '[CRYPT-DATA] [INFO] [OPEN] Opened synthetic.bin.cdat (CRYPT_RES)',
+      '[CRYPT-DATA] [INFO] [DECRYPT] Processed synthetic.bin.cdat (619 -> 600 bytes)',
+      '[CRYPT-DATA] [INFO] [EXPORT] Exported synthetic.bin.cdat',
+      '[CRYPT-DATA] [INFO] [EXPORT] Exported synthetic.bin',
+    ]) assert.ok(logs.split('\n').some(entry => entry.endsWith(line)), 'Missing Settings log: ' + line);
+    assert.ok(!logs.includes(key), 'logs never include the Crypt-Data key');
 
     await page.getByRole('button', { name: '关闭 synthetic.bin.cdat', exact: true }).click();
     assert.equal(await page.getByRole('tab').count(), 1);
@@ -109,7 +124,7 @@ async function roundTrip(engine, options) {
       await page.screenshot({ path: join(screenshots, 'crypt-data-dark-390.png') });
     }
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()}: Crypt-Data round trip and compact navigation passed`);
+    console.log(`${engine.name()}: Crypt-Data round trip, redacted tool logs and compact navigation passed`);
   } finally {
     await browser.close();
   }

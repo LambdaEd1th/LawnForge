@@ -7,9 +7,14 @@ use crypt_data_tool::{
 };
 use nsh_base::input;
 use nsh_core::prelude::*;
-use toolkit_ui::ToolFile;
+use toolkit_ui::{ToolFile, push_application_log};
 
-use crate::ui::{Palette, button, card, icon, label};
+use crate::{
+    converter::log_file_name,
+    ui::{Palette, button, card, icon, label},
+};
+
+const LOG: &str = "CRYPT-DATA";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tone {
@@ -72,9 +77,16 @@ impl CryptWorkspace {
                 Ok((name, bytes)) => {
                     let id = self.next_id.get();
                     self.next_id.set(id.wrapping_add(1).max(1));
-                    opened.push(CryptTab::new(id, name, bytes));
+                    let tab = CryptTab::new(id, name, bytes);
+                    let name = log_file_name(&tab.document.name);
+                    let kind = tab.document.source_kind.label();
+                    push_application_log(LOG, "INFO", "OPEN", format!("Opened {name} ({kind})"));
+                    opened.push(tab);
                 }
-                Err(error) => errors.push(error),
+                Err(error) => {
+                    push_application_log(LOG, "ERROR", "OPEN", "Could not read file");
+                    errors.push(error);
+                }
             }
         }
         let count = opened.len();
@@ -188,6 +200,12 @@ impl CryptWorkspace {
         };
         let kind = tab.document.source_kind;
         let operation = operation_label(kind);
+        let action = match kind {
+            SourceKind::Raw => "ENCRYPT",
+            SourceKind::Wrapped => "DECRYPT",
+        };
+        let name = log_file_name(&tab.document.name);
+        let source_len = tab.document.source.len();
         self.busy.set(true);
         self.status(
             format!("正在{operation} {}…", tab.document.name),
@@ -199,14 +217,28 @@ impl CryptWorkspace {
                 self.busy.set(false);
                 match result {
                     Ok(bytes) => {
-                        if kind == SourceKind::Raw && tab.document.source.len() < tab.limit {
+                        push_application_log(
+                            LOG,
+                            "INFO",
+                            action,
+                            format!("Processed {name} ({source_len} -> {} bytes)", bytes.len()),
+                        );
+                        if kind == SourceKind::Raw && source_len < tab.limit {
                             self.status("输入小于加密范围，已按格式规则原样透传。", Tone::Warning);
                         } else {
                             self.status(format!("{operation}完成，可以导出结果。"), Tone::Normal);
                         }
                         self.edit(id, |current| current.set_result(bytes, tab.key, tab.limit));
                     }
-                    Err(error) => self.status(format!("{operation}失败：{error}"), Tone::Error),
+                    Err(error) => {
+                        push_application_log(
+                            LOG,
+                            "ERROR",
+                            action,
+                            format!("Process {name} failed"),
+                        );
+                        self.status(format!("{operation}失败：{error}"), Tone::Error);
+                    }
                 }
             });
         });
@@ -224,9 +256,17 @@ impl CryptWorkspace {
         };
         self.task(async move {
             match platform::save_bytes(&name, filter, extensions, &bytes).await {
-                Ok(true) => self.status(format!("已导出 {name}。"), Tone::Normal),
+                Ok(true) => {
+                    let logged = log_file_name(&name);
+                    push_application_log(LOG, "INFO", "EXPORT", format!("Exported {logged}"));
+                    self.status(format!("已导出 {name}。"), Tone::Normal);
+                }
                 Ok(false) => {}
-                Err(error) => self.status(error, Tone::Error),
+                Err(error) => {
+                    let logged = log_file_name(&name);
+                    push_application_log(LOG, "ERROR", "EXPORT", format!("Export {logged} failed"));
+                    self.status(error, Tone::Error);
+                }
             }
         });
     }
