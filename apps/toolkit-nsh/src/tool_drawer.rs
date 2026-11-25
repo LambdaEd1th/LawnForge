@@ -3,19 +3,129 @@ use nsh_core::{keymap::Keystroke, prelude::*};
 
 use crate::{
     preferences,
-    ui::{Palette, button, icon, island, label},
+    ui::{Palette, button, icon, icon_with_stroke, island, label},
 };
 
-const SLIDERS: &str = "M4 5h7m4 0h5M4 12h3m4 0h9M4 19h12m4 0h1M11 3v4m-4 3v4m9 3v4";
-const NEXT: &str = "m9 6 6 6-6 6";
-const PREVIOUS: &str = "m15 6-6 6 6 6";
+// The circles are the three hollow knobs of the legacy toolbar glyph.
+const SLIDERS: &str = concat!(
+    "M4 6h10 M18 6h2 M4 12h2 M10 12h10 M4 18h7 M15 18h5 ",
+    "M14 6a2 2 0 1 0 4 0a2 2 0 1 0-4 0z ",
+    "M6 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0z ",
+    "M11 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0z",
+);
+const NEXT: &str = "m9 5 7 7-7 7";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
 const DOCK_BREAKPOINT: f32 = 1024.0;
 const DOCK_INSET: f32 = 346.0;
 const HANDLE_TOP: f32 = 76.0;
-const HANDLE_HEIGHT: f32 = 120.0;
+const HANDLE_MIN_HEIGHT: f32 = 120.0;
+const HANDLE_PADDING: f32 = 13.0;
+const HANDLE_GAP: f32 = 7.0;
+const HANDLE_ICON: f32 = 15.0;
+const HANDLE_CHEVRON: f32 = 13.0;
+const HANDLE_FONT_SIZE: f32 = 11.0;
+const HANDLE_FONT_WEIGHT: u16 = 650;
+const HANDLE_TRACKING: f32 = 1.32;
 const EDGE_INSET: f32 = 12.0;
 const DRAG_THRESHOLD: f32 = 4.0;
+
+#[derive(Clone, PartialEq)]
+struct HandleCaption {
+    text: String,
+    upright: bool,
+    length: f32,
+}
+
+impl HandleCaption {
+    fn localized() -> Self {
+        let text = nsh_core::t!("toolbar-label");
+        let upright = text
+            .chars()
+            .all(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch));
+        let count = text.chars().count() as f32;
+        let length = if upright {
+            (HANDLE_FONT_SIZE + HANDLE_TRACKING) * count
+        } else {
+            let font = format!("{HANDLE_FONT_WEIGHT} {HANDLE_FONT_SIZE}px system-ui");
+            measure_text(&font, &text).0 + HANDLE_TRACKING * count
+        };
+        Self {
+            text,
+            upright,
+            length,
+        }
+    }
+
+    fn handle_height(&self) -> f32 {
+        HANDLE_MIN_HEIGHT.max(
+            self.length + HANDLE_ICON + HANDLE_CHEVRON + 2.0 * (HANDLE_GAP + HANDLE_PADDING + 1.0),
+        )
+    }
+
+    fn view(&self, color: u32) -> View {
+        let caption = view()
+            .w(px(HANDLE_FONT_SIZE))
+            .h(px(self.length))
+            .flex_shrink_0()
+            .items_center()
+            .test_id("tool-drawer-handle-label");
+        if self.upright {
+            // CJK is upright in vertical-rl. Leave the final tracking space
+            // after the last glyph as the original vertical inline layout does.
+            caption
+                .gap(px(HANDLE_TRACKING))
+                .children(self.text.chars().map(|ch| {
+                    label(ch.to_string(), HANDLE_FONT_SIZE, HANDLE_FONT_WEIGHT, color)
+                        .line_height(px(HANDLE_FONT_SIZE))
+                }))
+        } else {
+            // The stock Text lays out horizontally, so give its rotated box
+            // the same measured height that vertical writing would occupy.
+            caption.child(
+                label(
+                    self.text.clone(),
+                    HANDLE_FONT_SIZE,
+                    HANDLE_FONT_WEIGHT,
+                    color,
+                )
+                .font_family("system-ui")
+                .line_height(px(HANDLE_FONT_SIZE))
+                .letter_spacing(px(HANDLE_TRACKING))
+                .absolute()
+                .left(px((HANDLE_FONT_SIZE - self.length) / 2.0))
+                .top(px((self.length - HANDLE_FONT_SIZE) / 2.0))
+                .w(px(self.length))
+                .h(px(HANDLE_FONT_SIZE))
+                .text_center()
+                .number_of_lines(1)
+                .rotate(deg(90.0)),
+            )
+        }
+    }
+}
+
+fn handle_shadow(dark: bool) -> [BoxShadow; 3] {
+    let layer = |y, blur, spread, color| BoxShadow {
+        offset_y: px(y),
+        blur: px(blur),
+        spread: px(spread),
+        color: rgba(color).into(),
+        ..Default::default()
+    };
+    if dark {
+        [
+            layer(0.0, 0.0, 1.0, 0xffffff14),
+            layer(4.0, 8.0, -2.0, 0x00000059),
+            layer(16.0, 32.0, -10.0, 0x00000073),
+        ]
+    } else {
+        [
+            layer(0.0, 0.0, 1.0, 0x141a260f),
+            layer(4.0, 8.0, -2.0, 0x141a261a),
+            layer(16.0, 32.0, -10.0, 0x141a2638),
+        ]
+    }
+}
 
 #[derive(Clone, Copy)]
 struct HandlePosition(Signal<Option<f32>>);
@@ -44,8 +154,8 @@ struct HandleRail {
 }
 
 impl HandleRail {
-    fn new(height: f32, narrow: bool, dock_open: bool) -> Self {
-        let last = (height - HANDLE_HEIGHT).max(0.0);
+    fn new(height: f32, handle_height: f32, narrow: bool, dock_open: bool) -> Self {
+        let last = (height - handle_height).max(0.0);
         let root_min = EDGE_INSET.min(last);
         let root_max = (last - EDGE_INSET).max(root_min);
         // Keep the handle on the straight edge, clear of rounded corners.
@@ -237,8 +347,21 @@ impl ToolDrawer {
         let viewport_narrow = viewport.width.0 <= 720.0;
         let [_, origin_y] = crate::shell::drawer_workspace_origin(viewport.width.0, width);
         let height = signal((viewport.height.0 - origin_y - EDGE_INSET).max(0.0));
-        let rail =
-            move |height| HandleRail::new(height, viewport_narrow, docked && self.open.get());
+        let caption = computed(HandleCaption::localized);
+        let handle_height = computed(move || caption.with(HandleCaption::handle_height));
+        let rail = move |height| {
+            HandleRail::new(
+                height,
+                handle_height.get(),
+                viewport_narrow,
+                docked && self.open.get(),
+            )
+        };
+        let glyph_color = if palette.dark {
+            palette.accent
+        } else {
+            palette.accent_text
+        };
         let drag = signal(None::<HandleDrag>);
         let move_handle = move |event: &ResponderEvent| {
             if let Some(start) = drag.get_untracked()
@@ -299,7 +422,9 @@ impl ToolDrawer {
                 },
             ))
             .child(
-                button("", move || self.toggle())
+                view()
+                    .role(AccessibilityRole::Button)
+                    .on_press(move || self.toggle())
                     .element_ref(&self.handle)
                     .label(move || {
                         SharedString::from(nsh_core::t!(if self.open.get() {
@@ -323,17 +448,33 @@ impl ToolDrawer {
                     .left(move || px(if self.open.get() { 332.0 } else { 0.0 }))
                     .top(move || px(rail(height.get()).top(self.position.0.get())))
                     .w(px(44.0))
-                    .h(px(HANDLE_HEIGHT))
-                    .gap(px(3.0))
+                    .h(move || px(handle_height.get()))
                     .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(HANDLE_GAP))
+                    .py(px(HANDLE_PADDING))
+                    .px(px(7.0))
                     .pointer_events(PointerEvents::Auto)
                     .test_id("tool-drawer-handle")
                     .rounded_r(px(18.0))
                     .border_1()
-                    .border_color(rgb(palette.border))
+                    .border_l(px(0.0))
+                    .border_color(rgba(if palette.dark { 0xdddfe21f } else { 0xdddfe2e6 }))
                     .bg(rgb(palette.card))
-                    .shadow_sm()
+                    .shadow(handle_shadow(palette.dark))
+                    .group()
+                    .hover(move |s| s.bg(rgb(palette.control_hover)))
+                    .transition_colors()
+                    .duration(160.0)
+                    .select_none()
+                    .cursor(Cursor::RowResize)
                     .focusable(true)
+                    .focus_visible(move |s| {
+                        s.outline(px(2.0))
+                            .outline_offset(px(2.0))
+                            .outline_color(rgba(palette.accent << 8 | 0x9e))
+                    })
                     .style_when(
                         move || drag.get().is_some(),
                         |style| style.cursor(Cursor::Grabbing),
@@ -398,40 +539,23 @@ impl ToolDrawer {
                         finish_drag();
                     })
                     .on_responder_terminate(move |_: &ResponderEvent| finish_drag())
-                    .child(icon(SLIDERS, palette.accent_text, 14.0))
+                    .child(
+                        icon_with_stroke(SLIDERS, glyph_color, HANDLE_ICON, 2.0)
+                            .test_id("tool-drawer-handle-icon")
+                            .group_hover(|s| s.scale(1.08))
+                            .transition_transform()
+                            .duration(160.0),
+                    )
                     .child(dynamic(move || {
-                        let title = nsh_core::t!("toolbar-label");
-                        if title
-                            .chars()
-                            .all(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
-                        {
-                            view().items_center().children(title.chars().map(|ch| {
-                                label(ch.to_string(), 10.0, 600, palette.muted)
-                                    .line_height(px(11.0))
-                            }))
-                        } else {
-                            view().w(px(14.0)).h(px(82.0)).child(
-                                label(title, 10.0, 650, palette.muted)
-                                    .absolute()
-                                    .left(px(-34.0))
-                                    .top(px(34.0))
-                                    .w(px(82.0))
-                                    .h(px(14.0))
-                                    .text_center()
-                                    .number_of_lines(1)
-                                    .rotate(nsh_core::geometry::Radians(
-                                        std::f32::consts::FRAC_PI_2,
-                                    )),
-                            )
-                        }
+                        caption.with(|caption| caption.view(palette.muted))
                     }))
-                    .child(dynamic(move || {
-                        icon(
-                            if self.open.get() { PREVIOUS } else { NEXT },
-                            palette.accent_text,
-                            13.0,
-                        )
-                    })),
+                    .child(
+                        icon_with_stroke(NEXT, glyph_color, HANDLE_CHEVRON, 2.0)
+                            .test_id("tool-drawer-handle-chevron")
+                            .rotate(move || deg(if self.open.get() { 180.0 } else { 0.0 }))
+                            .transition_transform()
+                            .duration(160.0),
+                    ),
             )
     }
 }
@@ -442,9 +566,9 @@ mod tests {
 
     #[test]
     fn measured_rail_keeps_the_legacy_default_and_maps_a_ratio_across_layouts() {
-        let wide = HandleRail::new(860.0, false, false);
-        let dock = HandleRail::new(860.0, false, true);
-        let compact = HandleRail::new(750.0, true, false);
+        let wide = HandleRail::new(860.0, HANDLE_MIN_HEIGHT, false, false);
+        let dock = HandleRail::new(860.0, HANDLE_MIN_HEIGHT, false, true);
+        let compact = HandleRail::new(750.0, HANDLE_MIN_HEIGHT, true, false);
         assert_eq!(wide.top(None), 76.0);
         assert_eq!(compact.top(None), 76.0);
         let ratio = wide.ratio(216.0);
@@ -453,16 +577,28 @@ mod tests {
         assert!(dock.top(ratio) < wide.top(ratio));
         assert_eq!(wide.ratio(-20.0), Some(0.0));
         assert_eq!(wide.ratio(1000.0), Some(1.0));
-        assert!(dock.top(Some(1.0)) + HANDLE_HEIGHT <= 860.0 - EDGE_INSET);
+        assert!(dock.top(Some(1.0)) + HANDLE_MIN_HEIGHT <= 860.0 - EDGE_INSET);
+    }
+
+    #[test]
+    fn long_caption_expands_handle_and_keeps_it_on_the_rail() {
+        let caption = HandleCaption {
+            text: "Herramientas".into(),
+            upright: false,
+            length: 91.0,
+        };
+        assert_eq!(caption.handle_height(), 161.0);
+        let rail = HandleRail::new(750.0, caption.handle_height(), true, false);
+        assert_eq!(rail.top(Some(1.0)) + caption.handle_height(), 750.0 - 22.0);
     }
 
     #[test]
     fn rails_too_short_to_move_collapse_without_overwriting_a_ratio() {
-        let short = HandleRail::new(145.0, true, false);
+        let short = HandleRail::new(145.0, HANDLE_MIN_HEIGHT, true, false);
         assert_eq!(short.top(Some(0.0)), short.top(Some(1.0)));
         assert_eq!(short.ratio(12.0), None);
-        assert!(short.top(None) + HANDLE_HEIGHT <= 145.0);
-        let shorter = HandleRail::new(90.0, false, true);
+        assert!(short.top(None) + HANDLE_MIN_HEIGHT <= 145.0);
+        let shorter = HandleRail::new(90.0, HANDLE_MIN_HEIGHT, false, true);
         assert_eq!(shorter.top(None), 0.0);
     }
 }

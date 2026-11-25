@@ -103,8 +103,12 @@ pub(crate) fn button(label_text: impl Into<SharedString>, action: impl Fn() + 's
 }
 
 pub(crate) fn icon(path: &str, color: u32, size: f32) -> Svg {
+    icon_with_stroke(path, color, size, 1.8)
+}
+
+pub(crate) fn icon_with_stroke(path: &str, color: u32, size: f32, stroke: f32) -> Svg {
     let markup = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="#{color:06x}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="#{color:06x}" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
     );
     svg(format!(
         "data:image/svg+xml;base64,{}",

@@ -1,9 +1,12 @@
 // Exercise the legacy docked/modal behavior in the packaged NSH app.
 const assert = require('node:assert/strict');
+const { mkdir } = require('node:fs/promises');
+const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const positionKey = 'ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1';
+const screenshots = process.env.NSH_SCREENSHOT_DIR;
 
 async function openTool(page, name) {
   const sidebar = page.getByTestId('toolkit-sidebar');
@@ -15,6 +18,94 @@ async function openTool(page, name) {
     ?.getBoundingClientRect().width) === (innerWidth <= 1200 ? Math.min(280, innerWidth - 34) : 256));
   if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
   await sidebar.getByRole('button', { name, exact: true }).click();
+}
+
+async function checkAppearance(browser) {
+  const engine = browser.browserType().name();
+  const near = (actual, expected, name, tolerance = 0.5) =>
+    assert.ok(Math.abs(actual - expected) <= tolerance, `${name}: got ${actual}, expected ${expected}`);
+  for (const [locale, colorScheme, viewport, caption, handleHeight, firstIconTop, labelHeight] of [
+    ['en-US', 'light', { width: 1440, height: 960 }, 'Tools', 120, 21, 36],
+    ['en-US', 'dark', { width: 1440, height: 960 }, 'Tools', 120, 21, 36],
+    ['zh-CN', 'light', { width: 390, height: 844 }, '工具', 120, 26.7, 24.64],
+    ['es-ES', 'light', { width: 390, height: 844 }, 'Herramientas', 161.1, 14, 91.1],
+  ]) {
+    const page = await browser.newPage({ locale, colorScheme, viewport });
+    try {
+      page.setDefaultTimeout(12_000);
+      await page.addInitScript(({ locale, colorScheme }) => {
+        localStorage.setItem('ed1ths-pvz-toolkit-locale', locale);
+        localStorage.setItem('ed1ths-pvz-toolkit-appearance', colorScheme);
+      }, { locale, colorScheme });
+      await page.goto(url);
+      await openTool(page, 'RSB Archive');
+      const handle = page.getByTestId('rsb-workspace').getByTestId('tool-drawer-handle');
+      const icon = handle.getByTestId('tool-drawer-handle-icon');
+      const label = handle.getByTestId('tool-drawer-handle-label');
+      const chevron = handle.getByTestId('tool-drawer-handle-chevron');
+      await label.waitFor();
+      await page.mouse.move(viewport.width - 1, 1);
+      await page.evaluate(() => document.fonts.ready);
+
+      const [outer, glyph, title, arrow] = await Promise.all(
+        [handle, icon, label, chevron].map(part => part.boundingBox()),
+      );
+      assert.ok(outer && glyph && title && arrow, 'all handle parts are visible');
+      near(outer.width, 44, 'handle width');
+      near(outer.height, handleHeight, 'legacy minimum or localized handle height', locale === 'es-ES' ? 8 : 0.5);
+      near(glyph.width, 15, 'toolbar glyph width');
+      near(glyph.height, 15, 'toolbar glyph height');
+      near(arrow.width, 13, 'chevron width');
+      near(arrow.height, 13, 'chevron height');
+      near(title.width, 11, 'one vertical text line');
+      // NSH snaps layout boxes to native pixels, unlike the legacy CSS rects.
+      near(title.height, labelHeight, 'localized label has intrinsic height', locale === 'zh-CN' ? 1 : 5);
+      near(glyph.y - outer.y, firstIconTop, 'toolbar glyph placement', 2.5);
+      near(title.y - (glyph.y + glyph.height), 7, 'spacing below the toolbar glyph');
+      near(arrow.y - (title.y + title.height), 7, 'spacing above the chevron');
+      near((glyph.y + arrow.y + arrow.height) / 2, outer.y + outer.height / 2, 'vertical group is centered');
+      assert.equal(await label.textContent(), caption);
+
+      const glyphPaint = await icon.evaluate(async el => {
+        const image = el.matches('img') ? el : el.querySelector('img');
+        return (await fetch(image.src)).text();
+      });
+      assert.ok(glyphPaint.includes(colorScheme === 'dark' ? 'stroke="#33ccbb"' : 'stroke="#007e72"'),
+        'toolbar icon uses the original themed accent');
+      assert.ok(glyphPaint.includes('stroke-width="2"'), 'toolbar icon retains the legacy stroke width');
+      assert.ok(['row-resize', 'ns-resize'].includes(await handle.evaluate(el => getComputedStyle(el).cursor)),
+        'handle advertises vertical dragging');
+
+      if (locale === 'en-US') {
+        await handle.hover({ position: { x: 10, y: 8 } });
+        await page.waitForFunction(() => document.querySelector('[data-testid="tool-drawer-handle-icon"]')
+          ?.getBoundingClientRect().height > 16);
+        await page.mouse.move(viewport.width - 1, 1);
+        await page.waitForFunction(() => document.querySelector('[data-testid="tool-drawer-handle-icon"]')
+          ?.getBoundingClientRect().height < 15.1);
+      }
+      if (locale === 'zh-CN') {
+        const chars = await Promise.all(['工', '具'].map(ch => label.getByText(ch, { exact: true }).boundingBox()));
+        assert.ok(chars[0] && chars[1], 'CJK glyphs stay upright in separate rows');
+        near(chars[1].y - chars[0].y, 12.32, 'upright glyphs retain the original tracking');
+      }
+      if (locale === 'es-ES') {
+        await handle.focus();
+        await page.keyboard.press('End');
+        await page.waitForFunction(key => localStorage.getItem(key) === '1', positionKey);
+        const bottom = await handle.boundingBox();
+        assert.ok(bottom.y > outer.y && bottom.y + bottom.height < viewport.height,
+          'End keeps even the taller translated handle fully inside the viewport');
+      }
+      if (screenshots) {
+        await mkdir(screenshots, { recursive: true });
+        await handle.screenshot({ path: join(screenshots, `nsh-${engine}-tool-handle-${locale}-${colorScheme}.png`), animations: 'disabled' });
+      }
+    } finally {
+      await page.close();
+    }
+  }
+  console.log(engine, 'legacy tool handle proportions, theme accents and localized vertical labels: OK');
 }
 
 async function checkPosition(browser) {
@@ -176,6 +267,7 @@ async function check(engine) {
     assert.deepEqual(failures, []);
     console.log(engine.name(), 'desktop tool dock, compact modal, keyboard/backdrop focus and retained RTON route: OK');
     await checkPosition(browser);
+    await checkAppearance(browser);
   } finally {
     await browser.close();
   }

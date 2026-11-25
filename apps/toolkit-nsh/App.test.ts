@@ -149,6 +149,19 @@ test("docks the native tool drawer and restores keyboard focus at narrow widths"
   await app.setViewport(1440, 960);
   await app.press("PAK Archive");
   await app.waitFor("id:pak-workspace");
+  await app.waitUntil(() => {
+    const handleBox = app.layout(handle);
+    const glyph = app.layout("id:tool-drawer-handle-icon");
+    const caption = app.layout("id:tool-drawer-handle-label");
+    const chevron = app.layout("id:tool-drawer-handle-chevron");
+    if (!handleBox || !glyph || !caption || !chevron) return false;
+    const near = (actual: number, expected: number) => Math.abs(actual - expected) <= 1;
+    return near(handleBox.width, 44) && near(handleBox.height, 120)
+      && near(glyph.height, 15) && near(chevron.height, 13)
+      && near(caption.y - glyph.y - glyph.height, 7)
+      && near(chevron.y - caption.y - caption.height, 7)
+      && near(glyph.y - handleBox.y, handleBox.y + handleBox.height - chevron.y - chevron.height);
+  });
   await app.press(handle);
   await app.waitFor(panel);
   expect(app.shows(handle)).toBe(true);
