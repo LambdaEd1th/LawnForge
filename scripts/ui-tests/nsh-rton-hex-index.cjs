@@ -42,6 +42,7 @@ async function run(engine) {
     page.on('pageerror', error => errors.push(error.message));
     const id = name => page.getByTestId(name);
     const app = id('rton-workspace');
+    const sheet = id('rton-inspector-sheet');
     const panel = id('rton-index-panel');
     const grid = id('rton-hex-grid');
     const byte = id(`rton-hex-byte-${offset}`);
@@ -65,12 +66,13 @@ async function run(engine) {
 
     await openToolbar();
     await toolbar.getByTestId('rton-inspector').click();
+    await sheet.getByTestId('rton-inspector-index-tab').click();
     await panel.getByTestId('rton-index-count').waitFor();
     await panel.getByRole('textbox', { name: 'Search', exact: true }).fill(token);
     const target = panel.getByRole('button', { name: '$.duplicate.leaf', exact: true });
     await target.getByText(token, { exact: false }).waitFor();
     await target.click();
-    await panel.waitFor({ state: 'hidden' });
+    await sheet.waitFor({ state: 'hidden' });
 
     const address = offset.toString(16).toUpperCase().padStart(8, '0');
     await id('rton-hex-status').filter({ hasText: new RegExp(`${address} · 81`) }).waitFor();

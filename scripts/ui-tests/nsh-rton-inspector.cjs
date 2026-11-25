@@ -23,6 +23,7 @@ async function run(engine) {
     const toolbar = id('tool-drawer-panel').filter({ visible: true });
     const action = name => toolbar.getByTestId(name);
     const handle = app.getByTestId('tool-drawer-handle');
+    const sheet = id('rton-inspector-sheet');
     const index = id('rton-index-panel');
     const tab = name => app.getByRole('tab', { name, exact: true });
     const editor = () => app.locator('[data-testid^="rton-code-editor-"]:visible');
@@ -60,9 +61,14 @@ async function run(engine) {
     const inspect = async label => {
       await openToolbar();
       await toolbar.getByRole('button', { name: label, exact: true }).click();
+      await sheet.getByTestId('rton-inspector-index-tab').click();
       await index.waitFor();
       await index.getByTestId('rton-index-count').waitFor();
       await toolbar.waitFor({ state: 'hidden' });
+    };
+    const closeInspector = async () => {
+      await sheet.getByTestId('rton-close-index').click();
+      await sheet.waitFor({ state: 'hidden' });
     };
     const save = async expected => {
       await openToolbar();
@@ -86,7 +92,7 @@ async function run(engine) {
     await query().fill('SECOND_UNIQUE');
     await result('second_unique').waitFor();
     assert.equal(await result('first_unique').count(), 0, 'an older query does not replace the latest results');
-    await id('rton-close-index').click();
+    await closeInspector();
 
     await load('many.json', JSON.stringify(Object.fromEntries(
       Array.from({ length: 320 }, (_, number) => [`entry${number}`, 'only_other']),
@@ -104,7 +110,7 @@ async function run(engine) {
     await id('rton-index-clear').click();
     await index.getByTestId('rton-index-rows').waitFor();
     assert.equal(await query().inputValue(), '');
-    await id('rton-close-index').click();
+    await closeInspector();
 
     await tab('inspected.json').click();
     await page.setViewportSize({ width: 390, height: 844 });
@@ -118,7 +124,7 @@ async function run(engine) {
       await page.screenshot({ path: resolve(screenshots, `nsh-${engine.name()}-rton-inspector-mobile.png`), animations: 'disabled' });
     }
     await hit.and(index.getByRole('button', { name: '$.dup', exact: true })).click();
-    await index.waitFor({ state: 'hidden' });
+    await sheet.waitFor({ state: 'hidden' });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.ok(await editor().evaluate((node, previous) => node === previous, originalEditor), 'source navigation uses the existing editor');
     await page.keyboard.insertText(' ');

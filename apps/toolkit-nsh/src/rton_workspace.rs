@@ -23,6 +23,7 @@ mod batch_export;
 mod encoded;
 mod files;
 mod inspector;
+mod inspector_properties;
 mod preference;
 pub(crate) use batch_export::BatchProgress;
 use encoded::{CipherOrigin, LoadedSurface, RetainedHex, SaveBytes};
@@ -110,6 +111,7 @@ pub(crate) struct RtonTab {
     owner: Owner,
     revision: Signal<u64>,
     view_intent: Signal<u64>,
+    text_byte_count: Signal<usize>,
     opening_mode: Signal<Option<WorkerEditorMode>>,
     saved: Signal<Option<SharedString>>,
     dirty_at_switch: Signal<bool>,
@@ -129,6 +131,7 @@ impl RtonTab {
 
     pub fn changed(self, text: &SharedString) {
         batch(|| {
+            self.text_byte_count.set(text.len());
             let dirty =
                 self.dirty_at_switch.get() || self.saved.with(|saved| saved.as_ref() != Some(text));
             self.dirty.set(dirty);
@@ -217,6 +220,10 @@ impl RtonTab {
 
     fn replace_surface(self, surface: Surface, encoding: BinaryEncoding) {
         let dirty = self.dirty.get_untracked();
+        let baseline = surface.baseline();
+        self.text_byte_count
+            .set(baseline.as_ref().map_or(0, |text| text.len()));
+        self.inspector.output.clear();
         if matches!(surface, Surface::Text { .. }) {
             self.retain_hex_before_text();
         } else if self.restore_hex(encoding, dirty) {
@@ -225,7 +232,7 @@ impl RtonTab {
             return;
         }
         self.dirty_at_switch.set(dirty);
-        self.saved.set(surface.baseline());
+        self.saved.set(baseline);
         self.hex.reset(surface.binary());
         self.surface.set(surface);
         self.undo.set(false);
@@ -406,6 +413,7 @@ impl RtonWorkspace {
                 let selection = signal(None);
                 let revision = signal(0);
                 let view_intent = signal(0);
+                let text_byte_count = signal(initializer.as_ref().map_or(0, |text| text.len()));
                 let opening_mode = signal(None);
                 let saved = signal(initializer);
                 let dirty_at_switch = signal(false);
@@ -427,6 +435,7 @@ impl RtonWorkspace {
                     owner,
                     revision,
                     view_intent,
+                    text_byte_count,
                     opening_mode,
                     saved,
                     dirty_at_switch,

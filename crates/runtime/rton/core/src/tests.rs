@@ -274,6 +274,240 @@ fn inspector_initial_index_caps_rows_without_capping_document_statistics() {
 }
 
 #[test]
+fn inspector_worker_metadata_caps_rows_without_changing_statistics_or_search() {
+    let count = TREE_ROW_LIMIT + 20;
+    let fields = (0..count)
+        .map(|index| format!(r#""needle{index}":{index}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let text = format!("{{{fields}}}");
+    let source = WorkerDocumentSource::Text {
+        text: text.clone(),
+        format: TextFormat::Json,
+    };
+    let WorkerInspectResponse::Index { stats, rows } =
+        perform_worker_inspect(WorkerInspectRequest::Index {
+            source: source.clone(),
+        })
+        .unwrap()
+    else {
+        panic!("expected inspector index");
+    };
+    assert_eq!(stats.nodes, count + 1);
+    assert_eq!(rows.rows.len(), TREE_ROW_LIMIT);
+    assert!(rows.truncated);
+
+    let query = " needle ".to_owned();
+    let check = |response_stats: &ValueStats,
+                 response_rows: &TreeRows,
+                 search: Option<&ValueSearchResult>| {
+        assert_eq!(response_stats, &stats);
+        assert_eq!(response_rows, &rows);
+        let search = search.unwrap();
+        assert_eq!(search.query, "needle");
+        assert_eq!(search.matches.len(), count);
+        assert_eq!(
+            search.matches.last().unwrap().path,
+            format!("$.needle{}#{}", count - 1, count - 1)
+        );
+        assert!(search.done);
+        assert!(!search.capped);
+    };
+    let parsed = perform_worker_parse(WorkerParseRequest {
+        previous_document_id: None,
+        source: Some(source.clone()),
+        search_query: query.clone(),
+    })
+    .unwrap()
+    .response;
+    check(
+        &parsed.stats,
+        &parsed.tree_rows,
+        parsed.search_result.as_ref(),
+    );
+
+    for target_mode in [WorkerEditorMode::Yaml, WorkerEditorMode::RtonHex] {
+        let converted = perform_worker_mode_switch(WorkerModeSwitchRequest {
+            previous_document_id: None,
+            source: Some(source.clone()),
+            target_mode,
+            search_query: query.clone(),
+            encode_options: EncodeOptions::default(),
+        })
+        .unwrap()
+        .response;
+        check(
+            &converted.stats,
+            &converted.tree_rows,
+            converted.search_result.as_ref(),
+        );
+    }
+
+    let opened = perform_worker_open_text(WorkerOpenTextRequest {
+        bytes: text.into_bytes(),
+        format: TextFormat::Json,
+        search_query: query,
+    })
+    .unwrap()
+    .response;
+    check(
+        opened.stats.as_ref().unwrap(),
+        &opened.tree_rows,
+        opened.search_result.as_ref(),
+    );
+}
+
+fn inspector_tree(source: WorkerDocumentSource, expanded_paths: &[&str]) -> TreeRows {
+    let response = perform_worker_inspect(WorkerInspectRequest::Tree {
+        source,
+        expanded_paths: expanded_paths.iter().map(|path| (*path).into()).collect(),
+    })
+    .unwrap();
+    let WorkerInspectResponse::Tree(rows) = response else {
+        panic!("expected inspector tree rows");
+    };
+    rows
+}
+
+#[test]
+fn inspector_tree_projects_canonical_duplicate_and_escaped_paths_in_order() {
+    let text = r#"{"dupe":{"a.#":[{"leaf":4}]},"dupe":{"other":5}}"#;
+    let text_source = WorkerDocumentSource::Text {
+        text: text.into(),
+        format: TextFormat::Json,
+    };
+    let doc = parse_text(text, TextFormat::Json).unwrap();
+    let expanded = ["$", "$.dupe#0", r"$.dupe#0.a\.\##0", r"$.dupe#0.a\.\##0[0]"];
+    let expected = [
+        ("$", "root", 0, 2),
+        ("$.dupe#0", "dupe", 1, 1),
+        (r"$.dupe#0.a\.\##0", "a.#", 2, 1),
+        (r"$.dupe#0.a\.\##0[0]", "[0]", 3, 1),
+        (r"$.dupe#0.a\.\##0[0].leaf#0", "leaf", 4, 0),
+        ("$.dupe#1", "dupe", 1, 1),
+    ];
+    let sources = [
+        text_source.clone(),
+        WorkerDocumentSource::RtonBytes(
+            encode_rton_bytes(&doc.value, EncodeOptions::default()).unwrap(),
+        ),
+        WorkerDocumentSource::RtonBytes(
+            encode_rton_bytes(
+                &doc.value,
+                EncodeOptions {
+                    encoding: BinaryEncoding::Compact,
+                    encrypted: false,
+                },
+            )
+            .unwrap(),
+        ),
+    ];
+    for source in sources {
+        let tree = inspector_tree(source.clone(), &expanded);
+        assert!(!tree.truncated);
+        assert_eq!(
+            tree.rows
+                .iter()
+                .map(|row| (
+                    row.path.as_str(),
+                    row.label.as_str(),
+                    row.depth,
+                    row.child_count
+                ))
+                .collect::<Vec<_>>(),
+            expected,
+        );
+        // Repeated, absent or collapsed descendants cannot cause synthetic rows.
+        let collapsed = inspector_tree(source.clone(), &["$", "$.wrong#0", "$.dupe#0.a"]);
+        assert_eq!(collapsed.rows.len(), 3);
+        let root_only = inspector_tree(source, &["$.dupe#0", "$.dupe#0"]);
+        assert_eq!(root_only.rows.len(), 1);
+        assert_eq!(root_only.rows[0].path, "$");
+        assert!(!root_only.truncated);
+    }
+
+    let WorkerInspectResponse::Index { rows, .. } =
+        perform_worker_inspect(WorkerInspectRequest::Index {
+            source: text_source.clone(),
+        })
+        .unwrap()
+    else {
+        panic!("expected inspector index");
+    };
+    assert_eq!(rows, inspector_tree(text_source, &["$"]));
+}
+
+#[test]
+fn inspector_tree_bounds_requests_and_reports_omitted_rows() {
+    let oversized_key = ".".repeat(INSPECTOR_PATH_LIMIT / 2 - 1);
+    let boundary_key = ".".repeat(INSPECTOR_PATH_LIMIT / 2 - 2);
+    let source = WorkerDocumentSource::Text {
+        text: format!(r#"{{"{oversized_key}":0,"{boundary_key}":1,"visible":2}}"#),
+        format: TextFormat::Json,
+    };
+    let tree = inspector_tree(source.clone(), &["$"]);
+    assert!(tree.truncated);
+    assert_eq!(tree.rows.len(), 3);
+    assert_eq!(tree.rows[1].path.len(), INSPECTOR_PATH_LIMIT);
+    assert_eq!(tree.rows[2].path, "$.visible#2");
+
+    let valid = WorkerInspectRequest::Tree {
+        source: source.clone(),
+        expanded_paths: vec!["$".into(); INSPECTOR_EXPANDED_PATH_LIMIT],
+    };
+    assert!(valid.validate().is_ok());
+    for (source, expanded_paths) in [
+        (
+            source.clone(),
+            vec!["$".into(); INSPECTOR_EXPANDED_PATH_LIMIT + 1],
+        ),
+        (source, vec!["😀".repeat(INSPECTOR_PATH_LIMIT / 4 + 1)]),
+        (
+            WorkerDocumentSource::RtonBytes(vec![0; INSPECTOR_SOURCE_LIMIT + 1]),
+            Vec::new(),
+        ),
+    ] {
+        assert!(matches!(
+            WorkerInspectRequest::Tree {
+                source,
+                expanded_paths
+            }
+            .validate(),
+            Err(CoreError::InvalidWorkerRequest(_)),
+        ));
+    }
+
+    for count in [TREE_ROW_LIMIT - 1, TREE_ROW_LIMIT] {
+        let source = WorkerDocumentSource::Text {
+            text: format!("[{}0]", "0,".repeat(count - 1)),
+            format: TextFormat::Json,
+        };
+        let tree = inspector_tree(source, &["$"]);
+        assert_eq!(tree.rows.len(), TREE_ROW_LIMIT);
+        assert_eq!(tree.truncated, count == TREE_ROW_LIMIT);
+    }
+}
+
+#[test]
+fn inspector_tree_projection_stops_at_depth_without_dropping_other_branches() {
+    let value = parse_text("[[[[0]]],1]", TextFormat::Json).unwrap().value;
+    let paths = ["$", "$[0]", "$[0][0]", "$[0][0][0]"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let tree = super::value_tree::flatten_expanded_value_tree_bounded(&value, &paths, 30, 100, 2);
+    assert!(tree.truncated);
+    assert_eq!(
+        tree.rows
+            .iter()
+            .map(|row| row.path.as_str())
+            .collect::<Vec<_>>(),
+        ["$", "$[0]", "$[0][0]", "$[1]"],
+    );
+    assert_eq!(tree.rows[2].child_count, 1);
+}
+
+#[test]
 fn inspector_jump_preserves_duplicate_keys_and_uses_utf16() {
     let text = r#"{"😀":0,"dupe":1,"dupe":2}"#;
     let jump = |path: String| {

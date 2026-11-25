@@ -3,7 +3,7 @@
 use rton_editor_core::{
     ByteDocument, HexSearchResult, TextFormat, WorkerInspectRequest, WorkerInspectResponse,
     WorkerModeSwitchRequest, WorkerModeSwitchResponse, WorkerParseRequest, WorkerParseResponse,
-    WorkerSurface, WorkerTextSurfaceResponse,
+    WorkerRtonSizeRequest, WorkerRtonSizeResponse, WorkerSurface, WorkerTextSurfaceResponse,
 };
 
 mod batch;
@@ -71,6 +71,15 @@ pub(crate) async fn parse(request: WorkerParseRequest) -> Result<WorkerParseResp
     #[cfg(not(target_arch = "wasm32"))]
     cpu(move || rton_editor_core::perform_worker_parse(request).map(|outcome| outcome.response))
         .await
+}
+
+pub(crate) async fn rton_size(request: WorkerRtonSizeRequest) -> Result<usize, String> {
+    #[cfg(target_arch = "wasm32")]
+    let result: WorkerRtonSizeResponse = web::request("rton-size", &request).await?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let result: WorkerRtonSizeResponse =
+        cpu(move || rton_editor_core::perform_worker_rton_size(request)).await?;
+    Ok(result.byte_len)
 }
 
 pub(crate) async fn text(bytes: Vec<u8>, format: TextFormat) -> Result<WorkerSurface, String> {

@@ -105,16 +105,33 @@ async function controls(page) {
     await page.keyboard.type(hexValue(replacement));
     await byte(offset).getByText(hexValue(replacement), { exact: true }).waitFor();
   };
-  const selectTagFromInspector = async (offset, tag) => {
+  const openInspector = async () => {
     await openToolbar();
     await action('rton-inspector').click();
+    const sheet = id('rton-inspector-sheet');
+    await sheet.waitFor();
+    return sheet;
+  };
+  const inspectSizes = async (clear, wrapped, encoding) => {
+    const sheet = await openInspector();
+    const properties = sheet.getByTestId('rton-inspector-properties');
+    await properties.getByTestId('rton-inspector-property-input').filter({ hasText: new RegExp(`^${clear} B$`) }).waitFor();
+    await properties.getByTestId('rton-inspector-property-output').filter({ hasText:
+      new RegExp(`^${wrapped} B · ${encoding} · Encrypted RTON$`),
+    }).waitFor();
+    await sheet.getByTestId('rton-close-index').click();
+    await sheet.waitFor({ state: 'hidden' });
+  };
+  const selectTagFromInspector = async (offset, tag) => {
+    const sheet = await openInspector();
+    await sheet.getByTestId('rton-inspector-index-tab').click();
     const panel = id('rton-index-panel');
     await panel.getByTestId('rton-index-count').waitFor();
     await panel.getByRole('textbox', { name: 'Search', exact: true }).fill(marker);
     const hit = panel.getByRole('button', { name: '$.marker', exact: true });
     await hit.getByText(marker, { exact: false }).waitFor();
     await hit.click();
-    await panel.waitFor({ state: 'hidden' });
+    await sheet.waitFor({ state: 'hidden' });
     const address = offset.toString(16).padStart(8, '0').toUpperCase();
     await id('rton-hex-status').filter({ hasText: new RegExp(`${address} · ${hexValue(tag)}`) }).waitFor();
     await page.waitForFunction(offset => {
@@ -133,7 +150,7 @@ async function controls(page) {
   await route('RTON Editor');
   const modifier = await page.evaluate(() => /Mac/.test(navigator.platform) ? 'Meta' : 'Control');
   return {
-    editor, expectHex, load, write, selectTagFromInspector,
+    editor, expectHex, load, write, inspectSizes, selectTagFromInspector,
     assertOptions: async (compact, encrypted) => {
       await openToolbar();
       assert.equal(await action('rton-compact').getAttribute('aria-pressed'), String(compact));
@@ -204,6 +221,7 @@ async function exercise(h, fixture) {
   await h.load(name, original);
   await h.expectHex(fixture.plain, `${fixture.name}: the editor displays exactly the decrypted RTON byte sequence`);
   await h.assertOptions(fixture.name === 'compact', true);
+  await h.inspectSizes(fixture.plain.length, fixture.wrapped.length, fixture.name === 'compact' ? 'Compact' : 'Standard');
   assert.deepEqual(await h.exportBinary(name), fixture.wrapped, 'semantic Export recreates the canonical wrapper without the imported extra padding');
   await h.encrypted();
   assert.deepEqual(await h.exportBinary(name), fixture.plain, 'turning encryption off changes semantic Export only');

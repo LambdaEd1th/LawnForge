@@ -238,7 +238,7 @@ pub(crate) fn rton_page(
             move || files::panel(state, file_panel, width, locale),
         ))
         .child(when(
-            move || state.index_open.get(),
+            move || shown.get() && state.index_open.get(),
             move || inspector::panel(state, width, locale),
         ))
         .child(dynamic(move || {
@@ -945,57 +945,6 @@ fn new_menu(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                     .test_id(&format!("rton-new-{}", format.extension()))
                 })),
         )
-}
-
-fn sheet(
-    palette: Palette,
-    width: f32,
-    start: bool,
-    title: String,
-    close: Signal<bool>,
-    i18n: I18n,
-    body: impl IntoElement,
-) -> View {
-    let panel = island(palette)
-        .absolute()
-        .top(px(10.0))
-        .bottom(px(12.0))
-        .w(px((width - 30.0).clamp(220.0, 300.0)))
-        .when(start, |view| view.left(px(14.0)))
-        .when(!start, |view| view.right(px(14.0)))
-        .p(px(12.0))
-        .gap(px(9.0))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(label(title, 15.0, 700, palette.ink))
-                .child(
-                    button(i18n.t("toolbar-close-menu"), move || close.set(false))
-                        .test_id(if start {
-                            "rton-close-files"
-                        } else {
-                            "rton-close-index"
-                        })
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .focusable(true)
-                        .child(icon(CLOSE, palette.muted, 14.0)),
-                ),
-        )
-        .child(body);
-    view()
-        .absolute()
-        .inset_0()
-        .child(
-            view()
-                .absolute()
-                .inset_0()
-                .bg(rgba(0x00000035))
-                .on_press(move || close.set(false)),
-        )
-        .child(panel)
 }
 
 fn discard_dialog(

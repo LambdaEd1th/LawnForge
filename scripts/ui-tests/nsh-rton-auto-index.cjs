@@ -55,6 +55,7 @@ async function run(engine) {
     const id = name => page.getByTestId(name);
     const app = id('rton-workspace');
     const toolbar = id('tool-drawer-panel').filter({ visible: true });
+    const sheet = id('rton-inspector-sheet');
     const panel = id('rton-index-panel');
     const count = panel.getByTestId('rton-index-count');
     const row = text => panel.getByTestId('rton-index-row').filter({ hasText: text });
@@ -67,7 +68,10 @@ async function run(engine) {
       await id('toolkit-sidebar').getByRole('button', { name, exact: true }).click();
     };
     const tab = name => app.getByRole('tab', { name, exact: true });
-    const close = () => id('rton-close-index').click();
+    const close = async () => {
+      await sheet.getByTestId('rton-close-index').click();
+      await sheet.waitFor({ state: 'hidden' });
+    };
     const openToolbar = async () => {
       if (!await toolbar.isVisible()) await app.getByTestId('tool-drawer-handle').click();
       await toolbar.waitFor();
@@ -89,6 +93,7 @@ async function run(engine) {
     const inspect = async (label = 'Inspector') => {
       await openToolbar();
       await toolbar.getByRole('button', { name: label, exact: true }).click();
+      await sheet.getByTestId('rton-inspector-index-tab').click();
       await panel.waitFor();
       await toolbar.waitFor({ state: 'hidden' });
     };

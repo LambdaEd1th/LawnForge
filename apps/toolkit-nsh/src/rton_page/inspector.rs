@@ -1,86 +1,414 @@
 use std::sync::Arc;
 
 use nsh_base::input;
-use nsh_core::prelude::*;
-use rton_editor_core::{INSPECTOR_QUERY_LIMIT, ValueSearchResult};
+use nsh_core::{keymap::Keystroke, prelude::*};
+use rton_editor_core::{INSPECTOR_QUERY_LIMIT, ValueRow, ValueSearchResult, ValueStats};
 
-use super::{I18n, Palette, RtonTab, RtonWorkspace, button, label, sheet};
-use crate::rton_workspace::{Index, InspectorSearch};
+use super::{CLOSE, I18n, Palette, RtonTab, RtonWorkspace, button, card, icon, label};
+use crate::rton_workspace::InspectorSearch;
+
+mod shell;
+
+const FILE_ARCHIVE: &str = "M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z M14 2v6h6 M10 12v-1 M10 15v-1 M10 18h2";
+const LIST_TREE: &str = "M9 6h11M12 12h8M12 18h8M4 6v12h4m-4-6h4";
+const SEARCH: &str = "M21 21l-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z";
+const ACTIVITY: &str = "M3 12h4l3-7 4 14 3-7h4";
+const CHEVRON_RIGHT: &str = "m9 6 6 6-6 6";
+const CHEVRON_DOWN: &str = "m6 9 6 6 6-6";
+const INDEX_ROW_HEIGHT: f32 = 28.0;
+const MATCH_ROW_HEIGHT: f32 = 44.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Properties,
+    Index,
+}
 
 pub(super) fn panel(
     state: RtonWorkspace,
     width: Memo<f32>,
     locale: Signal<&'static str>,
 ) -> impl IntoElement {
+    #[cfg(target_arch = "wasm32")]
+    shell::keep_web_focus_inside();
+    let section = signal(Section::Properties);
+    effect(move || {
+        let _active = state.active.get();
+        section.set(Section::Properties);
+    });
+    effect(move || {
+        if section.get() == Section::Properties
+            && let Some(tab) = state.active.get()
+        {
+            state.request_inspector_output_size(tab);
+        }
+    });
     dynamic(move || {
         let tab = state.active.get();
         let palette = Palette::current();
         let i18n = I18n::new(locale.get());
+        let properties_ref = element_ref();
+        let index_ref = element_ref();
         let body = view()
-            .test_id("rton-index-panel")
             .flex_1()
             .min_h(px(0.0))
-            .gap(px(8.0))
-            .child(tab.map(|tab| search_box(tab, palette, i18n)))
-            .child(tab.map(|tab| {
-                dynamic(move || {
-                    tab.inspector.jump_error.get().map(|error| {
-                        label(error, 11.0, 550, palette.error).test_id("rton-index-jump-error")
-                    })
+            .p(px(16.0))
+            .gap(px(10.0))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .flex_shrink_0()
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex_row()
+                            .gap(px(5.0))
+                            .role(AccessibilityRole::Tablist)
+                            .label(i18n.t("panel-inspector-tabs"))
+                            .child(section_tab(
+                                section,
+                                Section::Properties,
+                                properties_ref,
+                                index_ref,
+                                palette,
+                                i18n,
+                            ))
+                            .child(section_tab(
+                                section,
+                                Section::Index,
+                                index_ref,
+                                properties_ref,
+                                palette,
+                                i18n,
+                            )),
+                    )
+                    .child(
+                        button(i18n.t("toolbar-close-menu"), move || {
+                            state.index_open.set(false)
+                        })
+                        .test_id("rton-close-index")
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .flex_shrink_0()
+                        .focusable(true)
+                        .rounded(px(6.0))
+                        .hover(move |style| style.bg(rgb(palette.control_hover)))
+                        .child(icon(CLOSE, palette.muted, 14.0)),
+                    ),
+            )
+            .child(dynamic(move || match section.get() {
+                Section::Properties => properties(state, tab, palette, i18n).into_element(),
+                Section::Index => index_panel(state, tab, palette, i18n).into_element(),
+            }));
+        shell::overlay(
+            palette,
+            width.get(),
+            i18n.t("panel-inspector-tabs"),
+            state.index_open,
+            properties_ref,
+            move || compact_height(section.get(), tab),
+            body,
+        )
+    })
+}
+
+/// The original compact context sheet sizes to its active section, up to
+/// the workspace cap. A virtual list does not give the panel its natural
+/// height, so use the projected row count plus the original header space.
+fn compact_height(section: Section, tab: Option<RtonTab>) -> f32 {
+    let index = tab.and_then(|tab| tab.index.get());
+    if section == Section::Properties {
+        return if index.is_some() { 492.0 } else { 293.0 };
+    }
+    let Some(index) = index else {
+        return 312.0;
+    };
+    let search = tab.map(|tab| tab.inspector.result.get());
+    match search {
+        Some(InspectorSearch::Results(result)) if !result.matches.is_empty() => {
+            293.0 + MATCH_ROW_HEIGHT * result.matches.len() as f32
+        }
+        Some(InspectorSearch::Results(_) | InspectorSearch::Error(_)) => 315.0,
+        _ => 247.0 + INDEX_ROW_HEIGHT * index.rows.rows.len() as f32,
+    }
+}
+
+fn section_tab(
+    section: Signal<Section>,
+    target: Section,
+    reference: ElementRef,
+    other_ref: ElementRef,
+    palette: Palette,
+    i18n: I18n,
+) -> View {
+    let (id, key, glyph) = match target {
+        Section::Properties => (
+            "rton-inspector-properties-tab",
+            "panel-file-properties",
+            FILE_ARCHIVE,
+        ),
+        Section::Index => ("rton-inspector-index-tab", "panel-inspector", LIST_TREE),
+    };
+    let title = i18n.t(key);
+    let select = move || section.set(target);
+    let selected = move || section.get() == target;
+    button(title.clone(), select)
+        .role(AccessibilityRole::Tab)
+        .test_id(id)
+        .element_ref(&reference)
+        .focusable(true)
+        .accessibility_state(move || AccessibilityState {
+            selected: selected(),
+            ..Default::default()
+        })
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(36.0))
+        .gap(px(5.0))
+        .px(px(4.0))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .rounded(px(12.0))
+        .bg(move || {
+            rgb(if selected() {
+                palette.accent_soft
+            } else {
+                palette.control
+            })
+        })
+        .capture_keys(KeyCapture::keys(
+            ["left", "right", "home", "end"]
+                .into_iter()
+                .filter_map(|key| Keystroke::parse_with(key, false).ok()),
+        ))
+        .on_key_down(move |event: &KeyEvent| {
+            let next = match event.key.as_str() {
+                "Home" => Section::Properties,
+                "End" => Section::Index,
+                "ArrowLeft" | "ArrowRight" if target == Section::Properties => Section::Index,
+                "ArrowLeft" | "ArrowRight" => Section::Properties,
+                _ => return,
+            };
+            section.set(next);
+            if next == target {
+                reference.focus()
+            } else {
+                other_ref.focus()
+            }
+        })
+        .child(icon(glyph, palette.accent_text, 14.0))
+        .child(label(title, 11.0, 700, palette.ink).number_of_lines(1))
+}
+
+fn properties(state: RtonWorkspace, tab: Option<RtonTab>, palette: Palette, i18n: I18n) -> Scroll {
+    scroll()
+        .test_id("rton-inspector-properties")
+        .flex_1()
+        .min_h(px(0.0))
+        .child(
+            view()
+                .gap(px(10.0))
+                .child(section_header(
+                    palette,
+                    FILE_ARCHIVE,
+                    i18n.t("panel-file-properties"),
+                    i18n.t("panel-current-file"),
+                ))
+                .child(dynamic(move || {
+                    let absent = || i18n.t("summary-no-output");
+                    card(palette, 16.0)
+                        .bg(rgb(palette.surface))
+                        .p(px(10.0))
+                        .gap(px(5.0))
+                        .child(property(
+                            palette,
+                            "rton-inspector-property-name",
+                            i18n.t("panel-name"),
+                            tab.map_or_else(absent, |tab| tab.name.get().to_string()),
+                        ))
+                        .child(property(
+                            palette,
+                            "rton-inspector-property-input",
+                            i18n.t("panel-input"),
+                            tab.map_or_else(absent, |tab| state.inspector_input(tab, i18n)),
+                        ))
+                        .child(property(
+                            palette,
+                            "rton-inspector-property-output",
+                            i18n.t("panel-output"),
+                            tab.map_or_else(absent, |tab| state.inspector_output(tab, i18n)),
+                        ))
+                }))
+                .child(dynamic(move || {
+                    tab.and_then(|tab| tab.index.get())
+                        .map(|index| stats_grid(&index.stats, palette, i18n))
+                })),
+        )
+}
+
+fn section_header(palette: Palette, glyph: &str, title: String, subtitle: String) -> View {
+    card(palette, 16.0)
+        .bg(rgb(palette.control))
+        .p(px(12.0))
+        .gap(px(3.0))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(icon(glyph, palette.accent_text, 16.0))
+                .child(label(title, 15.0, 700, palette.ink)),
+        )
+        .child(label(subtitle, 11.0, 500, palette.muted))
+}
+
+fn property(palette: Palette, id: &'static str, title: String, value: String) -> View {
+    view()
+        .flex_row()
+        .gap(px(9.0))
+        .p(px(7.0))
+        .rounded(px(9.0))
+        .bg(rgb(palette.control))
+        .child(
+            label(title, 11.0, 550, palette.muted)
+                .w(px(60.0))
+                .flex_shrink_0(),
+        )
+        .child(label(value, 12.0, 600, palette.ink).flex_1().test_id(id))
+}
+
+fn stats_grid(stats: &ValueStats, palette: Palette, i18n: I18n) -> View {
+    let stat = |id: &'static str, key: &str, count: usize| {
+        card(palette, 9.0)
+            .bg(rgb(palette.control))
+            .flex_1()
+            .p(px(8.0))
+            .gap(px(2.0))
+            .child(label(i18n.t(key), 11.0, 550, palette.muted))
+            .child(label(count.to_string(), 14.0, 700, palette.ink).test_id(id))
+    };
+    card(palette, 16.0)
+        .bg(rgb(palette.surface))
+        .p(px(10.0))
+        .gap(px(7.0))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .child(icon(ACTIVITY, palette.accent_text, 15.0))
+                .child(label(i18n.t("panel-stats"), 13.0, 700, palette.ink)),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap(px(6.0))
+                .child(stat(
+                    "rton-inspector-stat-nodes",
+                    "stats-nodes",
+                    stats.nodes,
+                ))
+                .child(stat(
+                    "rton-inspector-stat-objects",
+                    "stats-objects",
+                    stats.objects,
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap(px(6.0))
+                .child(stat(
+                    "rton-inspector-stat-arrays",
+                    "stats-arrays",
+                    stats.arrays,
+                ))
+                .child(stat(
+                    "rton-inspector-stat-depth",
+                    "stats-depth",
+                    stats.max_depth,
+                )),
+        )
+}
+
+fn index_panel(state: RtonWorkspace, tab: Option<RtonTab>, palette: Palette, i18n: I18n) -> View {
+    view()
+        .test_id("rton-index-panel")
+        .flex_1()
+        .min_h(px(0.0))
+        .gap(px(8.0))
+        .child(section_header(
+            palette,
+            LIST_TREE,
+            i18n.t("panel-inspector"),
+            "RtonValue".into(),
+        ))
+        .child(tab.map(|tab| search_box(tab, palette, i18n)))
+        .child(tab.map(|tab| {
+            dynamic(move || {
+                tab.inspector.jump_error.get().map(|error| {
+                    label(error, 11.0, 550, palette.error).test_id("rton-index-jump-error")
                 })
-            }))
-            .child(dynamic(move || {
-                let Some(tab) = tab else {
-                    return empty(palette, i18n);
-                };
-                let Some(index) = tab.index.get() else {
-                    return empty(palette, i18n);
-                };
+            })
+        }))
+        .child(tab.map_or_else(
+            || empty(palette, i18n).into_element(),
+            |tab| {
                 let target = Target {
                     state,
                     tab,
                     palette,
                     i18n,
                 };
-                view()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .gap(px(8.0))
-                    .child(
-                        label(
-                            format!("{}: {}", i18n.t("stats-nodes"), index.stats.nodes),
-                            12.0,
-                            700,
-                            palette.ink,
-                        )
-                        .test_id("rton-index-count"),
-                    )
-                    .child(match tab.inspector.result.get() {
-                        InspectorSearch::Idle => index_rows(target, index).into_element(),
-                        InspectorSearch::Searching => label(
-                            i18n.t_args("inspector-searching-scanned", &[("count", "0".into())]),
-                            11.0,
-                            550,
-                            palette.muted,
-                        )
-                        .test_id("rton-index-search-summary")
-                        .into_element(),
-                        InspectorSearch::Error(error) => label(error, 11.0, 550, palette.error)
+                let has_index = computed(move || tab.index.with(Option::is_some));
+                dynamic(move || {
+                    if !has_index.get() {
+                        return empty(palette, i18n);
+                    }
+                    view()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .gap(px(6.0))
+                        .child(dynamic(move || {
+                            tab.index.with(|index| {
+                                index.as_ref().map(|index| {
+                                    label(
+                                        format!("{}: {}", i18n.t("stats-nodes"), index.stats.nodes),
+                                        12.0,
+                                        700,
+                                        palette.ink,
+                                    )
+                                    .test_id("rton-index-count")
+                                })
+                            })
+                        }))
+                        .child(dynamic(move || match tab.inspector.result.get() {
+                            InspectorSearch::Idle => index_rows(target).into_element(),
+                            InspectorSearch::Searching => label(
+                                i18n.t_args(
+                                    "inspector-searching-scanned",
+                                    &[("count", "0".into())],
+                                ),
+                                11.0,
+                                550,
+                                palette.muted,
+                            )
                             .test_id("rton-index-search-summary")
                             .into_element(),
-                        InspectorSearch::Results(result) => matches(target, result).into_element(),
-                    })
-            }));
-        sheet(
-            palette,
-            width.get(),
-            false,
-            i18n.t("panel-inspector"),
-            state.index_open,
-            i18n,
-            body,
-        )
-    })
+                            InspectorSearch::Error(error) => label(error, 11.0, 550, palette.error)
+                                .test_id("rton-index-search-summary")
+                                .into_element(),
+                            InspectorSearch::Results(result) => {
+                                matches(target, result).into_element()
+                            }
+                        }))
+                })
+                .into_element()
+            },
+        ))
 }
 
 fn empty(palette: Palette, i18n: I18n) -> View {
@@ -103,10 +431,16 @@ fn empty(palette: Palette, i18n: I18n) -> View {
 fn search_box(tab: RtonTab, palette: Palette, i18n: I18n) -> View {
     let hint = i18n.t("inspector-search-placeholder");
     let inspector = tab.inspector;
-    view()
+    let composing = signal(false);
+    card(palette, 14.0)
+        .bg(rgb(palette.control))
         .flex_row()
         .items_center()
-        .gap(px(5.0))
+        .h(px(38.0))
+        .flex_shrink_0()
+        .pl(px(9.0))
+        .pr(px(4.0))
+        .child(icon(SEARCH, palette.faint, 15.0))
         // Keep the input mounted while searching so typing and composition are
         // not interrupted by a pending or completed worker result.
         .child(
@@ -116,6 +450,12 @@ fn search_box(tab: RtonTab, palette: Palette, i18n: I18n) -> View {
                 .label(hint)
                 .value(move || inspector.query.get())
                 .on_change(move |value: &str| tab.search_inspector(value.to_owned()))
+                .on_composition_change(move |event: &Composition| composing.set(event.composing))
+                .on_key_press(move |key: &str| {
+                    if key == "Escape" && !composing.get_untracked() {
+                        tab.search_inspector(String::new());
+                    }
+                })
                 .max_length(INSPECTOR_QUERY_LIMIT as u32)
                 .disabled(move || tab.index.with(Option::is_none))
                 .flex_1()
@@ -123,9 +463,7 @@ fn search_box(tab: RtonTab, palette: Palette, i18n: I18n) -> View {
                 .h(px(32.0))
                 .px(px(8.0))
                 .rounded(px(8.0))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.control))
+                .bg(rgba(0))
                 .text_color(rgb(palette.ink))
                 .text_size(px(12.0)),
         )
@@ -154,29 +492,76 @@ struct Target {
     i18n: I18n,
 }
 
-fn index_rows(target: Target, index: Arc<Index>) -> impl IntoElement {
-    virtual_list(index.rows.rows.len(), move |position| {
-        let index = index.clone();
-        dynamic(move || {
-            index
-                .rows
-                .rows
-                .get(position.index())
-                .map_or_else(view, |row| {
-                    target.row(
-                        row.path.clone(),
-                        row.label.clone(),
-                        row.preview.clone(),
-                        row.depth,
-                        false,
-                    )
+fn index_rows(target: Target) -> View {
+    let index = target.tab.index;
+    let inspector = target.tab.inspector;
+    let palette = target.palette;
+    card(palette, 16.0)
+        .bg(rgb(palette.surface))
+        .flex_1()
+        .min_h(px(0.0))
+        .overflow_hidden()
+        .child(dynamic(move || {
+            inspector.tree_error.get().map(|error| {
+                label(error, 11.0, 550, palette.error)
+                    .px(px(8.0))
+                    .pt(px(6.0))
+                    .test_id("rton-index-tree-error")
+            })
+        }))
+        .child(
+            virtual_list(
+                move || index.with(|value| value.as_ref().map_or(0, |i| i.rows.rows.len())),
+                move |position| {
+                    // A recycled slot must update both its row and its action
+                    // closures. Equal rows retain their controls and focus when
+                    // a different branch is refreshed by the worker.
+                    let row = computed(move || {
+                        index.with(|value| {
+                            value
+                                .as_ref()
+                                .and_then(|i| i.rows.rows.get(position.index()).cloned())
+                        })
+                    });
+                    dynamic(move || row.get().map_or_else(view, |row| target.tree_row(row)))
+                },
+            )
+            .keys(move || {
+                index.with(|value| {
+                    value.as_ref().map_or_else(Vec::new, |i| {
+                        i.rows
+                            .rows
+                            .iter()
+                            .map(|row| row.path.clone())
+                            .collect::<Vec<_>>()
+                    })
                 })
-        })
-    })
-    .estimated_item_size(px(35.0))
-    .flex_1()
-    .min_h(px(0.0))
-    .test_id("rton-index-rows")
+            })
+            .estimated_item_size(px(INDEX_ROW_HEIGHT))
+            .flex_1()
+            .min_h(px(0.0))
+            .role(AccessibilityRole::Tree)
+            .label(target.i18n.t("panel-inspector"))
+            .accessibility_state(move || AccessibilityState {
+                busy: inspector.tree_pending.get(),
+                ..Default::default()
+            })
+            .test_id("rton-index-rows"),
+        )
+        .child(when(
+            move || index.with(|value| value.as_ref().is_some_and(|i| i.rows.truncated)),
+            move || {
+                label(
+                    target.i18n.t("value-tree-truncated"),
+                    11.0,
+                    550,
+                    palette.muted,
+                )
+                .px(px(8.0))
+                .py(px(6.0))
+                .test_id("rton-index-truncated")
+            },
+        ))
 }
 
 fn matches(target: Target, result: Arc<ValueSearchResult>) -> View {
@@ -208,17 +593,15 @@ fn matches(target: Target, result: Arc<ValueSearchResult>) -> View {
                         .matches
                         .get(position.index())
                         .map_or_else(view, |hit| {
-                            target.row(
+                            target.match_row(
                                 hit.path.clone(),
                                 hit.display_path.clone(),
                                 hit.preview.clone(),
-                                0,
-                                true,
                             )
                         })
                 })
             })
-            .estimated_item_size(px(44.0))
+            .estimated_item_size(px(MATCH_ROW_HEIGHT))
             .flex_1()
             .min_h(px(0.0))
             .test_id("rton-index-matches"),
@@ -226,14 +609,131 @@ fn matches(target: Target, result: Arc<ValueSearchResult>) -> View {
 }
 
 impl Target {
-    fn row(
-        self,
-        path: String,
-        title: String,
-        preview: String,
-        depth: usize,
-        matched: bool,
-    ) -> View {
+    fn tree_row(self, row: ValueRow) -> View {
+        let palette = self.palette;
+        let inspector = self.tab.inspector;
+        let container = row.child_count > 0;
+        let depth = row.depth;
+        let path = SharedString::from(row.path);
+        let selection_path = path.clone();
+        let disclosure_path = path.clone();
+        let selected = computed(move || {
+            inspector
+                .selected_path
+                .with(|s| s.as_str() == selection_path.as_str())
+        });
+        let expanded = computed(move || {
+            inspector
+                .expanded
+                .with(|ids| ids.contains(disclosure_path.as_str()))
+        });
+        let title = if path.as_str() == "$" {
+            "$".to_owned()
+        } else {
+            row.label
+        };
+        let description = if container {
+            row.child_count.to_string()
+        } else {
+            row.preview
+        };
+        view()
+            .role(AccessibilityRole::TreeItem)
+            .accessibility_level(u32::try_from(depth.saturating_add(1)).unwrap_or(u32::MAX))
+            .accessibility_state(move || AccessibilityState {
+                selected: selected.get(),
+                expanded: container.then(|| expanded.get()),
+                ..Default::default()
+            })
+            .test_id("rton-index-row")
+            .flex_row()
+            .items_center()
+            .h(px(INDEX_ROW_HEIGHT))
+            .mx(px(5.0))
+            .pl(px(4.0 + depth.min(10) as f32 * 13.0))
+            .pr(px(5.0))
+            .gap(px(5.0))
+            .rounded(px(7.0))
+            .bg(move || {
+                rgb(if selected.get() {
+                    palette.accent_soft
+                } else {
+                    palette.surface
+                })
+            })
+            .child(if container {
+                let toggle = path.clone();
+                button(path.clone(), move || {
+                    self.tab.toggle_inspector_path(toggle.to_string())
+                })
+                .test_id("rton-index-disclosure")
+                .accessibility_state(move || AccessibilityState {
+                    expanded: Some(expanded.get()),
+                    ..Default::default()
+                })
+                .focusable(true)
+                .h(px(24.0))
+                .w(px(22.0))
+                .flex_shrink_0()
+                .rounded(px(5.0))
+                .hover(move |style| style.bg(rgb(palette.control_hover)))
+                .child(dynamic(move || {
+                    icon(
+                        if expanded.get() {
+                            CHEVRON_DOWN
+                        } else {
+                            CHEVRON_RIGHT
+                        },
+                        palette.muted,
+                        12.0,
+                    )
+                }))
+            } else {
+                view().w(px(22.0)).flex_shrink_0()
+            })
+            .child(
+                button(title.clone(), move || {
+                    self.state
+                        .jump_from_inspector(self.tab, path.to_string(), self.i18n)
+                })
+                .test_id("rton-index-select-path")
+                .focusable(true)
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(24.0))
+                .gap(px(6.0))
+                .px(px(4.0))
+                .rounded(px(6.0))
+                .justify_start()
+                .hover(move |style| style.bg(rgb(palette.control_hover)))
+                .focus_visible(move |style| {
+                    style
+                        .outline(px(2.0))
+                        .outline_offset(px(-2.0))
+                        .outline_color(rgb(palette.accent_text))
+                })
+                .child(
+                    label(title, 12.0, 650, palette.ink)
+                        .flex_shrink_0()
+                        .max_w(percentage(0.45))
+                        .number_of_lines(1),
+                )
+                .child(
+                    label(row.kind, 10.0, 600, palette.accent_text)
+                        .flex_shrink_0()
+                        .max_w(percentage(0.33))
+                        .number_of_lines(1),
+                )
+                .child(
+                    label(description, 11.0, 500, palette.muted)
+                        .flex_1()
+                        .text_right()
+                        .number_of_lines(1),
+                ),
+            )
+    }
+
+    fn match_row(self, path: String, title: String, preview: String) -> View {
         let palette = self.palette;
         button(title.clone(), move || {
             self.state
@@ -247,14 +747,9 @@ impl Target {
                 .outline_offset(px(-2.0))
                 .outline_color(rgb(palette.accent_text))
         })
-        .test_id(if matched {
-            "rton-index-match"
-        } else {
-            "rton-index-row"
-        })
-        .h(px(if matched { 44.0 } else { 35.0 }))
+        .test_id("rton-index-match")
+        .h(px(MATCH_ROW_HEIGHT))
         .px(px(6.0))
-        .pl(px(6.0 + (depth.min(8) * 8) as f32))
         .rounded(px(7.0))
         .flex_col()
         .items_stretch()

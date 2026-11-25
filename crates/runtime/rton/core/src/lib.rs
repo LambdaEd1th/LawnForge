@@ -52,11 +52,12 @@ pub use value_tree::{
     flatten_expanded_value_tree, flatten_value_tree, search_value_tree, value_kind, value_preview,
 };
 pub use worker_protocol::{
-    INSPECTOR_QUERY_LIMIT, INSPECTOR_SOURCE_LIMIT, WEB_RTON_CRYPTO_LIMIT, WorkerBatchItemResponse,
-    WorkerBatchJob, WorkerBatchRequest, WorkerBatchResponse, WorkerBatchSource,
-    WorkerBatchZipEntry, WorkerBatchZipEntryResponse, WorkerBatchZipResponse, WorkerBatchZipStart,
-    WorkerDocumentSource, WorkerEditorMode, WorkerHexSearchRequest, WorkerHexSearchResponse,
-    WorkerInspectRequest, WorkerInspectResponse, WorkerInspectorPosition, WorkerLocateTextRequest,
+    INSPECTOR_EXPANDED_PATH_LIMIT, INSPECTOR_PATH_LIMIT, INSPECTOR_QUERY_LIMIT,
+    INSPECTOR_SOURCE_LIMIT, WEB_RTON_CRYPTO_LIMIT, WorkerBatchItemResponse, WorkerBatchJob,
+    WorkerBatchRequest, WorkerBatchResponse, WorkerBatchSource, WorkerBatchZipEntry,
+    WorkerBatchZipEntryResponse, WorkerBatchZipResponse, WorkerBatchZipStart, WorkerDocumentSource,
+    WorkerEditorMode, WorkerHexSearchRequest, WorkerHexSearchResponse, WorkerInspectRequest,
+    WorkerInspectResponse, WorkerInspectorPosition, WorkerLocateTextRequest,
     WorkerLocateTextResponse, WorkerModeSwitchOutcome, WorkerModeSwitchRequest,
     WorkerModeSwitchResponse, WorkerOpenTextOutcome, WorkerOpenTextRequest, WorkerOpenTextResponse,
     WorkerParseOutcome, WorkerParseRequest, WorkerParseResponse, WorkerReleaseDocumentRequest,

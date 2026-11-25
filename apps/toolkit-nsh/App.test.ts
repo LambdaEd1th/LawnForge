@@ -276,6 +276,26 @@ test("reorders RTON tabs on the native desktop without switching documents", asy
   expect(app.texts()).toContain("wallnut");
 });
 
+test("shows RTON Inspector properties and expands a branch on native desktop", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  await app.press("id:rton-new-menu");
+  await app.press("id:rton-new-json");
+  await app.type("id:rton-code-editor-1", '{"nested":{"leaf":"inside"}}');
+  await app.press("id:tool-drawer-handle");
+  await app.press(app.texts().includes("Validate") ? "Validate" : "校验");
+  await app.waitFor("id:rton-inspector-properties");
+  expect(app.shows("id:rton-index-panel")).toBe(false);
+  await app.press("id:rton-inspector-index-tab");
+  await app.waitFor("id:rton-index-panel");
+  expect(app.shows("text:leaf")).toBe(false);
+  await app.press("$.nested#0");
+  await app.waitFor("text:leaf");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:rton-inspector-sheet", { state: "gone" });
+});
+
 test("jumps from an RTON Inspector match to native editor source", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
@@ -285,11 +305,12 @@ test("jumps from an RTON Inspector match to native editor source", async () => {
   await app.type("id:rton-code-editor-1", '{\n  "needle": "sunflower"\n}');
   await app.press("id:tool-drawer-handle");
   await app.press(app.texts().includes("Validate") ? "Validate" : "校验");
+  await app.press("id:rton-inspector-index-tab");
   await app.waitFor("id:rton-index-panel");
   await app.type("id:rton-index-search", "sunflower");
   await app.waitFor("id:rton-index-match");
   await app.press("id:rton-index-match");
-  await app.waitFor("id:rton-index-panel", { state: "gone" });
+  await app.waitFor("id:rton-inspector-sheet", { state: "gone" });
   await app.press("id:tool-drawer-handle");
   await app.waitFor("id:rton-caret");
   expect(app.texts().some(text =>
@@ -331,11 +352,12 @@ test("jumps from an RTON Inspector match to native binary bytes", async () => {
   await app.press("id:rton-mode-rton");
   await app.waitFor("id:rton-hex-grid");
   await app.press("id:rton-inspector");
+  await app.press("id:rton-inspector-index-tab");
   await app.waitFor("id:rton-index-count");
   await app.type("id:rton-index-search", "leaf");
   await app.waitFor("id:rton-index-match");
   await app.press("id:rton-index-match");
-  await app.waitFor("id:rton-index-panel", { state: "gone" });
+  await app.waitFor("id:rton-inspector-sheet", { state: "gone" });
   await app.waitFor("text:0x01");
   const selected = app.texts()
     .map(text => text.replace(/[\u2066-\u2069]/g, ""))

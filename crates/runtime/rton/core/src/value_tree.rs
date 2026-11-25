@@ -64,9 +64,21 @@ pub fn flatten_expanded_value_tree(
         return rows;
     }
 
+    flatten_expanded_value_tree_bounded(value, expanded_paths, limit, usize::MAX, usize::MAX)
+}
+
+pub(crate) fn flatten_expanded_value_tree_bounded(
+    value: &Value,
+    expanded_paths: &HashSet<String>,
+    limit: usize,
+    path_limit: usize,
+    depth_limit: usize,
+) -> TreeRows {
     let mut context = ExpandedFlattenContext {
         expanded_paths,
         limit,
+        path_limit,
+        depth_limit,
         rows: Vec::new(),
         truncated: false,
     };
@@ -110,6 +122,8 @@ fn flatten_expanded_value_tree_parallel_top_level(
                 let mut context = ExpandedFlattenContext {
                     expanded_paths,
                     limit: usize::MAX,
+                    path_limit: usize::MAX,
+                    depth_limit: usize::MAX,
                     rows: Vec::new(),
                     truncated: false,
                 };
@@ -125,6 +139,8 @@ fn flatten_expanded_value_tree_parallel_top_level(
                 let mut context = ExpandedFlattenContext {
                     expanded_paths,
                     limit: usize::MAX,
+                    path_limit: usize::MAX,
+                    depth_limit: usize::MAX,
                     rows: Vec::new(),
                     truncated: false,
                 };
@@ -194,53 +210,92 @@ struct FlattenContext<'a> {
 struct ExpandedFlattenContext<'a> {
     expanded_paths: &'a HashSet<String>,
     limit: usize,
+    path_limit: usize,
+    depth_limit: usize,
     rows: Vec<ValueRow>,
     truncated: bool,
 }
 
 impl ExpandedFlattenContext<'_> {
-    fn visit(&mut self, value: &Value, path: &str, label: &str, depth: usize) {
+    fn rows_full(&mut self) -> bool {
         if self.rows.len() >= self.limit {
             self.truncated = true;
+            return true;
+        }
+        false
+    }
+
+    fn visit(&mut self, value: &Value, path: &str, label: &str, depth: usize) {
+        if self.rows_full() {
             return;
         }
 
+        let child_count = value_child_count(value);
         self.rows.push(ValueRow {
             path: path.to_string(),
             label: label.to_string(),
             kind: value_kind(value).to_string(),
             preview: value_preview(value),
             depth,
-            child_count: value_child_count(value),
+            child_count,
         });
 
         if !self.expanded_paths.contains(path) {
+            return;
+        }
+        if depth >= self.depth_limit {
+            self.truncated |= child_count > 0;
             return;
         }
 
         match value {
             Value::Array(items) => {
                 for (index, item) in items.iter().enumerate() {
-                    let child_path = format!("{path}[{index}]");
-                    let child_label = format!("[{index}]");
-                    self.visit(item, &child_path, &child_label, depth + 1);
-                    if self.truncated {
+                    if self.rows_full() {
                         return;
                     }
+                    let child_label = format!("[{index}]");
+                    if path.len().saturating_add(child_label.len()) > self.path_limit {
+                        self.truncated = true;
+                        continue;
+                    }
+                    let child_path = format!("{path}{child_label}");
+                    self.visit(item, &child_path, &child_label, depth + 1);
                 }
             }
             Value::Object(entries) => {
                 for (index, (key, item)) in entries.iter().enumerate() {
-                    let child_path = format!("{path}.{}#{index}", escape_path_key(key));
-                    self.visit(item, &child_path, key, depth + 1);
-                    if self.truncated {
+                    if self.rows_full() {
                         return;
                     }
+                    if self.path_limit != usize::MAX
+                        && !object_path_fits(self.path_limit, path, key, index)
+                    {
+                        self.truncated = true;
+                        continue;
+                    }
+                    let child_path = format!("{path}.{}#{index}", escape_path_key(key));
+                    self.visit(item, &child_path, key, depth + 1);
                 }
             }
             _ => {}
         }
     }
+}
+
+fn object_path_fits(limit: usize, parent: &str, key: &str, index: usize) -> bool {
+    let digits = index.checked_ilog10().unwrap_or(0) as usize + 1;
+    let fixed_len = parent.len().saturating_add(digits).saturating_add(2);
+    let Some(escapes) = limit.checked_sub(fixed_len.saturating_add(key.len())) else {
+        return false;
+    };
+    // `escape_path_key` inserts one byte for each dot or hash. Stop as soon
+    // as the budget is exhausted, without allocating a massive row path.
+    key.bytes()
+        .filter(|byte| matches!(byte, b'.' | b'#'))
+        .take(escapes.saturating_add(1))
+        .count()
+        <= escapes
 }
 
 impl FlattenContext<'_> {

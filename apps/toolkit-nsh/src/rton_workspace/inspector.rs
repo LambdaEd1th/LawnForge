@@ -1,13 +1,16 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use nsh_base::{EditorApi, EditorPosition, EditorSelection};
 use nsh_core::prelude::*;
 use rton_editor_core::{
-    INSPECTOR_QUERY_LIMIT, INSPECTOR_SOURCE_LIMIT, ValueSearchResult, WorkerDocumentSource,
-    WorkerInspectRequest, WorkerInspectResponse,
+    INSPECTOR_EXPANDED_PATH_LIMIT, INSPECTOR_PATH_LIMIT, INSPECTOR_QUERY_LIMIT,
+    INSPECTOR_SOURCE_LIMIT, ValueSearchResult, WorkerDocumentSource, WorkerInspectRequest,
+    WorkerInspectResponse,
 };
 
-use super::{I18n, Index, RtonTab, RtonWorkspace, rton_processing};
+use super::{
+    I18n, Index, RtonTab, RtonWorkspace, inspector_properties::InspectorOutput, rton_processing,
+};
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum InspectorSearch {
@@ -22,6 +25,14 @@ pub(crate) struct InspectorState {
     pub query: Signal<String>,
     pub result: Signal<InspectorSearch>,
     pub jump_error: Signal<Option<String>>,
+    pub expanded: Signal<HashSet<String>>,
+    pub selected_path: Signal<String>,
+    pub tree_pending: Signal<bool>,
+    pub tree_error: Signal<Option<String>>,
+    pub(super) output: InspectorOutput,
+    applied: Stored<HashSet<String>>,
+    tree_generation: Signal<u64>,
+    tree: Stored<Option<Spawned<()>>>,
     generation: Signal<u64>,
     search: Stored<Option<Spawned<()>>>,
     jump: Stored<Option<Spawned<()>>>,
@@ -33,6 +44,14 @@ impl InspectorState {
             query: signal(String::new()),
             result: signal(InspectorSearch::Idle),
             jump_error: signal(None),
+            expanded: signal(root_expansion()),
+            selected_path: signal("$".into()),
+            tree_pending: signal(false),
+            tree_error: signal(None),
+            output: InspectorOutput::new(),
+            applied: stored(root_expansion()),
+            tree_generation: signal(0),
+            tree: stored(None),
             generation: signal(0),
             search: stored(None),
             jump: stored(None),
@@ -40,6 +59,27 @@ impl InspectorState {
     }
 
     pub(super) fn invalidate(self) {
+        batch(|| {
+            self.invalidate_search();
+            self.reset_tree();
+            self.output.clear();
+        });
+    }
+
+    fn reset_tree(self) {
+        if let Some(task) = self.tree.replace(None) {
+            task.cancel();
+        }
+        self.tree_generation
+            .update(|value| *value = value.wrapping_add(1));
+        self.applied.replace(root_expansion());
+        self.expanded.set(root_expansion());
+        self.selected_path.set("$".into());
+        self.tree_pending.set(false);
+        self.tree_error.set(None);
+    }
+
+    fn invalidate_search(self) {
         batch(|| {
             // Close the old stateless browser worker, not just its result.
             for task in [self.search.replace(None), self.jump.replace(None)]
@@ -56,16 +96,21 @@ impl InspectorState {
     }
 }
 
+fn root_expansion() -> HashSet<String> {
+    HashSet::from(["$".into()])
+}
+
 impl RtonTab {
-    fn inspector_source(self) -> Result<WorkerDocumentSource, String> {
-        // Avoid materializing a large piece table on the UI thread only
-        // to reject it at the worker boundary.
-        if self.hex.current.with_untracked(|bytes| {
-            bytes
-                .as_ref()
-                .is_some_and(|bytes| bytes.len() > INSPECTOR_SOURCE_LIMIT)
-        }) {
-            return Err("Inspector search supports sources up to 32 MiB".into());
+    pub(super) fn inspector_source(self) -> Result<WorkerDocumentSource, String> {
+        // Check length before making an owned snapshot of the rope or piece table.
+        if self.text_byte_count.get_untracked() > INSPECTOR_SOURCE_LIMIT
+            || self.hex.current.with_untracked(|bytes| {
+                bytes
+                    .as_ref()
+                    .is_some_and(|bytes| bytes.len() > INSPECTOR_SOURCE_LIMIT)
+            })
+        {
+            return Err("Inspector supports sources up to 32 MiB".into());
         }
         self.source()
     }
@@ -77,7 +122,7 @@ impl RtonTab {
             .collect::<String>();
         let inspector = self.inspector;
         batch(|| {
-            inspector.invalidate();
+            inspector.invalidate_search();
             inspector.query.set(query.clone());
             if query.trim().is_empty() || self.index.with_untracked(Option::is_none) {
                 return;
@@ -116,9 +161,112 @@ impl RtonTab {
 
     pub(super) fn install_index(self, index: Index) {
         batch(|| {
+            self.inspector.reset_tree();
             self.index.set(Some(Arc::new(index)));
             self.search_inspector(self.inspector.query.get_untracked());
         });
+    }
+
+    pub(crate) fn toggle_inspector_path(self, path: String) {
+        let inspector = self.inspector;
+        if path.len() > INSPECTOR_PATH_LIMIT
+            || !self.index.with_untracked(|index| {
+                index.as_ref().is_some_and(|index| {
+                    index
+                        .rows
+                        .rows
+                        .iter()
+                        .any(|row| row.path == path && row.child_count != 0)
+                })
+            })
+        {
+            return;
+        }
+        let mut expanded = inspector.expanded.get_untracked();
+        if !expanded.remove(&path) {
+            if expanded.len() >= INSPECTOR_EXPANDED_PATH_LIMIT {
+                inspector
+                    .tree_error
+                    .set(Some("Too many expanded RTON paths".into()));
+                return;
+            }
+            expanded.insert(path);
+        }
+        batch(|| {
+            inspector.expanded.set(expanded);
+            inspector.tree_error.set(None);
+            if inspector.tree.with(|task| task.is_some()) {
+                return;
+            }
+            inspector.tree_pending.set(true);
+            let generation = inspector.tree_generation.get_untracked();
+            let task = self
+                .owner
+                .run(|| spawn(self.project_inspector_tree(generation)));
+            inspector.tree.replace(Some(task));
+        });
+    }
+
+    async fn project_inspector_tree(self, generation: u64) {
+        let inspector = self.inspector;
+        let is_current =
+            || self.owner.is_live() && inspector.tree_generation.get_untracked() == generation;
+
+        // One background job per tab. Fold quick toggles into the latest
+        // expansion set rather than copying the source and parsing for each click.
+        timer(Duration::from_millis(45)).await;
+        while is_current() {
+            let expanded = inspector.expanded.get_untracked();
+            if inspector.applied.with(|applied| *applied == expanded) {
+                break;
+            }
+            let stats = self
+                .index
+                .with_untracked(|index| index.as_ref().map(|index| index.stats.clone()));
+            let Some(stats) = stats else {
+                break;
+            };
+            let result = match self.inspector_source() {
+                Ok(source) => {
+                    rton_processing::inspect(WorkerInspectRequest::Tree {
+                        source,
+                        expanded_paths: expanded.iter().cloned().collect(),
+                    })
+                    .await
+                }
+                Err(error) => Err(error),
+            };
+            if !is_current() {
+                return;
+            }
+            if inspector
+                .expanded
+                .with_untracked(|latest| *latest != expanded)
+            {
+                continue;
+            }
+            batch(|| match result {
+                Ok(WorkerInspectResponse::Tree(rows)) => {
+                    inspector.applied.replace(expanded);
+                    self.index.set(Some(Arc::new(Index { stats, rows })));
+                }
+                error => {
+                    inspector
+                        .expanded
+                        .set(inspector.applied.with(|applied| applied.clone()));
+                    inspector.tree_error.set(Some(
+                        error
+                            .err()
+                            .unwrap_or_else(|| "Unexpected RTON inspector response".into()),
+                    ));
+                }
+            });
+            break;
+        }
+        if is_current() {
+            inspector.tree.replace(None);
+            inspector.tree_pending.set(false);
+        }
     }
 }
 
@@ -131,6 +279,7 @@ impl RtonWorkspace {
             return;
         }
         let inspector = tab.inspector;
+        inspector.selected_path.set(path.clone());
         inspector.jump_error.set(None);
         if let Some(task) = inspector.jump.replace(None) {
             task.cancel();
