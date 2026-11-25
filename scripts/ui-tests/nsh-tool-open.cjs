@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { basename, resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { selectRtonMode } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const fixture = process.env.RSB_TOOL_OPEN_FIXTURE_PATH || resolve(__dirname, '../../target/resource-tool-open.rsb');
@@ -69,9 +70,7 @@ async function check(engine) {
     await rton.getByTestId('rton-hex').waitFor();
     assert.equal(downloads, 0, 'handoff does not download a temporary file');
     const handle = rton.getByTestId('tool-drawer-handle');
-    await handle.click();
-    await rton.getByTestId('rton-mode-json').click();
-    await handle.click();
+    await selectRtonMode(page, 'json');
     const editor = rton.locator('[data-testid^="rton-code-editor-"]:visible');
     await editor.waitFor();
     await handle.click();

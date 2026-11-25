@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
+const { rtonMode, selectRtonMode } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const keys = ['rton-editor-editor-mode', 'rton-editor-line-wrapping'];
@@ -96,9 +97,11 @@ async function controls(page) {
     await drawer(false);
   };
   const activeModeIs = async format => {
-    await drawer(true);
-    assert.equal(await action(`rton-mode-${format}`).getAttribute('aria-pressed'), 'true');
-    await drawer(false);
+    const mode = rtonMode(page);
+    await mode.getByText(format.toUpperCase(), { exact: true }).waitFor();
+    await mode.click();
+    await page.getByRole('option', { name: format.toUpperCase(), exact: true, selected: true }).waitFor();
+    await page.keyboard.press('Escape');
   };
   const status = async message => {
     await drawer(true);
@@ -135,7 +138,7 @@ async function controls(page) {
   };
   return {
     editor, opening, field, tab, go, load, handoff, assertPrefs, blank, closeClean, wrapIs, activeModeIs, status, saveDisabled, overflowIs, modeText,
-    mode: format => press(`rton-mode-${format}`),
+    mode: format => selectRtonMode(page, format),
     toggleWrap: () => press('rton-wrap'),
     save: name => download(action('rton-save'), name),
     exportJson: name => download(action('rton-export-json'), name),

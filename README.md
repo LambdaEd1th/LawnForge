@@ -90,8 +90,12 @@ operation status. PTX entries can be decoded from their archive metadata and
 previewed without extracting them first. None of the tools creates a second app
 navigation shell.
 
-In RTON, structured JSON, YAML and TOML use the NSH code editor. The binary
-view is a virtualized Hex/ASCII editor with insert and overwrite modes,
+In PAM, the floating toolbar contains the sprite, frame-label, and special
+layer selectors. The playback bar offers speed presets next to its FPS input.
+
+In RTON, use the format drop-down beside the document tabs to switch between
+binary RTON, JSON, YAML, and TOML. Structured formats use the NSH code editor.
+The binary view is a virtualized Hex/ASCII editor with insert and overwrite modes,
 byte search and replacement, and undo/redo. Saving in binary mode writes the
 edited bytes directly; switching to a structured format validates and decodes
 the edited document on a background worker. Drag document tabs to reorder

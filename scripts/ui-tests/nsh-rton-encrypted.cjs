@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
+const { selectRtonMode } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const marker = 'plaintext_fixture_marker';
@@ -165,7 +166,7 @@ async function controls(page) {
       await byte(offset).click();
       await page.keyboard.press(`${modifier}+z`);
     },
-    mode: mode => press(`rton-mode-${mode}`),
+    mode: mode => selectRtonMode(page, mode),
     compact: () => press('rton-compact'),
     encrypted: () => press('rton-encrypted'),
     save: name => download('rton-save', name),

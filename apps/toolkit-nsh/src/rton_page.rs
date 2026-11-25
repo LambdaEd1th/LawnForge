@@ -20,6 +20,12 @@ mod inspector;
 mod tabs;
 
 const FORMATS: [TextFormat; 3] = [TextFormat::Json, TextFormat::Yaml, TextFormat::Toml];
+const EDITOR_MODES: [WorkerEditorMode; 4] = [
+    WorkerEditorMode::RtonHex,
+    WorkerEditorMode::Json,
+    WorkerEditorMode::Yaml,
+    WorkerEditorMode::Toml,
+];
 const FOLDER: &str =
     "M3 19h15a2 2 0 0 0 2-1.5l2-7H7l-2 7M3 19V6a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
@@ -765,33 +771,6 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                     })
                     .disabled(no_tab),
                 ),
-        )
-        .child(label(
-            i18n.t("toolbar-group-format"),
-            12.0,
-            700,
-            palette.muted,
-        ))
-        .child(
-            view().flex_row().flex_wrap().gap(px(5.0)).children(
-                [
-                    WorkerEditorMode::RtonHex,
-                    WorkerEditorMode::Json,
-                    WorkerEditorMode::Yaml,
-                    WorkerEditorMode::Toml,
-                ]
-                .map(|target| {
-                    let extension = target.text_format().map_or("rton", TextFormat::extension);
-                    toggle_control(
-                        palette,
-                        mode_name(target),
-                        move || state.indicated_mode() == Some(target),
-                        move || state.switch(target, i18n),
-                    )
-                    .test_id(&format!("rton-mode-{extension}"))
-                    .disabled(move || state.busy.get())
-                }),
-            ),
         )
         .child(label(
             i18n.t("toolbar-group-text-export"),

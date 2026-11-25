@@ -299,10 +299,12 @@ async function interactions(page, engine) {
   const folder = name => list.getByTestId('rsb-resource-folder').and(button(name));
   const batchButton = count => button(`导出所选 (${count})`);
   const preview = id('rsb-image-preview');
+  const openAs = page.getByRole('combobox', { name: '打开方式', exact: true });
   await pick(id('rsb-open'), fixture);
   await id('rsb-show-resources').click();
   await ready();
   await id('rsb-resource-table').waitFor();
+  assert.ok(await openAs.isDisabled(), 'open-with is unavailable without an extractable resource');
 
   const tree = id('rsb-resource-native-tree').and(page.getByRole('tree', { name: '资源目录树', exact: true }));
   const treeRoot = tree.getByRole('treeitem', { name: '逻辑资源', exact: true });
@@ -399,6 +401,22 @@ async function interactions(page, engine) {
   await details.getByText('包含资源（含子目录）', { exact: true }).waitFor();
   await details.getByRole('button', { name: '打开文件夹', exact: true }).click();
   await row('LEAF').click();
+  const autoPreview = '自动 · 预览图片';
+  const automatic = page.getByRole('option', { name: autoPreview, exact: true });
+  await openAs.getByText(autoPreview, { exact: true }).waitFor();
+  assert.ok(await openAs.isEnabled());
+  await openAs.press('ArrowDown');
+  await automatic.waitFor();
+  assert.equal(await openAs.getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('Escape');
+  await automatic.waitFor({ state: 'hidden' });
+  assert.equal(await openAs.getAttribute('aria-expanded'), 'false');
+  await openAs.click();
+  await page.getByRole('option', { name: 'RTON', exact: true }).click();
+  await openAs.getByText('RTON', { exact: true }).waitFor();
+  await openAs.click();
+  await automatic.click();
+  await openAs.getByText(autoPreview, { exact: true }).waitFor();
   await details.getByTestId('rsb-locate-file').click();
   await id('rsb-file-path').getByRole('button', { name: /Textures_768/i }).waitFor();
   await id('rsb-file-path').getByRole('button', { name: /^atlases$/i }).waitFor();
@@ -416,6 +434,7 @@ async function interactions(page, engine) {
   await pendingLocate.wait();
   const sourceBusy = button(`关闭 ${sourceName}`).and(page.locator('[aria-disabled="true"], [disabled]'));
   await sourceBusy.waitFor();
+  assert.ok(await openAs.isDisabled(), 'open-with is unavailable while the selected archive is busy');
   await pick(id('rsb-new-tab'), {
     name: 'other-resource.rsb', mimeType: 'application/octet-stream', buffer: fs.readFileSync(fixture),
   });
@@ -436,7 +455,7 @@ async function interactions(page, engine) {
   await row('LEAF').click();
   await batchButton(1).waitFor();
   assert.equal(await preview.count(), 0, 'changing views does not carry a press into the new layout');
-  console.log(engine, 'list + grid, matching clicks, selection, recursive ZIP, cancel and physical file location: OK');
+  console.log(engine, 'list + grid, matching clicks, open-with Select, recursive ZIP, cancel and physical file location: OK');
 }
 
 async function small(page, engine) {

@@ -96,11 +96,45 @@ async function wem(page, h) {
   await page.mouse.click(area.x + 0.74 * area.width, area.y + area.height / 2);
   await position.filter({ hasText: '0:03' }).waitFor();
 
-  await h.select('输出格式', 'PCM WEM');
+  const format = page.getByRole('combobox', { name: '输出格式', exact: true });
+  const selectedFormat = name => format.getByText(name, { exact: true });
+  await selectedFormat('自动（PCM WEM）').waitFor();
+  await format.press('ArrowDown');
+  await page.getByRole('option', { name: '自动（PCM WEM）', exact: true, selected: true }).waitFor();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await selectedFormat('PCM WEM').waitFor();
+
+  // Pause only this conversion's worker dispatch so the busy state is
+  // observable even when encoding this tiny fixture is nearly instant.
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...args) {
+      if (message?.request?.kind !== 'convert') return post.call(this, message, ...args);
+      Worker.prototype.postMessage = post;
+      window.releaseWemConversion = () => post.call(this, message, ...args);
+    };
+  });
   await h.id('wem-convert').click();
+  await page.waitForFunction(() => typeof window.releaseWemConversion === 'function');
+  assert.ok(await format.isDisabled(), 'output selection is unavailable while encoding');
+  assert.equal(await format.getAttribute('aria-expanded'), 'false');
+  await page.evaluate(() => { window.releaseWemConversion(); delete window.releaseWemConversion; });
   const wire = await h.download(h.id('wem-save'), 'tone.wem');
   assert.equal(wire.subarray(0, 4).toString(), 'RIFF');
   assert.equal(wire.subarray(8, 12).toString(), 'WAVE');
+  assert.ok(await format.isEnabled(), 'output selection is restored after encoding');
+  await format.press('Enter');
+  const adpcm = page.getByRole('option', { name: 'ADPCM WEM', exact: true });
+  await adpcm.waitFor();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Escape');
+  await adpcm.waitFor({ state: 'hidden' });
+  assert.ok(await selectedFormat('PCM WEM').isVisible());
+  assert.ok(await h.id('wem-save').isVisible(), 'cancelling the dropdown keeps the converted output');
+  await h.select('输出格式', 'ADPCM WEM');
+  await selectedFormat('ADPCM WEM').waitFor();
+  await h.id('wem-save').waitFor({ state: 'hidden' });
   await h.pick(h.id('wem-open-tab'), 'tone.wem', wire);
   await h.id('wem-ready').waitFor();
   await h.select('输出格式', 'WAV 音频');

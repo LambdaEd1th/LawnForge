@@ -1,8 +1,10 @@
 //! RTON tab gestures act on stable document IDs, not editor instances.
+use nsh_base::{OpenChangeReason, SelectEvent, SelectItem, SelectValue, select};
 use nsh_core::{TouchEvent, TouchPhase, keymap::Keystroke, prelude::*};
 use rton_editor_core::WorkerEditorMode;
 use rton_tool::file_paths;
 
+use super::EDITOR_MODES;
 use crate::{
     i18n::RtonI18n as I18n,
     rton_workspace::{RtonTab, RtonWorkspace, mode_name},
@@ -163,6 +165,9 @@ pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f
     view()
         .h(px(38.0))
         .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
         .border_b_1()
         .border_color(rgb(palette.border))
         .test_id("rton-tab-strip")
@@ -170,7 +175,7 @@ pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f
             scroll()
                 .horizontal()
                 .h_full()
-                .w_full()
+                .flex_1()
                 .min_w(px(0.0))
                 .role(AccessibilityRole::Tablist)
                 .label(i18n.t("tabs-open-files"))
@@ -224,6 +229,91 @@ pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f
                         ),
                 ),
         )
+        .child(mode_select(state, palette, i18n))
+}
+
+fn mode_select(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
+    let default_title = mode_name(WorkerEditorMode::RtonHex);
+    let changed = stored(false);
+    view().flex_shrink_0().child(
+        select()
+            .accessibility_label(i18n.t("toolbar-group-format"))
+            .items(
+                EDITOR_MODES
+                    .map(|mode| SelectItem::new(mode_name(mode), mode_name(mode)))
+                    .to_vec(),
+            )
+            .value(move || {
+                SelectValue::from(
+                    state
+                        .indicated_mode()
+                        .map(mode_name)
+                        .map(SharedString::from),
+                )
+            })
+            .placeholder(default_title)
+            .disabled(move || state.busy.get())
+            .cover(false)
+            .align(Align::End)
+            .offset(px(5.0))
+            .popup_style(move |style| {
+                style
+                    .min_w(px(108.0))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(palette.card))
+                    .shadow_lg()
+            })
+            .trigger(
+                card(palette, 9.0)
+                    .test_id("rton-mode-select")
+                    .w(px(86.0))
+                    .h(px(TAB_HEIGHT))
+                    .px(px(9.0))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(5.0))
+                    .bg(rgb(palette.control))
+                    .hover(move |style| style.bg(rgb(palette.control_hover)))
+                    .disabled_style(|style| style.opacity(0.55))
+                    .child(dynamic(move || {
+                        label(
+                            state.indicated_mode().map_or(default_title, mode_name),
+                            11.5,
+                            700,
+                            palette.ink,
+                        )
+                    }))
+                    .child(icon(CHEVRON, palette.muted, 12.0)),
+            )
+            .on_change(move |selection: &Option<SharedString>| {
+                if let Some(mode) = EDITOR_MODES
+                    .into_iter()
+                    .find(|mode| selection.as_deref() == Some(mode_name(*mode)))
+                {
+                    changed.replace(true);
+                    state.switch(mode, i18n);
+                }
+            })
+            .on_open_change(move |event: &SelectEvent| match event {
+                SelectEvent::OpenChange(true, _) => {
+                    changed.replace(false);
+                }
+                // NSH reports a value change before the selection closes.
+                // Choosing the already visible mode still sets the user's
+                // preference or cancels a background conversion to another mode.
+                SelectEvent::OpenChange(false, OpenChangeReason::Select)
+                    if !changed.replace(false) =>
+                {
+                    if let Some(mode) = untracked(|| state.indicated_mode()) {
+                        state.switch(mode, i18n);
+                    }
+                }
+                _ => {}
+            }),
+    )
 }
 
 fn header(

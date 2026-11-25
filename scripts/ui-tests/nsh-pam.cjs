@@ -94,6 +94,21 @@ async function check(engine, options) {
     const initial = await frame.innerText();
     const total = Number(initial.split('/')[1]);
     assert.ok(total > 2, initial);
+    const speed = page.getByRole('combobox', { name: '速度', exact: true });
+    const playbackFps = id('pam-playback-fps').getByRole('textbox');
+    const option = name => page.getByRole('option', { name, exact: true });
+    await speed.click();
+    await option('2x').click();
+    assert.equal(await playbackFps.inputValue(), '60');
+    await speed.focus();
+    await page.keyboard.press('ArrowDown');
+    await option('1x').waitFor();
+    await page.keyboard.press('Escape');
+    await option('1x').waitFor({ state: 'hidden' });
+    assert.equal(await playbackFps.inputValue(), '60', 'Escape does not change the bound FPS');
+    await speed.click();
+    await option('1x').click();
+    assert.equal(await playbackFps.inputValue(), '30');
     const first = await stage.screenshot();
     assert.ok(await sunflowerPixels(page, first) > 100, 'WGPU presented sunflower pixels');
     const reverse = page.getByRole('switch', { name: '反向', exact: true });
@@ -214,8 +229,81 @@ async function check(engine, options) {
       await tab.click();
       await page.screenshot({ path: join(screenshots, `pam-${engine.name()}-dark-390.png`) });
     }
+
+    // A compact fixture has known ranges and special layers, independent of
+    // the corpus document. The same Selects must work inside the mobile drawer.
+    await stage.evaluate(target => {
+      const sprite = (name, frame, frame_rate = 30) => ({ name, frame, frame_rate });
+      const model = {
+        version: 6, frame_rate: 30, position: [0, 0], size: [100, 100], image: [],
+        sprite: [
+          sprite('aux', [{ label: 'child' }, { stop: true }, {}], 20),
+          ...['custom_leaf', 'custom_root', 'butter', 'ink', 'ground_swatch'].map(name => sprite(name, [{}])),
+        ],
+        main_sprite: sprite('main', [{}, { label: 'second' }, { stop: true }, {}]),
+      };
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([JSON.stringify(model)], 'selectors.pam.json'));
+      target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    });
+    await page.getByRole('tab', { name: 'selectors.pam.json', exact: true }).waitFor();
+    await frame.getByText('1/4', { exact: true }).waitFor();
+    await handle.click();
+    // Unlike the desktop dock the compact drawer is portaled into an NSH modal.
+    const compactDrawer = id('tool-drawer-panel').and(page.locator(':visible'));
+    await compactDrawer.waitFor();
+    if (screenshots) {
+      await page.screenshot({ path: join(screenshots, `pam-${engine.name()}-drawer-390.png`) });
+    }
+    const combo = name => compactDrawer.getByRole('combobox', { name, exact: true });
+    await combo('Sprite').click();
+    await option('aux').waitFor();
+    if (screenshots) {
+      await page.screenshot({ path: join(screenshots, `pam-${engine.name()}-select-390.png`) });
+    }
+    await page.keyboard.press('Escape');
+    await option('aux').waitFor({ state: 'hidden' });
+    await compactDrawer.waitFor();
+    async function choose(name, title) {
+      const select = combo(name);
+      await select.click();
+      await option(title).click();
+      await select.getByText(title, { exact: true }).waitFor();
+    }
+    await choose('标签', 'second');
+    assert.equal(await frame.innerText(), '2/4');
+    await choose('标签', '全部帧');
+    assert.equal(await frame.innerText(), '1/4');
+    await choose('Sprite', 'aux');
+    await choose('标签', 'child');
+    await choose('植物层', 'custom_leaf');
+    await choose('植物层', 'custom_root');
+    await choose('植物层', '无');
+    await choose('僵尸状态', 'butter');
+    await choose('僵尸状态', 'ink');
+    await choose('僵尸状态', '无');
+    const swatch = compactDrawer.getByRole('switch', { name: '地面色板', exact: true });
+    assert.equal(await swatch.getAttribute('aria-checked'), 'true');
+    await swatch.click();
+    await swatch.and(page.locator('[aria-checked=false]')).waitFor();
+    await compactDrawer.getByTestId('tool-drawer-close').click();
+    await frame.getByText('1/3', { exact: true }).waitFor();
+    assert.equal(await playbackFps.inputValue(), '20', 'sprite selection sets its playback FPS');
+    await button('下一帧').click();
+    await frame.getByText('2/3', { exact: true }).waitFor();
+    await button('下一帧').click();
+    await frame.getByText('1/3', { exact: true }).waitFor();
+    const end = page.getByRole('textbox', { name: '结束帧', exact: true });
+    await end.fill('0');
+    await end.press('Enter');
+    await handle.click();
+    await combo('标签').getByText('自定', { exact: true }).waitFor();
+    await choose('标签', '全部帧');
+    await compactDrawer.getByTestId('tool-drawer-close').click();
+    assert.equal(await end.inputValue(), '2', 'All frames resets a manually edited range');
+
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()}: PAM WGPU, playback, zoom, frame history, byte-exact save, PNG ZIP and compact navigation passed`);
+    console.log(`${engine.name()}: PAM WGPU, playback, zoom, NSH animation Selects, byte-exact save, PNG ZIP and compact navigation passed`);
   } finally {
     await browser.close();
   }

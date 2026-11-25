@@ -1,6 +1,9 @@
-use nsh_base::{SliderValue, checkbox, collapsible, input, slider, switch};
+use nsh_base::{
+    SelectItem, SelectValue, SliderValue, SwitchElement, checkbox, collapsible, input, select,
+    slider, switch,
+};
 use nsh_core::{Checked, prelude::*};
-use pam_editor_core::SpriteKey;
+use pam_editor_core::{SpecialLayerIndices, SpriteKey};
 use pam_tool::model::{EditorTab, Locale};
 
 use crate::{
@@ -27,6 +30,15 @@ const ADJUST: &str = "M4 6h16m-16 6h16m-16 6h16M8 4v4m8 2v4m-6 2v4";
 const CHECK: &str = "m5 12 4 4L19 6";
 const CHEVRON_DOWN: &str = "m6 9 6 6 6-6";
 const CHEVRON_RIGHT: &str = "m9 6 6 6-6 6";
+const PLAYBACK_FACTORS: [(&str, &str, f64); 7] = [
+    ("0.25", "0.25x", 0.25),
+    ("0.5", "0.5x", 0.5),
+    ("1", "1x", 1.0),
+    ("1.5", "1.5x", 1.5),
+    ("2", "2x", 2.0),
+    ("3", "3x", 3.0),
+    ("4", "4x", 4.0),
+];
 
 pub(crate) fn pam_page(state: PamWorkspace, palette: Palette, width: f32, language: &str) -> View {
     let locale = if language.starts_with("zh") {
@@ -781,6 +793,7 @@ fn playback(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool)
                         .test_id("pam-playback-fps"),
                     )
                     .child(label("FPS", 11.0, 500, palette.muted))
+                    .child(playback_speed_select(state, palette, locale))
                     .child(toggle(palette, tr(locale, "loop"), state.loop_playback))
                     .child(toggle(palette, tr(locale, "reverse"), state.reverse))
                     .child(toggle(palette, tr(locale, "autoplay"), state.autoplay))
@@ -790,10 +803,59 @@ fn playback(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool)
         )
 }
 
+fn playback_speed_select(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
+    let speed = computed(move || {
+        state.active.get().map(|tab| {
+            tab.model.with(|model| {
+                let base = model
+                    .active_sprite_info()
+                    .and_then(|sprite| sprite.frame_rate)
+                    .unwrap_or(f64::from(model.document.pam.frame_rate));
+                (base, model.speed_fps)
+            })
+        })
+    });
+    let items = computed(move || {
+        // Custom describes a manually entered FPS; it is not a preset.
+        std::iter::once(SelectItem::new("custom", tr(locale, "custom")).disabled(true))
+            .chain(PLAYBACK_FACTORS.map(|(key, title, _)| SelectItem::new(key, title)))
+            .collect::<Vec<_>>()
+    });
+    let selected = computed(move || {
+        speed.get().map(|(base, fps)| {
+            SharedString::from(
+                PLAYBACK_FACTORS
+                    .iter()
+                    .find(|(_, _, factor)| (base * factor).round() as u32 == fps)
+                    .map_or("custom", |(key, _, _)| *key),
+            )
+        })
+    });
+    view().w(px(65.0)).flex_shrink_0().child(pam_select(
+        palette,
+        tr(locale, "speed"),
+        "pam-speed-select",
+        items,
+        selected,
+        move || speed.get().is_none(),
+        move |key| {
+            if let Some((base, _)) = speed.get()
+                && let Some((_, _, factor)) = PLAYBACK_FACTORS.iter().find(|(id, _, _)| *id == key)
+            {
+                state.set_speed((base * factor).round().clamp(1.0, 120.0) as u32);
+            }
+        },
+    ))
+}
+
 fn toggle(palette: Palette, title: String, value: Signal<bool>) -> impl IntoElement {
-    switch()
+    styled_switch(palette, title)
         .checked(value)
         .on_change(move |&checked: &bool| value.set(checked))
+}
+
+fn styled_switch(palette: Palette, title: String) -> SwitchElement {
+    switch()
         .accessibility_label(title.clone())
         // Switch places the track before its content; the PAM controls show
         // the label first without moving the thumb's direction inside it.
@@ -1021,50 +1083,296 @@ fn drawer_content(
                     .test_id("pam-zoom-in"),
                 ),
         )
-        .child(dynamic(move || {
-            state.active.get().map(|tab| {
-                let (main, sprites) = tab.model.with(|tab| {
-                    (
-                        tab.document.pam.main_sprite.is_some(),
-                        tab.document
-                            .pam
-                            .sprite
-                            .iter()
-                            .enumerate()
-                            .map(|(i, sprite)| {
-                                (
-                                    SpriteKey::Sprite(i),
-                                    sprite.name.clone().unwrap_or_else(|| format!("sprite_{i}")),
+        .child(pam_animation_selects(state, palette, locale))
+        .child(when(
+            move || state.active.get().is_some(),
+            move || pam_special_layer_controls(state, palette, locale),
+        ))
+}
+
+fn pam_animation_selects(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
+    let sprites =
+        computed(move || {
+            state.active.get().map_or_else(Vec::new, |tab| {
+                tab.model.with(|model| {
+                    model
+                        .document
+                        .pam
+                        .main_sprite
+                        .as_ref()
+                        .map(|_| SelectItem::new("main", "MainSprite"))
+                        .into_iter()
+                        .chain(model.document.pam.sprite.iter().enumerate().map(
+                            |(index, sprite)| {
+                                SelectItem::new(
+                                    index.to_string(),
+                                    sprite
+                                        .name
+                                        .clone()
+                                        .unwrap_or_else(|| format!("sprite_{index}")),
                                 )
-                            })
-                            .collect::<Vec<_>>(),
+                            },
+                        ))
+                        .collect::<Vec<_>>()
+                })
+            })
+        });
+    let sprite = computed(move || {
+        state.active.get().map(|tab| {
+            tab.model.with(|model| match model.active_sprite {
+                SpriteKey::Main => SharedString::from("main"),
+                SpriteKey::Sprite(index) => SharedString::from(index.to_string()),
+            })
+        })
+    });
+    let labels = computed(move || {
+        state.active.get().map_or_else(Vec::new, |tab| {
+            tab.model.with(|model| {
+                std::iter::once(SelectItem::new("all", tr(locale, "all_frames")))
+                    .chain(
+                        manual_frame_range(model).then(|| {
+                            SelectItem::new("custom", tr(locale, "custom")).disabled(true)
+                        }),
                     )
-                });
-                view()
-                    .gap(px(4.0))
-                    .child(label(tr(locale, "sprites"), 12.0, 700, palette.ink))
-                    .children(
-                        main.then(|| (SpriteKey::Main, tr(locale, "main_timeline").to_owned()))
+                    .chain(
+                        model
+                            .labels()
                             .into_iter()
-                            .chain(sprites)
-                            .map(|(key, name)| {
-                                button(name.clone(), move || state.select_sprite(key))
-                                    .h(px(28.0))
-                                    .px(px(8.0))
-                                    .justify_start()
-                                    .rounded(px(8.0))
-                                    .bg(move || {
-                                        rgb(if tab.model.with(|tab| tab.active_sprite) == key {
-                                            palette.accent_soft
-                                        } else {
-                                            palette.control
-                                        })
-                                    })
-                                    .child(label(name, 11.0, 600, palette.ink).number_of_lines(1))
-                            }),
+                            .enumerate()
+                            .map(|(index, label)| SelectItem::new(index.to_string(), label.name)),
+                    )
+                    .collect::<Vec<_>>()
+            })
+        })
+    });
+    let frame_label = computed(move || {
+        state.active.get().map(|tab| {
+            tab.model.with(|model| {
+                model.selected_label.map_or_else(
+                    || {
+                        SharedString::from(if manual_frame_range(model) {
+                            "custom"
+                        } else {
+                            "all"
+                        })
+                    },
+                    |index| SharedString::from(index.to_string()),
+                )
+            })
+        })
+    });
+    let sprite_name = tr(locale, "sprite");
+    let label_name = tr(locale, "label");
+    view()
+        .gap(px(6.0))
+        .child(pam_select_field(
+            palette,
+            sprite_name.clone(),
+            pam_select(
+                palette,
+                sprite_name,
+                "pam-sprite-select",
+                sprites,
+                sprite,
+                move || sprites.with(Vec::is_empty),
+                move |key| {
+                    if key == "main" {
+                        state.select_sprite(SpriteKey::Main);
+                    } else if let Ok(index) = key.parse() {
+                        state.select_sprite(SpriteKey::Sprite(index));
+                    }
+                },
+            ),
+        ))
+        .child(pam_select_field(
+            palette,
+            label_name.clone(),
+            pam_select(
+                palette,
+                label_name,
+                "pam-label-select",
+                labels,
+                frame_label,
+                move || labels.with(Vec::is_empty),
+                move |key| state.select_label(key.parse().ok()),
+            ),
+        ))
+}
+
+fn manual_frame_range(model: &EditorTab) -> bool {
+    model.selected_label.is_none()
+        && (model.frame_range.begin > 0
+            || model.frame_range.end != model.frame_count().saturating_sub(1))
+}
+
+fn pam_special_layer_controls(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
+    let swatch = computed(move || {
+        state.active.get().map_or((false, false), |tab| {
+            tab.model.with(|model| {
+                let layers = &model.special_layers.ground_swatch_layers;
+                (
+                    !layers.is_empty(),
+                    layers
+                        .iter()
+                        .any(|&index| model.sprite_filter.get(index) == Some(&true)),
+                )
+            })
+        })
+    });
+    view()
+        .gap(px(6.0))
+        .child(pam_special_layer_select(
+            state,
+            palette,
+            locale,
+            "plant_layer",
+            "pam-plant-layer-select",
+            |layers| &layers.plant_custom_layers,
+        ))
+        .child(pam_special_layer_select(
+            state,
+            palette,
+            locale,
+            "zombie_state",
+            "pam-zombie-state-select",
+            |layers| &layers.zombie_state_layers,
+        ))
+        .child(
+            styled_switch(palette, tr(locale, "ground_swatch"))
+                .checked(move || swatch.get().1)
+                .disabled(move || !swatch.get().0)
+                .disabled_style(|style| style.opacity(0.45))
+                .on_change(move |&checked: &bool| state.set_ground_swatch(checked)),
+        )
+}
+
+fn pam_special_layer_select(
+    state: PamWorkspace,
+    palette: Palette,
+    locale: Locale,
+    name: &str,
+    id: &'static str,
+    indices: fn(&SpecialLayerIndices) -> &[usize],
+) -> View {
+    let items = computed(move || {
+        let mut items = vec![SelectItem::new("none", tr(locale, "none"))];
+        if let Some(tab) = state.active.get() {
+            tab.model.with(|model| {
+                items.extend(indices(&model.special_layers).iter().filter_map(|&index| {
+                    model.document.pam.sprite.get(index).map(|sprite| {
+                        SelectItem::new(
+                            index.to_string(),
+                            sprite
+                                .name
+                                .clone()
+                                .unwrap_or_else(|| format!("sprite_{index}")),
+                        )
+                    })
+                }));
+            });
+        }
+        items
+    });
+    let selected = computed(move || {
+        state.active.get().map(|tab| {
+            tab.model.with(|model| {
+                indices(&model.special_layers)
+                    .iter()
+                    .find(|&&index| model.sprite_filter.get(index) == Some(&true))
+                    .map_or_else(
+                        || SharedString::from("none"),
+                        |index| SharedString::from(index.to_string()),
                     )
             })
-        }))
+        })
+    });
+    let title = tr(locale, name);
+    pam_select_field(
+        palette,
+        title.clone(),
+        pam_select(
+            palette,
+            title,
+            id,
+            items,
+            selected,
+            move || items.with(|items| items.len() <= 1),
+            move |key| state.select_special_layer(indices, key.parse().ok()),
+        ),
+    )
+}
+
+fn pam_select_field(palette: Palette, title: String, control: impl IntoElement) -> View {
+    view()
+        .min_w(px(0.0))
+        .gap(px(3.0))
+        .child(label(title, 11.0, 600, palette.muted))
+        .child(control)
+}
+
+fn pam_select(
+    palette: Palette,
+    title: String,
+    id: &'static str,
+    items: Memo<Vec<SelectItem>>,
+    selected: Memo<Option<SharedString>>,
+    disabled: impl Fn() -> bool + 'static,
+    change: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    select()
+        .accessibility_label(title)
+        .items(move || items.get())
+        .value(move || SelectValue::from(selected.get()))
+        .disabled(disabled)
+        .cover(false)
+        .offset(Points(4.0))
+        .popup_style(move |style| {
+            style
+                .max_h(px(240.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.card))
+                .shadow_lg()
+        })
+        .item_class(format!(
+            "focus:bg-[#{:06x}] selected:bg-[#{:06x}] disabled:opacity-[0.45]",
+            palette.control_hover, palette.accent_soft,
+        ))
+        .item_style(move |style| style.text_color(rgb(palette.ink)).text_size(px(11.0)))
+        .trigger(
+            card(palette, 8.0)
+                .test_id(id)
+                .h(px(32.0))
+                .min_w(px(0.0))
+                .px(px(8.0))
+                .gap(px(4.0))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .cursor(Cursor::Pointer)
+                .bg(rgb(palette.control))
+                .hover(move |style| style.bg(rgb(palette.control_hover)))
+                .disabled_style(|style| style.opacity(0.45))
+                .child(dynamic(move || {
+                    let value = selected.get();
+                    let title = items.with(|items| {
+                        items
+                            .iter()
+                            .find(|item| value.as_ref() == Some(&item.value))
+                            .map_or_else(|| SharedString::from("—"), |item| item.title.clone())
+                    });
+                    label(title, 11.0, 600, palette.ink)
+                        .min_w(px(0.0))
+                        .number_of_lines(1)
+                }))
+                .child(icon(CHEVRON_DOWN, palette.muted, 12.0)),
+        )
+        .on_change(move |value: &Option<SharedString>| {
+            if let Some(value) = value.as_deref() {
+                change(value);
+            }
+        })
 }
 
 fn properties_panel(state: PamWorkspace, palette: Palette, locale: Locale, overlay: bool) -> View {

@@ -7,7 +7,7 @@ use nsh_base::{
 use nsh_core::{keymap::Keystroke, prelude::*};
 use rsb_tool::{
     domain::format_bytes,
-    resource_actions::{can_extract, can_preview},
+    resource_actions::{can_extract, can_preview, tool_kind},
     resource_browser::{
         BrowserFilter, BrowserItem, BrowserSelection, BrowserTarget, item_window, parent_path,
     },
@@ -409,10 +409,16 @@ pub(super) fn resource_select(
     options: Vec<SelectItem>,
     changed: impl Fn() + 'static,
 ) -> SelectElement {
-    let titles = options
-        .iter()
-        .map(|item| (item.value.clone(), item.title.clone()))
-        .collect::<Vec<_>>();
+    select_with_items(palette, title, value, options.into(), changed)
+}
+
+fn select_with_items(
+    palette: Palette,
+    title: &'static str,
+    value: Signal<String>,
+    options: Prop<Vec<SelectItem>>,
+    changed: impl Fn() + 'static,
+) -> SelectElement {
     select()
         .accessibility_label(Some(SharedString::from(title)))
         .items(options)
@@ -429,12 +435,15 @@ pub(super) fn resource_select(
                 .items_center()
                 .gap(px(6.0))
                 .cursor(Cursor::Pointer)
+                .disabled_style(|style| style.opacity(0.5))
                 .child(dynamic(move || {
                     let active = value.get();
-                    let caption = titles
-                        .iter()
-                        .find(|(key, _)| key.as_ref() == active)
-                        .map_or_else(|| SharedString::from(title), |(_, label)| label.clone());
+                    let caption = options.with(|items| {
+                        items
+                            .iter()
+                            .find(|item| item.value.as_ref() == active)
+                            .map_or_else(|| SharedString::from(title), |item| item.title.clone())
+                    });
                     label(caption, 11.0, 590, palette.ink).number_of_lines(1)
                 }))
                 .child(icon(COLLAPSE, palette.muted, 12.0)),
@@ -472,13 +481,25 @@ fn operations(
     };
     let extract = move || !tab.busy() && current.with(|row| row.as_ref().is_some_and(can_extract));
     let preview = move || !tab.busy() && current.with(|row| row.as_ref().is_some_and(can_preview));
-    let destinations = std::iter::once(SelectItem::new("", "自动识别"))
-        .chain(
-            OpenInTool::DESTINATIONS
-                .iter()
-                .map(|tool| SelectItem::new(tool.label(), tool.label())),
-        )
-        .collect();
+    let destinations = computed(move || {
+        let automatic = current.with(|row| match row.as_ref().filter(|row| can_extract(row)) {
+            Some(row) if can_preview(row) => "自动 · 预览图片".to_owned(),
+            Some(row) => tool_kind(row)
+                .filter(|kind| OpenInTool::DESTINATIONS.contains(kind))
+                .map_or_else(
+                    || "自动识别".to_owned(),
+                    |kind| format!("自动 · {}", kind.label()),
+                ),
+            None => "打开方式…".to_owned(),
+        });
+        std::iter::once(SelectItem::new("", automatic))
+            .chain(
+                OpenInTool::DESTINATIONS
+                    .iter()
+                    .map(|tool| SelectItem::new(tool.label(), tool.label())),
+            )
+            .collect::<Vec<_>>()
+    });
     view()
         .flex_shrink_0()
         .px(px(10.0))
@@ -515,13 +536,10 @@ fn operations(
                     .test_id("rsb-cancel-export")
             },
         ))
-        .child(resource_select(
-            palette,
-            "打开方式",
-            tab.open_as,
-            destinations,
-            || {},
-        ))
+        .child(
+            select_with_items(palette, "打开方式", tab.open_as, destinations.into(), || {})
+                .disabled(move || !extract()),
+        )
         .child(
             action(palette, "打开", move || {
                 if let Some(row) = current.get() {

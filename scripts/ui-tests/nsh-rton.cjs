@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { mkdir, readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { rtonMode, selectRtonMode } = require('./rton-mode.cjs');
 
 const base = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
@@ -31,6 +32,15 @@ async function run(engine, launchOptions) {
     const action = name => panel.getByTestId(name);
     const editor = () => app.locator('[data-testid^="rton-code-editor-"]:visible');
     await tool().click();
+    const mode = rtonMode(page);
+    const option = title => page.getByRole('option', { name: title, exact: true });
+    await mode.getByText('RTON', { exact: true }).waitFor();
+    await mode.focus();
+    await page.keyboard.press('ArrowDown');
+    for (const title of ['RTON', 'JSON', 'YAML', 'TOML']) await option(title).waitFor();
+    await page.keyboard.press('Escape');
+    await option('JSON').waitFor({ state: 'hidden' });
+    await mode.getByText('RTON', { exact: true }).waitFor();
     if (screenshots) {
       await mkdir(screenshots, { recursive: true });
       await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-empty-dark.png`) });
@@ -252,8 +262,13 @@ async function run(engine, launchOptions) {
     await shortcut('z');
     assert.deepEqual(await save('roundtrip.rton'), edited, 'binary Replace All is one history entry');
 
-    await toggle('rton-mode-json');
+    await mode.focus();
+    await page.keyboard.press('ArrowDown');
+    await option('JSON').waitFor();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
     await editor().waitFor();
+    await mode.getByText('JSON', { exact: true }).waitFor();
     assert.deepEqual(JSON.parse((await save('roundtrip.json')).toString()), {
       ...value, marker: 'Raw-payload-xyz-xyz',
     });
@@ -266,7 +281,10 @@ async function run(engine, launchOptions) {
       ('# ' + 'x'.repeat(94) + '\n').repeat(100_000) + 'tail: TARGETTAIL987654\n';
     // Opening files follows the chosen mode. Stay in YAML here so this test
     // exercises the full original text, including all comment lines.
-    await toggle('rton-mode-yaml');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await selectRtonMode(page, 'yaml');
+    await mode.getByText('YAML', { exact: true }).waitFor();
+    await page.setViewportSize({ width: 1440, height: 960 });
     const openAt = Date.now();
     await pick('long.yaml', long);
     await editor().waitFor();

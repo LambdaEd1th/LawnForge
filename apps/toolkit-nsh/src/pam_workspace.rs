@@ -5,7 +5,7 @@ use std::{
 };
 
 use nsh_core::{element::create_root, prelude::*};
-use pam_editor_core::{PamInfo, SpriteKey};
+use pam_editor_core::{PamInfo, SpecialLayerIndices, SpriteKey};
 use pam_editor_formats::{InputFile, LoadedPam, load_pam_document};
 use pam_editor_renderer::StageScene;
 use pam_tool::model::{EditorTab, FrameRange, Locale};
@@ -476,6 +476,58 @@ impl PamWorkspace {
                 } else {
                     0
                 });
+            });
+        }
+    }
+
+    pub(crate) fn select_label(self, index: Option<usize>) {
+        self.stop();
+        if let Some(tab) = self.active.get() {
+            batch(|| {
+                tab.model.update(|model| {
+                    let label = index.and_then(|index| model.labels().into_iter().nth(index));
+                    model.selected_label = index.filter(|_| label.is_some());
+                    model.frame_range = label.map_or_else(
+                        || FrameRange {
+                            begin: 0,
+                            end: model.frame_count().saturating_sub(1),
+                        },
+                        |label| FrameRange {
+                            begin: label.begin,
+                            end: label.end,
+                        },
+                    );
+                });
+                let FrameRange { begin, end } = tab.model.with(|model| model.frame_range);
+                tab.frame.set(if self.reverse.get() { end } else { begin });
+            });
+        }
+    }
+
+    pub(crate) fn select_special_layer(
+        self,
+        indices: fn(&SpecialLayerIndices) -> &[usize],
+        selected: Option<usize>,
+    ) {
+        if let Some(tab) = self.active.get() {
+            tab.model.update(|model| {
+                for &index in indices(&model.special_layers) {
+                    if let Some(visible) = model.sprite_filter.get_mut(index) {
+                        *visible = Some(index) == selected;
+                    }
+                }
+            });
+        }
+    }
+
+    pub(crate) fn set_ground_swatch(self, visible: bool) {
+        if let Some(tab) = self.active.get() {
+            tab.model.update(|model| {
+                for &index in &model.special_layers.ground_swatch_layers {
+                    if let Some(visible_filter) = model.sprite_filter.get_mut(index) {
+                        *visible_filter = visible;
+                    }
+                }
             });
         }
     }

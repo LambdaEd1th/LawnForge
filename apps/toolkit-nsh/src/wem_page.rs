@@ -840,7 +840,7 @@ fn converter(state: Workspace, tab: Tab, doc: &Document, palette: Palette) -> Vi
         .test_id("wem-converter")
         .p(px(16.0))
         .child(ui::panel_heading(palette, "CONVERT", "转换与导出", CONVERT))
-        .child(archive_forms::field(
+        .child(archive_forms::field_with_disabled(
             palette,
             "输出格式",
             move || {
@@ -848,6 +848,7 @@ fn converter(state: Workspace, tab: Tab, doc: &Document, palette: Palette) -> Vi
                 target_key(selected_target(&current, target).target).into()
             },
             values,
+            move || state.io.busy.get(),
             move |value| {
                 if let Some(choice) = choices
                     .iter()

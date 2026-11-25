@@ -1,6 +1,11 @@
 import { expect, open, test } from "nsh/test";
 import { platform } from "process";
 
+async function selectRtonMode(app, title: string) {
+  await app.press("id:rton-mode-select");
+  await app.press("label:" + title);
+}
+
 test("opens the About and settings pages on the native desktop", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);
@@ -215,6 +220,9 @@ test("mounts the PAM WGPU stage and edits frames", async () => {
   await app.press("PAM Editor");
   expect(app.texts()).toContain("1/2");
   await app.waitFor("id:pam-gpu-ready", { timeout: 20_000 });
+  await app.press("id:pam-speed-select");
+  await app.press("label:2x");
+  expect(app.value("id:pam-playback-fps")).toBe("60");
 
   // Play at a deliberately observable cadence on the mounted WGPU stage.
   await app.press("id:pam-insert-frame");
@@ -318,8 +326,8 @@ test("creates a default RTON tab using the preferred mode and then the active mo
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
+  await selectRtonMode(app, "YAML");
   await app.press("id:tool-drawer-handle");
-  await app.press("id:rton-mode-yaml");
   await app.press("id:rton-wrap");
   expect(app.shows("id:rton-code-editor-1")).toBe(false);
   expect(app.shows("id:rton-hex-grid")).toBe(false);
@@ -411,10 +419,8 @@ test("edits binary RTON bytes and undoes on the native desktop", async () => {
   await app.press("id:rton-new-menu");
   await app.press("id:rton-new-yaml");
   await app.type("id:rton-code-editor-1", "name: example");
-  await app.press("id:tool-drawer-handle");
-  await app.press("id:rton-mode-rton");
+  await selectRtonMode(app, "RTON");
   await app.waitFor("id:rton-hex-byte-0");
-  await app.press("id:tool-drawer-handle");
   await app.press("id:rton-hex-byte-0");
   await app.keyboard.press("5");
   await app.keyboard.press("1");
@@ -434,8 +440,7 @@ test("jumps from an RTON Inspector match to native binary bytes", async () => {
   await app.press("id:rton-new-menu");
   await app.press("id:rton-new-json");
   await app.type("id:rton-code-editor-1", '{"nested":{"leaf":true}}');
-  await app.press("id:tool-drawer-handle");
-  await app.press("id:rton-mode-rton");
+  await selectRtonMode(app, "RTON");
   await app.waitFor("id:rton-hex-grid");
   await app.press("id:rton-inspector");
   await app.press("id:rton-inspector-index-tab");
@@ -470,17 +475,20 @@ test("keeps native RTON mode clear with the encrypted output option", async () =
   await app.type("id:rton-code-editor-1", '{"value":"visible-in-both-modes"}');
   await app.press("id:tool-drawer-handle");
   await app.press("id:rton-encrypted");
-  await app.press("id:rton-mode-rton");
+  await app.press("id:tool-drawer-close");
+  await selectRtonMode(app, "RTON");
   await app.waitFor("id:rton-hex-byte-7");
   await app.press("id:rton-hex-byte-0");
   await app.waitFor("text:0x52");
+  await app.press("id:tool-drawer-handle");
   await app.press("id:rton-compact");
+  await app.press("id:tool-drawer-close");
   await app.press("id:rton-hex-byte-6");
   await app.waitFor("text:0x01");
-  await app.press("id:rton-mode-json");
+  await selectRtonMode(app, "JSON");
   await app.waitFor("id:rton-code-editor-1");
   expect(app.texts().some(text => text.includes("visible-in-both-modes"))).toBe(true);
-  await app.press("id:rton-mode-rton");
+  await selectRtonMode(app, "RTON");
   await app.waitFor("id:rton-hex-byte-0");
   await app.press("id:rton-hex-byte-0");
   await app.waitFor("text:0x52");

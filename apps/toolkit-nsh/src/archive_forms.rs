@@ -390,6 +390,17 @@ pub(super) fn field(
     items: Vec<SelectItem>,
     change: impl Fn(String) + 'static,
 ) -> View {
+    field_with_disabled(palette, title, value, items, || false, change)
+}
+
+pub(super) fn field_with_disabled(
+    palette: Palette,
+    title: &'static str,
+    value: impl Fn() -> String + Clone + 'static,
+    items: Vec<SelectItem>,
+    disabled: impl Fn() -> bool + 'static,
+    change: impl Fn(String) + 'static,
+) -> View {
     let caption = value.clone();
     let titles = items
         .iter()
@@ -404,6 +415,7 @@ pub(super) fn field(
                 .accessibility_label(title)
                 .items(items)
                 .value(move || SelectValue::from(value()))
+                .disabled(disabled)
                 .trigger(
                     card(palette, 8.0)
                         .min_w(px(0.0))
@@ -414,6 +426,7 @@ pub(super) fn field(
                         .justify_between()
                         .gap(px(6.0))
                         .bg(rgb(palette.surface))
+                        .disabled_style(|style| style.opacity(0.50))
                         .child(dynamic(move || {
                             let current = caption();
                             let title = titles

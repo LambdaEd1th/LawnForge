@@ -7,6 +7,7 @@ const { access, readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { inflateRawSync } = require('node:zlib');
 const { chromium, webkit } = require('playwright');
+const { selectRtonMode } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const dir = process.env.NSH_ARCHIVE_FIXTURE_DIR || resolve(__dirname, '../../target/nsh-archive-fixtures');
@@ -158,8 +159,8 @@ async function pak(page, h) {
   await h.row('sample.rton').dblclick();
   const rton = page.getByTestId('rton-workspace');
   await rton.getByTestId('rton-hex').waitFor();
+  await selectRtonMode(page, 'json');
   await rton.getByTestId('tool-drawer-handle').click();
-  await rton.getByTestId('rton-mode-json').click();
   const json = await h.download(rton.getByTestId('rton-save'), 'sample.json');
   assert.deepEqual(JSON.parse(json.toString()), { test: 'PAK → RTON', value: 42 });
   await h.route('PAK Archive');
