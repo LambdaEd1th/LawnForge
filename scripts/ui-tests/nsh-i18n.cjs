@@ -47,7 +47,7 @@ async function check(engine) {
     await choose('中文', '设置');
     await text('让 PvZ 资源处理回到一个工作区。').waitFor();
     await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
-    await id('rton-new').click();
+    await id('rton-new-menu').click();
     await button('新建空白 YAML 文件').click();
     await editor.waitFor();
     await editor.evaluate(el => { el.localeTestInstance = true; });

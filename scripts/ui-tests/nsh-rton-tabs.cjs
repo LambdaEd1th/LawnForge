@@ -15,7 +15,7 @@ async function touchScroll(browser) {
     await id('toolkit-nav-toggle').click();
     await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     for (let i = 1; i <= 3; i++) {
-      await id('rton-new').click();
+      await id('rton-new-menu').click();
       await id('rton-new-yaml').click();
       await id('rton-tab-' + i).waitFor();
     }
@@ -70,7 +70,7 @@ async function check(engine) {
     const texts = ['sunflower', 'peashooter', 'wallnut'];
     const elements = [];
     for (const [i, name] of names.entries()) {
-      await id('rton-new').click();
+      await id('rton-new-menu').click();
       await id('rton-new-yaml').click();
       await tab(name).waitFor();
       await editor().waitFor();

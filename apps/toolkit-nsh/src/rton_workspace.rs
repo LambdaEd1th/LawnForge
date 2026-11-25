@@ -8,9 +8,10 @@ use std::{
 use nsh_base::{Editor, EditorApi, EditorCommand, EditorSearchResult, EditorSelection};
 use nsh_core::{element::create_root, prelude::*};
 use rton_editor_core::{
-    BinaryEncoding, ByteDocument, EncodeOptions, INSPECTOR_SOURCE_LIMIT, SourceFormat, TextFormat,
-    TreeRows, ValueStats, WorkerDocumentSource, WorkerEditorMode, WorkerInspectRequest,
+    BinaryEncoding, ByteDocument, EncodeOptions, INSPECTOR_SOURCE_LIMIT, RtonValue, SourceFormat,
+    TextFormat, TreeRows, ValueStats, WorkerDocumentSource, WorkerEditorMode, WorkerInspectRequest,
     WorkerInspectResponse, WorkerModeSwitchRequest, WorkerParseRequest, WorkerSurface,
+    encode_rton_bytes, value_to_text,
 };
 use rton_tool::file_paths;
 
@@ -22,6 +23,7 @@ mod batch_export;
 mod encoded;
 mod files;
 mod inspector;
+mod preference;
 pub(crate) use batch_export::BatchProgress;
 use encoded::{CipherOrigin, LoadedSurface, RetainedHex, SaveBytes};
 pub(crate) use files::{FileListItem, FileListKey};
@@ -107,6 +109,8 @@ pub(crate) struct RtonTab {
     retained_hex: Stored<Option<RetainedHex>>,
     owner: Owner,
     revision: Signal<u64>,
+    view_intent: Signal<u64>,
+    opening_mode: Signal<Option<WorkerEditorMode>>,
     saved: Signal<Option<SharedString>>,
     dirty_at_switch: Signal<bool>,
     origin: Option<u64>,
@@ -119,6 +123,10 @@ impl PartialEq for RtonTab {
 }
 
 impl RtonTab {
+    pub(crate) fn opening_mode(self) -> Option<WorkerEditorMode> {
+        self.opening_mode.get()
+    }
+
     pub fn changed(self, text: &SharedString) {
         batch(|| {
             let dirty =
@@ -185,11 +193,17 @@ impl RtonTab {
     fn source(self) -> Result<WorkerDocumentSource, String> {
         match self.surface.with(Surface::mode).text_format() {
             Some(format) => {
-                let text = self
-                    .editor
-                    .api::<EditorApi>()
-                    .ok_or("RTON code editor is not mounted")?
-                    .value();
+                let text = if let Some(editor) = self.editor.api::<EditorApi>() {
+                    editor.value()
+                } else if self.opening_mode.get_untracked().is_some()
+                    && let Some(text) = self.surface.with_untracked(Surface::baseline)
+                {
+                    // An explicit mode choice can interrupt the initial
+                    // conversion before the (still unedited) editor mounts.
+                    text.to_string()
+                } else {
+                    return Err("RTON code editor is not mounted".into());
+                };
                 Ok(WorkerDocumentSource::Text { text, format })
             }
             None => self.hex.current.with_untracked(|document| {
@@ -265,6 +279,14 @@ struct AutoIndexJob {
     tab: RtonTab,
     initial: Surface,
     revision: u64,
+    convert: Option<PreferredView>,
+}
+
+#[derive(Clone, Copy)]
+struct PreferredView {
+    mode: WorkerEditorMode,
+    encoding: BinaryEncoding,
+    intent: u64,
 }
 
 #[derive(Default)]
@@ -294,6 +316,7 @@ pub(crate) struct RtonWorkspace {
     pub hover_drop: Signal<bool>,
     pub busy: Signal<bool>,
     pub status: Signal<Option<(String, bool)>>,
+    preferred_mode: Signal<Option<WorkerEditorMode>>,
     pub wrap: Signal<bool>,
     pub compact: Signal<bool>,
     pub encrypted: Signal<bool>,
@@ -333,7 +356,8 @@ impl RtonWorkspace {
             hover_drop: signal(false),
             busy: signal(false),
             status: signal(None),
-            wrap: signal(false),
+            preferred_mode: signal(preference::load_mode()),
+            wrap: signal(preference::load_wrap()),
             compact: signal(false),
             encrypted: signal(false),
             search_open: signal(false),
@@ -381,6 +405,8 @@ impl RtonWorkspace {
                 let matches = signal(None);
                 let selection = signal(None);
                 let revision = signal(0);
+                let view_intent = signal(0);
+                let opening_mode = signal(None);
                 let saved = signal(initializer);
                 let dirty_at_switch = signal(false);
                 move |owner| RtonTab {
@@ -400,6 +426,8 @@ impl RtonWorkspace {
                     retained_hex,
                     owner,
                     revision,
+                    view_intent,
+                    opening_mode,
                     saved,
                     dirty_at_switch,
                     origin,
@@ -415,6 +443,9 @@ impl RtonWorkspace {
     }
 
     pub fn new_document(self, format: TextFormat, i18n: I18n) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let name = format!("untitled-{}.{}", self.next_tab.get(), format.extension());
         batch(|| {
             self.new_open.set(false);
@@ -431,6 +462,51 @@ impl RtonWorkspace {
                 i18n.t_args("status-blank-created", &[("name", name)]),
                 false,
             );
+        });
+    }
+
+    pub fn indicated_mode(self) -> Option<WorkerEditorMode> {
+        self.active
+            .get()
+            .map(|tab| tab.surface.with(Surface::mode))
+            .or_else(|| self.preferred_mode.get())
+    }
+
+    pub fn toggle_wrap(self) {
+        let wrap = !self.wrap.get_untracked();
+        preference::save_wrap(wrap);
+        self.wrap.set(wrap);
+    }
+
+    pub fn new_default_document(self, i18n: I18n) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        let mode = self.indicated_mode().unwrap_or(WorkerEditorMode::RtonHex);
+        let extension = mode.text_format().map_or("rton", TextFormat::extension);
+        let name = format!("untitled-{}.{extension}", self.next_tab.get_untracked());
+        let value = RtonValue::Object(Vec::new());
+        let surface = match mode.text_format() {
+            Some(format) => value_to_text(&value, format).map(|text| Surface::Text {
+                initial: text.into(),
+                format,
+            }),
+            None => encode_rton_bytes(&value, self.display_options())
+                .map(|bytes| Surface::Bytes(bytes.into())),
+        };
+        batch(|| {
+            self.new_open.set(false);
+            match surface {
+                Ok(surface) => {
+                    let tab = self.append(name.clone(), surface.clone(), None, None);
+                    self.notice(
+                        i18n.t_args("status-blank-created", &[("name", name)]),
+                        false,
+                    );
+                    self.queue_open_work(tab, surface, None, i18n);
+                }
+                Err(error) => self.notice(error.to_string(), true),
+            }
         });
     }
 
@@ -622,6 +698,10 @@ impl RtonWorkspace {
                 self.encrypted.set(loaded.source_options.encrypted);
                 self.compact
                     .set(loaded.source_options.encoding == BinaryEncoding::Compact);
+                // An opaque encrypted file already failed to produce a clear
+                // source. In particular, don't bypass the Web crypto budget
+                // by automatically decoding it a second time for a preference.
+                let source_ready = loaded.warning.is_none();
                 let tab = self.append(
                     name.clone(),
                     loaded.view.clone(),
@@ -633,7 +713,18 @@ impl RtonWorkspace {
                 } else {
                     self.notice(i18n.t_args("status-opened-file", &[("name", name)]), false);
                 }
-                self.queue_auto_index(tab, loaded.view);
+                if source_ready {
+                    let preferred = self
+                        .preferred_mode
+                        .get_untracked()
+                        .filter(|mode| *mode != loaded.view.mode())
+                        .map(|mode| PreferredView {
+                            mode,
+                            encoding: loaded.source_options.encoding,
+                            intent: tab.view_intent.get_untracked(),
+                        });
+                    self.queue_open_work(tab, loaded.view, preferred, *i18n);
+                }
             }
             Err(error) => self.notice(
                 i18n.t_args(
@@ -645,19 +736,24 @@ impl RtonWorkspace {
         });
     }
 
-    fn queue_auto_index(self, tab: RtonTab, initial: Surface) {
-        let bytes = match &initial {
-            Surface::Text { initial, .. } => initial.len(),
-            Surface::Bytes(bytes) => bytes.len(),
-        };
-        if bytes == 0 || bytes > INSPECTOR_SOURCE_LIMIT {
+    fn queue_open_work(
+        self,
+        tab: RtonTab,
+        initial: Surface,
+        convert: Option<PreferredView>,
+        i18n: I18n,
+    ) {
+        if convert.is_none() && !can_auto_index(&initial) {
             return;
         }
+        tab.opening_mode
+            .set(convert.map(|preferred| preferred.mode));
         let start = self.auto_index.with(|queue| {
             queue.waiting.push_back(AutoIndexJob {
                 tab,
                 initial,
                 revision: tab.revision.get_untracked(),
+                convert,
             });
             !std::mem::replace(&mut queue.running, true)
         });
@@ -676,15 +772,62 @@ impl RtonWorkspace {
                 // worker at a time keeps a multi-file archive handoff bounded.
                 next_frame().await;
                 if !self.auto_index_needed(&job) {
+                    if let Some(preferred) = job.convert {
+                        self.clear_opening(&job, preferred);
+                    }
                     continue;
                 }
-                let source = match &job.initial {
-                    Surface::Text { initial, format } => WorkerDocumentSource::Text {
-                        text: initial.to_string(),
-                        format: *format,
-                    },
-                    Surface::Bytes(bytes) => WorkerDocumentSource::RtonBytes(bytes.to_vec()),
-                };
+                if let Some(preferred) = job.convert
+                    && self.preferred_open_is_current(&job, preferred)
+                {
+                    let result = rton_processing::convert(WorkerModeSwitchRequest {
+                        previous_document_id: None,
+                        source: Some(initial_document_source(&job.initial)),
+                        target_mode: preferred.mode,
+                        encode_options: EncodeOptions {
+                            encoding: preferred.encoding,
+                            encrypted: false,
+                        },
+                        search_query: String::new(),
+                    })
+                    .await;
+                    if self.preferred_open_is_current(&job, preferred) {
+                        let active = self.active.get_untracked() == Some(job.tab);
+                        match result {
+                            Ok(result) => {
+                                batch(|| {
+                                    job.tab
+                                        .replace_surface(result.surface.into(), preferred.encoding);
+                                    job.tab.install_index(Index {
+                                        stats: result.stats,
+                                        rows: result.tree_rows,
+                                    });
+                                    self.clear_opening(&job, preferred);
+                                    if active {
+                                        self.notice(
+                                            i18n.t_args(
+                                                "status-switched",
+                                                &[("mode", mode_name(preferred.mode).to_owned())],
+                                            ),
+                                            false,
+                                        );
+                                    }
+                                });
+                                continue;
+                            }
+                            Err(error) if active => self.notice(
+                                i18n.t_args("status-cannot-switch", &[("error", error)]),
+                                true,
+                            ),
+                            Err(_) => {}
+                        }
+                    }
+                    self.clear_opening(&job, preferred);
+                }
+                if !can_auto_index(&job.initial) || !self.auto_index_needed(&job) {
+                    continue;
+                }
+                let source = initial_document_source(&job.initial);
                 // Invalid or unsupported inputs stay open unchanged. Validate
                 // still reports errors when the user explicitly requests it.
                 if let Ok(WorkerInspectResponse::Index { stats, rows }) =
@@ -706,6 +849,16 @@ impl RtonWorkspace {
             && tab.index.with_untracked(Option::is_none)
     }
 
+    fn preferred_open_is_current(self, job: &AutoIndexJob, preferred: PreferredView) -> bool {
+        self.auto_index_needed(job) && job.tab.view_intent.get_untracked() == preferred.intent
+    }
+
+    fn clear_opening(self, job: &AutoIndexJob, preferred: PreferredView) {
+        if job.tab.owner.is_live() && job.tab.view_intent.get_untracked() == preferred.intent {
+            job.tab.opening_mode.set(None);
+        }
+    }
+
     fn options(self) -> EncodeOptions {
         EncodeOptions {
             encoding: if self.compact.get() {
@@ -725,17 +878,21 @@ impl RtonWorkspace {
     }
 
     pub fn switch(self, target: WorkerEditorMode, i18n: I18n) {
-        let Some(tab) = self
-            .active
-            .get()
-            .filter(|tab| tab.surface.with(Surface::mode) != target)
-        else {
-            return;
-        };
-        if self.busy.get() {
+        if self.busy.get_untracked() {
             return;
         }
-        self.convert_display(tab, target, false, i18n);
+        // The user's choice is independent from whether the current file can
+        // be converted, and from whether there is a current file at all.
+        preference::save_mode(target);
+        self.preferred_mode.set(Some(target));
+        if let Some(tab) = self.active.get_untracked() {
+            tab.view_intent
+                .update(|epoch| *epoch = epoch.wrapping_add(1));
+            if tab.surface.with_untracked(Surface::mode) != target {
+                self.convert_display(tab, target, false, i18n);
+            }
+            tab.opening_mode.set(None);
+        }
     }
 
     pub fn toggle_compact(self, i18n: I18n) {
@@ -745,6 +902,7 @@ impl RtonWorkspace {
         self.compact.update(|compact| *compact = !*compact);
         if let Some(tab) = self.active.get_untracked()
             && tab.surface.with_untracked(Surface::mode) == WorkerEditorMode::RtonHex
+            && tab.opening_mode.get_untracked().is_none()
         {
             // Legacy Compact also changes the active binary view. Changing
             // Encrypted does not: it is only an explicit export option.
@@ -843,7 +1001,7 @@ impl RtonWorkspace {
         let Some(tab) = self.active.get() else {
             return;
         };
-        if self.busy.get() {
+        if self.busy.get() || tab.opening_mode.get_untracked().is_some() {
             return;
         }
         let source = match tab.source() {
@@ -887,7 +1045,7 @@ impl RtonWorkspace {
         let Some(tab) = self.active.get() else {
             return;
         };
-        if self.busy.get() {
+        if self.busy.get() || tab.opening_mode.get_untracked().is_some() {
             return;
         }
         let revision = tab.revision.get();
@@ -975,6 +1133,24 @@ impl RtonWorkspace {
                 }
             });
         });
+    }
+}
+
+fn can_auto_index(surface: &Surface) -> bool {
+    let bytes = match surface {
+        Surface::Text { initial, .. } => initial.len(),
+        Surface::Bytes(bytes) => bytes.len(),
+    };
+    (1..=INSPECTOR_SOURCE_LIMIT).contains(&bytes)
+}
+
+fn initial_document_source(surface: &Surface) -> WorkerDocumentSource {
+    match surface {
+        Surface::Text { initial, format } => WorkerDocumentSource::Text {
+            text: initial.to_string(),
+            format: *format,
+        },
+        Surface::Bytes(bytes) => WorkerDocumentSource::RtonBytes(bytes.to_vec()),
     }
 }
 

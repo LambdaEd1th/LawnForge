@@ -1,16 +1,18 @@
 //! RTON tab gestures act on stable document IDs, not editor instances.
 use nsh_core::{TouchEvent, TouchPhase, keymap::Keystroke, prelude::*};
+use rton_editor_core::WorkerEditorMode;
 use rton_tool::file_paths;
 
 use crate::{
     i18n::RtonI18n as I18n,
-    rton_workspace::{RtonTab, RtonWorkspace},
+    rton_workspace::{RtonTab, RtonWorkspace, mode_name},
     ui::{Palette, button, card, icon, label},
 };
 
 const GAP: f32 = 4.0;
 const TAB_HEIGHT: f32 = 32.0;
 const PLUS: &str = "M12 5v14m-7-7h14";
+const CHEVRON: &str = "m6 9 6 6 6-6";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,14 +191,55 @@ pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f
                             },
                         ))
                         .child(
-                            button(i18n.t("toolbar-open"), move || {
-                                state.new_open.update(|open| *open = !*open)
-                            })
-                            .test_id("rton-new")
-                            .w(px(32.0))
-                            .h(px(32.0))
-                            .focusable(true)
-                            .child(icon(PLUS, palette.muted, 15.0)),
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .flex_shrink_0()
+                                .child(
+                                    button("", move || state.new_default_document(i18n))
+                                        .label(move || {
+                                            SharedString::from(
+                                                i18n.t_args(
+                                                    "tabs-new-file",
+                                                    &[(
+                                                        "format",
+                                                        mode_name(
+                                                            state.indicated_mode().unwrap_or(
+                                                                WorkerEditorMode::RtonHex,
+                                                            ),
+                                                        )
+                                                        .to_owned(),
+                                                    )],
+                                                ),
+                                            )
+                                        })
+                                        .test_id("rton-new")
+                                        .w(px(32.0))
+                                        .h(px(32.0))
+                                        .focusable(true)
+                                        .disabled(move || state.busy.get())
+                                        .child(icon(PLUS, palette.muted, 15.0)),
+                                )
+                                .child(
+                                    button(i18n.t("toolbar-group-file"), move || {
+                                        state.new_open.update(|open| *open = !*open)
+                                    })
+                                    .test_id("rton-new-menu")
+                                    .accessibility_state(move || AccessibilityState {
+                                        expanded: Some(state.new_open.get()),
+                                        has_popup: true,
+                                        ..Default::default()
+                                    })
+                                    .w(px(24.0))
+                                    .h(px(32.0))
+                                    .focusable(true)
+                                    .disabled(move || state.busy.get())
+                                    .child(icon(
+                                        CHEVRON,
+                                        palette.muted,
+                                        12.0,
+                                    )),
+                                ),
                         ),
                 ),
         )

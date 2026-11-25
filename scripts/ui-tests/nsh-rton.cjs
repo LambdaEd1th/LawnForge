@@ -138,7 +138,7 @@ async function run(engine, launchOptions) {
 
     // Tab and tool navigation must never unmount the built-in Editor.
     const firstEditor = await editor().elementHandle();
-    await id('rton-new').click();
+    await id('rton-new-menu').click();
     await app.getByRole('button', { name: /新建空白.*JSON.*文件/ }).click();
     await app.getByRole('tab', { name: 'untitled-2.json', exact: true }).waitFor();
     await app.getByRole('tab', { name: 'typing.yaml', exact: true }).click();
@@ -258,6 +258,9 @@ async function run(engine, launchOptions) {
     // target far outside the initial viewport. Save verifies the entire file.
     const long = '# ' + '首行 abcdef '.repeat(180) + '\n' +
       ('# ' + 'x'.repeat(94) + '\n').repeat(100_000) + 'tail: TARGETTAIL987654\n';
+    // Opening files follows the chosen mode. Stay in YAML here so this test
+    // exercises the full original text, including all comment lines.
+    await toggle('rton-mode-yaml');
     const openAt = Date.now();
     await pick('long.yaml', long);
     await editor().waitFor();

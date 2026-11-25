@@ -220,7 +220,7 @@ test("keeps the native RTON code editor and undo history on navigation", async (
   const app = await open(".");
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new");
+  await app.press("id:rton-new-menu");
   await app.press("id:rton-new-yaml");
   await app.waitFor("id:rton-code-editor-1");
   await app.type("id:rton-code-editor-1", "abc中文");
@@ -236,12 +236,35 @@ test("keeps the native RTON code editor and undo history on navigation", async (
   await app.waitFor("text:abc中文");
 });
 
+test("creates a default RTON tab using the preferred mode and then the active mode", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:rton-mode-yaml");
+  await app.press("id:rton-wrap");
+  expect(app.shows("id:rton-code-editor-1")).toBe(false);
+  expect(app.shows("id:rton-hex-grid")).toBe(false);
+  await app.press("id:tool-drawer-close");
+
+  await app.press("id:rton-new");
+  await app.waitFor("id:rton-code-editor-1");
+  expect(app.texts()).toContain("untitled-1.yaml");
+
+  await app.press("id:rton-new-menu");
+  await app.press("id:rton-new-json");
+  await app.waitFor("id:rton-code-editor-2");
+  await app.press("id:rton-new");
+  await app.waitFor("id:rton-code-editor-3");
+  expect(app.texts()).toContain("untitled-3.json");
+});
+
 test("reorders RTON tabs on the native desktop without switching documents", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
   for (const [index, text] of ["sunflower", "peashooter", "wallnut"].entries()) {
-    await app.press("id:rton-new");
+    await app.press("id:rton-new-menu");
     await app.press("id:rton-new-yaml");
     await app.type("id:rton-code-editor-" + (index + 1), text);
     await app.waitFor("text:" + text);
@@ -257,7 +280,7 @@ test("jumps from an RTON Inspector match to native editor source", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new");
+  await app.press("id:rton-new-menu");
   await app.press("id:rton-new-json");
   await app.type("id:rton-code-editor-1", '{\n  "needle": "sunflower"\n}');
   await app.press("id:tool-drawer-handle");
@@ -278,7 +301,7 @@ test("edits binary RTON bytes and undoes on the native desktop", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new");
+  await app.press("id:rton-new-menu");
   await app.press("id:rton-new-yaml");
   await app.type("id:rton-code-editor-1", "name: example");
   await app.press("id:tool-drawer-handle");
@@ -301,7 +324,7 @@ test("jumps from an RTON Inspector match to native binary bytes", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new");
+  await app.press("id:rton-new-menu");
   await app.press("id:rton-new-json");
   await app.type("id:rton-code-editor-1", '{"nested":{"leaf":true}}');
   await app.press("id:tool-drawer-handle");
@@ -329,7 +352,7 @@ test("keeps native RTON mode clear with the encrypted output option", async () =
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new");
+  await app.press("id:rton-new-menu");
   await app.press("id:rton-new-json");
   await app.type("id:rton-code-editor-1", '{"value":"visible-in-both-modes"}');
   await app.press("id:tool-drawer-handle");
@@ -354,7 +377,7 @@ test("protects a dirty document removed from the native RTON file list", async (
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new");
+  await app.press("id:rton-new-menu");
   await app.press("id:rton-new-json");
   await app.type("id:rton-code-editor-1", '{"value":"kept-until-confirmed"}');
   await app.press("id:tool-drawer-handle");

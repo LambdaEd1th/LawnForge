@@ -3,6 +3,7 @@ use nsh_base::{
     editor, input,
 };
 use nsh_core::{
+    Checked,
     element::{Style, StyleRefinement},
     keymap::Keystroke,
     prelude::*,
@@ -38,11 +39,16 @@ pub(crate) fn rton_page(
             && !state.new_open.get()
             && !state.drawer.open.get_untracked()
             && let Some(tab) = state.active.get()
+            && tab.opening_mode().is_none()
+            && tab
+                .surface
+                .with(|surface| surface.mode().text_format().is_some())
         {
             after_answer(move || {
                 if shown.get()
                     && state.active.get() == Some(tab)
                     && !state.drawer.open.get_untracked()
+                    && tab.opening_mode().is_none()
                     && let Some(api) = tab.editor.api::<EditorApi>()
                 {
                     api.focus();
@@ -129,7 +135,8 @@ pub(crate) fn rton_page(
                     move || {
                         state.search_open.get()
                             && state.active.get().is_some_and(|tab| {
-                                tab.surface.with(Surface::mode).text_format().is_some()
+                                tab.opening_mode().is_none()
+                                    && tab.surface.with(Surface::mode).text_format().is_some()
                             })
                     },
                     move || {
@@ -154,20 +161,31 @@ pub(crate) fn rton_page(
                                     style.hidden()
                                 }
                             })
-                            .child(dynamic(move || match tab.surface.get() {
-                                Surface::Text { initial, format } => {
-                                    text_editor(state, tab, locale, initial, format).into_element()
+                            .child(dynamic(move || {
+                                if let Some(target) = tab.opening_mode() {
+                                    return conversion_stage(
+                                        target,
+                                        Palette::current(),
+                                        localize(),
+                                    )
+                                    .into_element();
                                 }
-                                Surface::Bytes(_) => crate::rton_hex::surface(
-                                    tab,
-                                    width,
-                                    locale,
-                                    state.search_open,
-                                    computed(move || {
-                                        shown.get() && state.active.get() == Some(tab)
-                                    }),
-                                )
-                                .into_element(),
+                                match tab.surface.get() {
+                                    Surface::Text { initial, format } => {
+                                        text_editor(state, tab, locale, initial, format)
+                                            .into_element()
+                                    }
+                                    Surface::Bytes(_) => crate::rton_hex::surface(
+                                        tab,
+                                        width,
+                                        locale,
+                                        state.search_open,
+                                        computed(move || {
+                                            shown.get() && state.active.get() == Some(tab)
+                                        }),
+                                    )
+                                    .into_element(),
+                                }
                             }))
                     },
                 ))
@@ -320,6 +338,42 @@ fn empty_stage(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                         .py(px(6.0))
                         .child(label(name, 11.0, 630, palette.muted))
                 })),
+        )
+}
+
+fn conversion_stage(target: WorkerEditorMode, palette: Palette, i18n: I18n) -> View {
+    view()
+        .test_id("rton-opening-conversion")
+        .accessibility_state(AccessibilityState {
+            busy: true,
+            ..Default::default()
+        })
+        .flex_1()
+        .min_h(px(0.0))
+        .items_center()
+        .justify_center()
+        .px(px(18.0))
+        .gap(px(5.0))
+        .child(
+            label(
+                i18n.t_args(
+                    "editor-converting-title",
+                    &[("mode", mode_name(target).into())],
+                ),
+                16.0,
+                700,
+                palette.ink,
+            )
+            .text_center(),
+        )
+        .child(
+            label(
+                i18n.t("editor-converting-subtitle"),
+                12.0,
+                500,
+                palette.muted,
+            )
+            .text_center(),
         )
 }
 
@@ -601,7 +655,13 @@ fn control(
 }
 
 fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
-    let no_tab = move || state.active.get().is_none() || state.busy.get();
+    let no_tab = move || {
+        state.busy.get()
+            || state
+                .active
+                .get()
+                .is_none_or(|tab| tab.opening_mode().is_some())
+    };
     view()
         .gap(px(9.0))
         .child(label(
@@ -697,24 +757,27 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                 ]
                 .map(|target| {
                     let extension = target.text_format().map_or("rton", TextFormat::extension);
+                    let active = move || state.indicated_mode() == Some(target);
                     control(palette, mode_name(target), false, move || {
                         state.switch(target, i18n)
                     })
+                    .accessibility_state(move || AccessibilityState {
+                        pressed: Some(if active() {
+                            Checked::True
+                        } else {
+                            Checked::False
+                        }),
+                        ..Default::default()
+                    })
                     .bg(move || {
-                        rgb(
-                            if state
-                                .active
-                                .get()
-                                .is_some_and(|tab| tab.surface.with(Surface::mode) == target)
-                            {
-                                palette.accent_soft
-                            } else {
-                                palette.control
-                            },
-                        )
+                        rgb(if active() {
+                            palette.accent_soft
+                        } else {
+                            palette.control
+                        })
                     })
                     .test_id(&format!("rton-mode-{extension}"))
-                    .disabled(no_tab)
+                    .disabled(move || state.busy.get())
                 }),
             ),
         )
@@ -733,6 +796,7 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                     control(palette, format.label(), false, move || {
                         state.save(Some(text_mode(format)), i18n);
                     })
+                    .test_id(&format!("rton-export-{}", format.extension()))
                     .disabled(no_tab)
                 })),
         )
@@ -812,9 +876,17 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                 .gap(px(5.0))
                 .child(
                     control(palette, i18n.t("toolbar-wrap"), false, move || {
-                        state.wrap.update(|value| *value = !*value)
+                        state.toggle_wrap()
                     })
                     .test_id("rton-wrap")
+                    .accessibility_state(move || AccessibilityState {
+                        pressed: Some(if state.wrap.get() {
+                            Checked::True
+                        } else {
+                            Checked::False
+                        }),
+                        ..Default::default()
+                    })
                     .bg(move || {
                         rgb(if state.wrap.get() {
                             palette.accent_soft
