@@ -72,10 +72,10 @@ pak-archive = { path = "crates/formats/pak-archive", version = "0.1.0" }
 pam-codec = { path = "crates/formats/pam-codec", version = "0.1.2" }
 particle-codec = { path = "crates/formats/particle-codec", version = "0.1.0" }
 reanim-codec = { path = "crates/formats/reanim-codec", version = "0.1.0" }
-rsb-archive = { path = "crates/formats/rsb-archive", version = "0.1.0" }
+rsb-archive = { path = "crates/formats/rsb-archive", version = "0.1.1" }
 rsb-patch = { path = "crates/formats/rsb-patch", version = "0.1.0" }
 serde-rton = { path = "crates/formats/serde-rton", version = "0.4.0", default-features = false }
-smf-container = { path = "crates/formats/smf-container", version = "0.1.0" }
+smf-container = { path = "crates/formats/smf-container", version = "0.1.1" }
 wem-audio = { path = "crates/formats/wem-audio", version = "0.1.0" }
 
 # Toolkit tool crates.
