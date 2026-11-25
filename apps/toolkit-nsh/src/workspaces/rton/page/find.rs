@@ -1,13 +1,16 @@
 //! The text editor's legacy bottom rail. The NSH Editor still owns all
 //! matching, selection, edits and undo history.
 
-use nsh_base::{EditorApi, EditorCommand, EditorSearchResult, checkbox, input};
+use nsh_base::{EditorApi, EditorCommand, EditorSearchResult};
 use nsh_core::{keymap::When, prelude::*};
 
 use crate::{
     i18n::RtonI18n as I18n,
-    ui::{Palette, button, icon_with_stroke, label},
-    workspaces::rton::workspace::{RtonTab, RtonWorkspace, Surface},
+    ui::Palette,
+    workspaces::rton::{
+        find_bar::{action, caption, case_toggle, close, field, filled_field, focus_color, rail},
+        workspace::{RtonTab, RtonWorkspace, Surface},
+    },
 };
 
 // The stock Editor reports at most this many matches. Its result does
@@ -113,49 +116,33 @@ impl TextFind {
             }
         });
         let empty = move || match_result(state).is_none_or(|result| result.count == 0);
-        let accent = if palette.dark {
-            palette.accent
-        } else {
-            palette.accent_text
-        };
-        let surface = if palette.dark {
-            palette.control
-        } else {
-            palette.card
-        };
-        view()
+        rail(palette)
             .test_id("rton-find-bar")
-            .flex_shrink_0()
-            .min_w(px(0.0))
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(8.0))
-            .bg(rgb(surface))
-            .border_t_1()
             .border_color(move || {
                 rgb(if find_focused.get() {
-                    accent
+                    focus_color(palette)
                 } else {
                     palette.border
                 })
             })
             .child(
-                field(palette, i18n.t("editor-find-placeholder"), state.search)
-                    .test_id("rton-find-query")
-                    .element_ref(&self.input)
-                    .auto_focus(true)
-                    .select_text_on_focus(true)
-                    .h(px(28.0))
-                    .basis(px(180.0))
-                    .bg(rgba(0))
-                    .rounded(px(0.0))
-                    .border(px(0.0))
-                    .on_focus(move || find_focused.set(true))
-                    .on_blur(move || find_focused.set(false))
-                    .on_submit(move |_: &str| navigate(state, EditorCommand::FindNext, false)),
+                field(
+                    palette,
+                    move || i18n.t("editor-find-placeholder"),
+                    state.search,
+                )
+                .test_id("rton-find-query")
+                .element_ref(&self.input)
+                .auto_focus(true)
+                .select_text_on_focus(true)
+                .h(px(28.0))
+                .basis(px(180.0))
+                .bg(rgba(0))
+                .rounded(px(0.0))
+                .border(px(0.0))
+                .on_focus(move || find_focused.set(true))
+                .on_blur(move || find_focused.set(false))
+                .on_submit(move |_: &str| navigate(state, EditorCommand::FindNext, false)),
             )
             .child(
                 action(palette, i18n.t("editor-previous"), move || {
@@ -171,25 +158,24 @@ impl TextFind {
                 .test_id("rton-find-next")
                 .disabled(empty),
             )
-            .child(case_toggle(state, palette, i18n))
+            .child(case_toggle(
+                palette,
+                i18n.t("editor-case"),
+                state.match_case,
+                || true,
+                "rton-find-case",
+            ))
             .child(
-                field(palette, i18n.t("editor-replace-placeholder"), state.replace)
-                    .test_id("rton-replace-query")
-                    .h(px(40.0))
-                    .basis(px(160.0))
-                    .bg(rgb(palette.card))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(rgb(palette.faint))
-                    .focus_visible(move |style| {
-                        style
-                            .outline(px(2.0))
-                            .outline_offset(px(1.0))
-                            .outline_color(rgb(accent))
-                    })
-                    .on_focus(move || replace_focused.set(true))
-                    .on_blur(move || replace_focused.set(false))
-                    .on_submit(move |_: &str| replace(state, false, false)),
+                filled_field(
+                    palette,
+                    move || i18n.t("editor-replace-placeholder"),
+                    state.replace,
+                    160.0,
+                )
+                .test_id("rton-replace-query")
+                .on_focus(move || replace_focused.set(true))
+                .on_blur(move || replace_focused.set(false))
+                .on_submit(move |_: &str| replace(state, false, false)),
             )
             .child(
                 action(palette, i18n.t("editor-replace"), move || {
@@ -214,21 +200,10 @@ impl TextFind {
                     .child(dynamic(move || caption(status(state, i18n), palette.muted))),
             )
             .child(
-                button(i18n.t("editor-close-search"), move || self.close(state))
-                    .test_id("rton-find-close")
-                    .ml(auto())
-                    .size(px(28.0))
-                    .flex_shrink_0()
-                    .focusable(true)
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(rgba(0))
-                    .hover(move |style| {
-                        style
-                            .bg(rgb(palette.control_hover))
-                            .border_color(rgb(palette.border))
-                    })
-                    .child(label("×", 18.0, 400, palette.muted).line_height(px(18.0))),
+                close(palette, i18n.t("editor-close-search"), move || {
+                    self.close(state)
+                })
+                .test_id("rton-find-close"),
             )
     }
 }
@@ -338,87 +313,4 @@ fn replace(state: RtonWorkspace, all: bool, focus_editor: bool) {
             editor.focus();
         }
     }
-}
-
-fn field(palette: Palette, title: String, value: Signal<String>) -> Input {
-    input()
-        .label(title.clone())
-        .placeholder(title)
-        .submit_behavior(SubmitBehavior::Submit)
-        .value(move || value.get())
-        .on_change(move |value_: &str| value.set(value_.to_owned()))
-        .min_w(px(110.0))
-        .max_w(px(260.0))
-        .flex_grow(1.0)
-        .flex_shrink(1.0)
-        .px(px(8.0))
-        .text_color(rgb(palette.ink))
-        .placeholder_color(rgb(palette.faint))
-        .text_size(px(13.0))
-        .line_height(px(26.0))
-}
-
-fn action(palette: Palette, title: String, run: impl Fn() + 'static) -> View {
-    let border = rgba(if palette.dark { 0x94a3b83d } else { 0x334f4c33 });
-    button(title.clone(), run)
-        .focusable(true)
-        .h(px(28.0))
-        .flex_shrink_0()
-        .px(px(10.0))
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(border)
-        .bg(rgb(if palette.dark {
-            palette.control
-        } else {
-            palette.card
-        }))
-        .hover(move |style| style.bg(rgb(palette.control_hover)))
-        .disabled_style(|style| style.opacity(0.48).cursor(Cursor::NotAllowed))
-        .child(caption(title, palette.ink))
-}
-
-fn case_toggle(state: RtonWorkspace, palette: Palette, i18n: I18n) -> impl IntoElement {
-    let title = i18n.t("editor-case");
-    checkbox()
-        .test_id("rton-find-case")
-        .accessibility_label(title.clone())
-        .checked(move || state.match_case.get())
-        .on_change(move |checked: &bool| state.match_case.set(*checked))
-        .h(px(28.0))
-        .flex_row()
-        .items_center()
-        .gap(px(5.0))
-        .flex_shrink_0()
-        .cursor(Cursor::Pointer)
-        .indicator_class(format!(
-            "border-[#{0:06x}] checked:border-[#{1:06x}] checked:bg-[#{1:06x}]",
-            palette.faint, palette.accent,
-        ))
-        .indicator_style(|style| {
-            style
-                .size(px(14.0))
-                .rounded(px(3.0))
-                .border_1()
-                .items_center()
-                .justify_center()
-        })
-        .indicator(when(
-            move || state.match_case.get(),
-            move || {
-                icon_with_stroke(
-                    "m5 12 4 4L19 6",
-                    if palette.dark { 0x151618 } else { 0xffffff },
-                    11.0,
-                    2.5,
-                )
-            },
-        ))
-        .child(caption(title, palette.muted))
-}
-
-fn caption(value: String, ink: u32) -> Text {
-    label(value, 13.0, 400, ink)
-        .line_height(px(13.0))
-        .number_of_lines(1)
 }

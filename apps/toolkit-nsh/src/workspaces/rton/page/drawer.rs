@@ -450,6 +450,20 @@ fn mode_select(state: RtonWorkspace, palette: Palette, i18n: I18n) -> impl IntoE
     let indicated = move || state.indicated_mode().unwrap_or(WorkerEditorMode::RtonHex);
     let changed = stored(false);
     let open = signal(false);
+    let trigger_fill = move || {
+        rgb(if open.get() {
+            palette.accent_soft
+        } else {
+            palette.control
+        })
+    };
+    let trigger_border = move || {
+        if open.get() {
+            rgba((palette.accent << 8) | 0x47)
+        } else {
+            rgb(palette.border)
+        }
+    };
     select_control(palette)
         .accessibility_label(i18n.t("toolbar-group-format"))
         .items(
@@ -517,7 +531,7 @@ fn mode_select(state: RtonWorkspace, palette: Palette, i18n: I18n) -> impl IntoE
                     text(entry.title.clone())
                         .text_size(px(11.0))
                         .line_height(px(11.0))
-                        .font_weight(FontWeight(750))
+                        .font_weight(FontWeight(650))
                         .app_class(format!(
                             "text-[#{:06x}] group-hover:text-[#{highlight:06x}] group-focus:text-[#{highlight:06x}] group-selected:text-[#{highlight:06x}]",
                             palette.ink,
@@ -539,13 +553,9 @@ fn mode_select(state: RtonWorkspace, palette: Palette, i18n: I18n) -> impl IntoE
                 .w(px(110.0))
                 .h(px(36.0))
                 .rounded_full()
-                .bg(move || {
-                    rgb(if open.get() {
-                        palette.accent_soft
-                    } else {
-                        palette.control
-                    })
-                })
+                .bg(trigger_fill)
+                .border_color(trigger_border)
+                .hover(move |style| style.bg(trigger_fill).border_color(trigger_border))
                 .child(dynamic(move || {
                     let title = mode_name(indicated());
                     view()

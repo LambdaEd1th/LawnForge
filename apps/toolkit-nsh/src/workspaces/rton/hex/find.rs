@@ -1,12 +1,15 @@
 //! Find/replace state for one mounted binary surface.
 use std::{borrow::Cow, ops::Range, sync::Arc, time::Duration};
 
-use nsh_base::input;
 use nsh_core::prelude::*;
 use rton_editor_core::{ByteDocument, HexSearchMatch, HexSearchResult};
 
-use super::{Grid, I18n, Lane, Palette, Selection, button, label, parse_bytes};
-use crate::workspaces::rton::{processing, workspace::RtonTab};
+use super::{Grid, I18n, Lane, Palette, Selection, parse_bytes};
+use crate::workspaces::rton::{
+    find_bar::{self, action, caption, case_toggle, close, filled_field, rail},
+    processing,
+    workspace::RtonTab,
+};
 
 #[derive(Clone, PartialEq)]
 struct Query {
@@ -32,6 +35,7 @@ pub(super) struct Find {
     serial: Signal<u64>,
     answer: Signal<Option<Arc<Answer>>>,
     input: ElementRef,
+    owner: Owner,
 }
 
 impl Find {
@@ -45,6 +49,7 @@ impl Find {
             serial: signal(0),
             answer: signal(None),
             input: element_ref(),
+            owner: Owner::current(),
         }
     }
 
@@ -159,6 +164,19 @@ impl Find {
         }
     }
 
+    fn dismiss(self, grid: Grid) {
+        self.open.set(false);
+        // The rail unmounts when it closes. Give the still-mounted byte
+        // surface focus after the Find input and close button are gone.
+        self.owner.run(|| {
+            after_answer(move || {
+                if !self.open.get_untracked() {
+                    grid.focus.focus();
+                }
+            });
+        });
+    }
+
     fn status(self, grid: Grid, i18n: I18n) -> (String, bool) {
         let lane = self.lane.get();
         let query_empty = self.query.with(String::is_empty);
@@ -227,166 +245,134 @@ impl Find {
                 (Lane::Ascii, true) => "hex-replace-ascii",
             })
         };
-        view()
+        rail(palette)
             .test_id("rton-hex-find-bar")
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .flex_shrink_0()
-            .gap(px(5.0))
-            .px(px(8.0))
-            .py(px(6.0))
-            .border_b_1()
-            .border_color(rgb(palette.border))
             .child(
                 view()
                     .flex_row()
+                    .flex_shrink_0()
                     .gap(px(4.0))
                     .role(AccessibilityRole::Group)
                     .label(i18n.t("hex-search-mode"))
                     .children(
                         [
-                            (Lane::Hex, "Hex", "rton-hex-find-mode-hex"),
+                            (Lane::Hex, "HEX", "rton-hex-find-mode-hex"),
                             (Lane::Ascii, "ASCII", "rton-hex-find-mode-ascii"),
                         ]
                         .into_iter()
                         .map(move |(lane, title, id)| {
-                            control(palette, title.into(), id, move || self.lane.set(lane))
-                                .bg(move || {
-                                    rgb(if self.lane.get() == lane {
-                                        palette.accent_soft
+                            let selected = move || self.lane.get() == lane;
+                            let border = move || mode_border(palette, selected());
+                            let background = move || {
+                                rgb(if selected() {
+                                    palette.accent_soft
+                                } else {
+                                    find_bar::button_background(palette)
+                                })
+                            };
+                            find_bar::action_frame(palette, title.into(), move || {
+                                self.lane.set(lane)
+                            })
+                            .test_id(id)
+                            .border_color(border)
+                            .bg(background)
+                            .hover(move |style| {
+                                style.border_color(border).bg(move || {
+                                    if selected() {
+                                        background()
                                     } else {
-                                        palette.control
+                                        rgb(palette.control_hover)
+                                    }
+                                })
+                            })
+                            .accessibility_state(move || AccessibilityState {
+                                selected: selected(),
+                                ..Default::default()
+                            })
+                            .child(
+                                caption(title.into(), palette.ink).text_color(move || {
+                                    rgb(if selected() {
+                                        palette.accent_text
+                                    } else {
+                                        palette.ink
                                     })
-                                })
-                                .accessibility_state(move || AccessibilityState {
-                                    selected: self.lane.get() == lane,
-                                    ..Default::default()
-                                })
+                                }),
+                            )
                         }),
                     ),
             )
             .child(
-                field(palette, self.query, move || field_hint(false))
+                filled_field(palette, move || field_hint(false), self.query, 170.0)
                     .test_id("rton-hex-find-input")
                     .element_ref(&self.input)
                     .on_submit(move |_: &str| self.navigate(grid, true)),
             )
             .child(
-                control(
-                    palette,
-                    i18n.t("hex-previous"),
-                    "rton-hex-find-previous",
-                    move || self.navigate(grid, false),
-                )
+                action(palette, i18n.t("hex-previous"), move || {
+                    self.navigate(grid, false)
+                })
+                .test_id("rton-hex-find-previous")
                 .disabled(move || !available(false)),
             )
             .child(
-                control(
-                    palette,
-                    i18n.t("hex-next"),
-                    "rton-hex-find-next",
-                    move || self.navigate(grid, true),
-                )
+                action(palette, i18n.t("hex-next"), move || {
+                    self.navigate(grid, true)
+                })
+                .test_id("rton-hex-find-next")
                 .disabled(move || !available(false)),
             )
+            .child(case_toggle(
+                palette,
+                i18n.t("hex-case-sensitive"),
+                self.match_case,
+                move || self.lane.get() == Lane::Ascii,
+                "rton-hex-find-case",
+            ))
             .child(
-                control(
-                    palette,
-                    i18n.t("hex-case-sensitive"),
-                    "rton-hex-find-case",
-                    move || self.match_case.update(|value| *value = !*value),
-                )
-                .bg(move || {
-                    rgb(if self.lane.get() == Lane::Ascii && self.match_case.get() {
-                        palette.accent_soft
-                    } else {
-                        palette.control
-                    })
-                })
-                .accessibility_state(move || AccessibilityState {
-                    selected: self.lane.get() == Lane::Ascii && self.match_case.get(),
-                    ..Default::default()
-                })
-                .disabled(move || self.lane.get() != Lane::Ascii),
-            )
-            .child(
-                field(palette, self.replacement, move || field_hint(true))
+                filled_field(palette, move || field_hint(true), self.replacement, 170.0)
                     .test_id("rton-hex-find-replacement"),
             )
             .child(
-                control(
-                    palette,
-                    i18n.t("hex-replace"),
-                    "rton-hex-find-replace",
-                    move || self.replace(grid, false),
-                )
+                action(palette, i18n.t("hex-replace"), move || {
+                    self.replace(grid, false)
+                })
+                .test_id("rton-hex-find-replace")
                 .disabled(move || !available(false) || !replacement_valid()),
             )
             .child(
-                control(
-                    palette,
-                    i18n.t("hex-replace-all"),
-                    "rton-hex-find-replace-all",
-                    move || self.replace(grid, true),
-                )
+                action(palette, i18n.t("hex-replace-all"), move || {
+                    self.replace(grid, true)
+                })
+                .test_id("rton-hex-find-replace-all")
                 .disabled(move || !available(true) || !replacement_valid()),
             )
-            .child(control(
-                palette,
-                i18n.t("hex-close-search"),
-                "rton-hex-find-close",
-                move || {
-                    self.open.set(false);
-                    grid.focus.focus();
-                },
-            ))
-            .child(dynamic(move || {
-                let (status, failed) = self.status(grid, i18n);
-                label(
-                    status,
-                    11.0,
-                    550,
-                    if failed { palette.error } else { palette.muted },
-                )
-                .test_id("rton-hex-find-count")
-            }))
+            .child(
+                view()
+                    .test_id("rton-hex-find-count")
+                    .h(px(28.0))
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
+                    .justify_center()
+                    .child(dynamic(move || {
+                        let (status, failed) = self.status(grid, i18n);
+                        caption(status, if failed { palette.error } else { palette.muted })
+                    })),
+            )
+            .child(
+                close(palette, i18n.t("hex-close-search"), move || {
+                    self.dismiss(grid)
+                })
+                .test_id("rton-hex-find-close"),
+            )
     }
 }
 
-fn field(
-    palette: Palette,
-    value: Signal<String>,
-    hint: impl Fn() -> String + Copy + 'static,
-) -> Input {
-    input()
-        .placeholder(hint)
-        .label(move || SharedString::from(hint()))
-        .value(move || value.get())
-        .on_change(move |text: &str| value.set(text.to_owned()))
-        .w(px(116.0))
-        .h(px(31.0))
-        .px(px(8.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.control))
-        .text_color(rgb(palette.ink))
-        .text_size(px(12.0))
-}
-
-fn control(palette: Palette, title: String, id: &'static str, action: impl Fn() + 'static) -> View {
-    button(title.clone(), action)
-        .test_id(id)
-        .focusable(true)
-        .flex_shrink_0()
-        .h(px(31.0))
-        .px(px(8.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.control))
-        .child(label(title, 12.0, 630, palette.ink).number_of_lines(1))
+fn mode_border(palette: Palette, selected: bool) -> AdaptiveColor {
+    if selected {
+        rgb(palette.accent).into()
+    } else {
+        find_bar::button_border(palette)
+    }
 }
 
 fn pattern(lane: Lane, text: &str, allow_empty: bool) -> Result<Vec<u8>, &'static str> {

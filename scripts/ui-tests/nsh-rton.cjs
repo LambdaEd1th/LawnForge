@@ -90,6 +90,13 @@ async function run(engine, launchOptions) {
       } finally {
         await current.dispose();
       }
+      await mode.hover();
+      const trigger = await mode.elementHandle();
+      try {
+        await page.waitForFunction(el => getComputedStyle(el).backgroundColor === 'rgb(32, 66, 64)', trigger);
+      } finally {
+        await trigger.dispose();
+      }
       await page.keyboard.press('Escape');
       await option('JSON').waitFor({ state: 'hidden' });
       assert.equal(await id('tool-drawer-handle').getAttribute('aria-expanded'), 'true',

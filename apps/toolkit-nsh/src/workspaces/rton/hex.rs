@@ -417,12 +417,9 @@ pub(crate) fn surface(
         .child(dynamic(move || {
             summary(grid, Palette::current(), I18n::new(locale.get()))
         }))
-        .child(when(
-            move || search_open.get() && active.get(),
-            move || dynamic(move || find.panel(grid, Palette::current(), I18n::new(locale.get()))),
-        ))
         .child(
             view()
+                .test_id("rton-hex-body")
                 .flex_1()
                 .min_h(px(0.0))
                 .min_w(px(0.0))
@@ -473,6 +470,10 @@ pub(crate) fn surface(
                     },
                 )),
         )
+        .child(when(
+            move || search_open.get() && active.get(),
+            move || dynamic(move || find.panel(grid, Palette::current(), I18n::new(locale.get()))),
+        ))
 }
 
 fn mono(value: impl Into<SharedString>, ink: u32, size: f32) -> Text {
