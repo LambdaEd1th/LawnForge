@@ -32,8 +32,6 @@ use crate::{
 
 mod sidebar;
 
-const MENU_ICON: &str = "M3 6h18M3 12h12M3 18h18";
-
 #[derive(Clone, Copy)]
 pub(crate) struct Shell {
     route: Signal<AppRoute>,
@@ -307,30 +305,7 @@ pub(crate) fn shell() -> impl IntoElement {
     );
     root.p(px(12.0))
         .gap(px(12.0))
-        .child(
-            view()
-                .absolute()
-                .top(px(-220.0))
-                .left(px(-20.0))
-                .w(px(820.0))
-                .h(px(630.0))
-                .bg_radial()
-                .gradient_from(rgba(0x33ccbb17))
-                .gradient_to(rgba(0x33ccbb00))
-                .gradient_to_position(percentage(0.65)),
-        )
-        .child(
-            view()
-                .absolute()
-                .bottom(px(-360.0))
-                .right(px(-160.0))
-                .w(px(900.0))
-                .h(px(850.0))
-                .bg_radial()
-                .gradient_from(rgba(0x6dbeff13))
-                .gradient_to(rgba(0x6dbeff00))
-                .gradient_to_position(percentage(0.65)),
-        )
+        .child(shell_backdrop(theme_ready))
         .child(topbar(shell, open, compact, narrow, theme_ready))
         .child(sidebar::backdrop(shell, open, compact, narrow))
         // Keep the sidebar before workspaces in the desktop's reading and Tab
@@ -463,6 +438,59 @@ pub(crate) fn shell() -> impl IntoElement {
         }))
 }
 
+fn shell_backdrop(theme_ready: Memo<bool>) -> View {
+    let wash = |x, y, radius: f32, color: fn() -> u32| {
+        // NSH's radial primitive reaches the farthest corner. In a square
+        // its 1/√2 stop gives the fixed circular radius used by Dioxus.
+        view()
+            .absolute()
+            .left(percentage(x))
+            .top(percentage(y))
+            .translate_x(px(-radius))
+            .translate_y(px(-radius))
+            .w(px(2.0 * radius))
+            .h(px(2.0 * radius))
+            .bg_radial()
+            .gradient_from(move || rgba(color()))
+            .gradient_to(move || rgba(color() & 0xffff_ff00))
+            .gradient_to_position(percentage(std::f32::consts::FRAC_1_SQRT_2))
+    };
+    let tertiary = |dark| if dark { 0x2c3f4f } else { 0xebf6ff };
+    let circle = |diameter| {
+        view()
+            .absolute()
+            .size(px(diameter))
+            .rounded_full()
+            .blur(px(4.0))
+    };
+    view()
+        .test_id("toolkit-backdrop")
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::None)
+        // Background layers are ordered back to front.
+        .child(wash(0.96, 1.08, 608.0, || {
+            if dark() { 0x2c3f4f12 } else { 0xebf6ff14 }
+        }))
+        .child(wash(0.16, -0.06, 544.0, || {
+            if dark() { 0x33ccbb17 } else { 0x33ccbb1a }
+        }))
+        .child(
+            circle(272.0)
+                .top(px(752.0))
+                .left(percentage(0.10))
+                .bg(rgba(0x33ccbb17)),
+        )
+        .child(appearance_motion::colors(
+            circle(400.0)
+                .top(px(240.0))
+                .right(px(-128.0))
+                .bg(move || rgba((tertiary(dark()) << 8) | 0x12)),
+            appearance_motion::BACKGROUND_MS,
+            theme_ready,
+        ))
+}
+
 fn topbar_height(narrow: bool) -> f32 {
     if narrow { 58.0 } else { 64.0 }
 }
@@ -529,12 +557,26 @@ fn topbar(
                     .h(px(40.0))
                     .rounded(px(16.0))
                     .hover(|s| s.bg(|| rgb(Palette::current().control)))
-                    .child(dynamic(|| icon(MENU_ICON, Palette::current().muted, 18.0))),
+                    .child(
+                        view()
+                            .w(px(17.0))
+                            .gap(px(3.0))
+                            .children([17.0, 12.0, 17.0].map(|width| {
+                                view()
+                                    .w(px(width))
+                                    .h(px(1.5))
+                                    .rounded_full()
+                                    .bg(|| rgb(Palette::current().muted))
+                            })),
+                    ),
                 )
                 .child(
                     button("", move || shell.open(AppRoute::Home))
                         .label(move || SharedString::from(i18n().t("app-name")))
                         .test_id("toolkit-home")
+                        // On narrow screens the legacy breadcrumb lives one
+                        // more appbar gap past the hidden brand.
+                        .ml(move || px(if narrow.get() { 10.0 } else { 0.0 }))
                         .child(appearance_motion::colors(
                             text(move || {
                                 let i18n = i18n();
@@ -546,6 +588,7 @@ fn topbar(
                             })
                             .text_size(move || px(if narrow.get() { 12.0 } else { 13.0 }))
                             .line_height(move || px(if narrow.get() { 16.2 } else { 17.55 }))
+                            .letter_spacing(move || px(if narrow.get() { 0.0 } else { -0.325 }))
                             .style_with(move |style| {
                                 style.font_weight(FontWeight(if narrow.get() { 600 } else { 700 }))
                             })

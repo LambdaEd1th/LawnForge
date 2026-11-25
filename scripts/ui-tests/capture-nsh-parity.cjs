@@ -4,6 +4,7 @@
 // NSH_TEST_BROWSER can limit a run to chromium or webkit.
 // NSH_PARITY_FIXTURES adds loaded views from build-nsh-fixtures.sh.
 // NSH_PARITY_LAYOUT can limit captures to a single theme/viewport pair.
+// NSH_PARITY_DRAWER_RATIO seeds the same saved handle position in both apps.
 // From scripts/ui-tests with Playwright and its browsers installed:
 // LEGACY_UI_TEST_URL=http://127.0.0.1:8181/ \
 // UI_TEST_URL=http://127.0.0.1:8182/ed1ths-pvz-toolkit/ \
@@ -13,6 +14,9 @@ const { mkdir, writeFile } = require('node:fs/promises');
 const { dirname, join, resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
 const { loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
+
+const drawerRatioKey = 'ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1';
+const drawerRatio = process.env.NSH_PARITY_DRAWER_RATIO;
 
 const tools = [
   ['rsb', 'RSB Archive'],
@@ -56,10 +60,11 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
     // profile images or other third-party network dependencies.
     await context.route('**/*', route => new URL(route.request().url()).origin === url.origin
       ? route.continue() : route.abort());
-    await context.addInitScript(appearance => {
+    await context.addInitScript(({ appearance, drawerRatio, drawerRatioKey }) => {
       localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
       localStorage.setItem('ed1ths-pvz-toolkit-appearance', appearance);
-    }, colorScheme);
+      if (drawerRatio !== undefined) localStorage.setItem(drawerRatioKey, drawerRatio);
+    }, { appearance: colorScheme, drawerRatio, drawerRatioKey });
     const page = await context.newPage();
     page.on('pageerror', error => errors.push({ state: activeState, message: error.message }));
     const recordAssetFailure = (request, error) => {
@@ -105,8 +110,8 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
         topbar: await topbar.boundingBox(),
         drawerHandle,
         drawerHandleBox: drawerHandle ? await handle.boundingBox() : null,
-        drawerHandlePreference: drawerHandle ? await page.evaluate(() =>
-          localStorage.getItem('ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1')) : null,
+        drawerHandlePreference: drawerHandle ? await page.evaluate(key =>
+          localStorage.getItem(key), drawerRatioKey) : null,
       });
     };
     const navigate = async (slug, label) => {
@@ -188,6 +193,8 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
   const legacy = new URL(required('LEGACY_UI_TEST_URL'));
   const nsh = new URL(required('UI_TEST_URL'));
   assert.notEqual(legacy.href, nsh.href, 'serve two separate builds');
+  if (drawerRatio !== undefined) assert.ok(drawerRatio.trim() && Number(drawerRatio) >= 0
+    && Number(drawerRatio) <= 1, 'NSH_PARITY_DRAWER_RATIO must be a number from 0 to 1');
   const output = resolve(required('NSH_SCREENSHOT_DIR'));
   const engines = [chromium, webkit].filter(engine =>
     !process.env.NSH_TEST_BROWSER || engine.name() === process.env.NSH_TEST_BROWSER);

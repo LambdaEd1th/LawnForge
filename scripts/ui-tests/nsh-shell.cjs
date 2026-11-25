@@ -256,7 +256,7 @@ async function check(engine) {
       await cold.goto(url);
       await cold.getByTestId('toolkit-nav-toggle').waitFor();
       await cold.locator('.nsh-root.nsh-scheme-dark').waitFor();
-      await checkSunflower(cold, 294.4);
+      await checkSunflower(cold, 334.656);
       assert.deepEqual(panics, []);
     } finally {
       await cold.close();

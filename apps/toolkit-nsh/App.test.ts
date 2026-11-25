@@ -13,7 +13,7 @@ function rtonHexByte(offset: number) {
 
 test("lays out the home sunflower at its display size on the native desktop", async () => {
   const app = await open(".");
-  for (const [width, height, side] of [[1440, 960, 403.2], [390, 844, 294.4]]) {
+  for (const [width, height, side] of [[1440, 960, 403.2], [390, 844, 334.656]]) {
     await app.setViewport(width, height);
     await app.waitUntil(() => {
       const image = app.layout("id:toolkit-home-sunflower");

@@ -342,6 +342,9 @@ Use a fresh screenshot directory. The capture groups screenshots by browser,
 viewport, theme, and app. Each group's `capture.json` records geometry and
 page or asset errors. This is for visual review and does not replace the
 interaction tests.
+Set `NSH_PARITY_DRAWER_RATIO=0.35` to compare both builds with the same saved
+tool-handle position. This avoids measuring the Dioxus startup script's
+transient position as a stable layout difference.
 
 After running `build-nsh-fixtures.sh`, set `NSH_PARITY_FIXTURES=target` (or
 the `NSH_FIXTURE_ROOT` you used) to also capture all 14 workspaces with the
