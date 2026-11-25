@@ -796,12 +796,13 @@ fn inspector(state: Workspace, tab: Tab, palette: Palette, compact: bool, split:
 }
 
 fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) -> View {
-    let doc = tab.doc.get();
     let content = view().p(px(9.0)).gap(px(8.0));
     match tab.selection.get() {
         BankSelection::Overview => content
             .when(split, |v| v.flex_row().items_start())
-            .child(
+            // Keep the form mounted when a submission updates the bank.
+            .child(dynamic(move || {
+                let doc = tab.doc.get();
                 properties(
                     palette,
                     "SoundBank",
@@ -815,10 +816,11 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) 
                         ("解析模式", doc.parse_mode.label().into()),
                     ],
                 )
-                .when(split, |v| v.flex_1()),
-            )
+                .when(split, |v| v.flex_1())
+            }))
             .child(header_editor(state, tab, palette).when(split, |v| v.flex_1())),
         BankSelection::Chunk(index) => {
+            let doc = tab.doc.get();
             let Some(summary) = doc.chunks.get(index) else {
                 return content.child(missing(palette));
             };
@@ -842,6 +844,7 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) 
             chunk_index,
             object_index,
         } => {
+            let doc = tab.doc.get();
             let Some(object) = hierarchy_object(&doc.bank, chunk_index, object_index) else {
                 return content.child(missing(palette));
             };
@@ -875,6 +878,7 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) 
             index_chunk,
             entry_index,
         } => {
+            let doc = tab.doc.get();
             let Some(media) = doc
                 .media
                 .iter()
@@ -919,6 +923,10 @@ fn header_editor(state: Workspace, tab: Tab, palette: Palette) -> View {
             .child(label(name, 10.0, 575, palette.muted).flex_1())
             .child(
                 input_field(palette, name, value, || {})
+                    .keyboard_type(KeyboardType::Number)
+                    .submit_behavior(SubmitBehavior::Submit)
+                    .on_submit(move |_: &str| state.edit_header(tab))
+                    .text_right()
                     .w(percentage(0.55))
                     .flex_shrink_0()
                     .h(px(37.0))

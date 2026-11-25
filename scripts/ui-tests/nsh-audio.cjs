@@ -333,13 +333,26 @@ async function bnk(page, h, { wire, alternate }) {
   const bankId = inspector.getByTestId('bnk-bank-id').locator('input');
   const language = inspector.getByTestId('bnk-language').locator('input');
   const applyHeader = h.button(inspector, '应用 BKHD 更改');
+  const overview = app.getByTestId('bnk-browser');
+  for (const field of [bankId, language]) {
+    assert.equal(await field.getAttribute('inputmode'), 'numeric');
+    assert.equal(await field.evaluate(node => getComputedStyle(node).textAlign), 'right');
+  }
   await bankId.fill('4294967296');
   await applyHeader.click();
   await status.filter({ hasText: '必须是 0–4294967295 的整数' }).waitFor();
-  await bankId.fill('27');
-  await language.fill('33');
-  await applyHeader.click();
-  await status.filter({ hasText: 'BKHD 更改已应用' }).waitFor();
+  const submitHeader = async (field, id, languageId) => {
+    await bankId.fill(id);
+    await language.fill(languageId);
+    await field.press('Enter');
+    await status.filter({ hasText: 'BKHD 更改已应用' }).waitFor();
+    await overview.getByText(id, { exact: true }).waitFor();
+    await overview.getByText(languageId, { exact: true }).waitFor();
+    assert.ok(await field.evaluate(node => node === node.ownerDocument.activeElement),
+      'submitting BKHD keeps the edited field focused');
+  };
+  await submitHeader(bankId, '26', '32');
+  await submitHeader(language, '27', '33');
   await h.button(app, '关闭 preserved.bnk').click();
   const discard = h.id('bnk-discard');
   await discard.waitFor();
