@@ -297,6 +297,34 @@ test("edits binary RTON bytes and undoes on the native desktop", async () => {
   await app.waitFor("text:0x51");
 });
 
+test("jumps from an RTON Inspector match to native binary bytes", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  await app.press("id:rton-new");
+  await app.press("id:rton-new-json");
+  await app.type("id:rton-code-editor-1", '{"nested":{"leaf":true}}');
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:rton-mode-rton");
+  await app.waitFor("id:rton-hex-grid");
+  await app.press("id:rton-inspector");
+  await app.waitFor("id:rton-index-count");
+  await app.type("id:rton-index-search", "leaf");
+  await app.waitFor("id:rton-index-match");
+  await app.press("id:rton-index-match");
+  await app.waitFor("id:rton-index-panel", { state: "gone" });
+  await app.waitFor("text:0x01");
+  const selected = app.texts()
+    .map(text => text.replace(/[\u2066-\u2069]/g, ""))
+    .find(text => /^[0-9A-F]{8} · 01 · /.test(text));
+  expect(Boolean(selected)).toBe(true);
+  const offset = Number.parseInt(selected!.slice(0, 8), 16);
+  await app.keyboard.press("0");
+  await app.keyboard.press("0");
+  await app.press("id:rton-hex-byte-" + offset);
+  await app.waitFor("text:0x00");
+});
+
 test("opens the NSH RSB workspace at desktop and mobile widths", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);

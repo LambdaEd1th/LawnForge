@@ -7,7 +7,7 @@ use rton_editor_core::{
     WorkerInspectRequest, WorkerInspectResponse,
 };
 
-use super::{I18n, Index, RtonTab, RtonWorkspace, Surface, rton_processing};
+use super::{I18n, Index, RtonTab, RtonWorkspace, rton_processing};
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum InspectorSearch {
@@ -130,71 +130,85 @@ impl RtonWorkspace {
         {
             return;
         }
-        let Some(format) = tab.surface.with_untracked(Surface::mode).text_format() else {
-            return;
-        };
-        let Some(editor) = tab.editor.api::<EditorApi>() else {
-            return;
-        };
         let inspector = tab.inspector;
         inspector.jump_error.set(None);
         if let Some(task) = inspector.jump.replace(None) {
             task.cancel();
         }
         let generation = inspector.generation.get_untracked();
-        let text = editor.value();
         let task = tab.owner.run(|| {
             spawn(async move {
-                let result = rton_processing::inspect(WorkerInspectRequest::LocateText {
-                    text,
-                    format,
-                    path,
-                })
-                .await;
-                if !tab.owner.is_live()
-                    || inspector.generation.get_untracked() != generation
-                    || self.active.get_untracked() != Some(tab)
-                    || !self.index_open.get_untracked()
-                {
-                    return;
-                }
-                let position = match result {
-                    Ok(WorkerInspectResponse::LocateText(Some(position))) => position,
-                    Ok(_) => {
-                        inspector
-                            .jump_error
-                            .set(Some(i18n.t("status-text-line-not-found")));
-                        return;
-                    }
+                let (request, not_found) = match tab.inspector_source() {
+                    Ok(WorkerDocumentSource::Text { text, format }) => (
+                        WorkerInspectRequest::LocateText { text, format, path },
+                        "status-text-line-not-found",
+                    ),
+                    Ok(WorkerDocumentSource::RtonBytes(bytes)) => (
+                        WorkerInspectRequest::LocateBytes { bytes, path },
+                        "status-offset-not-found",
+                    ),
                     Err(error) => {
                         inspector.jump_error.set(Some(error));
                         return;
                     }
                 };
-                let Ok(line) = u32::try_from(position.line.saturating_sub(1)) else {
-                    return;
-                };
-                let Ok(column) = u32::try_from(position.utf16_column) else {
-                    return;
-                };
-                self.index_open.set(false);
-                self.notice(
-                    i18n.t_args("status-jumped-line", &[("line", position.line.to_string())]),
-                    false,
-                );
-                after_answer(move || {
-                    if tab.owner.is_live()
+                let result = rton_processing::inspect(request).await;
+                let is_current = move || {
+                    tab.owner.is_live()
                         && inspector.generation.get_untracked() == generation
                         && self.active.get_untracked() == Some(tab)
-                        && !self.index_open.get_untracked()
-                        && let Some(editor) = tab.editor.api::<EditorApi>()
-                    {
-                        editor.set_selections(vec![EditorSelection::caret(EditorPosition::new(
-                            line, column,
-                        ))]);
-                        editor.focus();
+                };
+                if !is_current() || !self.index_open.get_untracked() {
+                    return;
+                }
+                match result {
+                    Ok(WorkerInspectResponse::LocateText(Some(position))) => {
+                        let Ok(line) = u32::try_from(position.line.saturating_sub(1)) else {
+                            return;
+                        };
+                        let Ok(column) = u32::try_from(position.utf16_column) else {
+                            return;
+                        };
+                        self.index_open.set(false);
+                        self.notice(
+                            i18n.t_args(
+                                "status-jumped-line",
+                                &[("line", position.line.to_string())],
+                            ),
+                            false,
+                        );
+                        after_answer(move || {
+                            if is_current()
+                                && !self.index_open.get_untracked()
+                                && let Some(editor) = tab.editor.api::<EditorApi>()
+                            {
+                                editor.set_selections(vec![EditorSelection::caret(
+                                    EditorPosition::new(line, column),
+                                )]);
+                                editor.focus();
+                            }
+                        });
                     }
-                });
+                    Ok(WorkerInspectResponse::LocateBytes(Some(offset))) => {
+                        self.index_open.set(false);
+                        self.notice(
+                            i18n.t_args(
+                                "status-jumped-offset",
+                                &[("offset", format!("{offset:X}"))],
+                            ),
+                            false,
+                        );
+                        after_answer(move || {
+                            if is_current() && !self.index_open.get_untracked() {
+                                tab.hex.jump_to.set(Some(offset));
+                            }
+                        });
+                    }
+                    Ok(_) => inspector.jump_error.set(Some(i18n.t(not_found))),
+                    Err(error) => {
+                        inspector.jump_error.set(Some(error));
+                    }
+                }
             })
         });
         inspector.jump.replace(Some(task));

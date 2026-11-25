@@ -1,14 +1,15 @@
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
+use serde_rton::tags::{COMPACT_FILE_VERSION, FILE_HEADER, STANDARD_FILE_VERSION};
 
 use crate::value_tree::search_value_tree_bounded;
 use crate::{
-    BatchExportMode, DecodedDocument, EncodeOptions, HexSearchResult, Result, TextFormat,
-    TextPosition, TextSearchResult, TreeRows, ValueSearchResult, ValueStats, decode_rton_bytes,
-    encode_rton_bytes, find_hex_search_result, find_text_search_result,
-    flatten_expanded_value_tree, locate_value_path_in_text, parse_text, search_value_tree,
-    value_to_text,
+    BatchExportMode, DecodedDocument, ENCRYPTED_RTON_PREFIX, EncodeOptions, HexSearchResult,
+    Result, TextFormat, TextPosition, TextSearchResult, TreeRows, ValueSearchResult, ValueStats,
+    decode_rton_bytes, encode_rton_bytes, find_hex_search_result, find_text_search_result,
+    flatten_expanded_value_tree, locate_rton_value_offset, locate_value_path_in_text, parse_text,
+    search_value_tree, value_to_text,
 };
 
 pub const INSPECTOR_QUERY_LIMIT: usize = 128;
@@ -168,6 +169,9 @@ pub struct WorkerLocateTextResponse {
 /// above remain available to the Dioxus worker client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WorkerInspectRequest {
+    Index {
+        source: WorkerDocumentSource,
+    },
     Search {
         source: WorkerDocumentSource,
         query: String,
@@ -177,6 +181,11 @@ pub enum WorkerInspectRequest {
         format: TextFormat,
         path: String,
     },
+    LocateBytes {
+        #[serde(with = "serde_bytes")]
+        bytes: Vec<u8>,
+        path: String,
+    },
 }
 
 impl WorkerInspectRequest {
@@ -184,11 +193,9 @@ impl WorkerInspectRequest {
     /// well as at the worker boundary.
     pub fn validate(&self) -> Result<()> {
         match self {
+            Self::Index { source } => check_inspector_document_size(source)?,
             Self::Search { source, query } => {
-                check_inspector_source_size(match source {
-                    WorkerDocumentSource::RtonBytes(bytes) => bytes.len(),
-                    WorkerDocumentSource::Text { text, .. } => text.len(),
-                })?;
+                check_inspector_document_size(source)?;
                 if query.chars().take(INSPECTOR_QUERY_LIMIT + 1).count() > INSPECTOR_QUERY_LIMIT {
                     return Err(crate::CoreError::InvalidWorkerRequest(format!(
                         "Inspector query exceeds {INSPECTOR_QUERY_LIMIT} characters"
@@ -197,11 +204,11 @@ impl WorkerInspectRequest {
             }
             Self::LocateText { text, path, .. } => {
                 check_inspector_source_size(text.len())?;
-                if path.len() > INSPECTOR_PATH_LIMIT {
-                    return Err(crate::CoreError::InvalidWorkerRequest(format!(
-                        "Inspector path exceeds {INSPECTOR_PATH_LIMIT} bytes"
-                    )));
-                }
+                check_inspector_path_size(path)?;
+            }
+            Self::LocateBytes { bytes, path } => {
+                check_inspector_source_size(bytes.len())?;
+                check_inspector_path_size(path)?;
             }
         }
         Ok(())
@@ -210,8 +217,14 @@ impl WorkerInspectRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkerInspectResponse {
+    Index {
+        stats: ValueStats,
+        rows: TreeRows,
+    },
     Search(ValueSearchResult),
     LocateText(Option<WorkerInspectorPosition>),
+    /// Zero-based offset into the supplied hex snapshot, not a decoded copy.
+    LocateBytes(Option<usize>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +238,18 @@ pub struct WorkerInspectorPosition {
 pub fn perform_worker_inspect(request: WorkerInspectRequest) -> Result<WorkerInspectResponse> {
     request.validate()?;
     match request {
+        WorkerInspectRequest::Index { source } => {
+            let doc = decode_worker_document_source(source)?;
+            let rows = flatten_expanded_value_tree(
+                &doc.value,
+                &default_worker_expanded_paths(),
+                crate::TREE_ROW_LIMIT,
+            );
+            Ok(WorkerInspectResponse::Index {
+                stats: doc.stats,
+                rows,
+            })
+        }
         WorkerInspectRequest::Search { source, query } => {
             let document = decode_worker_document_source(source)?;
             Ok(WorkerInspectResponse::Search(search_value_tree_bounded(
@@ -248,7 +273,40 @@ pub fn perform_worker_inspect(request: WorkerInspectRequest) -> Result<WorkerIns
                 });
             Ok(WorkerInspectResponse::LocateText(position))
         }
+        WorkerInspectRequest::LocateBytes { bytes, path } => {
+            // Offsets in the decrypted document do not locate RTON tags in
+            // the raw encrypted wrapper displayed by the hex editor.
+            let version = bytes
+                .get(FILE_HEADER.len()..FILE_HEADER.len() + 4)
+                .and_then(|version| version.try_into().ok())
+                .map(u32::from_le_bytes);
+            let offset = if bytes.starts_with(ENCRYPTED_RTON_PREFIX)
+                || !bytes.starts_with(FILE_HEADER)
+                || !matches!(version, Some(STANDARD_FILE_VERSION | COMPACT_FILE_VERSION))
+            {
+                None
+            } else {
+                locate_rton_value_offset(&bytes, &path)
+            };
+            Ok(WorkerInspectResponse::LocateBytes(offset))
+        }
     }
+}
+
+fn check_inspector_path_size(path: &str) -> Result<()> {
+    if path.len() > INSPECTOR_PATH_LIMIT {
+        return Err(crate::CoreError::InvalidWorkerRequest(format!(
+            "Inspector path exceeds {INSPECTOR_PATH_LIMIT} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn check_inspector_document_size(source: &WorkerDocumentSource) -> Result<()> {
+    check_inspector_source_size(match source {
+        WorkerDocumentSource::RtonBytes(bytes) => bytes.len(),
+        WorkerDocumentSource::Text { text, .. } => text.len(),
+    })
 }
 
 fn check_inspector_source_size(size: usize) -> Result<()> {

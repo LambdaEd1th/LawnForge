@@ -313,6 +313,19 @@ pub(crate) fn surface(
         list: element_ref(),
         find,
     };
+    effect(move || {
+        let Some(offset) = tab.hex.jump_to.get() else {
+            return;
+        };
+        // Consume even when this view is no longer active. A jump belongs to
+        // the visit that produced it, not the next time the tab is selected.
+        tab.hex.jump_to.set(None);
+        if active.get_untracked() && offset < grid.len() {
+            grid.go(offset, Lane::Hex, false, false);
+            grid.reveal(offset);
+            grid.focus.focus();
+        }
+    });
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -360,8 +373,9 @@ pub(crate) fn surface(
                                         .div_ceil(columns.get())
                                 },
                                 move |pos| {
-                                    let row = pos.index();
-                                    dynamic(move || line(grid, row, Palette::current()))
+                                    // NSH recycles cells when the viewport jumps. Read
+                                    // the current position inside the reactive binding.
+                                    dynamic(move || line(grid, pos.index(), Palette::current()))
                                 },
                             )
                             .estimated_item_size(Points(ROW))

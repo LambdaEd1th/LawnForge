@@ -29,6 +29,13 @@ async function run(engine) {
     const query = () => index.getByRole('textbox', { name: 'Search', exact: true });
     const result = token => index.getByTestId('rton-index-match').filter({ hasText: token });
     const summary = text => index.getByTestId('rton-index-search-summary').filter({ hasText: text });
+    const scrollToEnd = async list => {
+      await list.waitFor();
+      assert.ok(await list.evaluate(node => {
+        node.scrollTop = node.scrollHeight;
+        return node.scrollTop > 0;
+      }), 'the virtual list has offscreen rows');
+    };
 
     await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     const openToolbar = async () => {
@@ -81,11 +88,19 @@ async function run(engine) {
     assert.equal(await result('first_unique').count(), 0, 'an older query does not replace the latest results');
     await id('rton-close-index').click();
 
-    await load('many.json', JSON.stringify({ repeat: Array(320).fill('only_other') }));
-    await inspect('Validate');
+    await load('many.json', JSON.stringify(Object.fromEntries(
+      Array.from({ length: 320 }, (_, number) => [`entry${number}`, 'only_other']),
+    )));
+    await inspect('Inspector');
     assert.equal(await query().inputValue(), '', 'search text belongs to its document tab');
+    const rows = index.getByTestId('rton-index-rows');
+    await scrollToEnd(rows);
+    await rows.getByRole('button', { name: 'entry319', exact: true }).waitFor();
     await query().fill('only_other');
     await summary('Showing first 256 matches').waitFor();
+    const hits = index.getByTestId('rton-index-matches');
+    await scrollToEnd(hits);
+    await hits.getByRole('button', { name: '$.entry255', exact: true }).waitFor();
     await id('rton-index-clear').click();
     await index.getByTestId('rton-index-rows').waitFor();
     assert.equal(await query().inputValue(), '');

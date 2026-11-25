@@ -1,11 +1,12 @@
-use std::{future::Future, ops::Range, sync::Arc};
+use std::{collections::VecDeque, future::Future, ops::Range, sync::Arc};
 
 use nsh_base::{Editor, EditorApi, EditorCommand, EditorSearchResult, EditorSelection};
 use nsh_core::{element::create_root, prelude::*};
 use rton_editor_core::{
-    BinaryEncoding, ByteDocument, ENCRYPTED_RTON_PREFIX, EncodeOptions, SourceFormat, TextFormat,
-    TreeRows, ValueStats, WorkerDocumentSource, WorkerEditorMode, WorkerModeSwitchRequest,
-    WorkerParseRequest, WorkerSurface,
+    BinaryEncoding, ByteDocument, ENCRYPTED_RTON_PREFIX, EncodeOptions, INSPECTOR_SOURCE_LIMIT,
+    SourceFormat, TextFormat, TreeRows, ValueStats, WorkerDocumentSource, WorkerEditorMode,
+    WorkerInspectRequest, WorkerInspectResponse, WorkerModeSwitchRequest, WorkerParseRequest,
+    WorkerSurface,
 };
 use rton_tool::file_paths;
 
@@ -240,9 +241,22 @@ enum FileSource {
     Browser(web_sys::File),
 }
 
+struct AutoIndexJob {
+    tab: RtonTab,
+    initial: Surface,
+    revision: u64,
+}
+
+#[derive(Default)]
+struct AutoIndexQueue {
+    waiting: VecDeque<AutoIndexJob>,
+    running: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct RtonWorkspace {
     owner: Owner,
+    auto_index: Stored<AutoIndexQueue>,
     pub tabs: Signal<Vec<RtonTab>>,
     pub active: Signal<Option<RtonTab>>,
     next_tab: Signal<u64>,
@@ -277,6 +291,7 @@ impl RtonWorkspace {
         });
         Self {
             owner: Owner::current(),
+            auto_index: stored(AutoIndexQueue::default()),
             tabs,
             active: signal(None),
             next_tab: signal(1),
@@ -308,7 +323,7 @@ impl RtonWorkspace {
         self.status.set(Some((message, error)));
     }
 
-    fn append(self, name: String, surface: Surface, origin: Option<u64>) {
+    fn append(self, name: String, surface: Surface, origin: Option<u64>) -> RtonTab {
         let id = self.next_tab.get();
         self.next_tab.set(id.wrapping_add(1).max(1));
         let initializer = surface.baseline();
@@ -354,6 +369,7 @@ impl RtonWorkspace {
             self.tabs.update(|tabs| tabs.push(tab));
             self.activate(tab);
         });
+        tab
     }
 
     pub fn new_document(self, format: TextFormat, i18n: I18n) {
@@ -403,6 +419,8 @@ impl RtonWorkspace {
     }
 
     pub fn close(self, tab: RtonTab) {
+        self.auto_index
+            .with(|queue| queue.waiting.retain(|job| job.tab != tab));
         batch(|| {
             self.pending_close.set(None);
             self.tabs.update(|tabs| {
@@ -562,8 +580,9 @@ impl RtonWorkspace {
                             == BinaryEncoding::Compact,
                     );
                 }
-                self.append(name.clone(), surface, origin);
+                let tab = self.append(name.clone(), surface.clone(), origin);
                 self.notice(i18n.t_args("status-opened-file", &[("name", name)]), false);
+                self.queue_auto_index(tab, surface);
             }
             Err(error) => self.notice(
                 i18n.t_args(
@@ -573,6 +592,67 @@ impl RtonWorkspace {
                 true,
             ),
         });
+    }
+
+    fn queue_auto_index(self, tab: RtonTab, initial: Surface) {
+        let bytes = match &initial {
+            Surface::Text { initial, .. } => initial.len(),
+            Surface::Bytes(bytes) => bytes.len(),
+        };
+        if bytes == 0 || bytes > INSPECTOR_SOURCE_LIMIT {
+            return;
+        }
+        let start = self.auto_index.with(|queue| {
+            queue.waiting.push_back(AutoIndexJob {
+                tab,
+                initial,
+                revision: tab.revision.get_untracked(),
+            });
+            !std::mem::replace(&mut queue.running, true)
+        });
+        if !start {
+            return;
+        }
+        self.task(async move {
+            while let Some(job) = self.auto_index.with(|queue| {
+                let job = queue.waiting.pop_front();
+                if job.is_none() {
+                    queue.running = false;
+                }
+                job
+            }) {
+                // Present the editor before copying its initial source. One
+                // worker at a time keeps a multi-file archive handoff bounded.
+                next_frame().await;
+                if !self.auto_index_needed(&job) {
+                    continue;
+                }
+                let source = match &job.initial {
+                    Surface::Text { initial, format } => WorkerDocumentSource::Text {
+                        text: initial.to_string(),
+                        format: *format,
+                    },
+                    Surface::Bytes(bytes) => WorkerDocumentSource::RtonBytes(bytes.to_vec()),
+                };
+                // Invalid or unsupported inputs stay open unchanged. Validate
+                // still reports errors when the user explicitly requests it.
+                if let Ok(WorkerInspectResponse::Index { stats, rows }) =
+                    rton_processing::inspect(WorkerInspectRequest::Index { source }).await
+                    && self.auto_index_needed(&job)
+                {
+                    job.tab.install_index(Index { stats, rows });
+                }
+            }
+        });
+    }
+
+    fn auto_index_needed(self, job: &AutoIndexJob) -> bool {
+        let tab = job.tab;
+        tab.owner.is_live()
+            && self.tabs.with_untracked(|tabs| tabs.contains(&tab))
+            && tab.revision.get_untracked() == job.revision
+            && tab.surface.with_untracked(Surface::mode) == job.initial.mode()
+            && tab.index.with_untracked(Option::is_none)
     }
 
     fn options(self) -> EncodeOptions {

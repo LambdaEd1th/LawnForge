@@ -16,6 +16,7 @@ struct History {
 #[derive(Clone, Copy)]
 pub(crate) struct HexBuffer {
     pub(crate) current: Signal<Option<ByteDocument>>,
+    pub(crate) jump_to: Signal<Option<usize>>,
     saved: Signal<Option<ByteDocument>>,
     history: Signal<History>,
 }
@@ -25,6 +26,7 @@ impl HexBuffer {
         let document = bytes.cloned().map(ByteDocument::from_arc);
         Self {
             current: signal(document.clone()),
+            jump_to: signal(None),
             saved: signal(document),
             history: signal(History::default()),
         }
@@ -34,6 +36,7 @@ impl HexBuffer {
         let document = bytes.cloned().map(ByteDocument::from_arc);
         self.saved.set(document.clone());
         self.current.set(document);
+        self.jump_to.set(None);
         self.history.set(History::default());
     }
 

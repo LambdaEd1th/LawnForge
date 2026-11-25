@@ -4,9 +4,17 @@ use super::primitives::{
 };
 use super::types::RtonVarintInfo;
 use crate::{ByteRead, ValuePathSegment, parse_value_path_segments};
+use serde_rton::RtonTag;
+
+// Bound the stack even if an untrusted hex snapshot contains a deeply nested
+// value that must be skipped to reach a sibling.
+const MAX_NESTING: usize = 256;
 
 pub fn locate_rton_value_offset(bytes: &impl ByteRead, path: &str) -> Option<usize> {
     let segments = parse_value_path_segments(path)?;
+    if segments.len() > MAX_NESTING {
+        return None;
+    }
     RtonOffsetLocator { bytes }.locate(&segments).ok().flatten()
 }
 
@@ -36,11 +44,13 @@ impl<B: ByteRead> RtonOffsetLocator<'_, B> {
         offset: usize,
         path: &[ValuePathSegment],
     ) -> Result<Option<usize>, String> {
+        let tag = self.byte_at(offset)?;
         if path.is_empty() {
-            return Ok(Some(offset));
+            let valid_value_tag = RtonTag::try_from(tag).is_ok() && !matches!(tag, 0xfd..=0xff);
+            return Ok(valid_value_tag.then_some(offset));
         }
 
-        match self.byte_at(offset)? {
+        match tag {
             0x85 | 0xb8 => self.locate_in_object(offset + 1, path),
             0x86 => self.locate_in_standard_array(offset + 1, path),
             0xb9 => self.locate_in_compact_array(offset + 1, path),
@@ -130,14 +140,18 @@ impl<B: ByteRead> RtonOffsetLocator<'_, B> {
         }
 
         let table_offset = cursor;
+        // Once the table has been bounded, its entries fit in usize on
+        // both native targets and wasm32.
+        let values_offset = self.compact_array_values_offset(table_offset, count)?;
         let target_offset = self.read_u32(table_offset + target_index * 4)? as usize;
         if target_offset != 0 {
+            if target_offset < values_offset {
+                return Ok(None);
+            }
             return self.locate_value(target_offset, rest);
         }
 
-        cursor = cursor
-            .checked_add((count + 1).saturating_mul(4))
-            .ok_or_else(|| "RTON range is too large".to_string())?;
+        cursor = values_offset;
         for index in 0..count {
             if index == *target_index {
                 return self.locate_value(cursor, rest);
@@ -149,6 +163,13 @@ impl<B: ByteRead> RtonOffsetLocator<'_, B> {
     }
 
     fn skip_value(&self, offset: usize) -> Result<usize, String> {
+        self.skip_value_at_depth(offset, 0)
+    }
+
+    fn skip_value_at_depth(&self, offset: usize, depth: usize) -> Result<usize, String> {
+        if depth > MAX_NESTING {
+            return Err("RTON value nesting is too deep".into());
+        }
         let tag = self.byte_at(offset)?;
         let cursor = offset
             .checked_add(1)
@@ -167,9 +188,9 @@ impl<B: ByteRead> RtonOffsetLocator<'_, B> {
             0x81 | 0x90 => self.skip_latin1_string_payload(cursor),
             0x82 | 0x92 => self.skip_utf8_string_payload(cursor),
             0x83 | 0xba => self.skip_rtid_payload(cursor),
-            0x85 | 0xb8 => self.skip_object(cursor),
-            0x86 => self.skip_standard_array(cursor),
-            0xb9 => self.skip_compact_array(cursor),
+            0x85 | 0xb8 => self.skip_object(cursor, depth + 1),
+            0x86 => self.skip_standard_array(cursor, depth + 1),
+            0xb9 => self.skip_compact_array(cursor, depth + 1),
             0x87 => {
                 let cursor = self.advance_fixed(cursor, 1)?;
                 let cursor = self.skip_latin1_string_payload(cursor)?;
@@ -197,19 +218,19 @@ impl<B: ByteRead> RtonOffsetLocator<'_, B> {
         }
     }
 
-    fn skip_object(&self, offset: usize) -> Result<usize, String> {
+    fn skip_object(&self, offset: usize, depth: usize) -> Result<usize, String> {
         let mut cursor = offset;
         while cursor < self.bytes.len() {
             if self.byte_at(cursor)? == 0xff {
                 return Ok(cursor + 1);
             }
-            cursor = self.skip_value(cursor)?;
-            cursor = self.skip_value(cursor)?;
+            cursor = self.skip_value_at_depth(cursor, depth)?;
+            cursor = self.skip_value_at_depth(cursor, depth)?;
         }
         Err("Unterminated RTON object".to_string())
     }
 
-    fn skip_standard_array(&self, offset: usize) -> Result<usize, String> {
+    fn skip_standard_array(&self, offset: usize, depth: usize) -> Result<usize, String> {
         let mut cursor = offset;
         if self.byte_at(cursor)? != 0xfd {
             return Err("Missing RTON array capacity tag".to_string());
@@ -223,7 +244,7 @@ impl<B: ByteRead> RtonOffsetLocator<'_, B> {
             if cursor >= self.bytes.len() || self.byte_at(cursor)? == 0xfe {
                 return Ok(cursor + 1);
             }
-            cursor = self.skip_value(cursor)?;
+            cursor = self.skip_value_at_depth(cursor, depth)?;
         }
         if cursor < self.bytes.len() && self.byte_at(cursor)? == 0xfe {
             Ok(cursor + 1)
@@ -232,20 +253,26 @@ impl<B: ByteRead> RtonOffsetLocator<'_, B> {
         }
     }
 
-    fn skip_compact_array(&self, offset: usize) -> Result<usize, String> {
+    fn skip_compact_array(&self, offset: usize, depth: usize) -> Result<usize, String> {
         let mut cursor = offset;
         if self.byte_at(cursor)? != 0xfd {
             return Err("Missing compact RTON array capacity tag".to_string());
         }
         cursor += 1;
         let count = self.read_u32(cursor)? as usize;
-        cursor = cursor
-            .checked_add(4 + (count + 1).saturating_mul(4))
-            .ok_or_else(|| "RTON range is too large".to_string())?;
+        cursor = self.compact_array_values_offset(cursor + 4, count)?;
         for _ in 0..count {
-            cursor = self.skip_value(cursor)?;
+            cursor = self.skip_value_at_depth(cursor, depth)?;
         }
         Ok(cursor)
+    }
+
+    fn compact_array_values_offset(&self, table: usize, count: usize) -> Result<usize, String> {
+        let table_len = count
+            .checked_add(1)
+            .and_then(|entries| entries.checked_mul(4))
+            .ok_or_else(|| "RTON range is too large".to_string())?;
+        self.advance_fixed(table, table_len)
     }
 
     fn skip_latin1_string_payload(&self, offset: usize) -> Result<usize, String> {
@@ -295,12 +322,14 @@ impl<B: ByteRead> RtonOffsetLocator<'_, B> {
 
     fn skip_compact_latin1_definition(&self, offset: usize, paired: bool) -> Result<usize, String> {
         let length = self.read_u32(offset)? as usize;
-        self.advance_fixed(offset + 4, length + if paired { 4 } else { 0 })
+        let end = self.advance_fixed(offset + 4, length)?;
+        self.advance_fixed(end, usize::from(paired) * 4)
     }
 
     fn skip_compact_utf32_definition(&self, offset: usize, paired: bool) -> Result<usize, String> {
         let length = self.read_u32(offset)? as usize;
-        self.advance_fixed(offset + 4, length + if paired { 4 } else { 0 })
+        let end = self.advance_fixed(offset + 4, length)?;
+        self.advance_fixed(end, usize::from(paired) * 4)
     }
 
     fn read_varint(&self, offset: usize) -> Result<RtonVarintInfo, String> {

@@ -4,7 +4,7 @@ use nsh_base::input;
 use nsh_core::prelude::*;
 use rton_editor_core::{INSPECTOR_QUERY_LIMIT, ValueSearchResult};
 
-use super::{I18n, Palette, RtonTab, RtonWorkspace, Surface, button, label, sheet};
+use super::{I18n, Palette, RtonTab, RtonWorkspace, button, label, sheet};
 use crate::rton_workspace::{Index, InspectorSearch};
 
 pub(super) fn panel(
@@ -156,19 +156,22 @@ struct Target {
 
 fn index_rows(target: Target, index: Arc<Index>) -> impl IntoElement {
     virtual_list(index.rows.rows.len(), move |position| {
-        index
-            .rows
-            .rows
-            .get(position.index())
-            .map_or_else(view, |row| {
-                target.row(
-                    row.path.clone(),
-                    row.label.clone(),
-                    row.preview.clone(),
-                    row.depth,
-                    false,
-                )
-            })
+        let index = index.clone();
+        dynamic(move || {
+            index
+                .rows
+                .rows
+                .get(position.index())
+                .map_or_else(view, |row| {
+                    target.row(
+                        row.path.clone(),
+                        row.label.clone(),
+                        row.preview.clone(),
+                        row.depth,
+                        false,
+                    )
+                })
+        })
     })
     .estimated_item_size(px(35.0))
     .flex_1()
@@ -199,18 +202,21 @@ fn matches(target: Target, result: Arc<ValueSearchResult>) -> View {
         .child(label(summary, 11.0, 600, target.palette.muted).test_id("rton-index-search-summary"))
         .child(
             virtual_list(result.matches.len(), move |position| {
-                result
-                    .matches
-                    .get(position.index())
-                    .map_or_else(view, |hit| {
-                        target.row(
-                            hit.path.clone(),
-                            hit.display_path.clone(),
-                            hit.preview.clone(),
-                            0,
-                            true,
-                        )
-                    })
+                let result = result.clone();
+                dynamic(move || {
+                    result
+                        .matches
+                        .get(position.index())
+                        .map_or_else(view, |hit| {
+                            target.row(
+                                hit.path.clone(),
+                                hit.display_path.clone(),
+                                hit.preview.clone(),
+                                0,
+                                true,
+                            )
+                        })
+                })
             })
             .estimated_item_size(px(44.0))
             .flex_1()
@@ -229,29 +235,19 @@ impl Target {
         matched: bool,
     ) -> View {
         let palette = self.palette;
-        let row = if self
-            .tab
-            .surface
-            .with_untracked(Surface::mode)
-            .text_format()
-            .is_some()
-        {
-            button(title.clone(), move || {
-                self.state
-                    .jump_from_inspector(self.tab, path.clone(), self.i18n)
-            })
-            .focusable(true)
-            .hover(move |style| style.bg(rgb(palette.control_hover)))
-            .focus_visible(move |style| {
-                style
-                    .outline(px(2.0))
-                    .outline_offset(px(-2.0))
-                    .outline_color(rgb(palette.accent_text))
-            })
-        } else {
-            view()
-        };
-        row.test_id(if matched {
+        button(title.clone(), move || {
+            self.state
+                .jump_from_inspector(self.tab, path.clone(), self.i18n)
+        })
+        .focusable(true)
+        .hover(move |style| style.bg(rgb(palette.control_hover)))
+        .focus_visible(move |style| {
+            style
+                .outline(px(2.0))
+                .outline_offset(px(-2.0))
+                .outline_color(rgb(palette.accent_text))
+        })
+        .test_id(if matched {
             "rton-index-match"
         } else {
             "rton-index-row"

@@ -808,6 +808,7 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                         state.index_open.set(true);
                         state.drawer.open.set(false);
                     })
+                    .test_id("rton-inspector")
                     .disabled(no_tab),
                 ),
         )

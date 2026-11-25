@@ -252,6 +252,28 @@ fn inspector_search_bounds_matches_queries_and_traversal() {
 }
 
 #[test]
+fn inspector_initial_index_caps_rows_without_capping_document_statistics() {
+    let fields = (0..TREE_ROW_LIMIT + 20)
+        .map(|index| format!(r#""key{index}":{index}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let index = perform_worker_inspect(WorkerInspectRequest::Index {
+        source: WorkerDocumentSource::Text {
+            text: format!("{{{fields}}}"),
+            format: TextFormat::Json,
+        },
+    })
+    .unwrap();
+    let WorkerInspectResponse::Index { stats, rows } = index else {
+        panic!("expected an inspector index");
+    };
+    assert_eq!(stats.nodes, TREE_ROW_LIMIT + 21);
+    assert_eq!(rows.rows.len(), TREE_ROW_LIMIT);
+    assert!(rows.truncated);
+    assert_eq!(rows.rows[0].path, "$");
+}
+
+#[test]
 fn inspector_jump_preserves_duplicate_keys_and_uses_utf16() {
     let text = r#"{"😀":0,"dupe":1,"dupe":2}"#;
     let jump = |path: String| {
@@ -274,6 +296,103 @@ fn inspector_jump_preserves_duplicate_keys_and_uses_utf16() {
         WorkerInspectResponse::LocateText(None)
     );
     assert!(jump("x".repeat(4097)).is_err());
+}
+
+fn inspector_byte_offset(bytes: &[u8], path: &str) -> Option<usize> {
+    let response = perform_worker_inspect(WorkerInspectRequest::LocateBytes {
+        bytes: bytes.to_vec(),
+        path: path.into(),
+    })
+    .expect("valid byte inspector request");
+    let WorkerInspectResponse::LocateBytes(offset) = response else {
+        panic!("inspector returned the wrong response type");
+    };
+    offset
+}
+
+#[test]
+fn inspector_locates_nested_hex_values_and_duplicate_keys() {
+    // Standard root, two identical keys, and a nested object in the second
+    // array. Assert positions in this exact wire representation, not a re-encode.
+    let bytes = b"RTON\x01\0\0\0\x81\x04dupe\x86\xfd\x02\x0a\x11\x0a\x22\xfe\x81\x04dupe\x86\xfd\x02\x0a\x33\x85\x81\x03key\x0a\x44\xff\xfe\xffDONE";
+    assert!(decode_rton_bytes(bytes).is_ok());
+    assert_eq!(inspector_byte_offset(bytes, "$"), Some(8));
+    assert_eq!(inspector_byte_offset(bytes, "$.dupe#0[1]"), Some(19));
+    assert_eq!(inspector_byte_offset(bytes, "$.dupe#1[0]"), Some(31));
+    assert_eq!(inspector_byte_offset(bytes, "$.dupe#1[1].key#0"), Some(39));
+    assert_eq!(inspector_byte_offset(bytes, "$.dupe#1[1].key#1"), None);
+    assert_eq!(inspector_byte_offset(bytes, "$.dupe#1[bad]"), None);
+    assert_eq!(
+        inspector_byte_offset(&bytes[..39], "$.dupe#1[1].key#0"),
+        None
+    );
+    assert_eq!(inspector_byte_offset(b"not RTON bytes", "$"), None);
+}
+
+#[test]
+fn inspector_uses_compact_offsets_without_projecting_them_onto_ciphertext() {
+    let value = Value::Object(vec![(
+        "items".into(),
+        Value::Array(vec![Value::Bool(false), Value::UInt8(0xd5)]),
+    )]);
+    let options = EncodeOptions {
+        encoding: BinaryEncoding::Compact,
+        encrypted: false,
+    };
+    let mut plain = encode_rton_bytes(&value, options).unwrap();
+    let expected = plain
+        .windows(2)
+        .position(|wire| wire == [0x0a, 0xd5])
+        .unwrap();
+    assert_eq!(
+        inspector_byte_offset(&plain, "$.items#0[1]"),
+        Some(expected)
+    );
+
+    let encrypted = encode_rton_bytes(
+        &value,
+        EncodeOptions {
+            encrypted: true,
+            ..options
+        },
+    )
+    .unwrap();
+    assert!(encrypted.starts_with(ENCRYPTED_RTON_PREFIX));
+    assert_eq!(decode_rton_bytes(&encrypted).unwrap().value, value);
+    assert_eq!(inspector_byte_offset(&encrypted, "$"), None);
+    assert_eq!(inspector_byte_offset(&encrypted, "$.items#0[1]"), None);
+    let decrypted = decrypt_rton_bytes_if_needed(&encrypted).unwrap().unwrap();
+    assert_eq!(
+        inspector_byte_offset(&decrypted, "$.items#0[1]"),
+        Some(expected)
+    );
+
+    let array = plain
+        .windows(2)
+        .position(|wire| wire == [0xb9, 0xfd])
+        .unwrap();
+    plain[array + 2..array + 6].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(inspector_byte_offset(&plain, "$.items#0[1]"), None);
+}
+
+#[test]
+fn inspector_byte_requests_keep_source_and_path_limits() {
+    let request = WorkerInspectRequest::LocateBytes {
+        bytes: vec![0; INSPECTOR_SOURCE_LIMIT + 1],
+        path: "$".into(),
+    };
+    assert!(matches!(
+        request.validate(),
+        Err(CoreError::InvalidWorkerRequest(_))
+    ));
+    let oversized_path = WorkerInspectRequest::LocateBytes {
+        bytes: Vec::new(),
+        path: "😀".repeat(1025),
+    };
+    assert!(matches!(
+        oversized_path.validate(),
+        Err(CoreError::InvalidWorkerRequest(_))
+    ));
 }
 
 #[test]
