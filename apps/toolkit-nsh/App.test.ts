@@ -246,6 +246,66 @@ test("mounts the PAM WGPU stage and edits frames", async () => {
   }
 });
 
+test("edits PAM sprite and advanced frame properties on the native desktop", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("PAM Editor");
+  await app.press("id:pam-new");
+  await app.press("id:pam-add-sprite");
+  expect(app.value("id:pam-sprite-name")).toBe("sprite_0");
+  await app.clear("id:pam-sprite-name");
+  await app.type("id:pam-sprite-name", "native-sprite");
+  await app.keyboard.press("tab"); // Leaving the field commits exactly once.
+  expect(app.value("id:pam-sprite-name")).toBe("native-sprite");
+  await app.press("id:pam-undo");
+  expect(app.value("id:pam-sprite-name")).toBe("sprite_0");
+  await app.press("id:pam-redo");
+  expect(app.value("id:pam-sprite-name")).toBe("native-sprite");
+
+  await app.press("id:pam-frame-source-toggle");
+  const source = "id:pam-frame-source-input";
+  await app.waitFor(source);
+  await app.clear(source);
+  await app.type(source, '{"label":"native-advanced","stop":true,"command":[["event","pea"]]}');
+  await app.press("id:pam-apply-frame-source");
+  await app.waitUntil(() => app.value("id:pam-frame-label") === "native-advanced");
+  await app.press("id:pam-insert-frame");
+  await app.waitUntil(() => {
+    const frame = app.value(source);
+    return frame?.includes('"label": null') && !frame.includes("native-advanced");
+  });
+  await app.press("id:pam-undo");
+  await app.waitUntil(() => app.value(source)?.includes("native-advanced"));
+  await app.press("id:pam-undo");
+  await app.waitUntil(() => app.value("id:pam-frame-label") === "");
+});
+
+test("adds, transforms and removes a PAM instance on the native desktop", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("PAM Editor");
+  await app.press("id:pam-new");
+  await app.press("id:pam-add-sprite");
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:pam-sprite-select");
+  await app.press("label:MainSprite");
+  await app.press("id:tool-drawer-close");
+  await app.press("id:pam-instance-add-disclosure");
+  await app.press("id:pam-add-instance");
+  const translation = "id:pam-instance-transform-x";
+  await app.waitFor(translation);
+  await app.clear(translation);
+  await app.type(translation, "42.5");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value(translation) === "42.5");
+  await app.press("id:pam-remove-instance");
+  await app.waitFor(translation, { state: "gone" });
+  await app.press("id:pam-undo");
+  await app.waitUntil(() => app.value(translation) === "42.5");
+  await app.press("id:pam-undo");
+  await app.waitUntil(() => app.value(translation) === "0");
+});
+
 test("keeps the native RTON code editor and undo history on navigation", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);

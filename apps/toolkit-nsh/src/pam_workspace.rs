@@ -562,6 +562,18 @@ impl PamWorkspace {
         self.edit(|tab| tab.edit(false, edit));
     }
 
+    pub(crate) fn add_sprite(self) {
+        self.edit(|tab| {
+            let changed = tab.add_sprite()?;
+            if changed && !self.keep_speed.get_untracked() {
+                tab.speed_fps = u32::try_from(tab.document.pam.frame_rate)
+                    .unwrap_or(30)
+                    .clamp(1, 120);
+            }
+            Ok(changed)
+        });
+    }
+
     pub(crate) fn reset_view(self) {
         if let Some(tab) = self.active.get() {
             tab.model.update(|tab| {

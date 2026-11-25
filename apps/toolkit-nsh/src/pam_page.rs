@@ -13,6 +13,10 @@ use crate::{
     ui::{Palette, button, card, icon, label},
 };
 
+mod frame_source;
+mod instance;
+mod sprite;
+
 const PLUS: &str = "M12 5v14m-7-7h14";
 const MINUS: &str = "M5 12h14";
 const X: &str = "m6 6 12 12M18 6 6 18";
@@ -1328,18 +1332,28 @@ fn pam_select(
         .offset(Points(4.0))
         .popup_style(move |style| {
             style
-                .max_h(px(240.0))
-                .rounded(px(10.0))
+                .min_w(px(180.0))
+                .max_h(px(280.0))
+                .rounded(px(13.0))
                 .border_1()
                 .border_color(rgb(palette.border))
                 .bg(rgb(palette.card))
                 .shadow_lg()
         })
+        .list_style(|style| style.p(px(5.0)))
         .item_class(format!(
             "focus:bg-[#{:06x}] selected:bg-[#{:06x}] disabled:opacity-[0.45]",
             palette.control_hover, palette.accent_soft,
         ))
-        .item_style(move |style| style.text_color(rgb(palette.ink)).text_size(px(11.0)))
+        .item_style(move |style| {
+            style
+                .min_h(px(34.0))
+                .justify_center()
+                .px(px(9.0))
+                .rounded(px(9.0))
+                .text_color(rgb(palette.ink))
+                .text_size(px(11.0))
+        })
         .trigger(
             card(palette, 8.0)
                 .test_id(id)
@@ -1433,54 +1447,79 @@ fn properties_panel(state: PamWorkspace, palette: Palette, locale: Locale, overl
                 .test_id("pam-document-fps"),
             )),
     );
+    let frame_target = move || {
+        state.active.get_untracked().map(|tab| {
+            (
+                tab.id,
+                tab.model.with_untracked(|tab| tab.active_sprite),
+                tab.frame.get_untracked(),
+            )
+        })
+    };
+    let editing_frame = stored(None);
     let frame = computed(move || {
         state.active.get().and_then(|tab| {
             let frame = tab.frame.get();
             tab.model.with(|tab| {
                 let data = tab.active_sprite_info()?.frame.get(frame)?;
-                Some((data.label.clone().unwrap_or_default(), data.stop))
+                Some((frame, data.label.clone().unwrap_or_default(), data.stop))
             })
         })
     });
-    let stop = move || frame.with(|frame| frame.as_ref().is_some_and(|value| value.1));
-    let frame_section = properties_section(
+    let stop = move || frame.with(|frame| frame.as_ref().is_some_and(|value| value.2));
+    let frame_section = properties_section_with_heading(
         palette,
         tr(locale, "frame_settings"),
+        dynamic(move || {
+            frame.with(|frame| {
+                frame.as_ref().map(|(index, _, _)| {
+                    card(palette, 5.0)
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .test_id("pam-properties-frame-number")
+                        .child(label((index + 1).to_string(), 9.0, 550, palette.muted))
+                })
+            })
+        }),
         view()
             .gap(px(8.0))
             .child(property_field(
                 palette,
                 tr(locale, "label"),
-                input()
-                    .label(tr(locale, "label"))
-                    .placeholder(tr(locale, "no_label"))
-                    .value(move || {
+                inspector_input(
+                    palette,
+                    tr(locale, "label"),
+                    move || {
                         frame.with(|frame| {
                             frame
                                 .as_ref()
-                                .map_or_else(String::new, |value| value.0.clone())
+                                .map_or_else(String::new, |value| value.1.clone())
                         })
-                    })
-                    .h(px(32.0))
-                    .px(px(6.0))
-                    .rounded(px(9.0))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.card))
-                    .text_color(rgb(palette.ink))
-                    .text_size(px(11.0))
-                    .on_submit(move |name: &str| {
-                        state.edit_pam(|pam, key, index| {
-                            if let Some(frame) = pam_tool::model::active_sprite_mut(pam, key)
-                                .and_then(|sprite| sprite.frame.get_mut(index))
-                            {
-                                frame.label = (!name.is_empty()).then(|| name.to_owned());
-                            }
-                        });
-                    }),
+                    },
+                    move |name| {
+                        if frame_target().is_some()
+                            && editing_frame.with(|target| *target) == frame_target()
+                        {
+                            state.edit_pam(|pam, key, index| {
+                                if let Some(frame) = pam_tool::model::active_sprite_mut(pam, key)
+                                    .and_then(|sprite| sprite.frame.get_mut(index))
+                                {
+                                    frame.label = (!name.is_empty()).then(|| name.to_owned());
+                                }
+                            });
+                        }
+                    },
+                )
+                .placeholder(tr(locale, "no_label"))
+                .on_focus(move || {
+                    state.stop();
+                    editing_frame.replace(frame_target());
+                })
+                .test_id("pam-frame-label"),
             ))
             .child(
                 checkbox()
+                    .test_id("pam-frame-stop")
                     .checked(stop)
                     .on_change(move |&stopped: &bool| {
                         state.edit_pam(move |pam, key, index| {
@@ -1556,7 +1595,10 @@ fn properties_panel(state: PamWorkspace, palette: Palette, locale: Locale, overl
                 .flex_1()
                 .min_h(px(0.0))
                 .child(document)
-                .child(frame_section),
+                .child(sprite::section(state, palette, locale))
+                .child(instance::section(state, palette, locale))
+                .child(frame_section)
+                .child(frame_source::section(state, palette, locale)),
         )
 }
 
@@ -1569,7 +1611,51 @@ fn property_field(palette: Palette, name: impl Into<SharedString>, field: Input)
         .child(field)
 }
 
+/// Keep local text while typing, but commit a single document edit on Enter
+/// or leaving the field. History stays document-based instead of per-key.
+fn inspector_input(
+    palette: Palette,
+    title: impl Into<SharedString>,
+    value: impl Fn() -> String + 'static,
+    commit: impl Fn(&str) + 'static,
+) -> Input {
+    let draft = signal(None::<String>);
+    let commit = stored(commit);
+    let finish = move || {
+        if let Some(text) = draft.get_untracked() {
+            batch(|| {
+                draft.set(None);
+                commit.with(|commit| commit(&text));
+            });
+        }
+    };
+    input()
+        .label(title.into())
+        .value(move || draft.get().unwrap_or_else(&value))
+        .on_change(move |text: &str| draft.set(Some(text.to_owned())))
+        .on_submit(move |_: &str| finish())
+        .on_blur(finish)
+        .min_w(px(0.0))
+        .h(px(30.0))
+        .px(px(6.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.card))
+        .text_color(rgb(palette.ink))
+        .text_size(px(11.0))
+}
+
 fn properties_section(palette: Palette, name: String, content: View) -> impl IntoElement {
+    properties_section_with_heading(palette, name, None::<View>, content)
+}
+
+fn properties_section_with_heading<M>(
+    palette: Palette,
+    name: String,
+    heading_suffix: impl nsh_core::element::IntoChild<M>,
+    content: View,
+) -> impl IntoElement {
     let open = signal(true);
     collapsible()
         .open(open)
@@ -1579,6 +1665,7 @@ fn properties_section(palette: Palette, name: String, content: View) -> impl Int
         .child(
             button(name.clone(), move || open.update(|open| *open = !*open))
                 .justify_start()
+                .gap(px(6.0))
                 .h(px(39.0))
                 .accessibility_state(move || AccessibilityState {
                     expanded: Some(open.get()),
@@ -1595,7 +1682,8 @@ fn properties_section(palette: Palette, name: String, content: View) -> impl Int
                         10.0,
                     )
                 }))
-                .child(label(name, 11.0, 650, palette.ink)),
+                .child(label(name, 11.0, 650, palette.ink))
+                .child(heading_suffix),
         )
         .content(content.pb(px(12.0)))
 }

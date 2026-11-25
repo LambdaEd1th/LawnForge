@@ -92,6 +92,9 @@ navigation shell.
 
 In PAM, the floating toolbar contains the sprite, frame-label, and special
 layer selectors. The playback bar offers speed presets next to its FPS input.
+The Properties panel edits sprite metadata, instances, and frame labels.
+Use **Frame events / advanced editing** to change the current frame's JSON,
+then **Apply frame** to preview it. Applying a valid frame creates one undo step.
 
 In RTON, use the format drop-down beside the document tabs to switch between
 binary RTON, JSON, YAML, and TOML. Structured formats use the NSH code editor.

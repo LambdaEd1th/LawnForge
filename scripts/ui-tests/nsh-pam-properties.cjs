@@ -1,0 +1,393 @@
+// Serve the packaged NSH Web app at UI_TEST_URL.
+const assert = require('node:assert/strict');
+const { mkdir, readFile } = require('node:fs/promises');
+const { join } = require('node:path');
+const { chromium, webkit } = require('playwright');
+
+const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
+const screenshots = process.env.NSH_SCREENSHOT_DIR;
+const matrix = (x, y) => [1, 0, 0, 1, x, y];
+const move = (index, x, y, color) => ({ index, transform: matrix(x, y), color });
+const legacy = {
+  version: 3, frame_rate: 24, position: [0, 0], size: [120, 120],
+  image: [], sprite: [], main_sprite: { frame: [{}, {}] },
+};
+const document = {
+  version: 6, frame_rate: 30, position: [0, 0], size: [120, 120],
+  image: ['petal', 'leaf'].map(name => ({ name: name + '|Image_' + name, size: [10, 10], transform: matrix(0, 0) })),
+  sprite: [{ name: 'limb', frame_rate: 20, work_area: [0, 1], frame: [{}] }],
+  main_sprite: {
+    name: 'original-main', frame_rate: 30, work_area: [0, 5],
+    frame: [
+      {
+        append: [{ index: 4, resource: 0 }, { index: 9, resource: 1 }],
+        change: [move(4, 11.25, -3.5, [0.2, 0.4, 0.6, 1]), move(9, 7, 8)],
+      },
+      {},
+      { change: [move(4, 30, 2)] },
+      {
+        // The same slot starts a distinct lifetime on Frame 4.
+        append: [{ index: 4, resource: 1 }],
+        change: [move(4, 40, 3)],
+      },
+      {},
+    ],
+  },
+};
+const eventCommand = ['replay_cue', 'from Properties'];
+
+async function drop(target, bytes, name) {
+  await target.evaluate((element, [bytes, name]) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([new Uint8Array(bytes)], name));
+    element.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  }, [[...bytes], name]);
+}
+
+function controls(page) {
+  const id = name => page.getByTestId(name);
+  const role = (name, type = 'button') => page.getByRole(type, { name, exact: true });
+  const control = (name, type) => id(name).getByRole(type).or(id(name).and(page.getByRole(type)));
+  const text = name => control(name, 'textbox');
+  const combo = name => control(name, 'combobox');
+  const option = name => role(name, 'option');
+  const properties = id('pam-properties-panel');
+  const status = id('pam-status');
+  const source = text('pam-frame-source-input');
+  const sourceError = id('pam-frame-source-error');
+  const instance = combo('pam-instance-select');
+  const caption = name => instance.getByText(name, { exact: true });
+
+  const route = async () => {
+    const toggle = id('toolkit-nav-toggle');
+    await toggle.waitFor();
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+    await id('pam-workspace').waitFor();
+  };
+  const load = async (filename, bytes) => {
+    await drop(id('pam-workspace'), bytes, filename);
+    await role(filename, 'tab').waitFor();
+    await id('pam-gpu-ready').waitFor({ timeout: 45_000 });
+  };
+  const frame = async (number, count) => {
+    await id('pam-timeline').getByRole('button', { name: String(number), exact: true }).click();
+    await id('pam-frame-number').getByText(`${number}/${count}`, { exact: true }).waitFor();
+  };
+  const value = async (name, expected) => {
+    await page.waitForFunction(([name, expected]) => {
+      const node = window.document.querySelector(`[data-testid="${name}"]`);
+      return (node?.matches('input,textarea') ? node : node?.querySelector('input,textarea'))?.value === expected;
+    }, [name, String(expected)]);
+  };
+  const enter = async (name, input) => {
+    const field = text(name);
+    await field.fill(String(input));
+    await field.press('Enter');
+  };
+  const choose = async (trigger, name) => {
+    await trigger.click();
+    await option(name).click();
+    await trigger.getByText(name, { exact: true }).waitFor();
+  };
+  const advanced = async () => {
+    if (!(await source.isVisible())) await id('pam-frame-source-toggle').click();
+    await source.waitFor();
+  };
+  const snapshot = async () => {
+    await advanced();
+    return JSON.parse(await source.inputValue());
+  };
+  const apply = async frame => {
+    await advanced();
+    await source.fill(typeof frame === 'string' ? frame : JSON.stringify(frame, null, 2));
+    await id('pam-apply-frame-source').click();
+  };
+  const save = async filename => {
+    const pending = page.waitForEvent('download');
+    await id('pam-save').click();
+    const file = await pending;
+    assert.equal(file.suggestedFilename(), filename);
+    return readFile(await file.path());
+  };
+  return { id, role, option, text, combo, properties, status, source, sourceError, instance, caption, route, load, frame,
+    value, enter, choose, advanced, snapshot, apply, save };
+}
+
+async function capture(page, ui, engine, size) {
+  const prefix = join(screenshots, `${engine}-${size}-nsh`);
+  await page.evaluate(async () => {
+    await window.document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await page.screenshot({ path: prefix + '-initial.png' });
+  await ui.advanced();
+  await ui.source.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: prefix + '-advanced.png' });
+  await ui.id('pam-frame-source-toggle').click();
+  await ui.source.waitFor({ state: 'hidden' });
+  console.log(JSON.stringify({
+    engine, screen: size, inspector: await ui.properties.boundingBox(), stage: await ui.id('pam-stage').boundingBox(),
+  }));
+}
+
+async function v6(page, engine) {
+  const ui = controls(page);
+  const { id, option, source, sourceError, value, enter, instance, frame, status } = ui;
+  await page.goto(url);
+  await ui.route();
+  await ui.load('properties.pam.json', Buffer.from(JSON.stringify(document)));
+  await ui.properties.waitFor();
+  const sectionNames = ['Document', 'Sprite', 'Instance', 'Frame', 'Frame events / advanced editing'];
+  const positions = await Promise.all(sectionNames.map(async name => {
+    const summary = ui.properties.getByRole('button', { name, exact: true });
+    await summary.waitFor();
+    return summary.evaluate(element => element.getBoundingClientRect().top);
+  }));
+  assert.deepEqual(positions, [...positions].sort((a, b) => a - b), 'inspector preserves legacy section order');
+  await value('pam-sprite-name', 'original-main');
+  await value('pam-sprite-fps', 30);
+  await ui.caption('#4 · petal').waitFor();
+  assert.ok(!await source.isVisible(), 'advanced editor starts collapsed');
+  assert.ok(await id('pam-undo').isDisabled());
+  if (screenshots) await capture(page, ui, engine, 'wide');
+
+  await frame(2, 5);
+  await ui.advanced();
+  await page.waitForFunction(() => {
+    const root = window.document.querySelector('[data-testid="pam-frame-source-input"]');
+    const value = (root?.matches('textarea') ? root : root?.querySelector('textarea'))?.value;
+    return value && JSON.parse(value).change.length === 0;
+  });
+  const hold = await ui.snapshot();
+  assert.deepEqual(hold.command, []);
+  assert.deepEqual(hold.change, []);
+  const holdEditor = await source.elementHandle();
+  await ui.apply('{invalid JSON');
+  await sourceError.waitFor();
+  assert.ok(await holdEditor.evaluate(element => element.isConnected), 'typing and validation keep the current editor mounted');
+  assert.ok(await id('pam-undo').isDisabled(), 'syntax failure must not create history');
+  assert.equal(await source.inputValue(), '{invalid JSON', 'invalid draft remains editable');
+  // A draft is for a particular frame, not a global text editor.
+  await frame(3, 5);
+  await page.waitForFunction(previous => !previous.isConnected, holdEditor);
+  assert.deepEqual((await ui.snapshot()).change[0].transform, matrix(30, 2));
+  await frame(2, 5);
+  assert.deepEqual(await ui.snapshot(), hold);
+
+  await value('pam-instance-transform-x', 11.25);
+  await value('pam-instance-alpha', 1);
+  // The same real Select must support keyboard opening and dismissal.
+  await instance.focus();
+  await page.keyboard.press('ArrowDown');
+  await option('#9 · leaf').waitFor();
+  await page.keyboard.press('Escape');
+  await option('#9 · leaf').waitFor({ state: 'hidden' });
+  await ui.caption('#4 · petal').waitFor();
+  await ui.choose(instance, '#9 · leaf');
+  await value('pam-instance-transform-x', 7);
+  await ui.choose(instance, '#4 · petal');
+  await enter('pam-instance-transform-x', 27.5);
+  await value('pam-instance-transform-x', 27.5);
+  await enter('pam-instance-alpha', 0.4);
+  await value('pam-instance-alpha', 0.4);
+  let snapshot = await ui.snapshot();
+  assert.equal(snapshot.change.length, 1, 'successive transform and color edits share one keyframe');
+  assert.equal(snapshot.change[0].index, 4);
+  assert.deepEqual(snapshot.change[0].transform, matrix(27.5, -3.5));
+  assert.ok(snapshot.change[0].color.every((value, i) => Math.abs(value - [0.2, 0.4, 0.6, 0.4][i]) < 1e-6));
+
+  await id('pam-remove-instance').click();
+  await ui.caption('#9 · leaf').waitFor();
+  snapshot = await ui.snapshot();
+  assert.deepEqual(snapshot.remove, [{ index: 4 }]);
+  assert.ok(!snapshot.change.some(change => change.index === 4));
+  await frame(3, 5);
+  assert.ok(!(await ui.snapshot()).change.some(change => change.index === 4), 'remove drops later now-orphaned keyframes');
+  await frame(4, 5);
+  await instance.click();
+  await option('#4 · leaf').waitFor();
+  await option('#4 · leaf').click();
+  await value('pam-instance-transform-x', 40);
+  assert.deepEqual((await ui.snapshot()).change[0].transform, matrix(40, 3), 'a reused slot is not removed');
+
+  await frame(2, 5);
+  await id('pam-undo').click();
+  await ui.choose(instance, '#4 · petal');
+  await value('pam-instance-alpha', 0.4);
+  await id('pam-instance-add-disclosure').click();
+  await ui.choose(ui.combo('pam-instance-resource'), 'Sprite #0: limb');
+  await id('pam-add-instance').click();
+  snapshot = await ui.snapshot();
+  assert.ok(snapshot.append.some(append => append.index === 10 && append.resource === 0 && append.sprite));
+  await instance.click();
+  await option('#10 · limb').waitFor();
+  await option('#10 · limb').click();
+
+  // Syntactically valid but semantically impossible edits are rejected atomically.
+  await ui.apply({
+    ...snapshot,
+    append: [...snapshot.append, { index: 77, resource: 999 }],
+  });
+  await status.getByText(/references a missing resource/).waitFor();
+  await frame(3, 5);
+  await frame(2, 5);
+  assert.deepEqual(await ui.snapshot(), snapshot);
+  const change = {
+    ...snapshot,
+    label: 'restored label',
+    stop: true,
+    command: [eventCommand],
+    change: snapshot.change.map(move => ({
+      ...move, source_rectangle: { position: [1, 2], size: [4, 5] },
+    })),
+  };
+  await ui.apply(change);
+  await sourceError.waitFor({ state: 'hidden' });
+  await value('pam-frame-label', 'restored label');
+  assert.equal(await ui.properties.getByRole('checkbox', { name: 'Stop frame', exact: true }).getAttribute('aria-checked'), 'true');
+  assert.deepEqual(await ui.snapshot(), change);
+  await id('pam-undo').click();
+  await value('pam-frame-label', '');
+  assert.deepEqual(await ui.snapshot(), snapshot);
+  await id('pam-redo').click();
+  await value('pam-frame-label', 'restored label');
+  const frameLabel = ui.text('pam-frame-label');
+  await frameLabel.fill('committed by blur');
+  await frameLabel.blur();
+  assert.equal((await ui.snapshot()).label, 'committed by blur', 'blurring a modified property commits to the document');
+  await id('pam-undo').click();
+  await value('pam-frame-label', 'restored label');
+
+  await enter('pam-sprite-name', 'renamed-main');
+  await value('pam-sprite-name', 'renamed-main');
+  await enter('pam-sprite-fps', 24.5);
+  await value('pam-sprite-fps', 24.5);
+  await id('pam-add-sprite').click();
+  await value('pam-sprite-name', 'sprite_1');
+  await value('pam-sprite-fps', 30);
+  await id('pam-frame-number').getByText('1/1', { exact: true }).waitFor();
+  await id('pam-undo').click();
+  await value('pam-sprite-name', 'renamed-main');
+  await id('pam-redo').click();
+  const handle = id('pam-workspace').getByTestId('tool-drawer-handle');
+  await handle.click();
+  const drawer = id('tool-drawer-panel').and(page.locator(':visible'));
+  const sprite = drawer.getByRole('combobox', { name: 'Sprite', exact: true });
+  await ui.choose(sprite, 'sprite_1');
+  await ui.choose(sprite, 'MainSprite');
+  await drawer.getByTestId('tool-drawer-close').click();
+  await value('pam-sprite-name', 'renamed-main');
+  await value('pam-sprite-fps', 24.5);
+  await frame(2, 5);
+
+  if (screenshots) {
+    await ui.advanced();
+    await source.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(screenshots, `pam-properties-${engine}-inspector.png`) });
+  }
+  const bytes = await ui.save('properties.pam');
+  assert.equal(bytes.readUInt32LE(0), 0xBAF01954);
+  assert.equal(bytes.readUInt32LE(4), 6);
+  await ui.load('properties-reopened.pam', bytes);
+  await value('pam-sprite-name', 'renamed-main');
+  await value('pam-sprite-fps', 24.5);
+  await frame(2, 5);
+  await value('pam-frame-label', 'restored label');
+  const reopened = await ui.snapshot();
+  assert.deepEqual(reopened.command, [eventCommand]);
+  assert.deepEqual(reopened.change[0].source_rectangle, { position: [1, 2], size: [4, 5] });
+  assert.deepEqual(reopened.change[0].transform, matrix(27.5, -3.5));
+  assert.equal(reopened.change[0].color[3], 0.4);
+  assert.ok(reopened.append.some(append => append.index === 10 && append.resource === 0 && append.sprite));
+  assert.deepEqual(await ui.save('properties-reopened.pam'), bytes, 'untouched reopened binary is byte-exact');
+}
+
+async function oldVersions(page) {
+  const ui = controls(page);
+  const { id, text, properties } = ui;
+  await page.goto(url);
+  await ui.route();
+  await ui.load('legacy.pam.json', Buffer.from(JSON.stringify(legacy)));
+  assert.ok(!await properties.isVisible(), 'compact inspector is closed by default');
+  await id('pam-properties-toggle').click();
+  await properties.waitFor();
+  assert.ok(!await text('pam-sprite-name').isVisible(), 'PAM v3 has no sprite names');
+  assert.ok(!await text('pam-sprite-fps').isVisible(), 'PAM v3 uses the document FPS');
+  await id('pam-add-sprite').click();
+  await id('pam-frame-number').getByText('1/1', { exact: true }).waitFor();
+  await id('pam-close-properties').click();
+  await properties.waitFor({ state: 'hidden' });
+  const bytes = await ui.save('legacy.pam');
+  assert.equal(bytes.readUInt32LE(4), 3);
+  await ui.load('legacy-reopened.pam', bytes);
+  await id('pam-frame-number').getByText('1/2', { exact: true }).waitFor();
+  const handle = id('pam-workspace').getByTestId('tool-drawer-handle');
+  await handle.click();
+  const drawer = id('tool-drawer-panel').and(page.locator(':visible'));
+  await ui.choose(drawer.getByRole('combobox', { name: 'Sprite', exact: true }), 'sprite_0');
+  await drawer.getByTestId('tool-drawer-close').click();
+  await id('pam-frame-number').getByText('1/1', { exact: true }).waitFor();
+
+  // Version 4 is the exact boundary at which the codec stores these fields.
+  const v4 = { ...legacy, version: 4, main_sprite: { ...legacy.main_sprite, name: 'v4-main', frame_rate: 24 } };
+  await ui.load('v4.pam.json', Buffer.from(JSON.stringify(v4)));
+  await id('pam-properties-toggle').click();
+  await ui.value('pam-sprite-name', 'v4-main');
+  await ui.value('pam-sprite-fps', 24);
+  await id('pam-add-sprite').click();
+  await ui.value('pam-sprite-name', 'sprite_0');
+  await ui.value('pam-sprite-fps', 24);
+  await id('pam-close-properties').click();
+  assert.equal((await ui.save('v4.pam')).readUInt32LE(4), 4);
+}
+
+async function check(engine, options) {
+  const browser = await engine.launch(options);
+  const errors = [];
+  try {
+    const run = async (viewport, exercise) => {
+      const page = await browser.newPage({ acceptDownloads: true, locale: 'en-US', colorScheme: 'dark', viewport });
+      page.setDefaultTimeout(20_000);
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        await exercise(page, engine.name());
+      } finally {
+        await page.close();
+      }
+    };
+    await run({ width: 1440, height: 960 }, v6);
+    await run({ width: 390, height: 844 }, oldVersions);
+    if (screenshots) await run({ width: 390, height: 844 }, async (page, name) => {
+      const ui = controls(page);
+      await page.goto(url);
+      await ui.route();
+      await ui.load('properties.pam.json', Buffer.from(JSON.stringify(document)));
+      await ui.id('pam-properties-toggle').click();
+      await ui.properties.waitFor();
+      await capture(page, ui, name, 'narrow');
+    });
+    assert.deepEqual(errors, []);
+    console.log(`${engine.name()}: PAM v6 Sprite, Instance lifetimes and Frame Source undo/save/reopen; compact PAM v3/v4 controls passed`);
+  } finally {
+    await browser.close();
+  }
+}
+
+(async () => {
+  if (screenshots) await mkdir(screenshots, { recursive: true });
+  const selected = process.env.NSH_TEST_ENGINE;
+  if (!selected || selected === 'chromium') {
+    await check(chromium, {
+      ...(process.env.PLAYWRIGHT_CHROMIUM_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {}),
+      args: ['--enable-unsafe-webgpu',
+        ...(process.platform === 'linux' && process.env.LIBGL_ALWAYS_SOFTWARE === '1'
+          ? ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []),
+      ],
+    });
+  }
+  if (!selected || selected === 'webkit') await check(webkit, {});
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

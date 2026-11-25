@@ -125,6 +125,24 @@ impl EditorTab {
         Ok(changed)
     }
 
+    pub fn add_sprite(&mut self) -> Result<bool, String> {
+        let key = SpriteKey::Sprite(self.document.pam.sprite.len());
+        let changed = self.edit(false, |pam, _, _| {
+            pam.sprite.push(SpriteInfo {
+                name: (pam.version >= 4).then(|| format!("sprite_{}", pam.sprite.len())),
+                frame_rate: (pam.version >= 4).then_some(f64::from(pam.frame_rate)),
+                work_area: (pam.version >= 5).then_some([0, 1]),
+                frame: vec![FrameInfo::default()],
+            });
+        })?;
+        if changed {
+            self.active_sprite = key;
+            self.current_frame = 0;
+            self.frame_range = super::FrameRange { begin: 0, end: 0 };
+        }
+        Ok(changed)
+    }
+
     pub fn delete_frame(&mut self) -> Result<bool, String> {
         self.edit(false, |pam, key, frame_index| {
             let Some(sprite) = active_sprite_mut(pam, key) else {
@@ -282,6 +300,38 @@ pub(crate) fn refresh_tab_after_edit(tab: &mut EditorTab) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn added_sprite_matches_each_wire_version_and_uses_document_history() {
+        for version in 3..=6 {
+            let mut tab = EditorTab::new_document(1, &Preferences::default()).unwrap();
+            tab.edit(false, |pam, _, _| {
+                pam.version = version;
+                pam.frame_rate = 24;
+                pam.main_sprite
+                    .as_mut()
+                    .unwrap()
+                    .frame
+                    .push(FrameInfo::default());
+            })
+            .unwrap();
+            tab.current_frame = 1;
+            assert!(tab.add_sprite().unwrap());
+            assert_eq!(tab.active_sprite, SpriteKey::Sprite(0));
+            assert_eq!(tab.current_frame, 0);
+            assert_eq!(tab.frame_count(), 1);
+            let sprite = &tab.document.pam.sprite[0];
+            assert_eq!(sprite.name.as_deref(), (version >= 4).then_some("sprite_0"));
+            assert_eq!(sprite.frame_rate, (version >= 4).then_some(24.0));
+            assert_eq!(sprite.work_area, (version >= 5).then_some([0, 1]));
+            pam_editor_core::encode_pam_bytes(&tab.document.pam).unwrap();
+            assert!(tab.undo().unwrap());
+            assert_eq!(tab.active_sprite, SpriteKey::Main);
+            assert!(tab.document.pam.sprite.is_empty());
+            assert!(tab.redo().unwrap());
+            assert_eq!(tab.document.pam.sprite.len(), 1);
+        }
+    }
 
     #[test]
     fn editing_and_history_preserve_the_exact_saved_state() {
