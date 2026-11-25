@@ -283,6 +283,7 @@ inspector-done-summary = "Совпадений: %{matches}, проверено �
 inspector-empty-body = "Откройте файл или вставьте текст, затем проверьте его."
 inspector-empty-title = "Нет значения RTON"
 inspector-no-matches = "Нет совпадений"
+inspector-scan-limited = "Достигнут предел поиска; результаты могут быть неполными"
 inspector-search-placeholder = "Поиск"
 inspector-searching-scanned = "Поиск... проверено узлов: %{count}"
 inspector-searching-summary = "Совпадений: %{matches}, поиск продолжается..."

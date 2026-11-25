@@ -9,15 +9,15 @@ use wasm_bindgen::prelude::*;
 
 use rton_editor_core::{
     DecodedDocument, WorkerBatchItemResponse, WorkerBatchRequest, WorkerBatchResponse,
-    WorkerBatchSource, WorkerDocumentSource, WorkerHexSearchRequest, WorkerLocateTextRequest,
-    WorkerModeSwitchRequest, WorkerOpenTextRequest, WorkerParseRequest,
+    WorkerBatchSource, WorkerDocumentSource, WorkerHexSearchRequest, WorkerInspectRequest,
+    WorkerLocateTextRequest, WorkerModeSwitchRequest, WorkerOpenTextRequest, WorkerParseRequest,
     WorkerReleaseDocumentRequest, WorkerReleaseDocumentResponse, WorkerRtonSizeRequest,
     WorkerSurface, WorkerSurfaceSearchSource, WorkerTextSearchRequest, WorkerTextSurfaceRequest,
     WorkerTreeRequest, WorkerTreeResponse, WorkerValueSearchRequest, WorkerValueSearchResponse,
     decode_worker_document_source, encode_batch_export_document, flatten_expanded_value_tree,
-    perform_worker_hex_search, perform_worker_locate_text, perform_worker_mode_switch,
-    perform_worker_mode_switch_for_document, perform_worker_open_text, perform_worker_parse,
-    perform_worker_parse_for_document, perform_worker_rton_size,
+    perform_worker_hex_search, perform_worker_inspect, perform_worker_locate_text,
+    perform_worker_mode_switch, perform_worker_mode_switch_for_document, perform_worker_open_text,
+    perform_worker_parse, perform_worker_parse_for_document, perform_worker_rton_size,
     perform_worker_rton_size_for_document, perform_worker_text_search, perform_worker_text_surface,
     search_value_tree,
 };
@@ -403,6 +403,16 @@ pub fn rton_worker_locate_text(request: JsValue) -> Result<JsValue, JsValue> {
     let response = with_text_document(request.document_id, |document, text| {
         perform_worker_locate_text(document, text, &request)
     })?;
+    to_js_value(&response)
+}
+
+#[wasm_bindgen]
+pub fn rton_worker_inspect(request: JsValue) -> Result<JsValue, JsValue> {
+    console_error_panic_hook::set_once();
+    let request = serde_wasm_bindgen::from_value::<WorkerInspectRequest>(request)
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    let response =
+        perform_worker_inspect(request).map_err(|error| JsValue::from_str(&error.to_string()))?;
     to_js_value(&response)
 }
 

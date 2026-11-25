@@ -94,7 +94,9 @@ In RTON, structured JSON, YAML and TOML use the NSH code editor. The binary
 view is a virtualized Hex/ASCII editor with insert and overwrite modes,
 byte search and replacement, and undo/redo. Saving in binary mode writes the
 edited bytes directly; switching to a structured format validates and decodes
-the edited document on a background worker.
+the edited document on a background worker. Drag document tabs to reorder
+them without switching editors. After **Validate**, the Inspector can search
+keys, paths, and values, and jump to a result in the source text.
 
 The shell and workspaces share the color, typography, button and drawer
 components in `apps/toolkit-nsh/src/`. Both desktop and Web use these Rust

@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::value_tree::search_value_tree_bounded;
 use crate::{
     BatchExportMode, DecodedDocument, EncodeOptions, HexSearchResult, Result, TextFormat,
     TextPosition, TextSearchResult, TreeRows, ValueSearchResult, ValueStats, decode_rton_bytes,
@@ -9,6 +10,12 @@ use crate::{
     flatten_expanded_value_tree, locate_value_path_in_text, parse_text, search_value_tree,
     value_to_text,
 };
+
+pub const INSPECTOR_QUERY_LIMIT: usize = 128;
+const INSPECTOR_MATCH_LIMIT: usize = 256;
+const INSPECTOR_SCAN_LIMIT: usize = 250_000;
+const INSPECTOR_PATH_LIMIT: usize = 4_096;
+pub const INSPECTOR_SOURCE_LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkerEditorMode {
@@ -155,6 +162,109 @@ pub struct WorkerLocateTextRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerLocateTextResponse {
     pub position: Option<TextPosition>,
+}
+
+/// Stateless work for the NSH inspector. The cached document operations
+/// above remain available to the Dioxus worker client.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum WorkerInspectRequest {
+    Search {
+        source: WorkerDocumentSource,
+        query: String,
+    },
+    LocateText {
+        text: String,
+        format: TextFormat,
+        path: String,
+    },
+}
+
+impl WorkerInspectRequest {
+    /// Reject oversized work before posting a browser Worker message as
+    /// well as at the worker boundary.
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Search { source, query } => {
+                check_inspector_source_size(match source {
+                    WorkerDocumentSource::RtonBytes(bytes) => bytes.len(),
+                    WorkerDocumentSource::Text { text, .. } => text.len(),
+                })?;
+                if query.chars().take(INSPECTOR_QUERY_LIMIT + 1).count() > INSPECTOR_QUERY_LIMIT {
+                    return Err(crate::CoreError::InvalidWorkerRequest(format!(
+                        "Inspector query exceeds {INSPECTOR_QUERY_LIMIT} characters"
+                    )));
+                }
+            }
+            Self::LocateText { text, path, .. } => {
+                check_inspector_source_size(text.len())?;
+                if path.len() > INSPECTOR_PATH_LIMIT {
+                    return Err(crate::CoreError::InvalidWorkerRequest(format!(
+                        "Inspector path exceeds {INSPECTOR_PATH_LIMIT} bytes"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkerInspectResponse {
+    Search(ValueSearchResult),
+    LocateText(Option<WorkerInspectorPosition>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerInspectorPosition {
+    /// As reported by the existing text locator (1-based).
+    pub line: usize,
+    /// NSH's editor positions use UTF-16, not the locator's byte columns.
+    pub utf16_column: usize,
+}
+
+pub fn perform_worker_inspect(request: WorkerInspectRequest) -> Result<WorkerInspectResponse> {
+    request.validate()?;
+    match request {
+        WorkerInspectRequest::Search { source, query } => {
+            let document = decode_worker_document_source(source)?;
+            Ok(WorkerInspectResponse::Search(search_value_tree_bounded(
+                &document.value,
+                &query,
+                INSPECTOR_MATCH_LIMIT,
+                INSPECTOR_SCAN_LIMIT,
+                INSPECTOR_PATH_LIMIT,
+            )))
+        }
+        WorkerInspectRequest::LocateText { text, format, path } => {
+            let document = parse_text(&text, format)?;
+            let position = locate_value_path_in_text(&document.value, &path, &text, format)
+                .and_then(|position| {
+                    let line = text.split('\n').nth(position.line.checked_sub(1)?)?;
+                    let prefix = line.get(..position.column)?;
+                    Some(WorkerInspectorPosition {
+                        line: position.line,
+                        utf16_column: prefix.encode_utf16().count(),
+                    })
+                });
+            Ok(WorkerInspectResponse::LocateText(position))
+        }
+    }
+}
+
+fn check_inspector_source_size(size: usize) -> Result<()> {
+    if size > INSPECTOR_SOURCE_LIMIT {
+        return Err(crate::CoreError::InvalidWorkerRequest(
+            "Inspector search and navigation support sources up to 32 MiB".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn inspector_source_limit_includes_the_boundary() {
+    assert!(check_inspector_source_size(INSPECTOR_SOURCE_LIMIT).is_ok());
+    assert!(check_inspector_source_size(INSPECTOR_SOURCE_LIMIT + 1).is_err());
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

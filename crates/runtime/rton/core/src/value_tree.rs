@@ -152,10 +152,22 @@ fn flatten_expanded_value_tree_parallel_top_level(
 }
 
 pub fn search_value_tree(value: &Value, query: &str, limit: usize) -> ValueSearchResult {
+    search_value_tree_bounded(value, query, limit, usize::MAX, usize::MAX)
+}
+
+pub(crate) fn search_value_tree_bounded(
+    value: &Value,
+    query: &str,
+    limit: usize,
+    scan_limit: usize,
+    path_limit: usize,
+) -> ValueSearchResult {
     let needle = query.trim().to_lowercase();
     let mut context = SearchContext {
         needle: &needle,
         limit,
+        scan_limit,
+        path_limit,
         result: ValueSearchResult {
             query: needle.clone(),
             matches: Vec::new(),
@@ -287,6 +299,8 @@ impl FlattenContext<'_> {
 struct SearchContext<'a> {
     needle: &'a str,
     limit: usize,
+    scan_limit: usize,
+    path_limit: usize,
     result: ValueSearchResult,
 }
 
@@ -295,6 +309,12 @@ impl SearchContext<'_> {
         if self.result.matches.len() >= self.limit {
             self.result.done = false;
             self.result.capped = true;
+            return;
+        }
+        if self.result.scanned >= self.scan_limit
+            || path.len().max(display_path.len()) > self.path_limit
+        {
+            self.result.done = false;
             return;
         }
 
@@ -321,17 +341,21 @@ impl SearchContext<'_> {
                     let child_path = format!("{path}[{index}]");
                     let child_display_path = format!("{display_path}[{index}]");
                     self.visit(item, &child_path, &child_display_path);
-                    if self.result.capped {
+                    if !self.result.done {
                         return;
                     }
                 }
             }
             Value::Object(entries) => {
                 for (index, (key, item)) in entries.iter().enumerate() {
+                    if key.len() > self.path_limit {
+                        self.result.done = false;
+                        return;
+                    }
                     let child_path = format!("{path}.{}#{index}", escape_path_key(key));
                     let child_display_path = display_child_path(display_path, key);
                     self.visit(item, &child_path, &child_display_path);
-                    if self.result.capped {
+                    if !self.result.done {
                         return;
                     }
                 }

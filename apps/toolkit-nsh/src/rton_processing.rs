@@ -1,9 +1,22 @@
 //! Keep RTON parsing/serialization off the UI thread. Both hosts use the
 //! existing runtime protocol; the Web host also reuses its module worker.
 use rton_editor_core::{
-    ByteDocument, HexSearchResult, TextFormat, WorkerModeSwitchRequest, WorkerModeSwitchResponse,
-    WorkerParseRequest, WorkerParseResponse, WorkerSurface, WorkerTextSurfaceResponse,
+    ByteDocument, HexSearchResult, TextFormat, WorkerInspectRequest, WorkerInspectResponse,
+    WorkerModeSwitchRequest, WorkerModeSwitchResponse, WorkerParseRequest, WorkerParseResponse,
+    WorkerSurface, WorkerTextSurfaceResponse,
 };
+
+pub(crate) async fn inspect(
+    request: WorkerInspectRequest,
+) -> Result<WorkerInspectResponse, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        request.validate().map_err(|error| error.to_string())?;
+        return web::request("inspect", &request).await;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    cpu(move || rton_editor_core::perform_worker_inspect(request)).await
+}
 
 pub(crate) async fn find_bytes(
     document: ByteDocument,

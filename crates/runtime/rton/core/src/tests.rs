@@ -218,6 +218,65 @@ fn caps_value_search_results() {
 }
 
 #[test]
+fn inspector_search_bounds_matches_queries_and_traversal() {
+    let large = format!("[{}]", vec!["\"same\""; 1_000].join(","));
+    let search = |query: String| {
+        perform_worker_inspect(WorkerInspectRequest::Search {
+            source: WorkerDocumentSource::Text {
+                text: large.clone(),
+                format: TextFormat::Json,
+            },
+            query,
+        })
+    };
+    let WorkerInspectResponse::Search(result) = search("same".into()).unwrap() else {
+        panic!("inspector search returned a jump");
+    };
+    assert_eq!(result.matches.len(), 256);
+    assert!(result.capped);
+    assert!(search("😀".repeat(INSPECTOR_QUERY_LIMIT)).is_ok());
+    assert!(search("😀".repeat(INSPECTOR_QUERY_LIMIT + 1)).is_err());
+
+    let value = Value::Object(vec![("x".repeat(100), Value::Null)]);
+    let skipped = super::value_tree::search_value_tree_bounded(&value, "x", 256, 100, 10);
+    assert_eq!(
+        (skipped.scanned, skipped.done, skipped.capped),
+        (1, false, false)
+    );
+    let rows = Value::Array(vec![Value::Null; 30]);
+    let scanned = super::value_tree::search_value_tree_bounded(&rows, "absent", 256, 5, 4096);
+    assert_eq!(
+        (scanned.scanned, scanned.done, scanned.capped),
+        (5, false, false)
+    );
+}
+
+#[test]
+fn inspector_jump_preserves_duplicate_keys_and_uses_utf16() {
+    let text = r#"{"😀":0,"dupe":1,"dupe":2}"#;
+    let jump = |path: String| {
+        perform_worker_inspect(WorkerInspectRequest::LocateText {
+            text: text.into(),
+            format: TextFormat::Json,
+            path,
+        })
+    };
+    let prefix = &text[..text.rfind("\"dupe\"").unwrap()];
+    assert_eq!(
+        jump("$.dupe#2".into()).unwrap(),
+        WorkerInspectResponse::LocateText(Some(WorkerInspectorPosition {
+            line: 1,
+            utf16_column: prefix.encode_utf16().count()
+        }))
+    );
+    assert_eq!(
+        jump("$.missing#9".into()).unwrap(),
+        WorkerInspectResponse::LocateText(None)
+    );
+    assert!(jump("x".repeat(4097)).is_err());
+}
+
+#[test]
 fn flattens_large_expanded_root_in_order() {
     let value = Value::Object(
         (0..600)

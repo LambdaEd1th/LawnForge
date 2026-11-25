@@ -236,6 +236,44 @@ test("keeps the native RTON code editor and undo history on navigation", async (
   await app.waitFor("text:abc中文");
 });
 
+test("reorders RTON tabs on the native desktop without switching documents", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  for (const [index, text] of ["sunflower", "peashooter", "wallnut"].entries()) {
+    await app.press("id:rton-new");
+    await app.press("id:rton-new-yaml");
+    await app.type("id:rton-code-editor-" + (index + 1), text);
+    await app.waitFor("text:" + text);
+  }
+  await app.drag("id:rton-tab-1", { x: 590, y: 0 });
+  const order = app.texts().filter(text => /^untitled-[1-3]\.yaml$/.test(text));
+  expect(order.join(",")).toBe("untitled-2.yaml,untitled-3.yaml,untitled-1.yaml");
+  expect(app.shows("id:rton-code-editor-3")).toBe(true);
+  expect(app.texts()).toContain("wallnut");
+});
+
+test("jumps from an RTON Inspector match to native editor source", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  await app.press("id:rton-new");
+  await app.press("id:rton-new-json");
+  await app.type("id:rton-code-editor-1", '{\n  "needle": "sunflower"\n}');
+  await app.press("id:tool-drawer-handle");
+  await app.press(app.texts().includes("Validate") ? "Validate" : "校验");
+  await app.waitFor("id:rton-index-panel");
+  await app.type("id:rton-index-search", "sunflower");
+  await app.waitFor("id:rton-index-match");
+  await app.press("id:rton-index-match");
+  await app.waitFor("id:rton-index-panel", { state: "gone" });
+  await app.press("id:tool-drawer-handle");
+  await app.waitFor("id:rton-caret");
+  expect(app.texts().some(text =>
+    /Ln 2, Col 3|第 2 行，第 3 列/.test(text.replace(/[\u2066-\u2069]/g, "")),
+  )).toBe(true);
+});
+
 test("edits binary RTON bytes and undoes on the native desktop", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);

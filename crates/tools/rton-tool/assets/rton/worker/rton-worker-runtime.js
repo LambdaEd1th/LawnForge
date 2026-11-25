@@ -64,6 +64,9 @@ async function dispatch(message) {
   if (message.kind === "locate-text") {
     return runtime.rton_worker_locate_text(message.request);
   }
+  if (message.kind === "inspect") {
+    return runtime.rton_worker_inspect(message.request);
+  }
   if (message.kind === "text-search") {
     return runtime.rton_worker_text_search(message.request);
   }

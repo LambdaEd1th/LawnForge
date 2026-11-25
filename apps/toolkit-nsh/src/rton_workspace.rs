@@ -13,6 +13,9 @@ use crate::{
     i18n::RtonI18n as I18n, rton_hex_workspace::HexBuffer, rton_processing, tool_drawer::ToolDrawer,
 };
 
+mod inspector;
+pub(crate) use inspector::{InspectorSearch, InspectorState};
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum Surface {
     Bytes(Arc<[u8]>),
@@ -86,6 +89,7 @@ pub(crate) struct RtonTab {
     pub undo: Signal<bool>,
     pub redo: Signal<bool>,
     pub index: Signal<Option<Arc<Index>>>,
+    pub inspector: InspectorState,
     pub matches: Signal<Option<EditorSearchResult>>,
     pub selection: Signal<Option<EditorSelection>>,
     owner: Owner,
@@ -109,6 +113,7 @@ impl RtonTab {
             self.dirty.set(dirty);
             self.revision.update(|value| *value = value.wrapping_add(1));
             self.index.set(None);
+            self.inspector.invalidate();
             if let Some(api) = self.editor.api::<EditorApi>() {
                 self.undo.set(api.can_undo());
                 self.redo.set(api.can_redo());
@@ -159,6 +164,7 @@ impl RtonTab {
         self.redo.set(redo);
         self.revision.update(|value| *value = value.wrapping_add(1));
         self.index.set(None);
+        self.inspector.invalidate();
         self.dirty
             .set(self.dirty_at_switch.get_untracked() || self.hex.dirty());
     }
@@ -316,6 +322,7 @@ impl RtonWorkspace {
                 let undo = signal(false);
                 let redo = signal(false);
                 let index = signal(None);
+                let inspector = InspectorState::new();
                 let matches = signal(None);
                 let selection = signal(None);
                 let revision = signal(0);
@@ -331,6 +338,7 @@ impl RtonWorkspace {
                     undo,
                     redo,
                     index,
+                    inspector,
                     matches,
                     selection,
                     owner,
@@ -370,6 +378,20 @@ impl RtonWorkspace {
     pub fn activate(self, tab: RtonTab) {
         self.active.set(Some(tab));
         self.status.set(None);
+    }
+
+    pub(super) fn reorder_tab(self, source: u64, target: u64, after: bool) {
+        let positions = self.tabs.with_untracked(|tabs| {
+            let from = tabs.iter().position(|tab| tab.id == source)?;
+            let target = tabs.iter().position(|tab| tab.id == target)?;
+            reorder_index(from, target, after).map(|to| (from, to))
+        });
+        if let Some((from, to)) = positions {
+            self.tabs.update(|tabs| {
+                let tab = tabs.remove(from);
+                tabs.insert(to, tab);
+            });
+        }
     }
 
     pub fn request_close(self, tab: RtonTab) {
@@ -612,10 +634,10 @@ impl RtonWorkspace {
                 match result {
                     Ok(result) => {
                         tab.replace_surface(result.surface.into());
-                        tab.index.set(Some(Arc::new(Index {
+                        tab.install_index(Index {
                             stats: result.stats,
                             rows: result.tree_rows,
-                        })));
+                        });
                         self.notice(
                             i18n.t_args(
                                 "status-switched",
@@ -663,10 +685,10 @@ impl RtonWorkspace {
                 }
                 match result {
                     Ok(result) => {
-                        tab.index.set(Some(Arc::new(Index {
+                        tab.install_index(Index {
                             stats: result.stats,
                             rows: result.tree_rows,
-                        })));
+                        });
                         self.notice(i18n.t("status-parsed"), false);
                         self.index_open.set(true);
                         self.drawer.open.set(false);
@@ -760,6 +782,30 @@ impl RtonWorkspace {
                 }
             });
         });
+    }
+}
+
+fn reorder_index(from: usize, target: usize, after: bool) -> Option<usize> {
+    if from == target {
+        return None;
+    }
+    let to = target + usize::from(after) - usize::from(from < target);
+    (to != from).then_some(to)
+}
+
+#[cfg(test)]
+mod tab_order_tests {
+    use super::reorder_index;
+
+    #[test]
+    fn places_on_the_requested_side_without_removing_the_wrong_tab() {
+        assert_eq!(reorder_index(0, 3, false), Some(2));
+        assert_eq!(reorder_index(0, 3, true), Some(3));
+        assert_eq!(reorder_index(3, 0, false), Some(0));
+        assert_eq!(reorder_index(3, 0, true), Some(1));
+        assert_eq!(reorder_index(1, 1, true), None);
+        assert_eq!(reorder_index(1, 2, false), None);
+        assert_eq!(reorder_index(2, 1, true), None);
     }
 }
 

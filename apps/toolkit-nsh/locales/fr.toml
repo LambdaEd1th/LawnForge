@@ -283,6 +283,7 @@ inspector-done-summary = "%{matches} correspondances, %{scanned} noeuds analyses
 inspector-empty-body = "Ouvrez un fichier ou collez du texte, puis validez-le."
 inspector-empty-title = "Aucune valeur RTON"
 inspector-no-matches = "Aucune correspondance"
+inspector-scan-limited = "Limite de recherche atteinte ; les résultats peuvent être incomplets"
 inspector-search-placeholder = "Rechercher"
 inspector-searching-scanned = "Recherche... %{count} noeuds analyses"
 inspector-searching-summary = "%{matches} correspondances, recherche en cours..."

@@ -1,0 +1,150 @@
+const assert = require('node:assert/strict');
+const { mkdir } = require('node:fs/promises');
+const { join } = require('node:path');
+const { chromium, webkit } = require('playwright');
+
+const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
+const screenshots = process.env.NSH_SCREENSHOT_DIR;
+
+async function touchScroll(browser) {
+  const page = await browser.newPage({ locale: 'zh-CN', hasTouch: true, viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(12_000);
+  try {
+    await page.goto(url);
+    const id = name => page.getByTestId(name);
+    await id('toolkit-nav-toggle').click();
+    await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+    for (let i = 1; i <= 3; i++) {
+      await id('rton-new').click();
+      await id('rton-new-yaml').click();
+      await id('rton-tab-' + i).waitFor();
+    }
+    const strip = id('rton-tab-strip');
+    const list = strip.getByRole('tablist');
+    assert.ok(await list.evaluate(el => el.scrollWidth > el.clientWidth), 'the tab strip overflows at 390 px');
+    await list.evaluate(el => { el.scrollLeft = 0; });
+    const initial = await strip.getByRole('tab').allTextContents();
+    const box = await id('rton-tab-2').boundingBox();
+    const x = box.x + box.width * 0.8;
+    const y = box.y + box.height * 0.5;
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const pointer = (type, point) => cdp.send('Input.dispatchTouchEvent', {
+        type, touchPoints: point == null ? [] : [{ x: point, y, id: 1 }],
+      });
+      await pointer('touchStart', x);
+      for (let moved = 12; moved <= 132; moved += 12) {
+        await pointer('touchMove', x - moved);
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+      }
+      await pointer('touchEnd');
+    } finally {
+      await cdp.detach();
+    }
+    await page.waitForFunction(() => document.querySelector('[data-testid="rton-tab-strip"] [role="tablist"]')
+      ?.scrollLeft > 10);
+    assert.deepEqual(await strip.getByRole('tab').allTextContents(), initial, 'a finger scrolls rather than reordering tabs');
+    console.log('chromium RTON compact touch scroll keeps tab order: OK');
+  } finally {
+    await page.close();
+  }
+}
+
+async function check(engine) {
+  const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
+    ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
+  try {
+    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 960 } });
+    page.setDefaultTimeout(12_000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const id = name => page.getByTestId(name);
+    await page.goto(url);
+    await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+    const app = id('rton-workspace');
+    const strip = id('rton-tab-strip');
+    const tab = name => strip.getByRole('tab', { name, exact: true });
+    const editor = () => app.locator('[data-testid^="rton-code-editor-"]:visible');
+    const marker = id('rton-tab-insertion-marker');
+    const names = [1, 2, 3].map(i => 'untitled-' + i + '.yaml');
+    const texts = ['sunflower', 'peashooter', 'wallnut'];
+    const elements = [];
+    for (const [i, name] of names.entries()) {
+      await id('rton-new').click();
+      await id('rton-new-yaml').click();
+      await tab(name).waitFor();
+      await editor().waitFor();
+      await page.keyboard.insertText(texts[i]);
+      await editor().getByText(texts[i], { exact: true }).waitFor();
+      elements.push(await editor().elementHandle());
+    }
+
+    async function order(indices) {
+      const namesInOrder = indices.map(index => names[index]);
+      await page.waitForFunction(expected => {
+        const tabs = document.querySelectorAll('[data-testid="rton-tab-strip"] [role="tab"]');
+        return tabs.length === expected.length && expected.every((name, index) =>
+          (tabs[index].getAttribute('aria-label') || tabs[index].textContent).trim() === name);
+      }, namesInOrder);
+    }
+
+    async function drag(source, target, fraction, cancel = false) {
+      const a = await tab(names[source]).boundingBox();
+      const b = await tab(names[target]).boundingBox();
+      const x = a.x + a.width / 2;
+      const y = a.y + a.height / 2;
+      const destination = b.x + b.width * fraction;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + Math.sign(destination - x) * 13, y, { steps: 3 });
+      await page.mouse.move(destination, b.y + b.height / 2, { steps: 16 });
+      await marker.waitFor();
+      if (cancel) await page.mouse.move(destination, y + 90, { steps: 7 });
+      await page.mouse.up();
+      await marker.waitFor({ state: 'hidden' });
+    }
+
+    await order([0, 1, 2]);
+    await drag(0, 2, 0.90);
+    await order([1, 2, 0]);
+    assert.equal(await tab(names[2]).getAttribute('aria-selected'), 'true', 'dragging an inactive tab does not switch documents');
+    assert.ok(await elements[2].evaluate(el => el.isConnected), 'the active editor was not remounted');
+    await tab(names[2]).focus();
+    await page.keyboard.press('Alt+Shift+ArrowLeft');
+    await order([2, 1, 0]);
+
+    await page.setViewportSize({ width: 640, height: 844 });
+    await page.waitForFunction(() => (document.querySelector('[data-testid="rton-tab-strip"] [role="tab"]')
+      ?.getBoundingClientRect().width ?? 900) < 165);
+    await drag(0, 2, 0.10);
+    await order([0, 2, 1]);
+    if (screenshots) {
+      await mkdir(screenshots, { recursive: true });
+      await page.screenshot({ path: join(screenshots, 'rton-tabs-' + engine.name() + '-compact.png') });
+    }
+    await drag(0, 1, 0.90, true);
+    await order([0, 2, 1]);
+    assert.equal(await tab(names[2]).getAttribute('aria-selected'), 'true');
+    await tab(names[0]).click();
+    await editor().getByText(texts[0], { exact: true }).waitFor();
+    assert.equal(await elements[0].evaluate(el => el.isConnected), true, 'inactive editor history survived reorder');
+    const mod = await page.evaluate(() => /Mac/.test(navigator.platform) ? 'Meta' : 'Control');
+    await page.keyboard.press(mod + '+z');
+    await editor().getByText(texts[0], { exact: true }).waitFor({ state: 'hidden' });
+    await page.keyboard.press(mod + '+Shift+z');
+    await editor().getByText(texts[0], { exact: true }).waitFor();
+    await strip.getByRole('button', { name: '关闭标签 ' + names[0], exact: true }).click();
+    await page.getByText('放弃未保存的更改？', { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+    console.log(engine.name(), 'RTON stable-ID drag reorder, cancel, keyboard, compact layout and retained edits: OK');
+    if (engine === chromium) await touchScroll(browser);
+  } finally {
+    await browser.close();
+  }
+}
+
+(async () => {
+  for (const engine of [chromium, webkit]) {
+    if (!process.env.NSH_TEST_BROWSER || process.env.NSH_TEST_BROWSER === engine.name()) await check(engine);
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

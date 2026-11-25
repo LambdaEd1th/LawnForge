@@ -16,10 +16,12 @@ use crate::{
     ui::{Palette, button, card, icon, island, label},
 };
 
+mod inspector;
+mod tabs;
+
 const FORMATS: [TextFormat; 3] = [TextFormat::Json, TextFormat::Yaml, TextFormat::Toml];
 const FOLDER: &str =
     "M3 19h15a2 2 0 0 0 2-1.5l2-7H7l-2 7M3 19V6a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2";
-const PLUS: &str = "M12 5v14m-7-7h14";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
 
 pub(crate) fn rton_page(
@@ -100,7 +102,7 @@ pub(crate) fn rton_page(
             }
         })
         .child(dynamic(move || {
-            tabs(state, Palette::current(), localize(), width.get())
+            tabs::strip(state, Palette::current(), localize(), width.get())
         }))
         .child(
             view()
@@ -212,9 +214,7 @@ pub(crate) fn rton_page(
         ))
         .child(when(
             move || state.index_open.get(),
-            move || {
-                dynamic(move || index_sheet(state, Palette::current(), localize(), width.get()))
-            },
+            move || inspector::panel(state, width, locale),
         ))
         .child(dynamic(move || {
             state
@@ -265,118 +265,6 @@ fn watch_drops(state: RtonWorkspace, locale: Signal<&'static str>) {
             }
         }));
     }
-}
-
-fn tabs(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f32) -> View {
-    view()
-        .h(px(38.0))
-        .flex_shrink_0()
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .child(
-            scroll()
-                .horizontal()
-                .h_full()
-                .w_full()
-                .min_w(px(0.0))
-                .role(AccessibilityRole::Tablist)
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(each(
-                            state.tabs,
-                            |tab| tab.id,
-                            move |tab, _| {
-                                let tab = tab.get_untracked();
-                                let name = file_paths::leaf_display_name(&tab.name.get_untracked());
-                                card(palette, 10.0)
-                                    .w(px((width * 0.22).clamp(150.0, 260.0)))
-                                    .h(px(32.0))
-                                    .flex_shrink_0()
-                                    .flex_row()
-                                    .items_center()
-                                    .px(px(8.0))
-                                    .bg(move || {
-                                        rgb(if state.active.get() == Some(tab) {
-                                            palette.control_hover
-                                        } else {
-                                            palette.control
-                                        })
-                                    })
-                                    .child(
-                                        button(name.clone(), move || state.activate(tab))
-                                            .role(AccessibilityRole::Tab)
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .justify_start()
-                                            .h_full()
-                                            .px(px(4.0))
-                                            .child(
-                                                view()
-                                                    .w(px(6.0))
-                                                    .h(px(6.0))
-                                                    .rounded(px(3.0))
-                                                    .flex_shrink_0()
-                                                    .bg(move || {
-                                                        rgb(
-                                                            if state.active.get() == Some(tab)
-                                                                || tab.dirty.get()
-                                                            {
-                                                                palette.accent
-                                                            } else {
-                                                                palette.faint
-                                                            },
-                                                        )
-                                                    }),
-                                            )
-                                            .child(
-                                                label(name.clone(), 12.0, 600, palette.ink)
-                                                    .number_of_lines(1),
-                                            ),
-                                    )
-                                    .child(
-                                        button(
-                                            format!("{} {name}", i18n.t("title-close-tab")),
-                                            move || state.request_close(tab),
-                                        )
-                                        .w(px(24.0))
-                                        .h(px(28.0))
-                                        .child(icon(
-                                            CLOSE,
-                                            palette.muted,
-                                            12.0,
-                                        )),
-                                    )
-                                    .child(when(
-                                        move || state.active.get() == Some(tab),
-                                        move || {
-                                            view()
-                                                .absolute()
-                                                .left(px(12.0))
-                                                .right(px(12.0))
-                                                .bottom(px(0.0))
-                                                .h(px(2.0))
-                                                .rounded(px(1.0))
-                                                .bg(rgb(palette.accent))
-                                                .pointer_events(PointerEvents::None)
-                                        },
-                                    ))
-                            },
-                        ))
-                        .child(
-                            button(i18n.t("toolbar-open"), move || {
-                                state.new_open.update(|open| *open = !*open)
-                            })
-                            .test_id("rton-new")
-                            .w(px(32.0))
-                            .h(px(32.0))
-                            .focusable(true)
-                            .child(icon(PLUS, palette.muted, 15.0)),
-                        ),
-                ),
-        )
 }
 
 fn empty_stage(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
@@ -1082,59 +970,6 @@ fn file_sheet(
             body,
         )
     })
-}
-
-fn index_sheet(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f32) -> View {
-    let index = state.active.get().and_then(|tab| tab.index.get());
-    let body = view()
-        .flex_1()
-        .min_h(px(0.0))
-        .gap(px(8.0))
-        .child(index.as_ref().map(|index| {
-            label(
-                format!("{}: {}", i18n.t("stats-nodes"), index.stats.nodes),
-                12.0,
-                700,
-                palette.ink,
-            )
-            .test_id("rton-index-count")
-        }))
-        .child(index.map(|index| {
-            virtual_list(index.rows.rows.len(), move |position| {
-                index
-                    .rows
-                    .rows
-                    .get(position.index())
-                    .map(|row| {
-                        view()
-                            .h(px(30.0))
-                            .flex_row()
-                            .items_center()
-                            .gap(px(5.0))
-                            .pl(px(5.0 + (row.depth.min(8) * 8) as f32))
-                            .child(
-                                label(row.label.clone(), 12.0, 650, palette.ink).number_of_lines(1),
-                            )
-                            .child(
-                                label(row.preview.clone(), 10.0, 550, palette.muted)
-                                    .number_of_lines(1),
-                            )
-                    })
-                    .unwrap_or_else(view)
-            })
-            .estimated_item_size(Points(30.0))
-            .flex_1()
-            .min_h(px(0.0))
-        }));
-    sheet(
-        palette,
-        width,
-        false,
-        i18n.t("panel-inspector"),
-        state.index_open,
-        i18n,
-        body,
-    )
 }
 
 fn discard_dialog(
