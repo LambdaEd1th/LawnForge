@@ -1,0 +1,48 @@
+import { expect, open, test } from "nsh/test";
+import { platform } from "process";
+
+const appKitTest = platform === "macos" ? test : test.skip;
+
+appKitTest("uses the RTON Hex edit menu after AppKit secondary clicks", async () => {
+  const app = await open(".", { locale: "en-US", platform: "macos" });
+  const paste = "id:rton-hex-paste";
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  await app.press("id:rton-new-menu");
+  await app.press("id:rton-new-json");
+  await app.type("id:rton-code-editor-1", '{"ok":true}');
+  await app.press("id:rton-mode-select");
+  await app.press("label:RTON");
+  await app.waitFor("id:rton-hex-byte-0");
+
+  await app.press("id:rton-hex-byte-0");
+  await app.keyboard.press("shift+right");
+  await app.keyboard.press("shift+right");
+  await app.rightClick("id:rton-ascii-byte-1");
+  await app.waitFor(paste);
+  await app.waitFor("text:0x54"); // The inspector follows the clicked byte.
+  await app.waitFor("text:/00000000.*00000002/"); // The old range remains selected.
+  await app.keyboard.press("escape");
+  await app.waitFor(paste, { state: "gone" });
+  await app.keyboard.press("right");
+  await app.waitFor("text:/^00000002 · 4F · /");
+
+  const byte = "id:rton-hex-byte-2";
+  await app.rightClick(byte);
+  await app.waitFor(paste);
+  expect(app.enabled("id:rton-hex-copy")).toBe(true);
+  expect(app.enabled("id:rton-hex-cut")).toBe(true);
+  await app.press("id:rton-hex-select-all");
+  await app.waitFor(paste, { state: "gone" });
+  await app.rightClick(byte);
+  await app.waitFor(paste);
+  await app.keyboard.press("escape");
+  await app.waitFor(paste, { state: "gone" });
+
+  // Escape leaves the selected bytes and returns grid keyboard focus. Do
+  // not run Copy or Cut against the desktop's shared clipboard.
+  await app.keyboard.press("backspace");
+  await app.waitFor("text:/^00000000 · 00 · /");
+  await app.keyboard.press("mod+z");
+  await app.waitFor("text:/^00000000 · 52 · /");
+});

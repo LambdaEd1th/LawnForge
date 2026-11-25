@@ -251,6 +251,99 @@ async function run(engine, launchOptions) {
     const selected = id('rton-hex-byte-' + address);
     const inspect = id('rton-hex-inspector');
     const place = await hex.elementHandle();
+
+    // Exercise the Hex context commands independently of text editing: they
+    // target a clicked byte or the entire existing range, in the clicked pane.
+    {
+      const hexCopy = page.getByTestId('rton-hex-copy');
+      const hexCut = page.getByTestId('rton-hex-cut');
+      const hexPaste = page.getByTestId('rton-hex-paste');
+      const hexSelectAll = page.getByTestId('rton-hex-select-all');
+      const byte = (offset, pane = 'hex') => id(`rton-${pane}-byte-${offset}`);
+      const caret = offset => inspect.getByText(offset.toString(16).toUpperCase().padStart(8, '0'), { exact: true }).waitFor();
+      const setClipboard = value => page.evaluate(text => navigator.clipboard.writeText(text), value);
+      const clipboardIs = value => page.waitForFunction(async value => await navigator.clipboard.readText() === value, value);
+      const rightClick = async (offset, pane) => {
+        await byte(offset, pane).click({ button: 'right' });
+        await hexPaste.waitFor();
+      };
+      const copyAs = async text => {
+        await setClipboard('unset');
+        await hexCopy.click();
+        await clipboardIs(text);
+        await hexPaste.waitFor({ state: 'hidden' });
+      };
+      const chooseRange = async n => {
+        await byte(address).click();
+        for (let i = 1; i < n; ++i) await page.keyboard.press('Shift+ArrowRight');
+      };
+      const restored = async label => {
+        await shortcut('z');
+        assert.deepEqual(await save('roundtrip.rton'), binary, label);
+      };
+
+      await rightClick(address);
+      assert.notEqual(await hexCopy.getAttribute('aria-disabled'), 'true');
+      assert.notEqual(await hexCut.getAttribute('aria-disabled'), 'true');
+      await hexSelectAll.click();
+      await hexPaste.waitFor({ state: 'hidden' });
+      await rightClick(address); // Same coordinate must reopen after selecting all.
+      const all = [...binary].map(value => value.toString(16).toUpperCase().padStart(2, '0')).join(' ');
+      await copyAs(all);
+
+      await chooseRange(3);
+      await rightClick(address + 1, 'ascii');
+      await caret(address + 1);
+      await copyAs('raw'); // The clicked interior byte changes pane/caret, not the endpoints.
+      await rightClick(address + 3);
+      await copyAs('2D'); // Outside the range, operate on the newly clicked byte only.
+
+      await chooseRange(3);
+      await rightClick(address + 1, 'ascii');
+      await hexCut.click();
+      await clipboardIs('raw');
+      await caret(address + 2);
+      const cleared = Buffer.from(binary);
+      cleared.fill(0, address, address + 3);
+      assert.deepEqual(await save('roundtrip.rton'), cleared, 'overwrite Cut zeroes only the selected bytes');
+      await id('rton-hex-grid').focus();
+      await restored('overwrite Cut has a single undo entry');
+
+      await setClipboard('0x52:41');
+      await rightClick(address);
+      await hexPaste.click();
+      await caret(address + 1);
+      const pasted = Buffer.from(binary);
+      pasted.write('RA', address, 'ascii');
+      assert.deepEqual(await save('roundtrip.rton'), pasted, 'Hex Paste accepts legacy prefixed/separated byte tokens');
+      await id('rton-hex-grid').focus();
+      await restored('Hex Paste has a single undo entry');
+
+      await id('rton-hex-mode').click();
+      await chooseRange(2);
+      await rightClick(address + 1, 'ascii');
+      await setClipboard('unset');
+      await hexCut.click();
+      await clipboardIs('ra');
+      await caret(address - 1);
+      assert.deepEqual(await save('roundtrip.rton'), Buffer.concat([
+        binary.subarray(0, address), binary.subarray(address + 2),
+      ]), 'insert-mode Cut removes the selected bytes');
+      await id('rton-hex-grid').focus();
+      await restored('insert-mode Cut has a single undo entry');
+
+      await setClipboard('é!');
+      await rightClick(address, 'ascii');
+      await hexPaste.click();
+      await caret(address + 1);
+      assert.deepEqual(await save('roundtrip.rton'), Buffer.concat([
+        binary.subarray(0, address), Buffer.of(0xe9, 0x21), binary.subarray(address),
+      ]), 'ASCII Paste inserts Latin-1 bytes, not UTF-8');
+      await id('rton-hex-grid').focus();
+      await restored('ASCII Paste has a single undo entry');
+      await id('rton-hex-mode').click();
+    }
+
     await selected.click();
     await page.keyboard.type('52');
     await selected.getByText('52', { exact: true }).waitFor();
@@ -358,7 +451,7 @@ async function run(engine, launchOptions) {
     assert.deepEqual(await save('long.yaml'), changed, 'wrapped large file edits and saves at the found selection');
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-long-dark-390.png`) });
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()}: NSH Editor input/drag/history and edit menu, Hex+ASCII edits, binary search/replace/undo, exact save and ${Buffer.byteLength(long)} B soft-wrapped document in ${Date.now() - openAt} ms`);
+    console.log(`${engine.name()}: NSH Editor input/drag/history, Text and Hex+ASCII edit menus, binary search/replace/undo, exact save and ${Buffer.byteLength(long)} B soft-wrapped document in ${Date.now() - openAt} ms`);
   } catch (error) {
     console.error('RTON PAGE:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1600));
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-failure.png`) }).catch(() => {});

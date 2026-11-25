@@ -12,7 +12,9 @@ use crate::{
     ui::{Palette, button, label},
 };
 
+mod edit_menu;
 mod find;
+use edit_menu::EditMenu;
 use find::Find;
 
 const CELL: f32 = 21.0;
@@ -32,14 +34,43 @@ enum Lane {
 struct Selection {
     anchor: usize,
     head: usize,
+    caret: usize,
     lane: Lane,
 }
 
 impl Selection {
+    fn new(anchor: usize, head: usize, lane: Lane) -> Self {
+        Self {
+            anchor,
+            head,
+            caret: head,
+            lane,
+        }
+    }
+
     fn range(self, len: usize) -> Range<usize> {
         self.head.min(self.anchor).min(len.saturating_sub(1))
             ..self.head.max(self.anchor).saturating_add(1).min(len)
     }
+
+    fn context_target(self, offset: usize, lane: Lane, len: usize) -> Self {
+        if self.range(len).contains(&offset) {
+            // The clicked byte supplies the caret and pane, not a new range end.
+            Self {
+                caret: offset,
+                lane,
+                ..self
+            }
+        } else {
+            Self::new(offset, offset, lane)
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditOrigin {
+    Key,
+    Clipboard,
 }
 
 #[derive(Clone, Copy)]
@@ -52,6 +83,7 @@ struct Grid {
     focus: ElementRef,
     list: ElementRef,
     find: Find,
+    menu: EditMenu,
 }
 
 impl Grid {
@@ -66,13 +98,13 @@ impl Grid {
         self.pending.set(None);
         let head = head.min(self.len().saturating_sub(1));
         let previous = self.cursor.get_untracked();
-        self.cursor.set(Selection {
-            anchor: if extend { previous.anchor } else { head },
+        self.cursor.set(Selection::new(
+            if extend { previous.anchor } else { head },
             head,
             lane,
-        });
+        ));
         let columns = self.columns.get_untracked();
-        if reveal && head / columns != previous.head / columns {
+        if reveal && head / columns != previous.caret / columns {
             self.reveal(head);
         }
     }
@@ -86,7 +118,7 @@ impl Grid {
         );
     }
 
-    fn input(self, bytes: Vec<u8>) {
+    fn input(self, bytes: Vec<u8>, origin: EditOrigin) {
         if bytes.is_empty() {
             return;
         }
@@ -101,22 +133,50 @@ impl Grid {
         } else {
             span.start.saturating_add(bytes.len()).min(len)
         };
-        let next = span.start.saturating_add(bytes.len());
-        self.tab.edit_bytes(span.start..end, bytes.into());
-        self.go(next, cursor.lane, false, true);
+        let written = span.start.saturating_add(bytes.len());
+        let next = if origin == EditOrigin::Clipboard {
+            written - 1
+        } else {
+            written
+        };
+        self.replace(span.start..end, bytes.into(), next, origin);
     }
 
-    fn clear(self) {
-        let cursor = self.cursor.get_untracked();
-        let span = cursor.range(self.len());
-        let fill: Arc<[u8]> = if self.insert.get_untracked() {
+    fn clear(self, origin: EditOrigin) {
+        let span = self.cursor.get_untracked().range(self.len());
+        if span.is_empty() {
+            return;
+        }
+        let insert = self.insert.get_untracked();
+        let next = match (origin, insert) {
+            (EditOrigin::Clipboard, true) => span.start.saturating_sub(1),
+            (EditOrigin::Clipboard, false) => span.end - 1,
+            (EditOrigin::Key, _) => span.start,
+        };
+        let fill = if insert {
             Arc::from([])
         } else {
             vec![0; span.len()].into()
         };
-        let offset = span.start;
-        self.tab.edit_bytes(span, fill);
-        self.go(offset, cursor.lane, false, true);
+        self.replace(span, fill, next, origin);
+    }
+
+    fn replace(self, span: Range<usize>, bytes: Arc<[u8]>, caret: usize, origin: EditOrigin) {
+        let before = self.tab.hex.current.get_untracked();
+        self.tab.edit_bytes(span, bytes);
+        // A no-op clipboard edit must not collapse an existing selection.
+        if origin == EditOrigin::Key || self.tab.hex.current.get_untracked() != before {
+            self.go(caret, self.cursor.get_untracked().lane, false, true);
+        }
+    }
+
+    fn select_all(self) {
+        let len = self.len();
+        if len != 0 {
+            self.pending.set(None);
+            self.cursor
+                .set(Selection::new(0, len - 1, self.cursor.get_untracked().lane));
+        }
     }
 
     fn copy(self, cut: bool) {
@@ -143,7 +203,7 @@ impl Grid {
                 let _ = write.await;
             }));
             if cut {
-                self.clear();
+                self.clear(EditOrigin::Clipboard);
             }
         }
     }
@@ -159,8 +219,8 @@ impl Grid {
             {
                 return;
             }
-            if let Some(bytes) = parse_bytes(selection.lane, &text) {
-                self.input(bytes);
+            if let Some(bytes) = parse_clipboard(selection.lane, &text) {
+                self.input(bytes, EditOrigin::Clipboard);
             }
         }));
     }
@@ -171,14 +231,7 @@ impl Grid {
         let cursor = self.cursor.get_untracked();
         if cmd && !event.modifiers.alt {
             match key.to_ascii_lowercase().as_str() {
-                "a" => {
-                    self.pending.set(None);
-                    self.cursor.set(Selection {
-                        anchor: 0,
-                        head: self.len().saturating_sub(1),
-                        lane: cursor.lane,
-                    });
-                }
+                "a" => self.select_all(),
                 "c" => self.copy(false),
                 "x" => self.copy(true),
                 "v" => self.paste(),
@@ -189,7 +242,7 @@ impl Grid {
                         } else {
                             EditorCommand::Undo
                         });
-                    self.go(cursor.head, cursor.lane, false, true);
+                    self.go(cursor.caret, cursor.lane, false, true);
                 }
                 _ => {}
             }
@@ -200,15 +253,15 @@ impl Grid {
         }
         let columns = self.columns.get_untracked();
         let next = match key {
-            "ArrowLeft" => cursor.head.saturating_sub(1),
-            "ArrowRight" => cursor.head.saturating_add(1),
-            "ArrowUp" => cursor.head.saturating_sub(columns),
-            "ArrowDown" => cursor.head.saturating_add(columns),
-            "PageUp" => cursor.head.saturating_sub(columns * 16),
-            "PageDown" => cursor.head.saturating_add(columns * 16),
-            "Home" => cursor.head / columns * columns,
-            "End" => cursor.head / columns * columns + columns - 1,
-            "Backspace" | "Delete" => return self.clear(),
+            "ArrowLeft" => cursor.caret.saturating_sub(1),
+            "ArrowRight" => cursor.caret.saturating_add(1),
+            "ArrowUp" => cursor.caret.saturating_sub(columns),
+            "ArrowDown" => cursor.caret.saturating_add(columns),
+            "PageUp" => cursor.caret.saturating_sub(columns * 16),
+            "PageDown" => cursor.caret.saturating_add(columns * 16),
+            "Home" => cursor.caret / columns * columns,
+            "End" => cursor.caret / columns * columns + columns - 1,
+            "Backspace" | "Delete" => return self.clear(EditOrigin::Key),
             "Insert" => {
                 self.pending.set(None);
                 return self.insert.update(|mode| *mode = !*mode);
@@ -223,7 +276,7 @@ impl Grid {
                     Lane::Hex => {
                         if let Some(digit) = ch.to_digit(16) {
                             if let Some(high) = self.pending.get_untracked() {
-                                self.input(vec![(high << 4) | digit as u8]);
+                                self.input(vec![(high << 4) | digit as u8], EditOrigin::Key);
                             } else {
                                 self.pending.set(Some(digit as u8));
                             }
@@ -231,7 +284,7 @@ impl Grid {
                     }
                     Lane::Ascii => {
                         if let Ok(byte) = u8::try_from(u32::from(ch)) {
-                            self.input(vec![byte]);
+                            self.input(vec![byte], EditOrigin::Key);
                         }
                     }
                 }
@@ -260,6 +313,32 @@ fn parse_bytes(lane: Lane, text: &str) -> Option<Vec<u8>> {
                 .then(|| pairs.iter().map(|pair| pair[0] << 4 | pair[1]).collect())
         }
     }
+}
+
+fn parse_clipboard(lane: Lane, text: &str) -> Option<Vec<u8>> {
+    if lane == Lane::Ascii {
+        return parse_bytes(lane, text);
+    }
+    // Unlike Find, pasting expects complete bytes within each token.
+    let mut bytes = Vec::new();
+    for token in text.split(|ch: char| ch.is_ascii_whitespace() || ",;:-".contains(ch)) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let digits = token
+            .strip_prefix("0x")
+            .or_else(|| token.strip_prefix("0X"))
+            .unwrap_or(token);
+        if digits.is_empty() || !digits.len().is_multiple_of(2) {
+            return None;
+        }
+        for pair in digits.as_bytes().as_chunks::<2>().0 {
+            let digit = |i| char::from(pair[i]).to_digit(16).map(|n| n as u8);
+            bytes.push(digit(0)? << 4 | digit(1)?);
+        }
+    }
+    (!bytes.is_empty()).then_some(bytes)
 }
 
 fn keys() -> KeyCapture {
@@ -304,17 +383,14 @@ pub(crate) fn surface(
     find.bind(tab, active);
     let grid = Grid {
         tab,
-        cursor: signal(Selection {
-            anchor: 0,
-            head: 0,
-            lane: Lane::Hex,
-        }),
+        cursor: signal(Selection::new(0, 0, Lane::Hex)),
         pending: signal(None),
         insert: signal(false),
         columns,
         focus: element_ref(),
         list: element_ref(),
         find,
+        menu: EditMenu::new(active),
     };
     effect(move || {
         let Some(offset) = tab.hex.jump_to.get() else {
@@ -353,6 +429,7 @@ pub(crate) fn surface(
                         .min_h(px(0.0))
                         .min_w(px(0.0))
                         .overflow_hidden()
+                        .relative()
                         .focusable(true)
                         .element_ref(&grid.focus)
                         .capture_keys(keys())
@@ -384,8 +461,10 @@ pub(crate) fn surface(
                             .estimated_item_size(Points(ROW))
                             .flex_1()
                             .min_h(px(0.0))
+                            .on_scroll(move |_: &ScrollEvent| grid.menu.scrolled(grid.focus))
                             .element_ref(&grid.list),
-                        ),
+                        )
+                        .child(grid.menu.popup(grid, locale)),
                 )
                 .child(when(
                     move || inspector.get(),
@@ -406,7 +485,11 @@ fn mono(value: impl Into<SharedString>, ink: u32, size: f32) -> Text {
 
 fn selected(grid: Grid) -> Option<(ByteDocument, usize, u8)> {
     let document = grid.tab.hex.current.get()?;
-    let offset = grid.cursor.get().head.min(document.len().saturating_sub(1));
+    let offset = grid
+        .cursor
+        .get()
+        .caret
+        .min(document.len().saturating_sub(1));
     let byte = document.byte_at(offset)?;
     Some((document, offset, byte))
 }
@@ -579,8 +662,11 @@ fn cell(grid: Grid, offset: usize, len: usize, byte: u8, lane: Lane, palette: Pa
                 grid.go(offset, lane, true, false);
             }
         })
+        .on_context_menu(move |event: &ContextMenuEvent| {
+            grid.menu.show(grid, offset, lane, event.page_position);
+        })
         .child(dynamic(move || {
-            let next = if lane == Lane::Hex && grid.cursor.get().head == offset {
+            let next = if lane == Lane::Hex && grid.cursor.get().caret == offset {
                 grid.pending.get().map(|digit| format!("{digit:X}_"))
             } else {
                 None
@@ -698,28 +784,37 @@ mod tests {
         );
         assert_eq!(parse_bytes(Lane::Hex, "f"), None);
         assert_eq!(parse_bytes(Lane::Hex, "GG"), None);
+        assert_eq!(parse_bytes(Lane::Hex, "D E"), Some(vec![0xde]));
+        assert_eq!(parse_clipboard(Lane::Hex, "D E"), None);
+        assert_eq!(
+            parse_clipboard(Lane::Hex, "0xDE AD-be:ef;0XFF,0102"),
+            Some(vec![0xde, 0xad, 0xbe, 0xef, 0xff, 1, 2])
+        );
         assert_eq!(parse_bytes(Lane::Ascii, "aé"), Some(vec![b'a', 0xe9]));
         assert_eq!(parse_bytes(Lane::Ascii, "中文"), None);
         assert_eq!(parse_bytes(Lane::Hex, ""), Some(vec![]));
+        assert_eq!(parse_clipboard(Lane::Hex, ""), None);
     }
 
     #[test]
     fn selection_survives_undo_to_a_smaller_document() {
-        let selection = Selection {
-            anchor: 99,
-            head: 101,
-            lane: Lane::Hex,
-        };
+        let selection = Selection::new(99, 101, Lane::Hex);
         assert_eq!(selection.range(0), 0..0);
         assert_eq!(selection.range(5), 4..5);
-        assert_eq!(
-            Selection {
-                anchor: 4,
-                head: 2,
-                lane: Lane::Ascii
-            }
-            .range(5),
-            2..5
-        );
+        assert_eq!(Selection::new(4, 2, Lane::Ascii).range(5), 2..5);
+    }
+
+    #[test]
+    fn context_click_retargets_the_caret_and_pane_without_truncating_a_range() {
+        let range = Selection::new(6, 2, Lane::Hex);
+        let inside = range.context_target(4, Lane::Ascii, 20);
+        assert_eq!(inside.range(20), 2..7);
+        assert_eq!(inside.caret, 4);
+        assert!(inside.lane == Lane::Ascii);
+        assert_eq!(inside.anchor, 6);
+        let outside = inside.context_target(0, Lane::Hex, 20);
+        assert_eq!(outside.range(20), 0..1);
+        assert_eq!(outside.caret, 0);
+        assert!(outside.lane == Lane::Hex);
     }
 }

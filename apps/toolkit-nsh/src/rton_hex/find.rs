@@ -124,11 +124,8 @@ impl Find {
         if let Some(hit) = relative_match(&result.matches, offset, forward) {
             let span = span(hit);
             grid.pending.set(None);
-            grid.cursor.set(Selection {
-                anchor: span.start,
-                head: span.end - 1,
-                lane: answer.query.lane,
-            });
+            grid.cursor
+                .set(Selection::new(span.start, span.end - 1, answer.query.lane));
             grid.reveal(span.start);
         }
     }
