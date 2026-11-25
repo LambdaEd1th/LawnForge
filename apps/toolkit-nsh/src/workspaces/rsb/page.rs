@@ -22,6 +22,7 @@ use crate::{
         form::input_field,
         icon, label,
         list::live_rows,
+        workspace::document_shadow,
     },
 };
 
@@ -34,26 +35,6 @@ pub(super) const PACKAGE: &str = "m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4
 const FOLDER_BADGE: &str = "M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2h6.5A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-10Z";
 const IMAGE_BADGE: &str = "M4 4h16v16H4V4Zm0 12 5-5 4 4 2-2 5 5M15.5 8.5h.01";
 const FILE_ROW_HEIGHT: f32 = 50.0;
-
-fn workspace_shadow(dark: bool) -> [BoxShadow; 3] {
-    let shadow = |offset_y, blur, spread, tint| BoxShadow {
-        offset_y: px(offset_y),
-        blur: px(blur),
-        spread: px(spread),
-        color: rgba(tint).into(),
-        ..Default::default()
-    };
-    let (edge, contact, ambient) = if dark {
-        (0xffffff14, 0x0000004d, 0x00000066)
-    } else {
-        (0x141a260f, 0x141a260f, 0x141a2629)
-    };
-    [
-        shadow(0.0, 0.0, 1.0, edge),
-        shadow(1.0, 2.0, 0.0, contact),
-        shadow(4.0, 12.0, -4.0, ambient),
-    ]
-}
 
 pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> View {
     #[cfg(target_arch = "wasm32")]
@@ -115,7 +96,7 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
         .child(
             card(palette, 16.0)
                 .test_id("rsb-workspace-card")
-                .shadow(workspace_shadow(palette.dark))
+                .shadow(document_shadow(palette.dark))
                 .flex_1()
                 .min_h(px(0.0))
                 .overflow_hidden()

@@ -1,5 +1,5 @@
 // RTON uses the stock Editor. Its scrollbars must stay at the viewport edges,
-// not at the bottom of the editor's much taller horizontal scrolling layer.
+// and its legacy line-number gutter must not scroll with the text.
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
 
@@ -10,6 +10,56 @@ assert.ok(url, 'Set UI_TEST_URL to the served NSH Web package');
 // expose its thumb as a separately named control.
 const thumbSelector = ':scope > .nsh-v > .nsh-v > .nsh-v > .nsh-v';
 const barId = axis => `rton-editor-scrollbar-${axis}`;
+const gutterWidth = 76;
+const textInset = 12;
+
+function textBox(node) {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  const rect = range.getBoundingClientRect();
+  return { left: rect.left, right: rect.right, middle: Math.floor(rect.top + rect.height / 2) };
+}
+
+function almost(actual, expected, message, tolerance = 1) {
+  assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: got ${actual}, expected ${expected}`);
+}
+
+async function checkActiveLine(page, editor, textViewport, firstLine, otherLine) {
+  const [first, other] = await Promise.all(
+    [firstLine, editor.getByText(otherLine, { exact: true })].map(line => line.evaluate(textBox)),
+  );
+  // Sample both the left text padding and blank space to the right of these
+  // short lines, well away from glyphs, the caret and the scrollbars.
+  const x = Math.floor(textViewport.x + textInset / 2);
+  const bodyX = Math.ceil(Math.max(first.right, other.right) + 24);
+  const dy = other.middle - first.middle;
+  const pixels = async () => {
+    const clip = { x, y: first.middle, width: bodyX - x + 1, height: dy + 1 };
+    const image = await page.screenshot({ clip, scale: 'css', animations: 'disabled' });
+    return page.evaluate(async ([png, dx, dy]) => {
+      const bytes = Uint8Array.from(atob(png), char => char.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      return [0, dy].map(y => [0, dx].map(x => [...ctx.getImageData(x, y, 1, 1).data]));
+    }, [image.toString('base64'), bodyX - x, dy]);
+  };
+  const [active, inactive] = await pixels();
+  assert.notDeepEqual(active[0], inactive[0], 'the active line visibly reaches the left text padding');
+  assert.notDeepEqual(active[1], inactive[1], 'the active line has a visible fill after the text');
+  await page.mouse.click(other.left + 3, other.middle);
+  let moved;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    moved = await pixels();
+    if (JSON.stringify(moved) === JSON.stringify([inactive, active])) break;
+  }
+  assert.deepEqual(moved, [inactive, active], 'the visible active fill follows the caret to the other line');
+  await page.mouse.click(first.left + 3, first.middle);
+}
 
 function thumbPainted([id, selector, expected]) {
   const shown = Array.from(document.querySelectorAll(`[data-testid="${id}"]`)).some(wrapper => {
@@ -48,7 +98,9 @@ async function check(browser) {
     await files.waitFor({ state: 'hidden' });
 
     const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
-    await editor.getByText(first, { exact: true }).waitFor();
+    const firstLine = editor.getByText(first, { exact: true });
+    const firstNumber = editor.getByText('1', { exact: true });
+    await firstLine.waitFor();
     const thumb = axis => editor.getByTestId(barId(axis)).locator(thumbSelector);
     const scroller = axis => editor.locator(`.nsh-scroll.nsh-o${axis}`);
     const checkPaint = (axis, painted) => page.waitForFunction(thumbPainted, [barId(axis), thumbSelector, painted]);
@@ -76,6 +128,15 @@ async function check(browser) {
     await checkPaint('x', true);
     await checkPaint('y', true);
     assert.equal(await scroller('y').evaluate(node => node.scrollTop), 0);
+    const viewport = await scroller('y').boundingBox();
+    const textViewport = await scroller('x').boundingBox();
+    const initialText = await firstLine.evaluate(textBox);
+    const initialNumber = await firstNumber.evaluate(textBox);
+    assert.ok(viewport && textViewport, 'both native editor scroll viewports have bounds');
+    almost(textViewport.x - viewport.x, gutterWidth, 'the horizontal scroller starts after the 76px gutter');
+    almost(initialText.left - textViewport.x, textInset, 'the first line has the legacy text inset');
+    almost(textViewport.x - initialNumber.right, 11, 'the line number is right-aligned before the inset and divider');
+    await checkActiveLine(page, editor, textViewport, firstLine, rows[2]);
     const view = await editor.boundingBox();
     const horizontal = await thumb('x').boundingBox();
     const vertical = await thumb('y').boundingBox();
@@ -88,6 +149,24 @@ async function check(browser) {
 
     await drag('x', 180);
     await afterDrag('x');
+    const line = await firstLine.elementHandle();
+    try {
+      // A browser scrolls native content immediately; NSH paints the text at
+      // the new offset on the next commit. Wait for that paint to catch up.
+      await page.waitForFunction(([node, origin]) => {
+        const frame = node.closest('[data-testid^="rton-code-editor-"]');
+        const x = frame?.querySelector('.nsh-scroll.nsh-ox');
+        if (!x || x.scrollLeft <= 100) return false;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return Math.abs(range.getBoundingClientRect().left + x.scrollLeft - origin) <= 2;
+      }, [line, initialText.left]);
+    } finally {
+      await line.dispose();
+    }
+    const scrolledNumber = await firstNumber.evaluate(textBox);
+    almost(scrolledNumber.left, initialNumber.left, 'the line number stays fixed while the text scrolls');
+    almost((await scroller('x').boundingBox()).x, textViewport.x, 'scrolling does not move the gutter boundary');
     await drag('y', 130);
     await afterDrag('y');
     assert.ok(Math.abs((await thumb('x').boundingBox()).y - horizontal.y) <= 2,
@@ -107,6 +186,15 @@ async function check(browser) {
     await scroller('x').waitFor({ state: 'detached' });
     await checkPaint('x', false);
     await checkPaint('y', true);
+    await scroller('y').evaluate(node => { node.scrollTop = 0; });
+    await firstLine.waitFor();
+    const wrappedText = await firstLine.evaluate(textBox);
+    const wrappedNumber = await firstNumber.evaluate(textBox);
+    const wrappedViewport = await scroller('y').boundingBox();
+    almost(wrappedText.left - wrappedViewport.x, gutterWidth + textInset,
+      'soft wrap keeps the 76px gutter and text inset without a horizontal scroller');
+    almost(wrappedNumber.right - wrappedViewport.x, initialNumber.right - viewport.x,
+      'soft wrap keeps the line-number alignment');
 
     // The new, unwrapped scroll view gets a bar connected to it again.
     await toggleWrap(true);
@@ -133,7 +221,7 @@ async function check(browser) {
     await checkPaint('x', false);
     await checkPaint('y', false);
     assert.deepEqual(errors, []);
-    console.log(`${browser.browserType().name()}: RTON visible and draggable scrollbars, viewport anchoring and soft wrap passed`);
+    console.log(`${browser.browserType().name()}: RTON fixed 76px gutter, visible active line, draggable scrollbars and soft wrap passed`);
   } finally {
     await page.close();
   }

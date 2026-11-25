@@ -18,6 +18,27 @@ pub const CODE: &str = "M9 6L3 12L9 18M15 6L21 12L15 18M14 4L10 20";
 pub const SHIELD: &str = "M12 3 5 6v6c0 5 7 9 7 9s7-4 7-9V6l-7-3Zm-3 9 2 2 4-4";
 pub const TEXT: &str = "M5 3h14v18H5V3Zm3 5h8m-8 4h8m-8 4h5";
 
+/// The legacy tool card's edge, contact shadow and ambient shadow.
+pub(crate) fn document_shadow(dark: bool) -> [BoxShadow; 3] {
+    let shadow = |offset_y, blur, spread, tint| BoxShadow {
+        offset_y: px(offset_y),
+        blur: px(blur),
+        spread: px(spread),
+        color: rgba(tint).into(),
+        ..Default::default()
+    };
+    let (edge, contact, ambient) = if dark {
+        (0xffffff14, 0x0000004d, 0x00000066)
+    } else {
+        (0x141a260f, 0x141a260f, 0x141a2629)
+    };
+    [
+        shadow(0.0, 0.0, 1.0, edge),
+        shadow(1.0, 2.0, 0.0, contact),
+        shadow(4.0, 12.0, -4.0, ambient),
+    ]
+}
+
 pub fn frame(width: f32, inset: f32) -> View {
     view()
         .flex_1()

@@ -10,9 +10,7 @@ use crate::{
     i18n::RtonI18n as I18n,
     sheet_motion::LEGACY_SPRING,
     ui::{
-        Palette, button, card,
-        editor::{editor_scrollbars, editor_styles},
-        icon, label,
+        Palette, button, card, editor::editor_scrollbars, icon, label, workspace::document_shadow,
     },
     workspaces::rton::workspace::{RtonTab, RtonWorkspace, Surface, mode_name, text_mode},
 };
@@ -21,6 +19,7 @@ mod editor_menu;
 mod files;
 mod inspector;
 mod tabs;
+mod text_style;
 
 const FORMATS: [TextFormat; 3] = [TextFormat::Json, TextFormat::Yaml, TextFormat::Toml];
 const EDITOR_MODES: [WorkerEditorMode; 4] = [
@@ -41,6 +40,17 @@ pub(crate) fn rton_page(
 ) -> View {
     let localize = move || I18n::new(locale.get());
     let file_panel = files::Panel::new();
+    let viewport = computed(move || window().width.0);
+    let narrow = computed(move || viewport.get() <= 720.0);
+    let inset = move || {
+        if narrow.get() {
+            6.0
+        } else if viewport.get() <= 1200.0 {
+            10.0
+        } else {
+            22.0
+        }
+    };
     effect(move || {
         if shown.get()
             && !state.files_open.get()
@@ -79,16 +89,12 @@ pub(crate) fn rton_page(
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .mx(move || px(if width.get() <= 720.0 { 0.0 } else { -12.0 }))
-        .pl(move || {
-            let width = width.get();
-            state
-                .drawer
-                .content_padding(width, if width <= 720.0 { 8.0 } else { 22.0 }, 0.0)
-        })
-        .pr(move || px(if width.get() <= 720.0 { 8.0 } else { 22.0 }))
-        .pb(px(10.0))
-        .gap(px(9.0))
+        .mx(move || px(if narrow.get() { 0.0 } else { -12.0 }))
+        .pl(move || state.drawer.content_padding(width.get(), inset(), 0.0))
+        .pr(move || px(inset()))
+        .pt(move || px(if narrow.get() { 2.0 } else { 4.0 }))
+        .pb(move || px(if narrow.get() { 1.0 } else { 10.0 }))
+        .gap(move || px(if narrow.get() { 7.0 } else { 10.0 }))
         .capture_keys(KeyCapture::keys(
             ["ctrl+s", "cmd+s", "ctrl+f", "cmd+f"]
                 .into_iter()
@@ -127,18 +133,21 @@ pub(crate) fn rton_page(
             }
         })
         .child(dynamic(move || {
-            tabs::strip(state, Palette::current(), localize(), width.get())
+            tabs::strip(state, Palette::current(), localize(), viewport.get())
         }))
         .child(
             view()
+                .test_id("rton-workspace-card")
                 .flex_1()
                 .min_h(px(0.0))
                 .min_w(px(0.0))
                 .overflow_hidden()
                 .rounded(px(16.0))
                 .border_1()
+                .p(move || px(if width.get() <= 640.0 { 6.0 } else { 0.0 }))
                 .bg(move || rgb(Palette::current().card))
                 .border_color(move || rgb(Palette::current().border))
+                .style_with(|style| style.shadow(document_shadow(Palette::current().dark)))
                 .child(when(
                     move || state.active.get().is_none(),
                     move || dynamic(move || empty_stage(state, Palette::current(), localize())),
@@ -423,9 +432,10 @@ fn text_editor(
                 .folding(false)
                 .indent_guides(false)
                 .highlighting(true)
+                .font_family(Some(SharedString::from(text_style::FONT_FAMILY)))
                 .font_size(Points(13.0))
                 .line_height(Points(21.0))
-                .styles(move || editor_styles(Palette::current()))
+                .styles(move || text_style::editor(Palette::current()))
                 .search(move || {
                     state.search_open.get().then(|| {
                         let mut search = EditorSearch::new(state.search.get());
