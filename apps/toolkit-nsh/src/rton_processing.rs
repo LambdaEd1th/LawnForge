@@ -6,6 +6,9 @@ use rton_editor_core::{
     WorkerSurface, WorkerTextSurfaceResponse,
 };
 
+mod batch;
+pub(crate) use batch::{BatchArchive, BatchExport, BatchPushError, BatchSource};
+
 pub(crate) async fn inspect(
     request: WorkerInspectRequest,
 ) -> Result<WorkerInspectResponse, String> {
@@ -102,7 +105,7 @@ mod web {
     use std::{cell::RefCell, rc::Rc};
 
     use futures_channel::oneshot;
-    use js_sys::{Object, Reflect};
+    use js_sys::{Array, Object, Reflect};
     use serde::{Deserialize, Serialize, de::DeserializeOwned};
     use wasm_bindgen::{JsCast, JsValue, closure::Closure};
     use web_sys::{ErrorEvent, MessageEvent, Worker, WorkerOptions, WorkerType};
@@ -120,13 +123,17 @@ mod web {
         kind: &str,
         request: &impl Serialize,
     ) -> Result<T, String> {
+        run(request_message(kind, request)?).await
+    }
+
+    pub(super) fn request_message(kind: &str, request: &impl Serialize) -> Result<Object, String> {
         let message = message(kind)?;
         field(
             &message,
             "request",
             &serde_wasm_bindgen::to_value(request).map_err(|error| error.to_string())?,
         )?;
-        run(message).await
+        Ok(message)
     }
 
     pub(super) async fn text_file<T: DeserializeOwned>(
@@ -143,13 +150,13 @@ mod web {
         run(message).await
     }
 
-    fn field(message: &Object, name: &str, value: &JsValue) -> Result<(), String> {
+    pub(super) fn field(message: &Object, name: &str, value: &JsValue) -> Result<(), String> {
         Reflect::set(message, &JsValue::from_str(name), value)
             .map(|_| ())
             .map_err(js_error)
     }
 
-    fn message(kind: &str) -> Result<Object, String> {
+    pub(super) fn message(kind: &str) -> Result<Object, String> {
         let message = Object::new();
         field(&message, "kind", &JsValue::from_str(kind))?;
         field(&message, "id", &JsValue::from_f64(1.0))?;
@@ -157,12 +164,61 @@ mod web {
     }
 
     async fn run<T: DeserializeOwned>(message: Object) -> Result<T, String> {
-        let options = WorkerOptions::new();
-        options.set_type(WorkerType::Module);
-        let worker =
+        send(&WorkerGuard::new()?, message, None).await
+    }
+
+    pub(super) async fn send<T: DeserializeOwned>(
+        worker: &WorkerGuard,
+        message: Object,
+        transfer: Option<&Array>,
+    ) -> Result<T, String> {
+        let reply: Reply<T> =
+            serde_wasm_bindgen::from_value(receive(worker, message, transfer).await?)
+                .map_err(|error| error.to_string())?;
+        if reply.ok
+            && let Some(response) = reply.response
+        {
+            return Ok(response);
+        }
+        Err(reply
+            .error
+            .unwrap_or_else(|| "RTON worker returned no output".to_owned()))
+    }
+
+    pub(super) async fn send_blob(
+        worker: &WorkerGuard,
+        message: Object,
+    ) -> Result<web_sys::Blob, String> {
+        let reply = receive(worker, message, None).await?;
+        let field = |key: &str| Reflect::get(&reply, &JsValue::from_str(key)).map_err(js_error);
+        if field("ok")?.as_bool() == Some(true) {
+            field("response")?
+                .dyn_into::<web_sys::Blob>()
+                .map_err(|_| "RTON batch worker returned no ZIP Blob".to_owned())
+        } else {
+            Err(field("error")?
+                .as_string()
+                .unwrap_or_else(|| "RTON batch worker returned no output".to_owned()))
+        }
+    }
+
+    pub(super) struct WorkerGuard(Worker);
+
+    impl WorkerGuard {
+        pub(super) fn new() -> Result<Self, String> {
+            let options = WorkerOptions::new();
+            options.set_type(WorkerType::Module);
             Worker::new_with_options("./assets/rton/worker/rton-worker-runtime.js", &options)
-                .map_err(js_error)?;
-        let worker = WorkerGuard(worker);
+                .map(Self)
+                .map_err(js_error)
+        }
+    }
+
+    async fn receive(
+        worker: &WorkerGuard,
+        message: Object,
+        transfer: Option<&Array>,
+    ) -> Result<JsValue, String> {
         let (send, receive) = oneshot::channel();
         let send = Rc::new(RefCell::new(Some(send)));
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new({
@@ -183,29 +239,33 @@ mod web {
                 }));
             }
         });
+        // Also clear handlers when an in-flight request is dropped.
+        let _listeners = Listeners(&worker.0);
         worker
             .0
             .set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         worker
             .0
             .set_onerror(Some(on_error.as_ref().unchecked_ref()));
-        worker.0.post_message(&message).map_err(js_error)?;
-        let reply = receive.await.map_err(|_| "RTON worker did not respond")??;
-        worker.0.set_onmessage(None);
-        worker.0.set_onerror(None);
-        let reply: Reply<T> =
-            serde_wasm_bindgen::from_value(reply).map_err(|error| error.to_string())?;
-        if reply.ok
-            && let Some(response) = reply.response
-        {
-            return Ok(response);
+        if let Some(transfer) = transfer {
+            worker
+                .0
+                .post_message_with_transfer(&message, transfer)
+                .map_err(js_error)?;
+        } else {
+            worker.0.post_message(&message).map_err(js_error)?;
         }
-        Err(reply
-            .error
-            .unwrap_or_else(|| "RTON worker returned no output".to_owned()))
+        receive.await.map_err(|_| "RTON worker did not respond")?
     }
 
-    struct WorkerGuard(Worker);
+    struct Listeners<'a>(&'a Worker);
+    impl Drop for Listeners<'_> {
+        fn drop(&mut self) {
+            self.0.set_onmessage(None);
+            self.0.set_onerror(None);
+        }
+    }
+
     impl Drop for WorkerGuard {
         fn drop(&mut self) {
             self.0.set_onmessage(None);

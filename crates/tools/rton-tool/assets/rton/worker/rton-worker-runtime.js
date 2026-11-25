@@ -79,6 +79,33 @@ async function dispatch(message) {
   if (message.kind === "batch") {
     return runtime.rton_worker_batch(message.request);
   }
+  if (message.kind === "batch-zip-start") {
+    return runtime.rton_worker_batch_zip_start(message.request);
+  }
+  if (message.kind === "batch-zip-push") {
+    const limit = runtime.rton_worker_batch_zip_source_limit();
+    let bytes = message.bytes;
+    if (message.file) {
+      if (message.file.size > limit) return { error: "RTON batch source exceeds 32 MiB" };
+      try {
+        bytes = new Uint8Array(await message.file.arrayBuffer());
+      } catch (error) {
+        return { error: errorMessage(error) };
+      }
+    }
+    if (!(bytes instanceof Uint8Array)) throw new Error("Missing RTON batch source snapshot");
+    if (bytes.byteLength > limit) return { error: "RTON batch source exceeds 32 MiB" };
+    return runtime.rton_worker_batch_zip_push({
+      path: message.path,
+      source: { Bytes: { bytes, format: message.format } },
+    });
+  }
+  if (message.kind === "batch-zip-finish") {
+    // Blobs can be structured-cloned as handles. The UI downloads it without
+    // flattening the ZIP into its Rust memory or creating a second Blob.
+    const { bytes } = runtime.rton_worker_batch_zip_finish();
+    return new Blob([bytes], { type: "application/zip" });
+  }
   return runtime.rton_worker_mode_switch(message.request);
 }
 

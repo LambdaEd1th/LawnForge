@@ -325,6 +325,36 @@ test("jumps from an RTON Inspector match to native binary bytes", async () => {
   await app.waitFor("text:0x00");
 });
 
+test("protects a dirty document removed from the native RTON file list", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  await app.press("id:rton-new");
+  await app.press("id:rton-new-json");
+  await app.type("id:rton-code-editor-1", '{"value":"kept-until-confirmed"}');
+  await app.press("id:tool-drawer-handle");
+  await app.press(app.texts().includes("File List") ? "File List" : "文件列表");
+  await app.waitFor("id:rton-file-row");
+  await app.press("id:rton-file-select");
+  await app.waitFor("id:rton-files-export-json");
+  await app.press("id:rton-file-remove");
+  await app.waitFor("id:rton-files-remove-confirm");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:rton-files-remove-confirm", { state: "gone" });
+  await app.waitFor("id:rton-file-row");
+  await app.type("id:rton-file-search", "untitled");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:rton-file-sheet", { state: "gone" });
+  await app.waitFor("id:rton-code-editor-1");
+  await app.press("id:tool-drawer-handle");
+  await app.press(app.texts().includes("File List") ? "File List" : "文件列表");
+  await app.waitFor("id:rton-file-row");
+  await app.press("id:rton-file-remove");
+  await app.press("id:rton-files-remove-discard");
+  await app.waitFor("id:rton-file-row", { state: "gone" });
+  await app.waitFor("id:rton-code-editor-1", { state: "gone" });
+});
+
 test("opens the NSH RSB workspace at desktop and mobile widths", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);

@@ -7,8 +7,7 @@ use nsh_core::{
     keymap::Keystroke,
     prelude::*,
 };
-use rton_editor_core::{TextFormat, WorkerEditorMode, format_bytes};
-use rton_tool::file_paths;
+use rton_editor_core::{TextFormat, WorkerEditorMode};
 
 use crate::{
     i18n::RtonI18n as I18n,
@@ -16,6 +15,7 @@ use crate::{
     ui::{Palette, button, card, icon, island, label},
 };
 
+mod files;
 mod inspector;
 mod tabs;
 
@@ -31,6 +31,7 @@ pub(crate) fn rton_page(
     locale: Signal<&'static str>,
 ) -> View {
     let localize = move || I18n::new(locale.get());
+    let file_panel = files::Panel::new();
     effect(move || {
         if shown.get()
             && !state.files_open.get()
@@ -79,6 +80,12 @@ pub(crate) fn rton_page(
                 .filter_map(|key| Keystroke::parse_with(key, false).ok()),
         ))
         .on_key_down(move |event: &KeyEvent| {
+            if state.pending_file_removal.get_untracked().is_some() {
+                if event.key.as_str() == "Escape" {
+                    state.pending_file_removal.set(None);
+                }
+                return;
+            }
             let command = (event.modifiers.cmd || event.modifiers.ctrl) && !event.modifiers.alt;
             match event.key.as_str() {
                 "s" | "S" if command => state.save(None, localize()),
@@ -209,8 +216,8 @@ pub(crate) fn rton_page(
             move || dynamic(move || new_menu(state, Palette::current(), localize())),
         ))
         .child(when(
-            move || state.files_open.get(),
-            move || file_sheet(state, width, locale),
+            move || shown.get() && state.files_open.get(),
+            move || files::panel(state, file_panel, width, locale),
         ))
         .child(when(
             move || state.index_open.get(),
@@ -897,80 +904,6 @@ fn sheet(
                 .on_press(move || close.set(false)),
         )
         .child(panel)
-}
-
-fn file_sheet(
-    state: RtonWorkspace,
-    width: Memo<f32>,
-    locale: Signal<&'static str>,
-) -> impl IntoElement {
-    let query = signal(String::new());
-    let visible = computed(move || {
-        let needle = query.get().to_lowercase();
-        state.files.with(|files| {
-            files
-                .iter()
-                .filter(|file| file.name.to_lowercase().contains(&needle))
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-    });
-    dynamic(move || {
-        let palette = Palette::current();
-        let i18n = I18n::new(locale.get());
-        let body = view()
-            .flex_1()
-            .min_h(px(0.0))
-            .gap(px(7.0))
-            .child(field(palette, i18n.t("file-list-search-placeholder"), query).w_full())
-            .child(
-                virtual_list(
-                    move || visible.with(Vec::len),
-                    move |position| {
-                        let file = visible.with(|files| files.get(position.index()).cloned());
-                        file.map(|file| {
-                            let name = file.name.clone();
-                            let detail = format!(
-                                "{} · {}",
-                                file_paths::loadable_file_kind_label(&name),
-                                format_bytes(file.size as usize)
-                            );
-                            button(name.clone(), move || state.open_file(file.clone(), i18n))
-                                .h(px(48.0))
-                                .px(px(8.0))
-                                .rounded(px(8.0))
-                                .w_full()
-                                .justify_start()
-                                .bg(rgb(palette.control))
-                                .disabled(move || state.busy.get())
-                                .child(
-                                    view()
-                                        .min_w(px(0.0))
-                                        .gap(px(2.0))
-                                        .child(
-                                            label(name, 12.0, 650, palette.ink).number_of_lines(1),
-                                        )
-                                        .child(label(detail, 10.0, 520, palette.muted)),
-                                )
-                        })
-                        .unwrap_or_else(view)
-                    },
-                )
-                .estimated_item_size(Points(48.0))
-                .flex_1()
-                .min_h(px(0.0))
-                .test_id("rton-files"),
-            );
-        sheet(
-            palette,
-            width.get(),
-            true,
-            i18n.t("panel-files"),
-            state.files_open,
-            i18n,
-            body,
-        )
-    })
 }
 
 fn discard_dialog(

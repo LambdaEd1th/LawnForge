@@ -1,0 +1,365 @@
+// Validate the recycled file tree and the downloaded batch ZIP on both Web hosts.
+const assert = require('node:assert/strict');
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { dirname, join } = require('node:path');
+const { inflateRawSync } = require('node:zlib');
+const { chromium, webkit } = require('playwright');
+
+const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
+
+function zipEntries(zip) {
+  // Inspect the ZIP central directory and each corresponding local record,
+  // so an overwritten duplicate cannot satisfy the assertions below.
+  const end = zip.length - 22;
+  assert.equal(zip.readUInt32LE(end), 0x06054b50);
+  const count = zip.readUInt16LE(end + 10);
+  let offset = zip.readUInt32LE(end + 16);
+  const entries = new Map();
+  for (let i = 0; i < count; i++) {
+    assert.equal(zip.readUInt32LE(offset), 0x02014b50);
+    const method = zip.readUInt16LE(offset + 10);
+    const compressed = zip.readUInt32LE(offset + 20);
+    const nameLength = zip.readUInt16LE(offset + 28);
+    const extraLength = zip.readUInt16LE(offset + 30);
+    const commentLength = zip.readUInt16LE(offset + 32);
+    const local = zip.readUInt32LE(offset + 42);
+    const name = zip.toString('utf8', offset + 46, offset + 46 + nameLength);
+    offset += 46 + nameLength + extraLength + commentLength;
+    assert.equal(zip.readUInt32LE(local), 0x04034b50);
+    assert.ok(method === 0 || method === 8, `ZIP compression method ${method}`);
+    const data = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+    const bytes = zip.subarray(data, data + compressed);
+    assert.ok(!entries.has(name), `unique ZIP path: ${name}`);
+    entries.set(name, method === 8 ? inflateRawSync(bytes) : bytes);
+  }
+  assert.equal(offset, end, 'the entries exactly fill the ZIP central directory');
+  return entries;
+}
+
+const markers = ['dirty_in_memory_json', 'unopened_toml'];
+
+function outputMarker(format, bytes) {
+  const text = bytes.toString('utf8');
+  switch (format) {
+    case 'json': return JSON.parse(text).source;
+    case 'yaml': return /^source:\s*(?:"|')?(\w+)(?:"|')?\s*$/m.exec(text)?.[1];
+    case 'toml': return /^source\s*=\s*(['"])(\w+)\1\s*$/m.exec(text)?.[2];
+    case 'rton':
+      assert.ok(bytes.length > 12, 'the RTON member contains more than just its header and footer');
+      assert.equal(bytes.toString('ascii', 0, 4), 'RTON');
+      assert.equal(bytes.toString('ascii', bytes.length - 4), 'DONE');
+      return markers.find(marker => bytes.includes(marker));
+    default: throw new Error(`Unknown format: ${format}`);
+  }
+}
+
+async function fixture(root) {
+  const folder = join(root, 'bundle');
+  for (const [relative, contents] of [
+    ['nested/level.json', '{"source":"stale_disk_json"}'],
+    ['nested/level.toml', 'source = "unopened_toml"\n'],
+    ['nested/bad.json', '{"unclosed":'],
+    ['nested/deep/keep.yaml', 'source: nested_not_exported\n'],
+    ['other/untouched.json', '{"source":"outside_not_exported"}'],
+  ]) {
+    const filename = join(folder, relative);
+    await mkdir(dirname(filename), { recursive: true });
+    await writeFile(filename, contents);
+  }
+  return folder;
+}
+
+async function controls(page) {
+  const id = name => page.getByTestId(name);
+  const app = id('rton-workspace');
+  const list = id('rton-files');
+  const toolbar = id('tool-drawer-panel').filter({ visible: true });
+  const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const file = name => list.getByTestId('rton-file-row').filter({ has: button(page, name) });
+  const folder = path => list.getByTestId('rton-file-folder').filter({ has: button(page, path) });
+  const tab = name => app.getByRole('tab', { name, exact: typeof name === 'string' });
+  const editing = marker => editor.getByText(new RegExp(marker)).waitFor();
+  const status = text => id('rton-files-batch-status').filter({ hasText: text }).waitFor();
+  const openToolbar = async () => {
+    if (!await toolbar.isVisible()) await app.getByTestId('tool-drawer-handle').click();
+    await toolbar.waitFor();
+  };
+  const pick = async (trigger, files) => {
+    const pending = page.waitForEvent('filechooser');
+    await trigger.click();
+    await (await pending).setFiles(files);
+    await list.waitFor();
+  };
+  const reopen = async () => {
+    await openToolbar();
+    await button(toolbar, 'File List').click();
+    await list.waitFor();
+  };
+  const close = async () => {
+    await id('rton-close-files').click();
+    await list.waitFor({ state: 'hidden' });
+  };
+  const selectCount = count => id('rton-files-selection').filter({ hasText: new RegExp(`selected ${count}\\b`, 'i') }).waitFor();
+  await page.goto(url);
+  const toggle = id('toolkit-nav-toggle');
+  await toggle.waitFor();
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  await button(id('toolkit-sidebar'), 'RTON Editor').click();
+  return { id, app, list, editor, toolbar, file, folder, tab, editing, status, openToolbar, pick, reopen, close, selectCount, button };
+}
+
+async function gateBatchWorker(page) {
+  await page.addInitScript(() => {
+    const gate = window.rtonBatchTest = { pause: false, pushes: 0, terminated: 0 };
+    const heldWorkers = new WeakSet();
+    const post = Worker.prototype.postMessage;
+    const terminate = Worker.prototype.terminate;
+    Worker.prototype.postMessage = function (message, ...transfer) {
+      // Restrict the gate to this workflow; neither editor loading nor the
+      // automatic Inspector worker should be blocked in the test.
+      if (gate.pause && message.kind === 'batch-zip-push') {
+        heldWorkers.add(this);
+        gate.pushes++;
+        return;
+      }
+      return post.call(this, message, ...transfer);
+    };
+    Worker.prototype.terminate = function () {
+      if (heldWorkers.delete(this)) gate.terminated++;
+      return terminate.call(this);
+    };
+  });
+}
+
+async function recycler(page) {
+  const h = await controls(page);
+  const name = i => `file-${String(i).padStart(3, '0')}.json`;
+  const marker = i => `recycler_source_${i}`;
+  const n = 112;
+  const files = Array.from({ length: n }, (_, index) => {
+    const i = n - 1 - index;
+    return { name: name(i), mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ marker: marker(i) })) };
+  });
+  await h.pick(h.app.getByTestId('rton-open-empty'), files);
+  const first = h.file(name(0));
+  const last = h.file(name(n - 1));
+  await first.waitFor();
+  assert.equal(await last.count(), 0, 'the last file starts outside the mounted window');
+  const rows = h.list.getByTestId('rton-file-row');
+  assert.ok(await rows.count() < n / 2, 'only a bounded virtual window is rendered');
+  assert.ok(await h.list.evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop > 0;
+  }), 'the File List itself scrolls to offscreen files');
+  await last.waitFor();
+  await first.waitFor({ state: 'detached' });
+  assert.ok(await rows.count() < n / 2, 'scrolling does not mount the rest of the tree');
+  await last.getByTestId('rton-file-open-row').click();
+  await h.close();
+  await h.tab(name(n - 1)).waitFor();
+  await h.editing(marker(n - 1));
+  assert.equal(await h.app.getByRole('tab').count(), 1, 'recycled selection opens only the file that was clicked');
+}
+
+async function responsiveFileSheet(page) {
+  const h = await controls(page);
+  const sheet = h.id('rton-file-sheet');
+  const grabber = h.id('rton-file-sheet-grabber');
+  const backdrop = h.id('rton-file-sheet-backdrop');
+  const first = 'compact-first.json';
+  const second = 'compact-second.json';
+  // A short list can be smaller than the legacy height cap. Use enough
+  // entries to exercise the capped sheet as well as real list filtering.
+  const files = [first, second, ...Array.from({ length: 22 }, (_, i) => `compact-z-${i}.json`)];
+  await h.pick(h.app.getByTestId('rton-open-empty'), files.map((name, i) => ({
+    name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ source: `compact_marker_${i}` })),
+  })));
+  await h.file(first).waitFor();
+  await h.file(second).waitFor();
+  await sheet.waitFor();
+  assert.ok(await sheet.evaluate(el => el.closest('[aria-modal="true"]') !== null), 'File List is an accessible modal');
+
+  const near = (actual, expected, tolerance, message) => {
+    assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: expected ${expected}±${tolerance}, got ${actual}`);
+  };
+  const geometry = async compact => {
+    // The window width signal updates on the next frame; wait for the sheet
+    // to reach its final in-viewport position before measuring tolerances.
+    await page.waitForFunction(compact => {
+      const sheet = document.querySelector('[data-testid="rton-file-sheet"]');
+      const box = sheet?.getBoundingClientRect();
+      const gap = innerHeight - box?.bottom;
+      return box?.width > 0 && Math.abs(box.left) <= 2 && gap >= 6 && gap <= 16
+        && (compact ? box.top > 200 : box.top < 120);
+    }, compact);
+    const box = await sheet.boundingBox();
+    const viewport = page.viewportSize();
+    near(box.x, 0, 2, 'sheet reaches the left edge');
+    near(box.width, compact ? viewport.width : 390, 2, 'sheet width');
+    const gap = viewport.height - box.y - box.height;
+    assert.ok(gap >= 6 && gap <= 16, `sheet follows the bottom workspace edge; gap ${gap}`);
+    if (compact) {
+      // Legacy ContextSheet is capped at min(78% of its workspace, 640px).
+      near(box.height, Math.min((viewport.height - 82 - gap) * 0.78, 640), 8, 'compact bottom sheet height');
+    } else {
+      near(box.y, 88, 4, 'desktop side sheet begins below the topbar');
+    }
+  };
+  await geometry(false);
+  assert.equal(await grabber.count(), 0, 'desktop side sheet has no bottom grabber');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await grabber.waitFor();
+  await geometry(true);
+
+  const search = h.id('rton-file-search').getByRole('textbox');
+  await search.fill(second.toUpperCase());
+  await h.file(first).waitFor({ state: 'hidden' });
+  await h.file(second).getByTestId('rton-file-open-row').click();
+  await backdrop.click({ position: { x: 20, y: 20 } });
+  await sheet.waitFor({ state: 'hidden' });
+  await h.tab(second).waitFor();
+  await h.editing('compact_marker_1');
+  assert.equal(await h.app.getByRole('tab').count(), 1, 'compact filtering opens only the chosen row');
+
+  await h.reopen();
+  assert.equal(await search.inputValue(), second.toUpperCase(), 'reopening does not clear the search');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-files-select-all');
+  await search.click();
+  assert.ok(await search.evaluate(el => document.activeElement === el), 'Escape is tested from the search field');
+  await page.keyboard.press('Escape');
+  await sheet.waitFor({ state: 'hidden' });
+  await h.editing('compact_marker_1');
+}
+
+async function batch(page, directory) {
+  await gateBatchWorker(page);
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  const h = await controls(page);
+  const active = /(?:^|\/)level\.json$/;
+  const other = /(?:^|\/)level\.toml$/;
+  const bad = /(?:^|\/)bad\.json$/;
+  await h.openToolbar();
+  await h.pick(h.button(h.toolbar, 'Folder'), directory);
+
+  const nested = h.folder('bundle/nested');
+  const deep = h.folder('bundle/nested/deep');
+  const keep = h.file('keep.yaml');
+  const fileSelect = name => h.file(name).getByTestId('rton-file-select');
+  const search = h.id('rton-file-search').getByRole('textbox');
+  await h.folder('bundle').waitFor();
+  await deep.waitFor();
+  await keep.waitFor();
+  await nested.getByTestId('rton-file-collapse').click();
+  await deep.waitFor({ state: 'hidden' });
+  await keep.waitFor({ state: 'hidden' });
+  await nested.getByTestId('rton-file-subtree-select').click();
+  await h.selectCount(4);
+  await nested.getByTestId('rton-file-collapse').click();
+  await keep.waitFor();
+  assert.ok(await fileSelect('keep.yaml').isChecked(), 'a collapsed folder selects even its deeper descendants');
+  assert.equal(await fileSelect('untouched.json').isChecked(), false, 'folder selection stays within its subtree');
+
+  await search.fill('UNTOUCHED.JSON');
+  await h.file('untouched.json').waitFor();
+  await h.file('level.json').waitFor({ state: 'hidden' });
+  await h.id('rton-files-select-all').click();
+  await h.selectCount(5);
+  await h.id('rton-files-select-none').click();
+  await h.selectCount(4);
+  await search.fill('keep.yaml');
+  await keep.waitFor();
+  await h.id('rton-files-select-none').click();
+  await h.selectCount(3);
+  await search.fill('');
+  await h.file('level.json').waitFor();
+  assert.ok(await fileSelect('level.json').isChecked());
+  assert.ok(await fileSelect('level.toml').isChecked());
+  assert.ok(await fileSelect('bad.json').isChecked());
+  assert.equal(await fileSelect('keep.yaml').isChecked(), false, 'clearing the filter preserves the scoped exclusion');
+  assert.equal(await nested.getByTestId('rton-file-subtree-select').getAttribute('aria-checked'), 'mixed');
+
+  await h.file('level.json').getByTestId('rton-file-open-row').click();
+  await h.close();
+  await h.tab(active).waitFor();
+  await h.editing('stale_disk_json');
+  await h.editor.click({ position: { x: 120, y: 13 } });
+  const modifier = await page.evaluate(() => /Mac/.test(navigator.platform) ? 'Meta' : 'Control');
+  await page.keyboard.press(`${modifier}+a`);
+  await page.keyboard.insertText('{"source":"dirty_in_memory_json"}');
+  await h.editing('dirty_in_memory_json');
+  await h.reopen();
+  await h.selectCount(3);
+
+  const exportButton = format => h.id(`rton-files-export-${format}`);
+  const exportArchive = async format => {
+    const pending = page.waitForEvent('download');
+    await exportButton(format).click();
+    const download = await pending;
+    assert.match(download.suggestedFilename(), new RegExp(`^rton-editor-${format}-\\d+\\.zip$`));
+    const entries = zipEntries(await readFile(await download.path()));
+    assert.deepEqual([...entries.keys()].sort(), [`bundle/nested/level-2.${format}`, `bundle/nested/level.${format}`]);
+    assert.deepEqual([...entries.values()].map(bytes => outputMarker(format, bytes)).sort(), markers);
+    await h.status(`Exported 2 ${format.toUpperCase()} files, 1 failed`);
+    return entries;
+  };
+  const entries = await exportArchive('json');
+
+  await page.evaluate(() => { window.rtonBatchTest.pause = true; });
+  await exportButton('json').click();
+  await page.waitForFunction(() => window.rtonBatchTest.pushes > 0);
+  await h.id('rton-files-cancel-export').click();
+  await page.waitForFunction(() => window.rtonBatchTest.terminated === 1);
+  await h.status('Export cancelled');
+  await h.selectCount(3);
+  assert.equal(downloads, 1, 'cancelling the in-flight export does not download a partial ZIP');
+
+  await page.evaluate(() => { window.rtonBatchTest.pause = false; });
+  const repeated = await exportArchive('json');
+  assert.deepEqual(repeated, entries, 'cancelling leaves file sources and selection available for another export');
+  for (const format of ['rton', 'yaml', 'toml']) await exportArchive(format);
+  await h.close();
+  assert.equal(await h.tab(other).count(), 0, 'unopened inputs are exported without creating tabs');
+  assert.equal(await h.tab(bad).count(), 0, 'the invalid member is skipped without opening it');
+}
+
+async function check(engine, directory) {
+  const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
+    ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
+  try {
+    for (const [feature, verify] of [
+      ['large recycled list', recycler], ['folder selection, four partial ZIP formats and cancellation', page => batch(page, directory)],
+      ['desktop/compact sheet and filtered opening', responsiveFileSheet],
+    ]) {
+      const page = await browser.newPage({
+        locale: 'en-US', colorScheme: 'dark', viewport: { width: 1440, height: 960 }, acceptDownloads: true,
+      });
+      page.setDefaultTimeout(15_000);
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        await verify(page);
+        assert.deepEqual(errors, []);
+        console.log(`${engine.name()} RTON File List: ${feature} passed`);
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+(async () => {
+  const engines = [chromium, webkit].filter(engine => !process.env.NSH_TEST_BROWSER || engine.name() === process.env.NSH_TEST_BROWSER);
+  assert.ok(engines.length, 'NSH_TEST_BROWSER must be chromium or webkit');
+  const root = await mkdtemp(join(tmpdir(), 'nsh-rton-file-batch-'));
+  try {
+    const directory = await fixture(root);
+    for (const engine of engines) await check(engine, directory);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

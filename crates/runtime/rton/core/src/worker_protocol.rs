@@ -401,6 +401,29 @@ pub struct WorkerBatchResponse {
     pub results: Vec<WorkerBatchItemResponse>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct WorkerBatchZipStart {
+    pub mode: BatchExportMode,
+    pub encode_options: EncodeOptions,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WorkerBatchZipEntry {
+    pub path: String,
+    pub source: WorkerBatchSource,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WorkerBatchZipEntryResponse {
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WorkerBatchZipResponse {
+    #[serde(with = "serde_bytes")]
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Debug)]
 pub struct WorkerModeSwitchOutcome {
     pub response: WorkerModeSwitchResponse,

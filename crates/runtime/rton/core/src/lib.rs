@@ -17,8 +17,9 @@ mod value_tree;
 mod worker_protocol;
 
 pub use batch_export::{
-    BatchExportMode, ZipArchiveBuilder, ZipFileEntry, batch_output_path, create_zip_archive,
-    encode_batch_export_document, unique_zip_path,
+    BATCH_SOURCE_LIMIT, BatchExportMode, BatchZipBuilder, ZipArchiveBuilder, ZipFileEntry,
+    batch_output_path, create_zip_archive, encode_batch_export_bytes, encode_batch_export_document,
+    unique_zip_path,
 };
 pub use byte_document::ByteDocument;
 pub use byte_read::ByteRead;
@@ -52,7 +53,8 @@ pub use value_tree::{
 };
 pub use worker_protocol::{
     INSPECTOR_QUERY_LIMIT, INSPECTOR_SOURCE_LIMIT, WorkerBatchItemResponse, WorkerBatchJob,
-    WorkerBatchRequest, WorkerBatchResponse, WorkerBatchSource, WorkerDocumentSource,
+    WorkerBatchRequest, WorkerBatchResponse, WorkerBatchSource, WorkerBatchZipEntry,
+    WorkerBatchZipEntryResponse, WorkerBatchZipResponse, WorkerBatchZipStart, WorkerDocumentSource,
     WorkerEditorMode, WorkerHexSearchRequest, WorkerHexSearchResponse, WorkerInspectRequest,
     WorkerInspectResponse, WorkerInspectorPosition, WorkerLocateTextRequest,
     WorkerLocateTextResponse, WorkerModeSwitchOutcome, WorkerModeSwitchRequest,

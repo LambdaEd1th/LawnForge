@@ -3,7 +3,91 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DecodedDocument, EncodeOptions, TextFormat, encode_rton_bytes, value_to_text};
+use crate::{
+    DecodedDocument, EncodeOptions, TextFormat, WorkerDocumentSource,
+    decode_worker_document_source, encode_rton_bytes, value_to_text,
+};
+
+pub const BATCH_SOURCE_LIMIT: usize = 32 * 1024 * 1024;
+const BATCH_ENTRY_LIMIT: usize = 64 * 1024 * 1024;
+const BATCH_ZIP_LIMIT: usize = 256 * 1024 * 1024;
+
+/// One sequential batch. Encoded entries are appended immediately instead of
+/// accumulating a second list of every successfully converted file.
+pub struct BatchZipBuilder {
+    archive: ZipArchiveBuilder,
+    mode: BatchExportMode,
+    options: EncodeOptions,
+    // Includes headers and the central directory, even before those are written.
+    zip_size: usize,
+}
+
+impl BatchZipBuilder {
+    pub fn new(mode: BatchExportMode, options: EncodeOptions) -> Self {
+        Self {
+            archive: ZipArchiveBuilder::new(),
+            mode,
+            options,
+            zip_size: 22, // End of central directory.
+        }
+    }
+
+    /// A rejected entry does not modify the existing archive.
+    pub fn push(
+        &mut self,
+        path: &str,
+        bytes: Vec<u8>,
+        format: Option<TextFormat>,
+    ) -> Result<(), String> {
+        if path.len() > u16::MAX as usize
+            || path.split('/').any(|name| {
+                name.is_empty()
+                    || name.ends_with(['.', ' '])
+                    || name
+                        .chars()
+                        .any(|c| c.is_control() || r#"\:*?"<>|"#.contains(c))
+            })
+        {
+            return Err("Unsafe or oversized ZIP path".into());
+        }
+        if bytes.len() > BATCH_SOURCE_LIMIT {
+            return Err("RTON batch source exceeds 32 MiB".into());
+        }
+        let bytes = encode_batch_export_bytes(bytes, format, self.mode, self.options)?;
+        if bytes.len() > BATCH_ENTRY_LIMIT {
+            return Err("Encoded RTON batch entry exceeds 64 MiB".into());
+        }
+        let next_size = self.zip_size + 30 + 46 + path.len() * 2 + bytes.len();
+        if next_size > BATCH_ZIP_LIMIT {
+            return Err("RTON batch ZIP exceeds 256 MiB".into());
+        }
+        self.archive.push_entry(path, &bytes)?;
+        self.zip_size = next_size;
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<Vec<u8>, String> {
+        self.archive.finish()
+    }
+}
+
+pub fn encode_batch_export_bytes(
+    bytes: Vec<u8>,
+    format: Option<TextFormat>,
+    mode: BatchExportMode,
+    options: EncodeOptions,
+) -> Result<Vec<u8>, String> {
+    let source = match format {
+        Some(format) => WorkerDocumentSource::Text {
+            text: String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
+            format,
+        },
+        None => WorkerDocumentSource::RtonBytes(bytes),
+    };
+    let doc = decode_worker_document_source(source).map_err(|error| error.to_string())?;
+    encode_batch_export_document(&doc, mode, options)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchExportMode {
@@ -267,4 +351,107 @@ fn create_crc32_table() -> [u32; 256] {
         *slot = value;
     }
     table
+}
+
+#[cfg(test)]
+mod batch_zip_tests {
+    use super::*;
+    use crate::{BinaryEncoding, ENCRYPTED_RTON_PREFIX, decode_rton_bytes};
+
+    fn stored_entries(archive: &[u8]) -> Vec<(&str, &[u8])> {
+        let mut offset = 0;
+        let mut entries = Vec::new();
+        while archive[offset..].starts_with(&0x04034b50_u32.to_le_bytes()) {
+            let header = &archive[offset..offset + 30];
+            assert_eq!(u16::from_le_bytes(header[8..10].try_into().unwrap()), 0);
+            let size = u32::from_le_bytes(header[18..22].try_into().unwrap()) as usize;
+            let name = u16::from_le_bytes(header[26..28].try_into().unwrap()) as usize;
+            assert_eq!(u16::from_le_bytes(header[28..30].try_into().unwrap()), 0);
+            let start = offset + 30;
+            let data = start + name;
+            offset = data + size;
+            entries.push((
+                std::str::from_utf8(&archive[start..data]).unwrap(),
+                &archive[data..offset],
+            ));
+        }
+        assert!(archive[offset..].starts_with(&0x02014b50_u32.to_le_bytes()));
+        assert!(archive[archive.len() - 22..].starts_with(&0x06054b50_u32.to_le_bytes()));
+        entries
+    }
+
+    #[test]
+    fn batch_zip_keeps_successful_entries_after_an_entry_error() {
+        let mut batch = BatchZipBuilder::new(
+            BatchExportMode::Rton,
+            EncodeOptions {
+                encoding: BinaryEncoding::Compact,
+                encrypted: true,
+            },
+        );
+        let input = br#"{"object":{"nested":true}}"#;
+        batch
+            .push("folder/first.rton", input.to_vec(), Some(TextFormat::Json))
+            .unwrap();
+        assert!(batch.push("bad.rton", vec![1, 2], None).is_err());
+        for path in [
+            "../outside.rton",
+            "folder/.. /outside.rton",
+            "/root.rton",
+            "C:/bad.rton",
+            "back\\slash.rton",
+            "nested//empty.rton",
+            "nul\0.rton",
+        ] {
+            assert!(
+                batch
+                    .push(path, input.to_vec(), Some(TextFormat::Json))
+                    .is_err(),
+                "{path:?}"
+            );
+        }
+        batch
+            .push("花园/last.rton", b"{}".to_vec(), Some(TextFormat::Json))
+            .unwrap();
+        let zip_size = batch.zip_size;
+        let archive = batch.finish().unwrap();
+        assert_eq!(archive.len(), zip_size);
+        let entries = stored_entries(&archive);
+        assert_eq!(
+            entries.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            ["folder/first.rton", "花园/last.rton"]
+        );
+        assert!(
+            entries
+                .iter()
+                .all(|(_, bytes)| bytes.starts_with(ENCRYPTED_RTON_PREFIX))
+        );
+        let doc = decode_rton_bytes(entries[0].1).unwrap();
+        assert_eq!(doc.encoding_source, BinaryEncoding::Compact);
+        assert_eq!(
+            doc.value,
+            crate::parse_text(std::str::from_utf8(input).unwrap(), TextFormat::Json)
+                .unwrap()
+                .value
+        );
+    }
+
+    #[test]
+    fn a_rejected_archive_growth_does_not_append_bytes() {
+        let mut batch = BatchZipBuilder::new(BatchExportMode::Json, EncodeOptions::default());
+        batch
+            .push("accepted.json", b"{}".to_vec(), Some(TextFormat::Json))
+            .unwrap();
+        // Approach the budget without allocating a 256 MiB ZIP fixture.
+        batch.zip_size = BATCH_ZIP_LIMIT - 1;
+        let error = batch
+            .push("too-large.json", b"{}".to_vec(), Some(TextFormat::Json))
+            .unwrap_err();
+        assert!(error.contains("256 MiB"));
+        let archive = batch.finish().unwrap();
+        assert_eq!(
+            stored_entries(&archive),
+            vec![("accepted.json", b"{}".as_slice())]
+        );
+    }
 }

@@ -8,16 +8,18 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use rton_editor_core::{
-    DecodedDocument, WorkerBatchItemResponse, WorkerBatchRequest, WorkerBatchResponse,
-    WorkerBatchSource, WorkerDocumentSource, WorkerHexSearchRequest, WorkerInspectRequest,
-    WorkerLocateTextRequest, WorkerModeSwitchRequest, WorkerOpenTextRequest, WorkerParseRequest,
-    WorkerReleaseDocumentRequest, WorkerReleaseDocumentResponse, WorkerRtonSizeRequest,
-    WorkerSurface, WorkerSurfaceSearchSource, WorkerTextSearchRequest, WorkerTextSurfaceRequest,
-    WorkerTreeRequest, WorkerTreeResponse, WorkerValueSearchRequest, WorkerValueSearchResponse,
-    decode_worker_document_source, encode_batch_export_document, flatten_expanded_value_tree,
-    perform_worker_hex_search, perform_worker_inspect, perform_worker_locate_text,
-    perform_worker_mode_switch, perform_worker_mode_switch_for_document, perform_worker_open_text,
-    perform_worker_parse, perform_worker_parse_for_document, perform_worker_rton_size,
+    BATCH_SOURCE_LIMIT, BatchZipBuilder, DecodedDocument, WorkerBatchItemResponse,
+    WorkerBatchRequest, WorkerBatchResponse, WorkerBatchSource, WorkerBatchZipEntry,
+    WorkerBatchZipEntryResponse, WorkerBatchZipResponse, WorkerBatchZipStart, WorkerDocumentSource,
+    WorkerHexSearchRequest, WorkerInspectRequest, WorkerLocateTextRequest, WorkerModeSwitchRequest,
+    WorkerOpenTextRequest, WorkerParseRequest, WorkerReleaseDocumentRequest,
+    WorkerReleaseDocumentResponse, WorkerRtonSizeRequest, WorkerSurface, WorkerSurfaceSearchSource,
+    WorkerTextSearchRequest, WorkerTextSurfaceRequest, WorkerTreeRequest, WorkerTreeResponse,
+    WorkerValueSearchRequest, WorkerValueSearchResponse, encode_batch_export_bytes,
+    encode_batch_export_document, flatten_expanded_value_tree, perform_worker_hex_search,
+    perform_worker_inspect, perform_worker_locate_text, perform_worker_mode_switch,
+    perform_worker_mode_switch_for_document, perform_worker_open_text, perform_worker_parse,
+    perform_worker_parse_for_document, perform_worker_rton_size,
     perform_worker_rton_size_for_document, perform_worker_text_search, perform_worker_text_surface,
     search_value_tree,
 };
@@ -74,6 +76,9 @@ thread_local! {
         order: VecDeque::new(),
         estimated_bytes: 0,
     });
+    // The NSH batch owns a dedicated, cancelable Worker, so one writer per
+    // Worker keeps all successfully encoded entries off the UI thread.
+    static BATCH_ZIP: RefCell<Option<BatchZipBuilder>> = const { RefCell::new(None) };
 }
 
 impl WorkerDocumentStore {
@@ -520,16 +525,7 @@ fn process_batch_job(
             encode_batch_export_document(&document, mode, encode_options)
         }
         ResolvedBatchSource::Bytes { bytes, format } => {
-            let source = match format {
-                Some(format) => WorkerDocumentSource::Text {
-                    text: String::from_utf8_lossy(&bytes).into_owned(),
-                    format,
-                },
-                None => WorkerDocumentSource::RtonBytes(bytes),
-            };
-            decode_worker_document_source(source)
-                .map_err(|error| error.to_string())
-                .and_then(|document| encode_batch_export_document(&document, mode, encode_options))
+            encode_batch_export_bytes(bytes, format, mode, encode_options)
         }
         ResolvedBatchSource::Error(error) => Err(error),
     };
@@ -545,4 +541,55 @@ fn process_batch_job(
             error: Some(error),
         },
     }
+}
+
+#[wasm_bindgen]
+pub fn rton_worker_batch_zip_source_limit() -> u32 {
+    BATCH_SOURCE_LIMIT as u32
+}
+
+#[wasm_bindgen]
+pub fn rton_worker_batch_zip_start(request: JsValue) -> Result<bool, JsValue> {
+    console_error_panic_hook::set_once();
+    let request: WorkerBatchZipStart = serde_wasm_bindgen::from_value(request)
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    BATCH_ZIP.with(|cell| {
+        let mut session = cell.borrow_mut();
+        if session.is_some() {
+            return Err(JsValue::from_str("RTON batch ZIP is already open"));
+        }
+        *session = Some(BatchZipBuilder::new(request.mode, request.encode_options));
+        Ok(true)
+    })
+}
+
+#[wasm_bindgen]
+pub fn rton_worker_batch_zip_push(request: JsValue) -> Result<JsValue, JsValue> {
+    let request: WorkerBatchZipEntry = serde_wasm_bindgen::from_value(request)
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    BATCH_ZIP.with(|cell| {
+        let mut session = cell.borrow_mut();
+        let archive = session
+            .as_mut()
+            .ok_or_else(|| JsValue::from_str("RTON batch ZIP is not open"))?;
+        let WorkerBatchSource::Bytes { bytes, format } = request.source else {
+            return Err(JsValue::from_str(
+                "RTON batch ZIP requires a source snapshot",
+            ));
+        };
+        to_js_value(&WorkerBatchZipEntryResponse {
+            error: archive.push(&request.path, bytes, format).err(),
+        })
+    })
+}
+
+#[wasm_bindgen]
+pub fn rton_worker_batch_zip_finish() -> Result<JsValue, JsValue> {
+    let archive = BATCH_ZIP
+        .with(|cell| cell.borrow_mut().take())
+        .ok_or_else(|| JsValue::from_str("RTON batch ZIP is not open"))?;
+    let bytes = archive
+        .finish()
+        .map_err(|error| JsValue::from_str(&error))?;
+    to_js_value(&WorkerBatchZipResponse { bytes })
 }

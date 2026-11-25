@@ -210,10 +210,15 @@ impl ByteDocument {
         Some(Self(Arc::new(output)))
     }
 
+    /// Visits the shared byte slices in document order without flattening.
+    pub fn byte_slices(&self) -> impl Iterator<Item = &[u8]> {
+        self.0.slices(0..self.len())
+    }
+
     /// Materializes the complete snapshot for a save or Worker boundary.
     pub fn to_vec(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.len());
-        for slice in self.0.slices(0..self.len()) {
+        for slice in self.byte_slices() {
             bytes.extend_from_slice(slice);
         }
         bytes

@@ -1,4 +1,9 @@
-use std::{collections::VecDeque, future::Future, ops::Range, sync::Arc};
+use std::{
+    collections::{HashSet, VecDeque},
+    future::Future,
+    ops::Range,
+    sync::Arc,
+};
 
 use nsh_base::{Editor, EditorApi, EditorCommand, EditorSearchResult, EditorSelection};
 use nsh_core::{element::create_root, prelude::*};
@@ -14,7 +19,11 @@ use crate::{
     i18n::RtonI18n as I18n, rton_hex_workspace::HexBuffer, rton_processing, tool_drawer::ToolDrawer,
 };
 
+mod batch_export;
+mod files;
 mod inspector;
+pub(crate) use batch_export::BatchProgress;
+pub(crate) use files::{FileListItem, FileListKey};
 pub(crate) use inspector::{InspectorSearch, InspectorState};
 
 #[derive(Clone, PartialEq)]
@@ -261,7 +270,11 @@ pub(crate) struct RtonWorkspace {
     pub active: Signal<Option<RtonTab>>,
     next_tab: Signal<u64>,
     next_file: Signal<u64>,
-    pub files: Signal<Vec<IndexedFile>>,
+    files: Signal<Vec<IndexedFile>>,
+    pub file_selection: Signal<HashSet<FileListKey>>,
+    pub pending_file_removal: Signal<Option<Vec<FileListKey>>>,
+    pub batch_progress: Signal<Option<BatchProgress>>,
+    batch_job: Stored<Option<Spawned<()>>>,
     pub files_open: Signal<bool>,
     pub index_open: Signal<bool>,
     pub pending_close: Signal<Option<RtonTab>>,
@@ -297,6 +310,10 @@ impl RtonWorkspace {
             next_tab: signal(1),
             next_file: signal(1),
             files: signal(Vec::new()),
+            file_selection: signal(HashSet::new()),
+            pending_file_removal: signal(None),
+            batch_progress: signal(None),
+            batch_job: stored(None),
             files_open: signal(false),
             index_open: signal(false),
             pending_close: signal(None),
@@ -423,6 +440,9 @@ impl RtonWorkspace {
             .with(|queue| queue.waiting.retain(|job| job.tab != tab));
         batch(|| {
             self.pending_close.set(None);
+            self.file_selection.update(|selected| {
+                selected.remove(&FileListKey::Tab(tab.id));
+            });
             self.tabs.update(|tabs| {
                 if let Some(index) = tabs.iter().position(|other| *other == tab) {
                     tabs.remove(index);

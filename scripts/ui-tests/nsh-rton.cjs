@@ -51,9 +51,11 @@ async function run(engine, launchOptions) {
       const choosing = page.waitForEvent('filechooser');
       await (emptyVisible ? empty : action('rton-open')).click();
       await (await choosing).setFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(data) });
-      await id('rton-files').getByRole('button', { name, exact: true }).click();
+      // File List is an accessible modal in its own NSH layer.
+      const files = page.getByTestId('rton-file-sheet');
+      await files.getByRole('button', { name, exact: true }).click();
+      await files.getByTestId('rton-close-files').click();
       await app.getByRole('tab', { name, exact: true }).waitFor();
-      await id('rton-close-files').click();
     }
     async function download(control, expectedName) {
       const pending = page.waitForEvent('download');
