@@ -9,7 +9,11 @@ use rton_editor_core::{TextFormat, WorkerEditorMode};
 use crate::{
     i18n::RtonI18n as I18n,
     sheet_motion::LEGACY_SPRING,
-    ui::{Palette, button, card, editor::editor_styles, icon, label},
+    ui::{
+        Palette, button, card,
+        editor::{editor_scrollbars, editor_styles},
+        icon, label,
+    },
     workspaces::rton::workspace::{RtonTab, RtonWorkspace, Surface, mode_name, text_mode},
 };
 
@@ -391,6 +395,7 @@ fn text_editor(
 ) -> View {
     let visible = computed(move || shown.get() && state.active.get() == Some(tab));
     let edit_menu = editor_menu::EditMenu::new(visible);
+    let scrollbars = editor_scrollbars();
     let label_ = move || {
         Some(SharedString::from(
             I18n::new(locale.get()).t("editor-code-label"),
@@ -412,6 +417,7 @@ fn text_editor(
                 .language(SharedString::from(format.extension()))
                 .accessibility_label(label_)
                 .soft_wrap(move || state.wrap.get())
+                .scroll_beyond_last_line(false)
                 .auto_close(false)
                 .auto_indent(false)
                 .folding(false)
@@ -449,6 +455,7 @@ fn text_editor(
                 })
                 .size_full(),
         )
+        .child(scrollbars)
         .child(edit_menu.popup(tab, locale))
 }
 

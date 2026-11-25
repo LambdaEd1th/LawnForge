@@ -63,6 +63,7 @@ fn register_linux_components(components: &nsh_platform_linux::Components) {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    ui::editor::install_scrollbars();
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         use nsh_core::{
