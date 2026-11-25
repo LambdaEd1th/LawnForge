@@ -7,7 +7,7 @@ use nsh_core::{
 use pak_archive::{EncodeOptions, PakEntryKind};
 use pak_tool::model::normalized_pak_name;
 use rsb_tool::view_model::BrowserSort;
-use toolkit_ui::{ToolFile, ToolKind};
+use toolkit_ui::{ToolFile, ToolKind, push_application_log};
 
 use crate::{
     archive_io::{self, Files, Input},
@@ -137,7 +137,7 @@ impl Workspace {
     fn open(self, files: Vec<Input>) {
         if files.is_empty()
             || self.dialog.get_untracked().is_some()
-            || !self.io.begin(format!("正在打开 {}…", self.kind.label()))
+            || !self.begin("Open", format!("正在打开 {}…", self.kind.label()))
         {
             return;
         }
@@ -176,6 +176,12 @@ impl Workspace {
                         Tone::Warning,
                     )
                 };
+                let outcome = match status.1 {
+                    Tone::Normal => "succeeded",
+                    Tone::Warning => "partially succeeded",
+                    Tone::Error => "failed",
+                };
+                self.log_action("Open", outcome, status.1);
                 self.io.notice(status.0, status.1);
             });
         });
@@ -184,6 +190,7 @@ impl Workspace {
     pub fn blank(self) {
         if self.kind == Kind::Dzip && !self.io.busy.get_untracked() {
             self.append(Document::blank_dzip());
+            self.log_action("Create", "succeeded", Tone::Normal);
             self.io.notice("已新建 DZip 归档。", Tone::Normal);
         }
     }
@@ -227,7 +234,7 @@ impl Workspace {
     pub fn import(self, tab: Tab) {
         let dir = tab.directory.get_untracked();
         self.io.pick("", move |files| {
-            if !self.io.begin("正在添加文件…") {
+            if !self.begin("Import", "正在添加文件…") {
                 return;
             }
             let dir = dir.clone();
@@ -242,14 +249,14 @@ impl Workspace {
                     Ok(Some(format!("已添加或替换 {count} 个文件 · 尚未保存")))
                 }
                 .await;
-                self.finish(result, Tone::Warning);
+                self.finish("Import", result, Tone::Warning);
             });
         });
     }
 
     pub fn replace(self, tab: Tab, id: u64) {
         self.io.pick_one("", move |file| {
-            if !self.io.begin("正在替换文件…") {
+            if !self.begin("Replace", "正在替换文件…") {
                 return;
             }
             self.io.task(async move {
@@ -259,7 +266,7 @@ impl Workspace {
                     Ok(Some(format!("已使用 {} 替换条目 · 尚未保存", file.name)))
                 }
                 .await;
-                self.finish(result, Tone::Warning);
+                self.finish("Replace", result, Tone::Warning);
             });
         });
     }
@@ -279,10 +286,7 @@ impl Workspace {
 
     pub fn save(self, tab: Tab) {
         let doc = tab.doc.get_untracked();
-        if !doc.can_save()
-            || !self
-                .io
-                .begin(format!("正在校验并重建 {}…", self.kind.label()))
+        if !doc.can_save() || !self.begin("Save", format!("正在校验并重建 {}…", self.kind.label()))
         {
             return;
         }
@@ -319,6 +323,7 @@ impl Workspace {
             }
             .await;
             self.finish(
+                "Save",
                 result.map_err(|err: String| format!("保存失败：{err}")),
                 Tone::Normal,
             );
@@ -326,7 +331,7 @@ impl Workspace {
     }
 
     pub fn extract(self, tab: Tab, target: Option<Target>) {
-        if !self.io.begin("正在提取归档内容…") {
+        if !self.begin("Extract", "正在提取归档内容…") {
             return;
         }
         let doc = tab.doc.get_untracked();
@@ -349,6 +354,7 @@ impl Workspace {
             }
             .await;
             self.finish(
+                "Extract",
                 result.map_err(|error| format!("提取失败：{error}")),
                 Tone::Normal,
             );
@@ -365,6 +371,12 @@ impl Workspace {
                 Err(error) => (format!("校验失败：{error}"), Tone::Error),
             }
         };
+        let outcome = match result.1 {
+            Tone::Normal => "succeeded",
+            Tone::Warning => "empty archive",
+            Tone::Error => "failed",
+        };
+        self.log_action("Validate", outcome, result.1);
         self.io.notice(result.0, result.1);
     }
 
@@ -399,9 +411,11 @@ impl Workspace {
                         kind,
                         vec![ToolFile::new(leaf(&path), entry.data().to_vec())],
                     );
+                    self.log_action("Open in tool", "queued", Tone::Normal);
                     self.io
                         .notice(format!("已发送到 {} 工作区", kind.label()), Tone::Normal);
                 } else {
+                    self.log_action("Open in tool", "unavailable", Tone::Normal);
                     self.io
                         .notice("该文件没有内置预览，可使用提取或替换", Tone::Normal);
                 }
@@ -440,6 +454,7 @@ impl Workspace {
     pub fn folder(self, tab: Tab, name: String) {
         let dir = tab.directory.get_untracked();
         self.apply_dialog(
+            "New folder",
             self.edit(tab, |doc| doc.add_folder(&dir, &name)),
             "文件夹已创建 · 尚未保存",
         );
@@ -452,7 +467,7 @@ impl Workspace {
         if result.is_ok() && !matches!((self.kind, target), (Kind::Pak, Target::Entry(_))) {
             self.adjust_dir(tab, target);
         }
-        self.apply_dialog(result, "名称已更新 · 尚未保存");
+        self.apply_dialog("Rename", result, "名称已更新 · 尚未保存");
     }
 
     pub fn delete(self, tab: Tab, target: &Target) {
@@ -460,7 +475,7 @@ impl Workspace {
         if result.is_ok() {
             self.adjust_dir(tab, target);
         }
-        self.apply_dialog(result, "项目已删除 · 尚未保存");
+        self.apply_dialog("Delete", result, "项目已删除 · 尚未保存");
     }
 
     fn adjust_dir(self, tab: Tab, target: &Target) {
@@ -474,6 +489,7 @@ impl Workspace {
 
     pub fn pak_properties(self, tab: Tab, options: EncodeOptions) {
         self.apply_dialog(
+            "Archive options",
             self.edit(tab, |doc| doc.pak_options(options)),
             "归档输出属性已更新 · 尚未保存",
         );
@@ -481,6 +497,7 @@ impl Workspace {
 
     pub fn dzip_properties(self, tab: Tab, name: String, options: Result<DzipOptions, String>) {
         self.apply_dialog(
+            "Archive options",
             options.and_then(|options| self.edit(tab, |doc| doc.dzip_options(&name, options))),
             "归档设置已更新 · 尚未保存",
         );
@@ -495,29 +512,69 @@ impl Workspace {
     ) {
         if !self.io.busy.get_untracked() {
             match self.edit(tab, |doc| doc.dzip_entry(id, compression, volume)) {
-                Ok(()) => self.io.notice("文件设置已更新 · 尚未保存", Tone::Warning),
-                Err(err) => self.io.notice(err, Tone::Error),
+                Ok(()) => {
+                    self.log_action("Entry options", "succeeded", Tone::Warning);
+                    self.io.notice("文件设置已更新 · 尚未保存", Tone::Warning);
+                }
+                Err(err) => {
+                    self.log_action("Entry options", "failed", Tone::Error);
+                    self.io.notice(err, Tone::Error);
+                }
             }
         }
     }
 
-    fn apply_dialog(self, result: Result<(), String>, message: &'static str) {
+    fn begin(self, action: &'static str, message: impl Into<String>) -> bool {
+        if !self.io.begin(message) {
+            return false;
+        }
+        self.log_action(action, "started", Tone::Normal);
+        true
+    }
+
+    // Keep exportable log text separate from UI notices, which can contain
+    // local paths, archive entry names and detailed filesystem/codec errors.
+    fn log_action(self, action: &'static str, outcome: &'static str, tone: Tone) {
+        let level = match tone {
+            Tone::Normal => "INFO",
+            Tone::Warning => "WARN",
+            Tone::Error => "ERROR",
+        };
+        push_application_log(
+            self.kind.label(),
+            level,
+            "ARCHIVE",
+            format!("{action}: {outcome}"),
+        );
+    }
+
+    fn apply_dialog(self, action: &'static str, result: Result<(), String>, message: &'static str) {
         batch(|| match result {
             Ok(()) => {
                 self.cancel_dialog();
+                self.log_action(action, "succeeded", Tone::Warning);
                 self.io.notice(message, Tone::Warning);
             }
-            Err(err) => self.dialog_error.set(Some(err)),
+            Err(err) => {
+                self.log_action(action, "failed", Tone::Error);
+                self.dialog_error.set(Some(err));
+            }
         });
     }
 
-    fn finish(self, result: Result<Option<String>, String>, tone: Tone) {
+    fn finish(self, action: &'static str, result: Result<Option<String>, String>, tone: Tone) {
         batch(|| {
             self.io.busy.set(false);
             match result {
-                Ok(Some(message)) => self.io.notice(message, tone),
+                Ok(Some(message)) => {
+                    self.log_action(action, "succeeded", tone);
+                    self.io.notice(message, tone);
+                }
                 Ok(None) => self.io.status.set(None),
-                Err(error) => self.io.notice(error, Tone::Error),
+                Err(error) => {
+                    self.log_action(action, "failed", Tone::Error);
+                    self.io.notice(error, Tone::Error);
+                }
             }
         });
     }

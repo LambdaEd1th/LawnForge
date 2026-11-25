@@ -32,9 +32,10 @@ use rsb_tool::{
     texture_edit::{self, TextureAttributes, TextureImport},
     view_model::BrowserSort,
 };
-use toolkit_ui::{ToolFile, ToolKind};
+use toolkit_ui::{ToolFile, ToolKind, push_application_log};
 
 use crate::{
+    converter::Tone,
     open_in_tool::OpenInTool,
     rsb_catalog,
     rsb_file_navigation::{Bookmark, Clicks, History, Selection, Visit},
@@ -54,6 +55,17 @@ type ArchiveInput = web_sys::File;
 enum OpenInput {
     Selected(ArchiveInput),
     Extracted(ToolFile),
+}
+
+fn archive_log(tone: Tone, message: &'static str) {
+    // Keep logs useful for a status report without copying codec errors,
+    // internal resource names, or paths from the inline UI notices.
+    let level = match tone {
+        Tone::Normal => "INFO",
+        Tone::Warning => "WARN",
+        Tone::Error => "ERROR",
+    };
+    push_application_log("RSB", level, "ARCHIVE", message);
 }
 
 pub(super) fn packet_file_tool(path: &str) -> Option<(ToolKind, &'static str)> {
@@ -402,8 +414,12 @@ impl RsbTab {
                         });
                     }
                     self.scan.set(Scan::Ready(Arc::new(ready)));
+                    archive_log(Tone::Normal, "Indexed resources");
                 }
-                Err(error) => self.scan.set(Scan::Failed(error)),
+                Err(error) => {
+                    self.scan.set(Scan::Failed(error));
+                    archive_log(Tone::Error, "Could not index resources");
+                }
             });
         });
     }
@@ -428,6 +444,7 @@ impl RsbTab {
                     Ok(Some(import)) => {
                         let selection = self.selected_resource().map(|row| row.entry);
                         self.imports.set(import.imports);
+                        archive_log(Tone::Normal, "Imported resource manifest for mapping");
                         self.status(
                             format!(
                                 "已导入 {} · {} 个资源，仅用于映射",
@@ -439,7 +456,10 @@ impl RsbTab {
                     }
                     Ok(None) => {}
                     // A failed import never mutates the existing catalog or the archive.
-                    Err(error) => self.status(format!("导入失败：{error}"), true),
+                    Err(error) => {
+                        archive_log(Tone::Error, "Could not import resource manifest");
+                        self.status(format!("导入失败：{error}"), true);
+                    }
                 }
             });
         });
@@ -931,7 +951,11 @@ impl RsbTab {
             }
             .await;
             if self.owner.is_live() {
-                self.finish_export(result);
+                self.finish_export(
+                    result,
+                    "Exported preview PNG",
+                    "Could not export preview PNG",
+                );
             }
         });
     }
@@ -963,8 +987,14 @@ impl RsbTab {
                 batch(|| {
                     self.operation.set(None);
                     match result {
-                        Ok(()) => self.status("已复制预览图像", false),
-                        Err(error) => self.status(format!("复制图像失败：{error}"), true),
+                        Ok(()) => {
+                            archive_log(Tone::Normal, "Copied preview image");
+                            self.status("已复制预览图像", false);
+                        }
+                        Err(error) => {
+                            archive_log(Tone::Error, "Could not copy preview image");
+                            self.status(format!("复制图像失败：{error}"), true);
+                        }
                     }
                 });
             }
@@ -1008,7 +1038,11 @@ impl RsbTab {
                 self.task(async move {
                     let result = save_small_file(&output, bytes).await;
                     if self.owner.is_live() {
-                        self.finish_export(result);
+                        self.finish_export(
+                            result,
+                            "Exported preview PNG",
+                            "Could not export preview PNG",
+                        );
                     }
                 });
             }
@@ -1043,6 +1077,10 @@ impl RsbTab {
                 "没有可用的对应工具。请从“打开方式”选择工具，或导出原始文件。",
                 true,
             );
+            archive_log(
+                Tone::Warning,
+                "No compatible tool for the selected resource",
+            );
             return;
         };
         let Scan::Ready(ready) = self.scan.get_untracked() else {
@@ -1072,9 +1110,18 @@ impl RsbTab {
                 self.operation.set(None);
                 match result {
                     Ok((files, warnings)) => {
-                        for warning in &warnings {
-                            toolkit_ui::push_application_log("RSB", "WARN", "OPEN", warning);
+                        if !warnings.is_empty() {
+                            push_application_log(
+                                "RSB",
+                                "WARN",
+                                "OPEN",
+                                format!(
+                                    "{} notice(s) while gathering linked assets",
+                                    warnings.len()
+                                ),
+                            );
                         }
+                        archive_log(Tone::Normal, "Sent resource to another tool");
                         self.status(
                             format!(
                                 "发送到 {} · {} 个附带图片 · {} 条提示",
@@ -1086,7 +1133,10 @@ impl RsbTab {
                         );
                         self.handoff.enqueue(kind, files);
                     }
-                    Err(error) => self.status(format!("打开失败：{error}"), true),
+                    Err(error) => {
+                        archive_log(Tone::Error, "Could not read resource for another tool");
+                        self.status(format!("打开失败：{error}"), true);
+                    }
                 }
             });
         });
@@ -1119,8 +1169,32 @@ impl RsbTab {
                     self.export_cancel.set(None);
                     self.operation.set(None);
                     match result {
-                        Ok(result) => self.status(result.message(), false),
-                        Err(error) => self.status(format!("导出失败：{error}"), true),
+                        Ok(result) => {
+                            use crate::rsb_export::Outcome;
+                            match result {
+                                Outcome::Saved { skipped: 0, .. } => {
+                                    archive_log(Tone::Normal, "Exported selected resources");
+                                }
+                                Outcome::Saved { .. } => {
+                                    archive_log(
+                                        Tone::Warning,
+                                        "Exported resources with skipped entries",
+                                    );
+                                }
+                                Outcome::Cancelled { parts: 1.. } => {
+                                    archive_log(
+                                        Tone::Warning,
+                                        "Cancelled resource export after saving some ZIP parts",
+                                    );
+                                }
+                                Outcome::Cancelled { parts: 0 } | Outcome::Dismissed => {}
+                            }
+                            self.status(result.message(), false);
+                        }
+                        Err(error) => {
+                            archive_log(Tone::Error, "Could not export selected resources");
+                            self.status(format!("导出失败：{error}"), true);
+                        }
                     }
                 });
             }
@@ -1172,7 +1246,11 @@ impl RsbTab {
             }
             .await;
             if self.owner.is_live() {
-                self.finish_export(result);
+                self.finish_export(
+                    result,
+                    "Extracted RSG packet",
+                    "Could not extract RSG packet",
+                );
             }
         });
     }
@@ -1198,7 +1276,11 @@ impl RsbTab {
         self.task(async move {
             let result = save_small_file(&name, Arc::new(packet.files[index].data.clone())).await;
             if self.owner.is_live() {
-                self.finish_export(result);
+                self.finish_export(
+                    result,
+                    "Extracted file from RSG",
+                    "Could not extract file from RSG",
+                );
             }
         });
     }
@@ -1238,10 +1320,17 @@ impl RsbTab {
                             self.operation.set(None);
                             match result {
                                 Ok(Some(count)) => {
+                                    archive_log(Tone::Normal, "Extracted directory from RSG");
                                     self.status(format!("已提取 {count} 个文件"), false)
                                 }
                                 Ok(None) => {}
-                                Err(error) => self.status(format!("提取失败：{error}"), true),
+                                Err(error) => {
+                                    archive_log(
+                                        Tone::Error,
+                                        "Could not extract directory from RSG",
+                                    );
+                                    self.status(format!("提取失败：{error}"), true);
+                                }
                             }
                         }
                     });
@@ -1440,14 +1529,21 @@ impl RsbTab {
                         if in_dialog {
                             self.dismiss_rsg_dialog();
                         }
+                        archive_log(Tone::Normal, "Edited RSG packet; archive is not saved");
                         self.status(commit.message, false);
                         if !self.scan.with_untracked(|scan| matches!(scan, Scan::Idle)) {
                             self.refresh(selected);
                         }
                     }
                     Ok(None) => {}
-                    Err(error) if in_dialog => self.file_error.set(Some(error)),
-                    Err(error) => self.status(format!("修改失败：{error}"), true),
+                    Err(error) => {
+                        archive_log(Tone::Error, "Could not edit RSG packet");
+                        if in_dialog {
+                            self.file_error.set(Some(error));
+                        } else {
+                            self.status(format!("修改失败：{error}"), true);
+                        }
+                    }
                 }
             });
         });
@@ -1831,6 +1927,14 @@ impl RsbTab {
                             self.dismiss_file_dialog();
                             self.dismiss_attributes_dialog();
                         }
+                        archive_log(
+                            Tone::Normal,
+                            if commit.packed {
+                                "Edited file in RSG; archive is not saved"
+                            } else {
+                                "Updated virtual RSG folders"
+                            },
+                        );
                         self.status(commit.message, false);
                         if commit.packed
                             && !self.scan.with_untracked(|scan| matches!(scan, Scan::Idle))
@@ -1839,8 +1943,14 @@ impl RsbTab {
                         }
                     }
                     Ok(None) => {}
-                    Err(error) if from_dialog => self.file_error.set(Some(error)),
-                    Err(error) => self.status(format!("修改失败：{error}"), true),
+                    Err(error) => {
+                        archive_log(Tone::Error, "Could not edit file in RSG");
+                        if from_dialog {
+                            self.file_error.set(Some(error));
+                        } else {
+                            self.status(format!("修改失败：{error}"), true);
+                        }
+                    }
                 }
             });
         });
@@ -1876,13 +1986,24 @@ impl RsbTab {
         self.update_file_preview();
     }
 
-    fn finish_export(self, result: Result<bool, String>) {
+    fn finish_export(
+        self,
+        result: Result<bool, String>,
+        success: &'static str,
+        failure: &'static str,
+    ) {
         batch(|| {
             self.operation.set(None);
             match result {
-                Ok(true) => self.status("已导出", false),
+                Ok(true) => {
+                    archive_log(Tone::Normal, success);
+                    self.status("已导出", false);
+                }
                 Ok(false) => {}
-                Err(error) => self.status(error, true),
+                Err(error) => {
+                    archive_log(Tone::Error, failure);
+                    self.status(error, true);
+                }
             }
         });
     }
@@ -1975,6 +2096,7 @@ impl RsbTab {
         let change = match change {
             Ok(change) => change,
             Err(error) => {
+                archive_log(Tone::Error, "Could not edit resource");
                 self.operation.set(None);
                 self.draft_error.set(Some(error));
                 return;
@@ -2016,9 +2138,13 @@ impl RsbTab {
                         self.file_selection.set(None);
                         self.cancel_draft();
                         self.refresh(selection);
+                        archive_log(Tone::Normal, "Edited resource; archive is not saved");
                         self.status(commit.message, false);
                     }
-                    Err(error) => self.draft_error.set(Some(error)),
+                    Err(error) => {
+                        archive_log(Tone::Error, "Could not edit resource");
+                        self.draft_error.set(Some(error));
+                    }
                 }
             });
         });
@@ -2295,7 +2421,10 @@ impl RsbWorkspace {
             self.chooser.set(false);
             match paths {
                 Ok(paths) => self.open(paths),
-                Err(error) => self.notice.set(Some((error, true))),
+                Err(error) => {
+                    archive_log(Tone::Error, "Could not select archive");
+                    self.notice.set(Some((error, true)));
+                }
             }
         });
     }
@@ -2369,10 +2498,13 @@ impl RsbWorkspace {
                                 return;
                             }
                             self.append(document);
+                            archive_log(Tone::Normal, "Opened archive");
                         }
-                        Err(error) => self
-                            .notice
-                            .set(Some((format!("打开 RSB 失败：{error}"), true))),
+                        Err(error) => {
+                            archive_log(Tone::Error, "Could not open archive");
+                            self.notice
+                                .set(Some((format!("打开 RSB 失败：{error}"), true)));
+                        }
                     }
                 });
             }
@@ -2421,13 +2553,20 @@ impl RsbWorkspace {
                         {
                             tab.refresh(selection);
                         }
+                        archive_log(Tone::Normal, "Saved and verified archive");
                         tab.status("RSB 归档已保存并重新验证", false);
                     }
                     #[cfg(target_arch = "wasm32")]
-                    Ok(SaveResult::Original) => tab.status("已导出原始 RSB 归档", false),
+                    Ok(SaveResult::Original) => {
+                        archive_log(Tone::Normal, "Exported unchanged archive");
+                        tab.status("已导出原始 RSB 归档", false);
+                    }
                     #[cfg(not(target_arch = "wasm32"))]
                     Ok(SaveResult::Cancelled) => {}
-                    Err(error) => tab.status(format!("保存失败：{error}"), true),
+                    Err(error) => {
+                        archive_log(Tone::Error, "Could not save archive");
+                        tab.status(format!("保存失败：{error}"), true);
+                    }
                 }
             });
         });

@@ -3,17 +3,18 @@ use std::{rc::Rc, sync::Arc};
 use nsh_core::{element::create_root, prelude::*};
 use rsb_patch_tool::processing;
 use rsb_patch_worker::{ApplyRequest, CreateRequest, InspectRequest, PatchMode, PatchSummary};
-use toolkit_ui::ToolFile;
+use toolkit_ui::{ToolFile, push_application_log};
 
 use crate::{
     archive_io::Input as OpenInput,
-    converter::{self, FileIo, SelectedFile, Tone},
+    converter::{self, ExportOutcome, FileIo, SelectedFile, Tone, log_file_name},
     tool_drawer::ToolDrawer,
 };
 
 pub const PATCH_ACCEPT: &str = ".rsbpatch,.rsbp,.patch";
 pub const ARCHIVE_ACCEPT: &str = ".rsb,.obb";
 pub const RECORD_PAGE: usize = 500;
+const LOG: &str = "RSBP";
 
 #[derive(Clone)]
 struct Document {
@@ -195,10 +196,15 @@ impl Workspace {
                 .await;
                 match result {
                     Ok(patch) => {
+                        let name = log_file_name(&patch.summary.name);
                         self.append(patch.summary, patch.data, None);
                         opened += 1;
+                        push_application_log(LOG, "INFO", "OPEN", format!("Opened {name}"));
                     }
-                    Err(err) => errors.push(err),
+                    Err(err) => {
+                        errors.push(err);
+                        push_application_log(LOG, "ERROR", "OPEN", "Could not open patch");
+                    }
                 }
             }
             batch(|| {
@@ -264,12 +270,20 @@ impl Workspace {
 
     pub fn export(self, tab: Tab) {
         let doc = tab.document.get_untracked();
-        self.io.export(
+        let name = log_file_name(&doc.summary.name);
+        self.io.export_observed(
             doc.summary.name.clone(),
             "RSBP Patch",
             &["rsbpatch"],
             doc.bytes,
-            || {},
+            move |outcome| match outcome {
+                ExportOutcome::Saved => {
+                    push_application_log(LOG, "INFO", "EXPORT", format!("Exported {name}"));
+                }
+                ExportOutcome::Failed => {
+                    push_application_log(LOG, "ERROR", "EXPORT", "Could not export patch");
+                }
+            },
         );
     }
 
@@ -351,6 +365,10 @@ impl Workspace {
             return;
         }
         let mode = self.draft.mode.get_untracked();
+        let (action, error_log) = match workflow {
+            Workflow::Create => ("CREATE", "Could not create patch"),
+            Workflow::Apply => ("APPLY", "Could not rebuild or export archive"),
+        };
         self.io.task(async move {
             let result: Result<Option<String>, String> = async {
                 let (before_name, before) = before.read().await?;
@@ -366,6 +384,8 @@ impl Workspace {
                         })
                         .await?;
                         self.append(created.summary, created.data, Some(mode));
+                        let name = log_file_name(&created.name);
+                        push_application_log(LOG, "INFO", action, format!("Created {name}"));
                         Ok(Some(format!("已创建 {}，可以检查并导出。", created.name)))
                     }
                     Workflow::Apply => {
@@ -384,6 +404,15 @@ impl Workspace {
                             applied.data.into(),
                         )
                         .await?;
+                        if saved {
+                            let name = log_file_name(&applied.name);
+                            push_application_log(
+                                LOG,
+                                "INFO",
+                                action,
+                                format!("Rebuilt and exported {name}"),
+                            );
+                        }
                         Ok(saved.then(|| format!("已重建并导出 {}。", applied.name)))
                     }
                 }
@@ -397,7 +426,12 @@ impl Workspace {
                         self.io.notice(message, Tone::Normal);
                     }
                     Ok(None) => self.io.status.set(None),
-                    Err(err) => self.io.notice(err, Tone::Error),
+                    Err(err) => {
+                        // Codec/IO errors may contain paths or MD5 values. The
+                        // active workflow still displays the detailed error.
+                        push_application_log(LOG, "ERROR", action, error_log);
+                        self.io.notice(err, Tone::Error);
+                    }
                 }
             });
         });

@@ -3,11 +3,14 @@ const assert = require('node:assert/strict');
 const { mkdir, readdir, readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { copyConverterLogs } = require('./converter-logs.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
 const sample = join(__dirname, '..', '..', 'crates', 'formats', 'pam-codec', 'sample', 'sunflower');
 const original = join(sample, 'SUNFLOWER.PAM');
+const privateSaveError = '/test-only/private/pam/save-error';
+const privateSpritesError = '/test-only/private/pam/sprites-error';
 
 function entries(zip) {
   const result = new Map();
@@ -157,6 +160,17 @@ async function check(engine, options) {
       assert.equal(download.suggestedFilename(), filename);
       return readFile(await download.path());
     }
+    async function failedDownload(control, message) {
+      await page.evaluate(error => {
+        const create = URL.createObjectURL;
+        URL.createObjectURL = () => {
+          URL.createObjectURL = create;
+          throw error;
+        };
+      }, message);
+      await control.click();
+      await id('pam-status').getByText(message, { exact: true }).waitFor();
+    }
     const zipBox = await zipButton.boundingBox();
     const saveBox = await saveButton.boundingBox();
     assert.ok(zipBox.x + zipBox.width <= saveBox.x && Math.abs(zipBox.y - saveBox.y) < 1);
@@ -190,6 +204,8 @@ async function check(engine, options) {
     }
     const changed = await download(saveButton, 'SUNFLOWER.pam');
     assert.notDeepEqual(changed, raw, 'edited document was encoded');
+    await failedDownload(zipButton, privateSpritesError);
+    await failedDownload(saveButton, privateSaveError);
     if (screenshots) {
       await page.screenshot({ path: join(screenshots, `pam-${engine.name()}-loaded-dark.png`) });
     }
@@ -308,6 +324,22 @@ async function check(engine, options) {
     await compactDrawer.getByTestId('tool-drawer-close').click();
     assert.equal(await end.inputValue(), '2', 'All frames resets a manually edited range');
 
+    await page.setViewportSize({ width: 1440, height: 960 });
+    const logs = (await copyConverterLogs(page)).split('\n')
+      .filter(line => /\[PAM\] \[(INFO|ERROR)\] \[STATUS\]/.test(line));
+    assert.deepEqual(logs.map(line => line.slice(line.indexOf('[PAM]'))), [
+      '[PAM] [INFO] [STATUS] Open PAM: succeeded',
+      '[PAM] [INFO] [STATUS] Save PAM: succeeded',
+      '[PAM] [INFO] [STATUS] Export sprites: succeeded',
+      '[PAM] [INFO] [STATUS] Save PAM: succeeded',
+      '[PAM] [ERROR] [STATUS] Export sprites: failed',
+      '[PAM] [ERROR] [STATUS] Save PAM: failed',
+      '[PAM] [INFO] [STATUS] Open PAM: succeeded',
+      '[PAM] [INFO] [STATUS] Open PAM: succeeded',
+    ]);
+    for (const privateData of [privateSaveError, privateSpritesError, 'SUNFLOWER', 'roundtrip.pam', 'custom_leaf']) {
+      assert.ok(logs.every(line => !line.includes(privateData)), 'PAM logs exclude paths, asset data and raw errors');
+    }
     assert.deepEqual(errors, []);
     console.log(`${engine.name()}: PAM WGPU, playback, zoom, NSH animation Selects, byte-exact save, PNG ZIP and compact navigation passed`);
   } finally {

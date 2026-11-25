@@ -14,9 +14,11 @@ use rton_editor_core::{
     encode_rton_bytes, value_to_text,
 };
 use rton_tool::file_paths;
+use toolkit_ui::push_application_log;
 
 use crate::{
-    i18n::RtonI18n as I18n, rton_hex_workspace::HexBuffer, rton_processing, tool_drawer::ToolDrawer,
+    converter::Tone, i18n::RtonI18n as I18n, rton_hex_workspace::HexBuffer, rton_processing,
+    tool_drawer::ToolDrawer,
 };
 
 mod batch_export;
@@ -29,6 +31,17 @@ pub(crate) use batch_export::BatchProgress;
 use encoded::{CipherOrigin, LoadedSurface, RetainedHex, SaveBytes};
 pub(crate) use files::{FileListItem, FileListKey};
 pub(crate) use inspector::{InspectorSearch, InspectorState};
+
+fn log_status(tone: Tone, text: &'static str) {
+    // The inline notice retains the actual parser/IO error. It may contain
+    // excerpts of plaintext, paths or other data not meant for copied logs.
+    let level = match tone {
+        Tone::Normal => "INFO",
+        Tone::Warning => "WARN",
+        Tone::Error => "ERROR",
+    };
+    push_application_log("RTON", level, "STATUS", text);
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Surface {
@@ -637,13 +650,17 @@ impl RtonWorkspace {
                     });
                     self.drawer.open.set(false);
                     self.files_open.set(true);
+                    log_status(Tone::Normal, "Indexed source files");
                     self.notice(
                         i18n.t_args("status-indexed-files", &[("count", count.to_string())]),
                         false,
                     );
                 }
                 Ok(_) => {}
-                Err(error) => self.notice(error, true),
+                Err(error) => {
+                    log_status(Tone::Error, "Could not index source files");
+                    self.notice(error, true);
+                }
             }
         });
     }
@@ -704,8 +721,10 @@ impl RtonWorkspace {
                     loaded.original_ciphertext,
                 );
                 if let Some(warning) = loaded.warning {
+                    log_status(Tone::Warning, "Opened opaque encrypted RTON as bytes");
                     self.notice(warning.message(*i18n), true);
                 } else {
+                    log_status(Tone::Normal, "Opened document");
                     self.notice(i18n.t_args("status-opened-file", &[("name", name)]), false);
                 }
                 if source_ready {
@@ -721,13 +740,16 @@ impl RtonWorkspace {
                     self.queue_open_work(tab, loaded.view, preferred, *i18n);
                 }
             }
-            Err(error) => self.notice(
-                i18n.t_args(
-                    "status-file-read-error",
-                    &[("name", name), ("error", error)],
-                ),
-                true,
-            ),
+            Err(error) => {
+                log_status(Tone::Error, "Could not open document");
+                self.notice(
+                    i18n.t_args(
+                        "status-file-read-error",
+                        &[("name", name), ("error", error)],
+                    ),
+                    true,
+                );
+            }
         });
     }
 
@@ -944,6 +966,10 @@ impl RtonWorkspace {
                     return;
                 }
                 if tab.revision.get() != revision {
+                    log_status(
+                        Tone::Warning,
+                        "Discarded conversion because the document changed",
+                    );
                     self.notice(i18n.t("status-stale-conversion"), true);
                     return;
                 }
@@ -967,6 +993,7 @@ impl RtonWorkspace {
                             stats: result.stats,
                             rows: result.tree_rows,
                         });
+                        log_status(Tone::Normal, "Converted editor view");
                         self.notice(
                             i18n.t_args(
                                 "status-switched",
@@ -983,10 +1010,13 @@ impl RtonWorkspace {
                             false,
                         );
                     }
-                    Err(error) => self.notice(
-                        i18n.t_args("status-cannot-switch", &[("error", error)]),
-                        true,
-                    ),
+                    Err(error) => {
+                        log_status(Tone::Error, "Could not convert editor view");
+                        self.notice(
+                            i18n.t_args("status-cannot-switch", &[("error", error)]),
+                            true,
+                        );
+                    }
                 }
             });
         });
@@ -1026,11 +1056,15 @@ impl RtonWorkspace {
                             stats: result.stats,
                             rows: result.tree_rows,
                         });
+                        log_status(Tone::Normal, "Validated document");
                         self.notice(i18n.t("status-parsed"), false);
                         self.index_open.set(true);
                         self.drawer.open.set(false);
                     }
-                    Err(error) => self.notice(error, true),
+                    Err(error) => {
+                        log_status(Tone::Error, "Could not validate document");
+                        self.notice(error, true);
+                    }
                 }
             });
         });
@@ -1118,13 +1152,24 @@ impl RtonWorkspace {
                         if export_as.is_none() && tab.owner.is_live() {
                             tab.saved_as(revision, clean, binary_baseline);
                         }
+                        log_status(
+                            Tone::Normal,
+                            if export_as.is_some() {
+                                "Exported document"
+                            } else {
+                                "Saved document"
+                            },
+                        );
                         self.notice(
                             i18n.t_args("status-exported-file", &[("name", name)]),
                             false,
                         );
                     }
                     Ok((false, _)) => self.notice(i18n.t("status-export-cancelled"), false),
-                    Err(error) => self.notice(error, true),
+                    Err(error) => {
+                        log_status(Tone::Error, "Could not save or export document");
+                        self.notice(error, true);
+                    }
                 }
             });
         });

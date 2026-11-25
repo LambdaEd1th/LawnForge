@@ -9,6 +9,7 @@ use pam_editor_core::{ExportKind, PamInfo, SpecialLayerIndices, SpriteKey};
 use pam_editor_formats::{InputFile, LoadedPam, load_pam_document};
 use pam_editor_renderer::StageScene;
 use pam_tool::model::{EditorTab, FrameRange, Locale};
+use toolkit_ui::push_application_log;
 
 use crate::{i18n::pam as tr, tool_drawer::ToolDrawer};
 
@@ -19,6 +20,16 @@ use preferences::PlaybackPreferences;
 
 const PAM_EXTENSIONS: &[&str] = &["pam", "json", "yaml", "yml", "toml", "png"];
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+
+fn log_file_outcome(action: &'static str, succeeded: bool) {
+    // The on-screen status may name a path or show a detailed codec/IO error.
+    let (level, outcome) = if succeeded {
+        ("INFO", "succeeded")
+    } else {
+        ("ERROR", "failed")
+    };
+    push_application_log("PAM", level, "STATUS", format!("{action}: {outcome}"));
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct PamTab {
@@ -246,9 +257,13 @@ impl PamWorkspace {
                         ),
                         preferences.autoplay,
                     );
+                    log_file_outcome("Open PAM", true);
                 }
                 Ok(None) => {}
-                Err(error) => self.error(error),
+                Err(error) => {
+                    log_file_outcome("Open PAM", false);
+                    self.error(error);
+                }
             }
         });
     }
@@ -398,6 +413,7 @@ impl PamWorkspace {
         let Some(tab) = self.active.get() else {
             return;
         };
+        let action = if images { "Export sprites" } else { "Save PAM" };
         let (document, name, unchanged, loaded_images) = tab.model.with(|tab| {
             let kind = if images {
                 ExportKind::ImagesZip
@@ -409,6 +425,7 @@ impl PamWorkspace {
             (tab.document.clone(), name, saved, tab.loaded_images)
         });
         if images && loaded_images == 0 {
+            log_file_outcome(action, false);
             self.error(tr(locale, "export_images_empty"));
             return;
         }
@@ -445,6 +462,7 @@ impl PamWorkspace {
                 self.file_busy.set(false);
                 match result {
                     Ok((true, bytes)) => {
+                        log_file_outcome(action, true);
                         if !images && tab.owner.is_live() {
                             tab.model.update(|tab| {
                                 tab.saved_pam = document.pam.clone();
@@ -461,7 +479,10 @@ impl PamWorkspace {
                             .set(Some((format!("{} · {name}", tr(locale, key)), false)));
                     }
                     Ok((false, _)) => {}
-                    Err(error) => self.error(error),
+                    Err(error) => {
+                        log_file_outcome(action, false);
+                        self.error(error);
+                    }
                 }
             });
         });

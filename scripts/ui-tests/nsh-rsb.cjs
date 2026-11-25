@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { chromium, webkit } = require('playwright');
+const { copyConverterLogs } = require('./converter-logs.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const fixture = process.env.RSB_EDIT_FIXTURE_PATH || path.join(__dirname, '../../target/resource-edit.rsb');
@@ -510,6 +511,21 @@ async function small(page, engine) {
   await button('取消').click();
   await tab(filename).waitFor();
   assert.equal(await id('rsb-unsaved').count(), 1);
+  const privateSaveError = 'Synthetic write error in /private/test/rsb-should-not-log/output.rsb';
+  await page.evaluate(({ filename, privateSaveError }) => {
+    const create = URL.createObjectURL;
+    URL.createObjectURL = function (blob) {
+      if (blob instanceof File && blob.name === filename) {
+        URL.createObjectURL = create;
+        throw privateSaveError;
+      }
+      return create.call(this, blob);
+    };
+  }, { filename, privateSaveError });
+  await id('rsb-workspace').getByTestId('tool-drawer-handle').click();
+  await id('rsb-save').click();
+  await id('rsb-status').getByText(privateSaveError).waitFor();
+  assert.equal(await id('rsb-unsaved').count(), 1, 'a failed export leaves the live archive dirty');
   const saved = await save(filename);
   const bytes = fs.readFileSync(await saved.path());
   assert.notDeepEqual(bytes, fs.readFileSync(fixture));
@@ -533,7 +549,27 @@ async function small(page, engine) {
   await button('编辑定义').click();
   await dialog.getByRole('textbox', { name: '资源 ID', exact: true }).waitFor();
   await button('取消').click();
-  console.log(engine, 'definition + atlas pixels + failed edits + reopen + narrow layout: OK');
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await pick(id('rsb-new-tab'), {
+    name: 'rsb-should-not-log-file.rsb', mimeType: 'application/octet-stream', buffer: Buffer.from('not RSB'),
+  });
+  await id('rsb-status').getByText(/打开 RSB 失败/).waitFor();
+  await tab('reopened.rsb').waitFor();
+  const logs = (await copyConverterLogs(page)).split('\n').filter(line => line.includes('[RSB] '));
+  for (const [message, count] of [
+    ['[INFO] [ARCHIVE] Opened archive', 2],
+    ['[ERROR] [ARCHIVE] Could not open archive', 1],
+    ['[INFO] [ARCHIVE] Exported selected resources', 3],
+    ['[ERROR] [ARCHIVE] Could not edit resource', 2],
+    ['[INFO] [ARCHIVE] Edited resource; archive is not saved', 2],
+    ['[ERROR] [ARCHIVE] Could not save archive', 1],
+    ['[INFO] [ARCHIVE] Saved and verified archive', 1],
+  ]) {
+    assert.equal(logs.filter(line => line.endsWith(message)).length, count, message);
+  }
+  assert.ok(logs.some(line => line.endsWith('[INFO] [ARCHIVE] Indexed resources')));
+  assert.doesNotMatch(logs.join('\n'), /rsb-should-not-log|reopened\.rsb|RENAMED_ATLAS|replace-\d|leaf\.png/);
+  console.log(engine, 'definition + atlas pixels + failed edits + reopen + narrow layout + redacted logs: OK');
 }
 
 async function manifestImport(page, engine) {

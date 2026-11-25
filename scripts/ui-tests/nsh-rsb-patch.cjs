@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { copyConverterLogs } = require('./converter-logs.cjs');
 
 const base = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const fixtures = process.env.RSB_PATCH_FIXTURE_DIR || resolve(__dirname, '../../target/rsb-patch-fixtures');
@@ -133,6 +134,16 @@ async function check(engine) {
     await handle.click();
     const stored = await download(button('导出补丁', panel), 'after.rsbpatch');
     assert.deepEqual(stored, await readFile(fixture('after.rsbpatch')));
+    const privateSaveError = 'Synthetic write error in /private/test/rsbp-should-not-log/out.rsbpatch';
+    await page.evaluate(message => {
+      const create = URL.createObjectURL;
+      URL.createObjectURL = () => {
+        URL.createObjectURL = create;
+        throw message;
+      };
+    }, privateSaveError);
+    await button('导出补丁', panel).click();
+    await status.getByText(privateSaveError).waitFor();
     await drawer('应用补丁');
     await dialog.getByText('after.rsbpatch', { exact: true }).waitFor();
     await pick(button('Before archive', dialog), 'after.rsb');
@@ -189,8 +200,24 @@ async function check(engine) {
       'changed packet contents',
     );
     assert.ok(workers.some(url => /\/rsb-patch-worker\.js/.test(url)), workers);
+    await page.setViewportSize({ width: 1440, height: 960 });
+    const logs = (await copyConverterLogs(page))
+      .split('\n').filter(line => line.includes('[RSBP] '))
+      .map(line => line.replace(/^\[\d\d:\d\d:\d\d\] /, ''));
+    assert.deepEqual(logs, [
+      '[RSBP] [INFO] [CREATE] Created after.rsbpatch',
+      '[RSBP] [INFO] [EXPORT] Exported after.rsbpatch',
+      '[RSBP] [ERROR] [EXPORT] Could not export patch',
+      '[RSBP] [ERROR] [APPLY] Could not rebuild or export archive',
+      '[RSBP] [INFO] [APPLY] Rebuilt and exported after.rsb',
+      '[RSBP] [ERROR] [OPEN] Could not open patch',
+      '[RSBP] [INFO] [OPEN] Opened saved.rsbpatch',
+      '[RSBP] [INFO] [CREATE] Created after.rsbpatch',
+      '[RSBP] [INFO] [EXPORT] Exported after.rsbpatch',
+      '[RSBP] [INFO] [APPLY] Rebuilt and exported after.rsb',
+    ], 'copyable logs record completed attempts but no cancelled operation, raw path, or MD5');
     assert.deepEqual(errors, []);
-    console.log(engine.name(), 'RSBP Stored byte match and Raw rebuild, MD5, records, mobile dialog: OK');
+    console.log(engine.name(), 'RSBP Stored byte match and Raw rebuild, MD5, records, mobile dialog, redacted operation logs: OK');
   } finally {
     await browser.close();
   }

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
 const { selectRtonMode } = require('./rton-mode.cjs');
+const { copyConverterLogs } = require('./converter-logs.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const marker = 'plaintext_fixture_marker';
@@ -170,6 +171,18 @@ async function controls(page) {
     compact: () => press('rton-compact'),
     encrypted: () => press('rton-encrypted'),
     save: name => download('rton-save', name),
+    failSave: async message => {
+      await openToolbar();
+      await page.evaluate(message => {
+        const create = URL.createObjectURL;
+        URL.createObjectURL = () => {
+          URL.createObjectURL = create;
+          throw message;
+        };
+      }, message);
+      await action('rton-save').click();
+      await id('rton-status').getByText(message).waitFor();
+    },
     exportBinary: name => download('rton-export-binary', name),
     handoff: async (name, wrapped) => {
       let downloads = 0;
@@ -304,9 +317,24 @@ async function run(engine) {
     }
     await h.handoff('from-pak.rton', oracle.padded);
     await h.expectHex(standard.plain, 'archive handoff presents the same plaintext Hex as direct file import');
+    const privateSaveError = `Synthetic error at /private/rton-test/${marker}`;
+    await h.failSave(privateSaveError);
     assert.deepEqual(await h.save('from-pak.rton'), oracle.padded, 'archive handoff keeps the original wrapped source');
+    const logs = (await copyConverterLogs(page)).split('\n').filter(line => line.includes('[RTON] '));
+    for (const event of [
+      '[INFO] [STATUS] Opened document',
+      '[INFO] [STATUS] Converted editor view',
+      '[INFO] [STATUS] Saved document',
+      '[INFO] [STATUS] Exported document',
+      '[WARN] [STATUS] Opened opaque encrypted RTON as bytes',
+      '[ERROR] [STATUS] Could not save or export document',
+    ]) {
+      assert.ok(logs.some(line => line.endsWith(event)), event);
+    }
+    assert.equal(logs.filter(line => line.endsWith('[WARN] [STATUS] Opened opaque encrypted RTON as bytes')).length, 2);
+    assert.doesNotMatch(logs.join('\n'), /plaintext_fixture_marker|\/private\/rton-test|opaque-header\.rton|from-pak\.rton/i);
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()} RTON encrypted: standard/Compact hex and Inspector, mode/undo, edited/invalid wrap, opaque fallback, independent export, and PAK handoff passed`);
+    console.log(`${engine.name()} RTON encrypted: standard/Compact hex and Inspector, mode/undo, edited/invalid wrap, opaque fallback, independent export, PAK handoff, and redacted logs passed`);
   } finally {
     await browser.close();
   }

@@ -130,9 +130,10 @@ components in `apps/toolkit-nsh/src/`. Both desktop and Web use these Rust
 views; the legacy interface and its CSS remain available in Git history for
 comparisons.
 
-Settings → Logs includes open, process and export events from Compiled Text,
-SMF and Crypt-Data. These events use file names only and omit source paths,
-keys, seeds, document contents and raw error details.
+Settings → Logs includes open, edit/process and export events from the archive
+tools, PAM, RTON, Compiled Text, SMF and Crypt-Data. These events omit source
+paths, keys, seeds, document contents and raw error details; some events include
+only the outer file name. Detailed errors remain visible in the workspace.
 
 The PAM **Images** and **Sprites** panels keep each tab's resource visibility
 and regex queries separate from the document. A query only narrows the list;

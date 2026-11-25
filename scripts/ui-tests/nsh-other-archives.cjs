@@ -8,6 +8,7 @@ const { resolve } = require('node:path');
 const { inflateRawSync } = require('node:zlib');
 const { chromium, webkit } = require('playwright');
 const { selectRtonMode } = require('./rton-mode.cjs');
+const { copyConverterLogs } = require('./converter-logs.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const dir = process.env.NSH_ARCHIVE_FIXTURE_DIR || resolve(__dirname, '../../target/nsh-archive-fixtures');
@@ -15,6 +16,7 @@ const screenshots = process.env.NSH_SCREENSHOT_DIR;
 const path = name => resolve(dir, name);
 const payload = (name, buffer) => ({ name, buffer: Buffer.from(buffer), mimeType: 'application/octet-stream' });
 const changed = Buffer.from('updated data from NSH\n');
+const privateSaveError = '/test-only/private/archives/pak-save-error';
 
 function zipEntries(zip) {
   const result = new Map();
@@ -143,6 +145,8 @@ async function pak(page, h) {
   await h.capture('pak-empty');
   await h.pick(h.id('archive-open-tab'), [path('sample.pak')]);
   await h.tab('sample.pak').waitFor();
+  await h.run('校验归档');
+  await h.status.getByText('sample.pak 已通过结构与元数据校验', { exact: true }).waitFor();
   await h.drawer(true);
   const treeToggle = h.button('显示或隐藏目录', h.panel);
   assert.equal(await treeToggle.getAttribute('aria-pressed'), 'true');
@@ -200,6 +204,17 @@ async function pak(page, h) {
   await h.select('输出格式', 'PC XOR · zlib');
   await h.select('压缩级别', '最佳');
   await h.submit();
+  await h.drawer(true);
+  await page.evaluate(message => {
+    const create = URL.createObjectURL;
+    URL.createObjectURL = () => {
+      URL.createObjectURL = create;
+      throw message;
+    };
+  }, privateSaveError);
+  await h.button('另存为', h.panel).click();
+  await h.status.getByRole('alert').getByText(`保存失败：${privateSaveError}`, { exact: true }).waitFor();
+  await h.id('archive-dirty-tab').waitFor();
   const bytes = await h.save('另存为', 'sample.pak');
   await h.pick(h.id('archive-open-tab'), payload('roundtrip.pak', bytes));
   await h.tab('roundtrip.pak').waitFor();
@@ -264,6 +279,8 @@ async function dzip(page, h) {
   await h.pick(h.id('archive-open'), [path('split.001'), path('split.dz')]);
   await h.tab('split.dz').waitFor();
   assert.equal(await h.id('archive-volume-warning').count(), 0);
+  await h.run('检查归档');
+  await h.status.getByText('split.dz 已通过路径、分卷和编辑状态检查', { exact: true }).waitFor();
   await directoryTree(h, 'scene');
   await h.enter('scene');
   await h.capture('dzip-loaded');
@@ -321,6 +338,41 @@ async function dzip(page, h) {
   assert.equal(single.subarray(0, 4).toString(), 'DTRZ');
 }
 
+async function archiveLogs(page) {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  const lines = (await copyConverterLogs(page)).split('\n')
+    .filter(line => /\[(PAK|DZIP)\] \[(INFO|WARN|ERROR)\] \[ARCHIVE\]/.test(line));
+  for (const source of ['PAK', 'DZIP']) {
+    for (const action of ['Open', 'Extract', 'Save']) {
+      assert.ok(lines.some(line => line.endsWith(`[${source}] [INFO] [ARCHIVE] ${action}: started`)));
+    }
+    for (const action of ['Open', 'Validate', 'Extract', 'Save']) {
+      assert.ok(lines.some(line => line.endsWith(`[${source}] [INFO] [ARCHIVE] ${action}: succeeded`)));
+    }
+    for (const action of ['Replace', 'Archive options']) {
+      assert.ok(lines.some(line => line.endsWith(`[${source}] [WARN] [ARCHIVE] ${action}: succeeded`)));
+    }
+  }
+  for (const event of [
+    '[PAK] [WARN] [ARCHIVE] Rename: succeeded',
+    '[PAK] [WARN] [ARCHIVE] New folder: succeeded',
+    '[PAK] [WARN] [ARCHIVE] Delete: succeeded',
+    '[PAK] [ERROR] [ARCHIVE] Archive options: failed',
+    '[DZIP] [INFO] [ARCHIVE] Create: succeeded',
+    '[DZIP] [WARN] [ARCHIVE] Entry options: succeeded',
+    '[DZIP] [WARN] [ARCHIVE] Import: succeeded',
+    '[DZIP] [ERROR] [ARCHIVE] Extract: failed',
+  ]) assert.ok(lines.some(line => line.endsWith(event)), `Missing Settings log: ${event}`);
+  const pakSaveEvents = lines.filter(line => /\[PAK\].*\[ARCHIVE\] Save:/.test(line));
+  assert.deepEqual(pakSaveEvents.map(line => line.split('[ARCHIVE] ')[1]), [
+    'Save: started', 'Save: failed', 'Save: started', 'Save: succeeded', 'Save: started', 'Save: succeeded',
+  ]);
+  for (const privateData of [
+    privateSaveError, 'sample.pak', 'split.dz', 'assets/renamed.txt', 'replacement.txt',
+    'updated data from NSH', 'original config', 'fresh LZMA entry', '无法无损转换',
+  ]) assert.ok(lines.every(line => !line.includes(privateData)), 'Archive logs exclude file names, contents and raw errors');
+}
+
 async function nested(page, h) {
   if (!await access(path('nested.rsb')).then(() => true, () => false)) return;
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -363,6 +415,8 @@ async function check(engine) {
     console.log(engine.name(), 'PAK edits, ZIP metadata, validated save/reopen, RTON handoff: OK');
     await dzip(page, helpers('dzip-workspace'));
     console.log(engine.name(), 'DZip partial/full volumes, edits, algorithms, split and single save: OK');
+    await archiveLogs(page);
+    console.log(engine.name(), 'PAK and DZip operation logs, failed Save As and redaction: OK');
     await nested(page, helpers('pak-workspace'));
     assert.deepEqual(errors, []);
   } catch (error) {
