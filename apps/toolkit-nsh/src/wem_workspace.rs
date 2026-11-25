@@ -9,8 +9,8 @@ use wem_audio_worker::{AudioInfo, ConvertRequest, ExportTarget, PrepareRequest};
 use wem_tool::{model, processing};
 
 use crate::{
-    archive_io::Input,
-    converter::{FileIo, SelectedFile, Tone},
+    file_io::{FileIo, Tone},
+    platform::files::{Input, SelectedFile},
     wem_playback::{Playback, Source},
 };
 

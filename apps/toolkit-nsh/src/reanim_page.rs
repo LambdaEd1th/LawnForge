@@ -7,10 +7,9 @@ use reanim_tool::model::{self, FRAMES_PER_PAGE};
 use crate::{
     animation_page::{self as surface, IMAGE, NEXT, PLUS, PREV, TRASH, VERSIONS},
     animation_workspace::Selection,
-    converter::{self as ui, CODE, DOWNLOAD, FILE, FOLDER},
     reanim_workspace::{Change, Numeric, ReanimTab, ReanimWorkspace, Text},
-    rsb_page::live_rows,
-    ui::{Palette, button, icon, label},
+    ui::workspace::{self as ui, CODE, DOWNLOAD, FILE, FOLDER},
+    ui::{Palette, button, icon, label, list::live_rows},
 };
 
 const TRACKS: &str = "M4 6h16M4 12h16M4 18h16M9 4v4m6 2v4m-4 2v4";

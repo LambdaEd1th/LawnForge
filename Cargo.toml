@@ -31,6 +31,7 @@ members = [
     "crates/runtime/rton/core",
     "crates/runtime/rton/worker",
     "crates/runtime/smf/worker",
+    "crates/runtime/web-worker-client",
     "crates/runtime/wem/worker",
 
     # Shared UI infrastructure.
@@ -106,6 +107,7 @@ rsb_preview_worker = { path = "crates/runtime/rsb/worker" }
 rton_editor_core = { path = "crates/runtime/rton/core" }
 smf_worker = { path = "crates/runtime/smf/worker" }
 toolkit-ui = { path = "crates/ui/toolkit-ui" }
+web-worker-client = { path = "crates/runtime/web-worker-client" }
 wem_audio_worker = { path = "crates/runtime/wem/worker" }
 
 # Third-party dependencies.

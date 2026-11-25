@@ -8,12 +8,12 @@ use nsh_core::{Color, PropertyValue, StyleKey, element::Style, keymap::Keystroke
 use rsb_patch_worker::{PatchMode, PatchRecordSummary, PatchSummary};
 
 use crate::{
-    converter::{self as ui, ARCHIVE, DOWNLOAD, FILE, FOLDER},
-    rsb_page::{dialog_layer, input_field},
+    file_io::with_drop,
     rsb_patch_workspace::{
         ARCHIVE_ACCEPT, Input, PATCH_ACCEPT, RECORD_PAGE, Tab, Workflow, Workspace,
     },
-    ui::{Palette, button, card, icon, label},
+    ui::workspace::{self as ui, ARCHIVE, DOWNLOAD, FILE, FOLDER},
+    ui::{Palette, button, card, dialog::dialog_layer, form::input_field, icon, label},
 };
 
 const DIFFERENCE: &str = "M4 6h16m-16 6h11m-11 6h16m-2-8v4";
@@ -84,7 +84,7 @@ pub fn page(state: Workspace, palette: Palette, width: f32) -> View {
                 .get()
                 .map(|workflow| workflow_dialog(state, workflow, palette, width))
         }));
-    ui::with_drop(page, "rsb-patch-workspace", state.io, move |files| {
+    with_drop(page, "rsb-patch-workspace", state.io, move |files| {
         state.open(files)
     })
 }

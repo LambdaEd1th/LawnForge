@@ -18,20 +18,4 @@ futures-channel.workspace = true
 rayon.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-js-sys.workspace = true
-serde.workspace = true
-serde-wasm-bindgen.workspace = true
-wasm-bindgen.workspace = true
-wasm-bindgen-futures.workspace = true
-web-sys = { workspace = true, features = [
-    "Blob",
-    "BlobPropertyBag",
-    "Document",
-    "HtmlAnchorElement",
-    "MessageEvent",
-    "Url",
-    "Window",
-    "Worker",
-    "WorkerOptions",
-    "WorkerType",
-] }
+web-worker-client.workspace = true

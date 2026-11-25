@@ -4,10 +4,9 @@ use nsh_base::{SelectItem, input, switch};
 use nsh_core::prelude::*;
 
 use crate::{
-    archive_forms, converter as ui,
     newton_page::{TRASH, WARNING, chip, pane, pane_heading},
     newton_workspace::{NumberField, ResourceNumber, Tab, Workspace, resource, subgroup},
-    ui::{Palette, button, card, icon, label},
+    ui::{Palette, button, card, form::select_field, icon, label, workspace as ui},
 };
 
 pub(super) fn panel(state: Workspace, tab: Tab, palette: Palette, outer_scroll: bool) -> View {
@@ -210,7 +209,7 @@ fn resource_fields(
         .min_w(px(0.0))
         .child(
             section(palette, "资源")
-                .child(archive_forms::field(
+                .child(select_field(
                     palette,
                     "类型",
                     move || model::resource_type_key(kind.get()).into(),

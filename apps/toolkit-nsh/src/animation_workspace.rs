@@ -9,8 +9,8 @@ use nsh_core::{
 use toolkit_ui::{ToolFile, push_application_log};
 
 use crate::{
-    archive_io::Input,
-    converter::{self, FileIo, SelectedFile, Tone},
+    file_io::{FileIo, Tone},
+    platform::files::{Input, SelectedFile, save_file},
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -429,7 +429,7 @@ impl<D: Model> Workspace<D> {
                     .map_err(|error| error.to_string())??;
                 #[cfg(target_arch = "wasm32")]
                 let bytes = encode()?;
-                let saved = converter::save_file(&file, &filter, extensions, bytes.into()).await?;
+                let saved = save_file(&file, &filter, extensions, bytes.into()).await?;
                 Ok(saved.then(|| {
                     tab.dirty.set(false);
                     Self::log(Tone::Normal, "EXPORT", &file);

@@ -5,8 +5,9 @@ use nsh_core::{keymap::Keystroke, prelude::*};
 
 use crate::{
     compiled_workspace::{Confirmation, TextTab, Workspace},
-    converter::{self as ui, ARCHIVE, DOWNLOAD, FILE, FOLDER, SETTINGS, TEXT},
-    rton_page::editor_styles,
+    file_io::with_drop,
+    ui::editor::editor_styles,
+    ui::workspace::{self as ui, ARCHIVE, DOWNLOAD, FILE, FOLDER, SETTINGS, TEXT},
     ui::{Palette, card, label},
 };
 
@@ -98,7 +99,7 @@ pub(super) fn page(state: Workspace, shown: Memo<bool>, width: Memo<f32>) -> Vie
                 .get()
                 .map(|change| confirm(state, Palette::current(), change))
         }));
-    ui::with_drop(page, "compiled-workspace", state.io, move |files| {
+    with_drop(page, "compiled-workspace", state.io, move |files| {
         state.load(files)
     })
 }

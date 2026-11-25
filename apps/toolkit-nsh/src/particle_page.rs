@@ -5,9 +5,9 @@ use particle_tool::model::{self, ParticleDocument, TrackSummary};
 use crate::{
     animation_page::{self as surface, IMAGE, PLUS, TRASH, VERSIONS},
     animation_workspace::{Model, Selection, Tab, Workspace},
-    converter::{self as ui, CODE, DOWNLOAD, FILE, FOLDER, Tone},
-    rsb_page::live_rows,
-    ui::{Palette, button, card, label},
+    file_io::Tone,
+    ui::workspace::{self as ui, CODE, DOWNLOAD, FILE, FOLDER},
+    ui::{Palette, button, card, label, list::live_rows},
 };
 
 const EMITTER: &str = "M12 3v5m0 8v5M3 12h5m8 0h5M5.5 5.5 9 9m6 6 3.5 3.5m0-13L15 9m-6 6-3.5 3.5";

@@ -52,6 +52,19 @@ fn install_impl(selector: &'static str, dismiss: Option<Box<dyn Fn()>>) -> Optio
             return;
         }
         if escape && let Some(dismiss) = &dismiss {
+            // Select/Menu popups are portalled alongside the panel. A pointer
+            // can open one without moving focus from the panel's close button,
+            // so check its triggers before taking Escape from the NSH host.
+            if panel
+                .query_selector(
+                    "[aria-expanded='true'][aria-haspopup]:not([aria-haspopup='false'])",
+                )
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return;
+            }
             // The Web host blurs a focused text input on Escape before
             // dismissing some modal configurations. A resource sheet uses
             // the first Escape to close, even with its regex field focused.

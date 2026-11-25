@@ -91,7 +91,6 @@ jobs:
       AR_wasm32_unknown_unknown: llvm-ar
       LIBGL_ALWAYS_SOFTWARE: '1'
       WEB_DIST: target/nsh-web-pages/${{ github.event.repository.name }}
-      UI_TEST_URL: http://127.0.0.1:8097/${{ github.event.repository.name }}/
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -151,12 +150,5 @@ jobs:
 
       - name: Test the packaged site under its Pages path
         run: |
-          python3 -m http.server 8097 --bind 127.0.0.1 --directory "$(dirname "$WEB_DIST")" &
-          server=$!
-          trap 'kill "$server"' EXIT
-          for _ in $(seq 1 40); do
-            if curl -fsS "$UI_TEST_URL" >/dev/null; then break; fi
-            sleep 0.5
-          done
-          curl -fsS "$UI_TEST_URL" >/dev/null
-          bash scripts/ui-tests/test-nsh-web.sh
+          node --test scripts/ui-tests/web-test-config.test.cjs
+          bash scripts/ui-tests/test-nsh-web.sh all --dist "$WEB_DIST"

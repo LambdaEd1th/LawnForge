@@ -1,12 +1,7 @@
 use nsh_core::prelude::*;
 use toolkit_ui::{ToolFile, ToolKind};
 
-use crate::{pam_page::pam_page, pam_workspace::PamWorkspace};
-
 use crate::{
-    archive_model::Kind as ArchiveKind,
-    archive_page,
-    archive_workspace::Workspace as ArchiveWorkspace,
     bnk_page,
     bnk_workspace::Workspace as BnkWorkspace,
     compiled_page, compiled_workspace,
@@ -20,17 +15,19 @@ use crate::{
     particle_page::{self, ParticleWorkspace},
     preferences, reanim_page,
     reanim_workspace::ReanimWorkspace,
-    rsb_page::rsb_page,
-    rsb_patch_page, rsb_patch_workspace, rsb_preview,
-    rsb_workspace::RsbWorkspace,
-    rton_page::rton_page,
-    rton_workspace::RtonWorkspace,
+    rsb_patch_page, rsb_patch_workspace,
     settings::{self, Settings},
     smf_page::{self, SmfWorkspace},
     tool_registry::TOOLS,
     ui::{Palette, button, icon, island, label},
     wem_page,
     wem_workspace::Workspace as WemWorkspace,
+    workspaces::archives::{
+        Kind as ArchiveKind, Workspace as ArchiveWorkspace, page as archive_page,
+    },
+    workspaces::pam::{PamWorkspace, pam_page},
+    workspaces::rsb::{RsbWorkspace, preview_overlay, rsb_page},
+    workspaces::rton::{RtonWorkspace, rton_page},
 };
 
 mod sidebar;
@@ -73,7 +70,7 @@ impl Shell {
             self.pam.stop();
             #[cfg(target_arch = "wasm32")]
             if self.route.get_untracked() == AppRoute::Pam {
-                self.pam.stage.park();
+                self.pam.park_stage();
             }
         }
         self.route.set(route);
@@ -99,10 +96,10 @@ impl Shell {
             ToolKind::Reanim => {
                 self.reanim.io.busy.get() || self.reanim.discard.with(Option::is_some)
             }
-            ToolKind::Pak => self.pak.io.busy.get() || self.pak.dialog.with(Option::is_some),
-            ToolKind::Dzip => self.dzip.io.busy.get() || self.dzip.dialog.with(Option::is_some),
+            ToolKind::Pak => self.pak.handoff_blocked(),
+            ToolKind::Dzip => self.dzip.handoff_blocked(),
             ToolKind::Rton => self.rton.busy.get(),
-            ToolKind::Pam => self.pam.busy.get(),
+            ToolKind::Pam => self.pam.is_busy(),
             ToolKind::CompiledText => self.compiled.io.busy.get(),
         }
     }
@@ -418,12 +415,10 @@ pub(crate) fn shell() -> impl IntoElement {
                                         .into_element()
                                 }
                                 AppRoute::Pak => {
-                                    archive_page::page(shell.pak, palette, content_width)
-                                        .into_element()
+                                    archive_page(shell.pak, palette, content_width).into_element()
                                 }
                                 AppRoute::Dzip => {
-                                    archive_page::page(shell.dzip, palette, content_width)
-                                        .into_element()
+                                    archive_page(shell.dzip, palette, content_width).into_element()
                                 }
                                 AppRoute::Wem => {
                                     wem_page::page(shell.wem, palette, content_width).into_element()
@@ -455,11 +450,7 @@ pub(crate) fn shell() -> impl IntoElement {
                 return None;
             }
             let tab = shell.rsb.active.get()?;
-            Some(rsb_preview::overlay(
-                tab,
-                Palette::current(),
-                preview_narrow,
-            ))
+            Some(preview_overlay(tab, Palette::current(), preview_narrow))
         }))
         .child(dynamic(move || {
             shell.settings.visible.get().then(|| {

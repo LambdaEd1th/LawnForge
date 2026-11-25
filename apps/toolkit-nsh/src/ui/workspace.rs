@@ -1,0 +1,389 @@
+//! Shared visual primitives for document workspaces.
+
+use nsh_base::{SliderValue, slider};
+use nsh_core::prelude::*;
+
+use crate::{
+    file_io::{FileIo, Tone},
+    tool_drawer::ToolDrawer,
+    ui::{Palette, button, card, icon, label},
+};
+
+pub const FILE: &str = "M6 3h8l4 4v14H6V3Zm8 0v5h4";
+pub const FOLDER: &str = "M3 7V5h7l2 2h9v12H3V7Z";
+pub const ARCHIVE: &str = "M4 7h16v13H4V7Zm-1-3h18v3H3V4Zm6 7h6";
+pub const DOWNLOAD: &str = "M12 3v12m0 0 5-5m-5 5-5-5M4 19h16";
+pub const SETTINGS: &str = "M4 7h16M4 17h16M8 4v6m8 4v6";
+pub const CODE: &str = "M9 6L3 12L9 18M15 6L21 12L15 18M14 4L10 20";
+pub const SHIELD: &str = "M12 3 5 6v6c0 5 7 9 7 9s7-4 7-9V6l-7-3Zm-3 9 2 2 4-4";
+pub const TEXT: &str = "M5 3h14v18H5V3Zm3 5h8m-8 4h8m-8 4h5";
+const PLUS: &str = "M12 5v14M5 12h14";
+const CLOSE: &str = "m6 6 12 12M18 6 6 18";
+
+pub fn frame(width: f32, inset: f32) -> View {
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .pl(px(if width < 720.0 { 8.0 } else { inset }))
+        .pr(px(if width < 720.0 { 8.0 } else { 12.0 }))
+        .py(px(10.0))
+        .gap(px(9.0))
+}
+
+pub fn drawer_frame(width: f32, inset: f32, drawer: ToolDrawer) -> View {
+    let resting = if width < 720.0 { 8.0 } else { inset };
+    // These pages mount the drawer 12 points left of the padded frame.
+    frame(width, inset)
+        .element_ref(&drawer.content_ref())
+        .pl(move || drawer.content_padding(width, resting, -12.0))
+}
+
+pub fn workspace_card(palette: Palette, io: FileIo, prompt: &'static str) -> View {
+    card(palette, 23.0)
+        .flex_1()
+        .min_h(px(0.0))
+        .overflow_hidden()
+        .child(when(
+            move || io.drag_over.get(),
+            move || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .z_index(10)
+                    .pointer_events(PointerEvents::None)
+                    .bg(rgba((palette.card << 8) | 0xee))
+                    .items_center()
+                    .justify_center()
+                    .child(icon(FOLDER, palette.accent_text, 30.0))
+                    .child(label(prompt, 15.0, 720, palette.accent_text).text_center())
+            },
+        ))
+}
+
+pub fn status(io: FileIo, palette: Palette) -> View {
+    view().px(px(12.0)).flex_shrink_0().child(dynamic(move || {
+        io.status.get().map(|(message, tone)| {
+            let color = match tone {
+                Tone::Normal => palette.muted,
+                Tone::Warning => palette.warning,
+                Tone::Error => palette.error,
+            };
+            label(message, 11.0, 580, color)
+                .py(px(7.0))
+                .number_of_lines(2)
+                .role(if tone == Tone::Error {
+                    AccessibilityRole::Alert
+                } else {
+                    AccessibilityRole::Summary
+                })
+        })
+    }))
+}
+
+pub fn tab_row(palette: Palette) -> View {
+    view()
+        .flex_row()
+        .gap(px(4.0))
+        .h(px(34.0))
+        .items_center()
+        .border_b_1()
+        .border_color(rgb(palette.border))
+        .role(AccessibilityRole::Tablist)
+}
+
+pub fn file_tab(
+    palette: Palette,
+    name: String,
+    selected: bool,
+    dirty: bool,
+    activate: impl Fn() + 'static,
+    close: impl Fn() + 'static,
+) -> View {
+    let close_name = format!("关闭 {name}");
+    card(palette, 8.0)
+        .w(px(240.0))
+        .h(px(31.0))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .px(px(8.0))
+        .bg(rgb(if selected {
+            palette.control_hover
+        } else {
+            palette.control
+        }))
+        .child(
+            button(name.clone(), activate)
+                .role(AccessibilityRole::Tab)
+                .focusable(true)
+                .accessibility_state(AccessibilityState {
+                    selected,
+                    ..Default::default()
+                })
+                .h_full()
+                .flex_1()
+                .min_w(px(0.0))
+                .justify_start()
+                .child(dot(if selected {
+                    palette.accent
+                } else {
+                    palette.faint
+                }))
+                .child(label(name, 11.0, 650, palette.ink).number_of_lines(1))
+                .child(dirty.then(|| dot(palette.warning))),
+        )
+        .child(
+            button(close_name, close)
+                .h_full()
+                .w(px(22.0))
+                .focusable(true)
+                .child(icon(CLOSE, palette.muted, 11.0)),
+        )
+        .child(selected.then(|| {
+            view()
+                .absolute()
+                .left(px(8.0))
+                .right(px(8.0))
+                .bottom(px(0.0))
+                .h(px(2.0))
+                .rounded(px(1.0))
+                .bg(rgb(palette.accent))
+                .pointer_events(PointerEvents::None)
+        }))
+}
+
+fn dot(color: u32) -> View {
+    view()
+        .w(px(6.0))
+        .h(px(6.0))
+        .rounded(px(3.0))
+        .flex_shrink_0()
+        .bg(rgb(color))
+}
+
+pub fn add_tab(palette: Palette, select_file: impl Fn() + 'static) -> View {
+    button("打开文件", select_file)
+        .h(px(30.0))
+        .w(px(30.0))
+        .focusable(true)
+        .rounded(px(9.0))
+        .bg(rgb(palette.control))
+        .child(icon(PLUS, palette.muted, 15.0))
+}
+
+pub fn action(
+    palette: Palette,
+    title: &'static str,
+    glyph: Option<&'static str>,
+    strong: bool,
+    action: impl Fn() + 'static,
+) -> View {
+    let ink = if strong {
+        if palette.dark {
+            palette.accent_text
+        } else {
+            0x00584e
+        }
+    } else {
+        palette.ink
+    };
+    button(title, action)
+        .h(px(34.0))
+        .px(px(10.0))
+        .gap(px(6.0))
+        .focusable(true)
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(rgb(if strong {
+            palette.accent
+        } else {
+            palette.border
+        }))
+        .bg(rgb(if strong {
+            palette.accent_soft
+        } else {
+            palette.control
+        }))
+        .hover(|s| s.opacity(0.85))
+        .disabled_style(|s| s.opacity(0.45))
+        .child(glyph.map(|glyph| icon(glyph, ink, 14.0)))
+        .child(label(title, 11.0, 650, ink).number_of_lines(1))
+}
+
+pub fn segment(
+    palette: Palette,
+    title: &'static str,
+    selected: bool,
+    action: impl Fn() + 'static,
+) -> View {
+    button(title, action)
+        .h(px(30.0))
+        .min_w(px(0.0))
+        .flex_1()
+        .focusable(true)
+        .rounded(px(8.0))
+        .px(px(6.0))
+        .bg(rgb(if selected {
+            palette.accent_soft
+        } else {
+            palette.control
+        }))
+        .child(
+            label(
+                title,
+                11.0,
+                650,
+                if selected {
+                    palette.accent_text
+                } else {
+                    palette.muted
+                },
+            )
+            .number_of_lines(1),
+        )
+}
+
+pub fn badge(palette: Palette, glyph: &'static str, size: f32) -> View {
+    view()
+        .h(px(size))
+        .w(px(size))
+        .flex_shrink_0()
+        .rounded(px(size * 0.31))
+        .items_center()
+        .justify_center()
+        .bg(rgb(palette.accent_soft))
+        .child(icon(glyph, palette.accent_text, size * 0.46))
+}
+
+pub fn panel_heading(
+    palette: Palette,
+    eyebrow: &'static str,
+    title: &'static str,
+    glyph: &'static str,
+) -> View {
+    view()
+        .flex_row()
+        .gap(px(6.0))
+        .items_center()
+        .justify_between()
+        .flex_shrink_0()
+        .child(
+            view()
+                .gap(px(3.0))
+                .child(kicker(palette, eyebrow))
+                .child(label(title, 13.0, 700, palette.ink)),
+        )
+        .child(badge(palette, glyph, 30.0))
+}
+
+pub fn kicker(palette: Palette, title: &'static str) -> Text {
+    label(title, 9.0, 760, palette.accent_text).letter_spacing(px(1.4))
+}
+
+pub fn metric(
+    palette: Palette,
+    name: &'static str,
+    value: String,
+    glyph: Option<&'static str>,
+    narrow: bool,
+) -> View {
+    card(palette, 14.0)
+        .bg(rgb(palette.surface))
+        .h(px(53.0))
+        .flex_1()
+        .min_w(px(if narrow { 103.0 } else { 0.0 }))
+        .px(px(10.0))
+        .flex_row()
+        .items_center()
+        .gap(px(9.0))
+        .child(glyph.map(|glyph| badge(palette, glyph, 30.0)))
+        .child(
+            view()
+                .min_w(px(0.0))
+                .gap(px(1.0))
+                .child(label(name, 10.0, 540, palette.muted))
+                .child(label(value, 12.0, 710, palette.ink).number_of_lines(1)),
+        )
+}
+
+pub fn fact(palette: Palette, key: &'static str, value: String) -> View {
+    view()
+        .flex_row()
+        .justify_between()
+        .items_center()
+        .gap(px(6.0))
+        .py(px(5.0))
+        .border_t_1()
+        .border_color(rgb(palette.border))
+        .child(label(key, 10.0, 520, palette.muted).flex_shrink_0())
+        .child(
+            label(value, 10.0, 560, palette.muted)
+                .min_w(px(0.0))
+                .text_right()
+                .number_of_lines(1),
+        )
+}
+
+pub fn level(
+    palette: Palette,
+    title: &'static str,
+    value: impl Fn() -> u32 + Copy + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    change: impl Fn(u32) + 'static,
+) -> View {
+    view()
+        .gap(px(4.0))
+        .child(
+            view()
+                .flex_row()
+                .justify_between()
+                .child(label(title, 11.0, 590, palette.muted))
+                .child(dynamic(move || {
+                    label(value().to_string(), 11.0, 680, palette.accent_text)
+                })),
+        )
+        .child(
+            slider()
+                .min(0.0)
+                .max(9.0)
+                .step(1.0)
+                .value(move || SliderValue::Single(value() as f64))
+                .disabled(disabled)
+                .accessibility_label(title)
+                .track_style(|style| style.h(px(20.0)).px(px(2.0)).justify_center())
+                .indicator_style(|style| {
+                    style
+                        .h(px(7.0))
+                        .rounded(px(4.0))
+                        .bg(rgb(palette.control_hover))
+                })
+                .range_style(|style| style.rounded(px(4.0)).bg(rgb(palette.accent)))
+                .thumb_style(|style| {
+                    style
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .rounded(px(7.0))
+                        .bg(rgb(palette.accent))
+                })
+                .on_change(move |value: &SliderValue| {
+                    if let SliderValue::Single(number) = value {
+                        change(number.round().clamp(0.0, 9.0) as u32);
+                    }
+                }),
+        )
+}
+
+pub fn units(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let (mut value, mut unit) = (bytes as f64, 0);
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.2} {}", UNITS[unit])
+    }
+}

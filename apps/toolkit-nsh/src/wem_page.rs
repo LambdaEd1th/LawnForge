@@ -4,9 +4,9 @@ use wem_audio_worker::ExportTarget;
 use wem_tool::model::{self, TargetOption};
 
 use crate::{
-    archive_forms,
-    converter::{self as ui, CODE, DOWNLOAD, FILE, Tone},
-    ui::{Palette, button, card, icon, label},
+    file_io::{Tone, with_drop},
+    ui::workspace::{self as ui, CODE, DOWNLOAD, FILE},
+    ui::{Palette, button, card, form::select_field_with_disabled, icon, label},
     wem_playback::{BARS, Playback},
     wem_workspace::{Document, Tab, Workspace},
 };
@@ -87,7 +87,7 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
                     .child(label(message, 10.0, 545, palette.muted).number_of_lines(2))
             })
         }));
-    ui::with_drop(page, "wem-workspace", state.io, move |files| {
+    with_drop(page, "wem-workspace", state.io, move |files| {
         state.drop_files(files)
     })
 }
@@ -870,7 +870,7 @@ fn converter(state: Workspace, tab: Tab, doc: &Document, palette: Palette) -> Vi
         .test_id("wem-converter")
         .p(px(16.0))
         .child(ui::panel_heading(palette, "CONVERT", "转换与导出", CONVERT))
-        .child(archive_forms::field_with_disabled(
+        .child(select_field_with_disabled(
             palette,
             "输出格式",
             move || {

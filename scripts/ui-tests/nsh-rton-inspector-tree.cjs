@@ -210,6 +210,12 @@ async function testTree(page) {
   await h.load(first, source);
   const mountedEditor = await h.editor.elementHandle();
   await h.open();
+  // Opening mounts the sheet before its slide and scale are finished.
+  await page.waitForFunction(() => {
+    const box = document.querySelector('[data-testid="rton-inspector-sheet"]')?.getBoundingClientRect();
+    return box && Math.abs(box.left - 1038) <= 2 && Math.abs(box.width - 390) <= 2
+      && Math.abs(box.top - 88) <= 4 && Math.abs(box.bottom - 948) <= 4;
+  });
   const desktop = await h.sheet.boundingBox();
   assert.ok(Math.abs(desktop.x - 1038) <= 2 && Math.abs(desktop.width - 390) <= 2
     && Math.abs(desktop.y - 88) <= 4 && Math.abs(desktop.y + desktop.height - 948) <= 4,
@@ -281,7 +287,9 @@ async function testTree(page) {
   const compactHeight = async height => {
     await page.waitForFunction(height => {
       const box = document.querySelector('[data-testid="rton-inspector-sheet"]')?.getBoundingClientRect();
-      return box && Math.abs(box.height - height) <= 10;
+      const gap = innerHeight - box?.bottom;
+      return box && Math.abs(box.height - height) <= 10 && Math.abs(box.left) <= 2
+        && Math.abs(box.width - innerWidth) <= 2 && gap >= 6 && gap <= 16;
     }, height);
     const box = await h.sheet.boundingBox();
     const gap = 844 - box.y - box.height;

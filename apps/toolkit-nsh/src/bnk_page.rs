@@ -7,10 +7,13 @@ use nsh_core::{keymap::Keystroke, prelude::*};
 
 use crate::{
     bnk_workspace::{Tab, Workspace},
-    converter::{self as ui, DOWNLOAD, FILE, FOLDER, SHIELD, Tone},
-    rsb_page::{dialog_layer, input_field, live_rows},
-    rton_page::editor_styles,
-    ui::{Palette, button, card, icon, label},
+    file_io::{Tone, with_drop},
+    ui::editor::editor_styles,
+    ui::workspace::{self as ui, DOWNLOAD, FILE, FOLDER, SHIELD},
+    ui::{
+        Palette, button, card, dialog::dialog_layer, form::input_field, icon, label,
+        list::live_rows,
+    },
 };
 
 const BANK: &str = "M3 8l9-5 9 5H3Zm2 2v8m5-8v8m4-8v8m5-8v8M3 20h18";
@@ -81,7 +84,7 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32, height: Memo<
         .child(dynamic(move || {
             state.discard.get().map(|tab| discard(state, tab, palette))
         }));
-    ui::with_drop(page, "bnk-workspace", state.io, move |files| {
+    with_drop(page, "bnk-workspace", state.io, move |files| {
         state.drop_files(files)
     })
 }

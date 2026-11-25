@@ -6,8 +6,8 @@ use rsb_patch_worker::{ApplyRequest, CreateRequest, InspectRequest, PatchMode, P
 use toolkit_ui::{ToolFile, push_application_log};
 
 use crate::{
-    archive_io::Input as OpenInput,
-    converter::{self, ExportOutcome, FileIo, SelectedFile, Tone, log_file_name},
+    file_io::{ExportOutcome, FileIo, Tone, log_file_name},
+    platform::files::{Input as OpenInput, SelectedFile, read_file, save_file},
     tool_drawer::ToolDrawer,
 };
 
@@ -76,7 +76,7 @@ impl Input {
 
     async fn read(self) -> Result<(String, Vec<u8>), String> {
         match &self.0.data {
-            InputData::Selected(file) => converter::read_file(file.clone()).await,
+            InputData::Selected(file) => read_file(file.clone()).await,
             InputData::Memory(bytes) => Ok((self.0.name.clone(), bytes.to_vec())),
         }
     }
@@ -397,13 +397,9 @@ impl Workspace {
                             mode,
                         })
                         .await?;
-                        let saved = converter::save_file(
-                            &applied.name,
-                            "RSB Archive",
-                            &["rsb"],
-                            applied.data.into(),
-                        )
-                        .await?;
+                        let saved =
+                            save_file(&applied.name, "RSB Archive", &["rsb"], applied.data.into())
+                                .await?;
                         if saved {
                             let name = log_file_name(&applied.name);
                             push_application_log(

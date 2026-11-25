@@ -19,7 +19,7 @@ use toolkit_ui::{application_log_lines, clear_application_logs, push_application
 use crate::{
     i18n::{self, I18n, LANGUAGES},
     preferences::{self, Preference},
-    rton_page::editor_styles,
+    ui::editor::editor_styles,
     ui::{Palette, button, card, icon, label},
 };
 

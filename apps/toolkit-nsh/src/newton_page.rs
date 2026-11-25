@@ -9,11 +9,14 @@ use nsh_base::{
 use nsh_core::{keymap::Keystroke, prelude::*};
 
 use crate::{
-    converter::{self as ui, CODE, DOWNLOAD, FILE, FOLDER, SHIELD, Tone},
+    file_io::{Tone, with_drop},
     newton_inspector,
     newton_workspace::{Tab, Workspace},
-    rsb_page::{dialog_layer, input_field, live_rows},
-    ui::{Palette, button, card, icon, label},
+    ui::workspace::{self as ui, CODE, DOWNLOAD, FILE, FOLDER, SHIELD},
+    ui::{
+        Palette, button, card, dialog::dialog_layer, form::input_field, icon, label,
+        list::live_rows,
+    },
 };
 
 pub(super) const GROUP: &str = "M3 8 12 3l9 5-9 5-9-5Zm0 4 9 5 9-5M3 16l9 5 9-5";
@@ -81,7 +84,7 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
         .child(dynamic(move || {
             state.discard.get().map(|tab| discard(state, tab, palette))
         }));
-    ui::with_drop(frame, "newton-workspace", state.io, move |files| {
+    with_drop(frame, "newton-workspace", state.io, move |files| {
         state.drop_files(files)
     })
 }

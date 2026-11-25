@@ -1,6 +1,14 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nsh_core::prelude::*;
 
+pub(crate) mod controls;
+pub(crate) mod dialog;
+pub(crate) mod editor;
+pub(crate) mod form;
+pub(crate) mod list;
+pub(crate) mod tree;
+pub(crate) mod workspace;
+
 /// Semantic colors matched to the legacy toolkit palette on each platform.
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
@@ -105,6 +113,8 @@ pub(crate) fn button(label_text: impl Into<SharedString>, action: impl Fn() + 's
 pub(crate) fn icon(path: &str, color: u32, size: f32) -> Svg {
     icon_with_stroke(path, color, size, 1.8)
 }
+
+pub(crate) const CHEVRON_UP: &str = "m5 15 7-7 7 7";
 
 pub(crate) fn icon_with_stroke(path: &str, color: u32, size: f32, stroke: f32) -> Svg {
     let markup = format!(

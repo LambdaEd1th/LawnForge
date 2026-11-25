@@ -35,7 +35,10 @@ record or change the toolkit's language or theme.
 ```text
 apps/toolkit-nsh/         Native Shell application for desktop and Web
   locales/*.toml         NSH translation sources, one file per language
-  src/                   Application shell, preferences, and tool workspaces
+  src/shell*             Navigation and retained workspace routing
+  src/workspaces/        PAM, RTON, RSB/RSG, and the shared PAK/DZip workspace
+  src/ui/                Shared NSH controls, forms, lists, dialogs, and workspace chrome
+  src/platform/         Platform file I/O; file_io.rs owns the reactive task state
 crates/formats/
   bnk-archive/            Public Wwise BNK reader/writer and embedded media API
   compiled-text/          Public Compiled Text reader/writer
@@ -58,6 +61,7 @@ crates/runtime/           Private application runtime crates
   rsb-patch/worker/       RSB patch worker
   rton/                   RTON editor core and worker
   smf/worker/             SMF processing worker
+  web-worker-client/      Shared browser request/response transport for converter Workers
   wem/worker/             WEM conversion worker
 crates/ui/
   toolkit-ui/             Shared application logs and cross-tool file handoff
@@ -90,6 +94,11 @@ toolkit-ui ------------------------------------> tool crates ──┘
 compile time, keeps their workspaces mounted while switching pages, and owns the
 single appearance preference. Tool-specific state never flows back into the app
 shell.
+
+The `workspaces` modules own their pages and document state. Shared NSH views
+belong in the app's `ui` modules rather than being imported from another tool's
+page. Ordinary file pick/read/save operations are separate from the scoped UI
+state and from the archive-specific range and streaming paths.
 
 Tool pages use the same composition: a floating toolbar for primary actions and
 one central workspace card for the format-specific workflow. NEWTON uses
@@ -292,14 +301,30 @@ Use a new output directory when building another copy of the site.
 On macOS, if `llvm-ar` is not installed system-wide, pass the one provided by
 `rustup component add llvm-tools`: `$(rustc --print target-libdir)/../bin/llvm-ar`.
 
-To test the packaged Web app (with that server still running):
+To test the packaged Web app:
 
 ```bash
 npm --prefix scripts/ui-tests ci
 (cd scripts/ui-tests && npx playwright install chromium webkit)
 bash scripts/ui-tests/build-nsh-fixtures.sh
+dist=target/nsh-web-pages/ed1ths-pvz-toolkit
+bash scripts/ui-tests/test-nsh-web.sh all --dist "$dist"
+```
+
+`--dist` starts a temporary loopback server at an unused port and serves the
+package under its directory name, like GitHub Pages. Omit `--dist` to use a
+server that is already running; pass its package base path with a trailing `/`:
+
+```bash
 UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ bash scripts/ui-tests/test-nsh-web.sh
 ```
+
+The default `all` runs all suites on Chromium and WebKit, just as CI does.
+Use `smoke`, `rsb`, or `rton` for a smaller group, or pass a suite name such as
+`nsh-context-menu-parity`. `--list` prints the suite groups. Set
+`NSH_TEST_BROWSER=chromium` or `webkit` to use one engine (`NSH_TEST_ENGINE`
+is an alias). If you generate fixtures with a custom `NSH_FIXTURE_ROOT`, pass
+the same value to the test command; the default is the repository's `target/`.
 
 The tool drawer tests cover desktop docking, the narrow-screen modal, and
 keyboard focus restoration. To review the default tool and shell pages against

@@ -6,9 +6,9 @@ use nsh_core::{element::create_root, prelude::*};
 use toolkit_ui::{ToolFile, ToolKind, push_application_log};
 
 use crate::{
-    archive_io::Input,
-    converter::{self, FileIo, SelectedFile, Tone},
+    file_io::{FileIo, Tone},
     open_in_tool::OpenInTool,
+    platform::files::{Input, SelectedFile, save_file},
     tool_drawer::ToolDrawer,
 };
 
@@ -384,7 +384,7 @@ impl Workspace {
             let name = format!("{}.wem", media.id);
             let result = async {
                 let bytes = selected_media(&doc, &media)?;
-                converter::save_file(&name, "Wwise WEM", &["wem"], Arc::from(bytes)).await
+                save_file(&name, "Wwise WEM", &["wem"], Arc::from(bytes)).await
             }
             .await;
             self.saved("EXTRACT_WEM", result, format!("已提取 {name}。"));
@@ -444,8 +444,7 @@ impl Workspace {
             let name = normalized_bnk_name(&doc.name);
             let result = async {
                 let bytes: Arc<[u8]> = processing::encode_bank(doc.bank.clone()).await?.into();
-                let saved =
-                    converter::save_file(&name, "Wwise SoundBank", &["bnk"], bytes.clone()).await?;
+                let saved = save_file(&name, "Wwise SoundBank", &["bnk"], bytes.clone()).await?;
                 if saved {
                     batch(|| {
                         tab.doc.set(Arc::new(doc.with_saved_bytes(bytes)));

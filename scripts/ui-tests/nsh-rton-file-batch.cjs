@@ -194,7 +194,8 @@ async function responsiveFileSheet(page) {
       const sheet = document.querySelector('[data-testid="rton-file-sheet"]');
       const box = sheet?.getBoundingClientRect();
       const gap = innerHeight - box?.bottom;
-      return box?.width > 0 && Math.abs(box.left) <= 2 && gap >= 6 && gap <= 16
+      return box && Math.abs(box.width - (compact ? innerWidth : 390)) <= 2
+        && Math.abs(box.left) <= 2 && gap >= 6 && gap <= 16
         && (compact ? box.top > 200 : box.top < 120);
     }, compact);
     const box = await sheet.boundingBox();

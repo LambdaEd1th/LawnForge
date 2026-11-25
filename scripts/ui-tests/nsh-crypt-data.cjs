@@ -131,9 +131,10 @@ async function roundTrip(engine, options) {
 }
 
 (async () => {
+  const selected = process.env.NSH_TEST_BROWSER || process.env.NSH_TEST_ENGINE;
   const channel = process.env.PLAYWRIGHT_CHROMIUM_CHANNEL;
-  await roundTrip(chromium, channel ? { channel } : {});
-  await roundTrip(webkit, {});
+  if (!selected || selected === 'chromium') await roundTrip(chromium, channel ? { channel } : {});
+  if (!selected || selected === 'webkit') await roundTrip(webkit, {});
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

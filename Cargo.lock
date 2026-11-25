@@ -509,13 +509,8 @@ version = "0.2.0"
 dependencies = [
  "compiled_text_worker",
  "futures-channel",
- "js-sys",
  "rayon",
- "serde",
- "serde-wasm-bindgen",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
+ "web-worker-client",
 ]
 
 [[package]]
@@ -3614,14 +3609,9 @@ name = "rsb-patch-tool"
 version = "0.2.0"
 dependencies = [
  "futures-channel",
- "js-sys",
  "rayon",
  "rsb_patch_worker",
- "serde",
- "serde-wasm-bindgen",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
+ "web-worker-client",
 ]
 
 [[package]]
@@ -4128,14 +4118,9 @@ name = "smf-tool"
 version = "0.2.0"
 dependencies = [
  "futures-channel",
- "js-sys",
  "rayon",
- "serde",
- "serde-wasm-bindgen",
  "smf_worker",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
+ "web-worker-client",
 ]
 
 [[package]]
@@ -5070,6 +5055,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-worker-client"
+version = "0.2.0"
+dependencies = [
+ "js-sys",
+ "serde",
+ "serde-wasm-bindgen",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5092,13 +5089,8 @@ name = "wem-tool"
 version = "0.2.0"
 dependencies = [
  "futures-channel",
- "js-sys",
  "rayon",
- "serde",
- "serde-wasm-bindgen",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
+ "web-worker-client",
  "wem_audio_worker",
 ]
 

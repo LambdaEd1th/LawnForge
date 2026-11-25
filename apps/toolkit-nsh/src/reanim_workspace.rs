@@ -5,7 +5,7 @@ use reanim_tool::model;
 
 use crate::{
     animation_workspace::{Model, Selection, Tab, Workspace},
-    converter::Tone,
+    file_io::Tone,
 };
 
 #[derive(Clone)]
@@ -273,7 +273,8 @@ impl Workspace<Document> {
     pub fn import_xfl(self) {
         #[cfg(not(target_arch = "wasm32"))]
         self.import_document(async {
-            let Some(path) = crate::archive_io::choose_directory("导入 REANIM XFL 目录").await?
+            let Some(path) =
+                crate::platform::files::choose_directory("导入 REANIM XFL 目录").await?
             else {
                 return Ok(None);
             };
@@ -303,7 +304,8 @@ impl Workspace<Document> {
     pub fn export_xfl(self, tab: ReanimTab) {
         #[cfg(not(target_arch = "wasm32"))]
         self.export_directory(tab, move |model, name| async move {
-            let Some(parent) = crate::archive_io::choose_directory("选择 XFL 输出位置").await?
+            let Some(parent) =
+                crate::platform::files::choose_directory("选择 XFL 输出位置").await?
             else {
                 return Ok(None);
             };

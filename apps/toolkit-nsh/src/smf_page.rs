@@ -9,11 +9,9 @@ use toolkit_ui::{ToolFile, push_application_log};
 const LOG: &str = "SMF";
 
 use crate::{
-    archive_io::Input,
-    converter::{
-        self as ui, ARCHIVE, CODE, DOWNLOAD, ExportOutcome, FILE, FOLDER, FileIo, SETTINGS, SHIELD,
-        SelectedFile, Tone, log_file_name,
-    },
+    file_io::{ExportOutcome, FileIo, Tone, log_file_name, with_drop},
+    platform::files::{Input, SelectedFile},
+    ui::workspace::{self as ui, ARCHIVE, CODE, DOWNLOAD, FILE, FOLDER, SETTINGS, SHIELD},
     ui::{Palette, card, icon, label},
 };
 
@@ -275,7 +273,7 @@ pub fn page(state: SmfWorkspace, palette: Palette, width: f32) -> View {
                 }))
                 .child(ui::status(state.io, palette).test_id("smf-status")),
         );
-    ui::with_drop(page, "smf-workspace", state.io, move |files| {
+    with_drop(page, "smf-workspace", state.io, move |files| {
         state.load(files)
     })
 }

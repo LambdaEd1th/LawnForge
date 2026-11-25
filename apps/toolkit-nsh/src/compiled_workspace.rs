@@ -8,7 +8,10 @@ use compiled_text_worker::{DecodeRequest, DocumentMetadata, EncodeRequest, Heade
 use nsh_core::{element::create_root, prelude::*};
 use toolkit_ui::{ToolFile, push_application_log};
 
-use crate::converter::{self, FileIo, SelectedFile, Tone, log_file_name};
+use crate::{
+    file_io::{FileIo, Tone, log_file_name},
+    platform::files::{SelectedFile, read_file},
+};
 
 const MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
 const LOG: &str = "COMPILED-TEXT";
@@ -157,7 +160,7 @@ impl Workspace {
             let mut count = 0;
             let mut failures = Vec::new();
             for file in files {
-                match converter::read_file(file).await {
+                match read_file(file).await {
                     Ok((name, bytes)) => {
                         self.append_opened(name, bytes);
                         count += 1;

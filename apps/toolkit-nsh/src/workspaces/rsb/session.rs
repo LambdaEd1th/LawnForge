@@ -1,0 +1,943 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    sync::{Arc, atomic::AtomicBool},
+};
+
+use nsh_core::{
+    element::{SignalEquals, create_root, signal_with},
+    prelude::*,
+};
+use rsb_tool::{
+    archive_save,
+    domain::{
+        ArchiveDocument, BrowserLocation, PacketDocument, RowSelection, archive_path_components,
+        format_bytes,
+    },
+    editing::{self, AddedFile, PacketEdits, RemovedPackets},
+    packet_edit::VirtualDirectories,
+    preview::{PreviewAsset, PtxPreview, PtxPreviewState},
+    processing,
+    resource_actions::{self, ResourceReader},
+    resource_browser::{BrowserSelection, DirectoryIndex, NavigationHistory},
+    resource_edit::ResourceDraft,
+    resources::{ResourceCatalog, ResourceLocation, normalize_path},
+    view_model::BrowserSort,
+};
+use toolkit_ui::{ToolFile, ToolKind, push_application_log};
+
+use super::{
+    catalog,
+    file_navigation::{Bookmark, Clicks, History, Selection, Visit},
+    preview_geometry::Viewport,
+    texture_dialog::{AttributeForm, AttributesDialog, ImportDraft},
+};
+use crate::{file_io::Tone, open_in_tool::OpenInTool, tool_drawer::ToolDrawer};
+
+mod extraction;
+mod files;
+mod images;
+mod packet_edits;
+mod resources;
+
+#[cfg(not(target_arch = "wasm32"))]
+type ArchiveInput = std::path::PathBuf;
+#[cfg(target_arch = "wasm32")]
+type ArchiveInput = web_sys::File;
+
+enum OpenInput {
+    Selected(ArchiveInput),
+    Extracted(ToolFile),
+}
+
+fn archive_log(tone: Tone, message: &'static str) {
+    // Keep logs useful for a status report without copying codec errors,
+    // internal resource names, or paths from the inline UI notices.
+    let level = match tone {
+        Tone::Normal => "INFO",
+        Tone::Warning => "WARN",
+        Tone::Error => "ERROR",
+    };
+    push_application_log("RSB", level, "ARCHIVE", message);
+}
+
+pub(super) fn packet_file_tool(path: &str) -> Option<(ToolKind, &'static str)> {
+    let kind = ToolKind::from_path(path)?;
+    let label = match kind {
+        ToolKind::Newton => "在 NEWTON Manifest 中打开",
+        ToolKind::Rton => "在 RTON Editor 中打开",
+        ToolKind::Wem => "在 WEM Audio 中打开",
+        ToolKind::Particle => "在 Particle 中打开",
+        ToolKind::Reanim => "在 REANIM 中打开",
+        _ => return None,
+    };
+    Some((kind, label))
+}
+
+#[derive(Clone)]
+pub(crate) struct ArchiveSnapshot {
+    pub document: Arc<ArchiveDocument>,
+    pub edits: PacketEdits,
+    pub removed: RemovedPackets,
+    pub(super) ptx: Vec<rsb_archive::RsbPtxInfo>,
+}
+
+impl ArchiveSnapshot {
+    fn new(document: ArchiveDocument) -> Self {
+        Self {
+            ptx: document.ptx_infos.as_ref().clone(),
+            document: Arc::new(document),
+            edits: PacketEdits::new(),
+            removed: RemovedPackets::new(),
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        !self.edits.is_empty()
+            || !self.removed.is_empty()
+            || self.document.metadata_override.is_some()
+            || self.ptx != *self.document.ptx_infos
+    }
+
+    fn archive_edit(&self) -> rsb_archive::RsbArchiveEdit {
+        editing::archive_edit(
+            &self.edits,
+            &self.removed,
+            self.document.packets.len(),
+            &self.ptx,
+            &self.document.ptx_infos,
+        )
+    }
+
+    pub(super) fn presentation_archive(&self) -> Arc<ArchiveDocument> {
+        let mut document = self.document.as_ref().clone();
+        document.ptx_infos = Arc::new(self.ptx.clone());
+        Arc::new(document)
+    }
+
+    fn reader(&self) -> ResourceReader {
+        ResourceReader::new(
+            self.presentation_archive(),
+            self.edits.clone(),
+            self.removed.clone(),
+        )
+    }
+}
+
+pub(crate) struct CatalogView {
+    pub catalog: Arc<ResourceCatalog>,
+    pub tree: DirectoryIndex,
+    pub sources: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Scan {
+    Idle,
+    Loading,
+    Ready(Arc<CatalogView>),
+    Failed(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FileDialogMode {
+    CreateDirectory,
+    Rename,
+    Delete,
+}
+
+#[derive(Clone)]
+pub(super) struct PacketFileDialog {
+    packet: Arc<PacketDocument>,
+    pub target: RowSelection,
+    pub mode: FileDialogMode,
+    pub path: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RsgEditMode {
+    Add,
+    Rename,
+    Properties,
+    Remove,
+}
+
+#[derive(Clone)]
+pub(super) struct RsgDialog {
+    pub mode: RsgEditMode,
+    pub index: Option<usize>,
+    pub name: String,
+    pub textures: u32,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct RsbImagePreview {
+    pub asset: PreviewAsset,
+    pub name: String,
+    pub dimensions: [u32; 2],
+    pub rendered: [u32; 2],
+    pub format: String,
+    pub apple_channel_order: bool,
+    pub footer: String,
+    source: PreviewSource,
+}
+
+#[derive(Clone, PartialEq)]
+enum PreviewSource {
+    Ptx {
+        packet_index: usize,
+        file_index: usize,
+    },
+    Png(Arc<Vec<u8>>),
+}
+
+impl RsbImagePreview {
+    fn texture(packet_index: usize, image: PtxPreview) -> Self {
+        let dimensions = [image.width, image.height];
+        let rendered = [image.rendered_width, image.rendered_height];
+        let mut footer = format!(
+            "PTX #{}  •  {}",
+            image.global_index,
+            format_bytes(image.payload_size as u64)
+        );
+        if dimensions != rendered {
+            footer.push_str(&format!("  •  预览 {} × {}", rendered[0], rendered[1]));
+        }
+        Self {
+            asset: image.asset,
+            name: image.name,
+            dimensions,
+            rendered,
+            format: image.format,
+            apple_channel_order: image.apple_channel_order,
+            footer,
+            source: PreviewSource::Ptx {
+                packet_index,
+                file_index: image.file_index,
+            },
+        }
+    }
+
+    fn resource(name: String, png: resource_actions::ResourcePng) -> Result<Self, String> {
+        let dimensions = [png.width, png.height];
+        Ok(Self {
+            asset: PreviewAsset::from_png(&png.bytes)?,
+            name,
+            dimensions,
+            rendered: dimensions,
+            format: "PNG".into(),
+            apple_channel_order: false,
+            footer: format!("{}  •  PNG", format_bytes(png.bytes.len() as u64)),
+            source: PreviewSource::Png(Arc::new(png.bytes)),
+        })
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum RsbPreview {
+    Loading {
+        name: String,
+        thumbnail: Option<RsbImagePreview>,
+    },
+    Ready(RsbImagePreview),
+    Failed {
+        name: String,
+        message: String,
+    },
+}
+
+impl RsbPreview {
+    pub fn image(&self) -> Option<&RsbImagePreview> {
+        match self {
+            Self::Loading { thumbnail, .. } => thumbnail.as_ref(),
+            Self::Ready(image) => Some(image),
+            Self::Failed { .. } => None,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Loading { name, .. } | Self::Failed { name, .. } => name,
+            Self::Ready(image) => &image.name,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RsbTab {
+    pub id: u64,
+    owner: Owner,
+    handoff: OpenInTool,
+    pub data: Signal<ArchiveSnapshot>,
+    pub scan: Signal<Scan>,
+    imports: Signal<catalog::Imports>,
+    scan_epoch: Signal<u64>,
+    pub history: Signal<NavigationHistory>,
+    pub expanded: Signal<BTreeSet<String>>,
+    pub query: Signal<String>,
+    pub group: Signal<String>,
+    pub kind: Signal<String>,
+    pub mapping: Signal<String>,
+    pub open_as: Signal<String>,
+    pub sort: Signal<BrowserSort>,
+    pub selection: Signal<BrowserSelection>,
+    pub grid: Signal<bool>,
+    pub details: Signal<bool>,
+    pub packet: Signal<Option<Arc<PacketDocument>>>,
+    pub file_selection: Signal<Option<RowSelection>>,
+    file_clicks: Signal<Clicks>,
+    pub(super) file_history: Signal<History>,
+    pub(super) file_scroll_y: Signal<Option<f32>>,
+    pub(super) file_route_revision: Signal<u64>,
+    pub(super) file_list: ElementRef,
+    pub(super) show_file_properties: Signal<bool>,
+    pub(super) file_preview: Signal<Option<PtxPreviewState>>,
+    file_preview_epoch: Signal<u64>,
+    pub(super) file_dialog: Signal<Option<PacketFileDialog>>,
+    pub(super) import_dialog: Signal<Option<ImportDraft>>,
+    pub(super) import_as_texture: Signal<bool>,
+    pub(super) attributes_dialog: Signal<Option<AttributesDialog>>,
+    pub(super) attributes_form: Signal<AttributeForm>,
+    pub(super) texture_encoding: Signal<String>,
+    pub(super) rsg_dialog: Signal<Option<RsgDialog>>,
+    pub(super) rsg_compression: Signal<String>,
+    pub(super) file_name: Signal<String>,
+    pub(super) file_error: Signal<Option<String>>,
+    pub packet_dir: Signal<Vec<String>>,
+    file_directories: Signal<BTreeMap<usize, VirtualDirectories>>,
+    pub packet_query: Signal<String>,
+    pub(super) file_kind: Signal<String>,
+    pub packet_sort: Signal<BrowserSort>,
+    pub operation: Signal<Option<&'static str>>,
+    pub export_cancel: Signal<Option<Arc<AtomicBool>>>,
+    pub notice: Signal<Option<(String, bool)>>,
+    pub draft: Signal<Option<ResourceDraft>>,
+    pub draft_error: Signal<Option<String>>,
+    pub replacement: Signal<Option<Arc<AddedFile>>>,
+    pub(super) preview: Signal<Option<RsbPreview>>,
+    pub(super) preview_viewport: Signal<Viewport>,
+    preview_task: Stored<Option<Spawned<()>>>,
+}
+
+impl PartialEq for RsbTab {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl RsbTab {
+    fn task(self, job: impl Future<Output = ()> + 'static) {
+        self.owner.run(|| drop(spawn(job)));
+    }
+
+    fn status(self, message: impl Into<String>, error: bool) {
+        self.notice.set(Some((message.into(), error)));
+    }
+
+    fn begin(self, operation: &'static str) -> bool {
+        if self.operation.get_untracked().is_some() {
+            return false;
+        }
+        batch(|| {
+            self.operation.set(Some(operation));
+            self.notice.set(None);
+        });
+        true
+    }
+
+    pub fn busy(self) -> bool {
+        self.operation.get().is_some()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RsbWorkspace {
+    owner: Owner,
+    handoff: OpenInTool,
+    pub tabs: Signal<Vec<RsbTab>>,
+    pub active: Signal<Option<RsbTab>>,
+    next: Signal<u64>,
+    pub opening: Signal<usize>,
+    chooser: Signal<bool>,
+    pub drag_over: Signal<bool>,
+    pub explorer: Signal<bool>,
+    pub drawer: ToolDrawer,
+    pub notice: Signal<Option<(String, bool)>>,
+    pub pending_close: Signal<Option<RsbTab>>,
+}
+
+impl RsbWorkspace {
+    pub fn new(handoff: OpenInTool) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        processing::set_worker_url(
+            "./assets/rsb/worker/rsb-worker.js?v=20261119-resource-image-v2",
+        );
+        let tabs = signal(Vec::<RsbTab>::new());
+        cleanup(move || {
+            for tab in tabs.get_untracked() {
+                tab.stop_export();
+                tab.owner.dispose();
+            }
+        });
+        Self {
+            owner: Owner::current(),
+            handoff,
+            tabs,
+            active: signal(None),
+            next: signal(0),
+            opening: signal(0),
+            chooser: signal(false),
+            drag_over: signal(false),
+            explorer: signal(false),
+            drawer: ToolDrawer::new(),
+            notice: signal(None),
+            pending_close: signal(None),
+        }
+    }
+
+    fn task(self, job: impl Future<Output = ()> + 'static) {
+        self.owner.run(|| drop(spawn(job)));
+    }
+
+    fn append(self, document: ArchiveDocument) {
+        let id = self.next.get_untracked();
+        self.next.set(id.wrapping_add(1));
+        let (_, tab) = self.owner.run(|| {
+            create_root(|| RsbTab {
+                id,
+                owner: Owner::current(),
+                handoff: self.handoff,
+                data: signal_with(ArchiveSnapshot::new(document), SignalEquals::Never),
+                scan: signal_with(Scan::Idle, SignalEquals::Never),
+                imports: signal_with(Default::default(), SignalEquals::Never),
+                scan_epoch: signal(0),
+                history: signal(NavigationHistory::default()),
+                expanded: signal(BTreeSet::from([String::new()])),
+                query: signal(String::new()),
+                group: signal(String::new()),
+                kind: signal(String::new()),
+                mapping: signal(String::new()),
+                open_as: signal(String::new()),
+                sort: signal(BrowserSort::default()),
+                selection: signal(BrowserSelection::default()),
+                grid: signal(false),
+                details: signal(true),
+                packet: signal(None),
+                file_selection: signal(None),
+                file_clicks: signal(Clicks::default()),
+                file_history: signal(History::default()),
+                file_scroll_y: signal(Some(0.0)),
+                file_route_revision: signal(0),
+                file_list: element_ref(),
+                show_file_properties: signal(false),
+                file_preview: signal(None),
+                file_preview_epoch: signal(0),
+                file_dialog: signal_with(None, SignalEquals::Never),
+                import_dialog: signal_with(None, SignalEquals::Never),
+                import_as_texture: signal(false),
+                attributes_dialog: signal_with(None, SignalEquals::Never),
+                attributes_form: signal(AttributeForm::default()),
+                texture_encoding: signal("metadata".into()),
+                rsg_dialog: signal_with(None, SignalEquals::Never),
+                rsg_compression: signal("2".into()),
+                file_name: signal(String::new()),
+                file_error: signal(None),
+                packet_dir: signal(Vec::new()),
+                file_directories: signal(BTreeMap::new()),
+                packet_query: signal(String::new()),
+                file_kind: signal("all".into()),
+                packet_sort: signal(BrowserSort::default()),
+                operation: signal(None),
+                export_cancel: signal_with(None, SignalEquals::Never),
+                notice: signal(None),
+                draft: signal_with(None, SignalEquals::Never),
+                draft_error: signal(None),
+                replacement: signal(None),
+                preview: signal(None),
+                preview_viewport: signal(Viewport::new([1.0; 2])),
+                preview_task: stored(None),
+            })
+        });
+        batch(|| {
+            self.tabs.update(|tabs| tabs.push(tab));
+            self.activate(tab);
+        });
+    }
+
+    pub fn activate(self, tab: RsbTab) {
+        batch(|| {
+            self.active.set(Some(tab));
+            self.notice.set(None);
+            if self.explorer.get_untracked() {
+                tab.ensure_scan();
+            }
+        });
+    }
+
+    pub fn show_resources(self, open: bool) {
+        batch(|| {
+            self.drawer.open.set(false);
+            self.explorer.set(open);
+            if open && let Some(tab) = self.active.get_untracked() {
+                tab.ensure_scan();
+            }
+        });
+    }
+
+    pub fn locate_resource(self, tab: RsbTab, location: ResourceLocation) {
+        if self.active.get_untracked() != Some(tab) || !tab.begin("正在定位资源文件…") {
+            return;
+        }
+        let snapshot = tab.data.get_untracked();
+        tab.task(async move {
+            let result = async {
+                let packet = if let Some(edited) = snapshot.edits.get(&location.packet_index) {
+                    edited.document.clone()
+                } else {
+                    Arc::new(
+                        processing::load_manifest_packet(snapshot.document, location.packet_index)
+                            .await?,
+                    )
+                };
+                let normalized = normalize_path(&location.path);
+                let index = packet
+                    .files
+                    .iter()
+                    .position(|file| file.path == location.path)
+                    .or_else(|| {
+                        packet
+                            .files
+                            .iter()
+                            .position(|file| normalize_path(&file.path) == normalized)
+                    })
+                    .ok_or("索引对应的文件不存在；请重新扫描资源清单")?;
+                let mut directory = archive_path_components(&packet.files[index].path);
+                directory.pop();
+                Ok::<_, String>((packet, index, directory))
+            }
+            .await;
+            if !tab.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                tab.operation.set(None);
+                match result {
+                    Ok((packet, index, directory)) => {
+                        tab.file_kind.set("all".into());
+                        let target = Bookmark {
+                            selection: Some(Selection::File(packet.files[index].path.clone())),
+                            location: BrowserLocation::Packet {
+                                packet_index: packet.record.index,
+                                directory,
+                            },
+                            ..Bookmark::default()
+                        };
+                        tab.visit_file_location(
+                            Visit::New,
+                            tab.file_bookmark(),
+                            target,
+                            Some(packet),
+                        );
+                        // A slow packet load may finish after the user switches
+                        // archive tabs. Don't change that other tab's view.
+                        if self.active.get_untracked() == Some(tab) {
+                            self.show_resources(false);
+                        }
+                        tab.status(
+                            format!("已定位 {} / {}", location.packet_name, location.path),
+                            false,
+                        );
+                    }
+                    Err(error) => tab.status(format!("定位失败：{error}"), true),
+                }
+            });
+        });
+    }
+
+    pub fn request_close(self, tab: RsbTab) {
+        if tab.busy() {
+            return;
+        }
+        if tab.data.with(ArchiveSnapshot::dirty) {
+            self.pending_close.set(Some(tab));
+        } else {
+            self.close(tab);
+        }
+    }
+
+    pub fn close(self, tab: RsbTab) {
+        batch(|| {
+            self.pending_close.set(None);
+            let mut successor = None;
+            self.tabs.update(|tabs| {
+                if let Some(index) = tabs.iter().position(|other| *other == tab) {
+                    tabs.remove(index);
+                    successor = tabs.get(index).or_else(|| tabs.last()).copied();
+                }
+            });
+            if self.active.get_untracked() == Some(tab) {
+                self.active.set(successor);
+                if let Some(next) = successor {
+                    self.activate(next);
+                }
+            }
+        });
+        after_answer(move || tab.owner.dispose());
+    }
+
+    pub fn choose(self) {
+        if self.chooser.get_untracked() {
+            return;
+        }
+        self.chooser.set(true);
+        #[cfg(target_arch = "wasm32")]
+        let picker = crate::browser_files::pick_filtered(".rsb", false);
+        #[cfg(not(target_arch = "wasm32"))]
+        let picker = pick_paths(nsh_core::file_dialog::OpenDialog::files().multiple(true));
+        self.task(async move {
+            #[cfg(target_arch = "wasm32")]
+            let paths = match picker {
+                Ok(picker) => Ok(picker.await),
+                Err(error) => Err(error),
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let paths = picker.await.map(Option::unwrap_or_default);
+            self.chooser.set(false);
+            match paths {
+                Ok(paths) => self.open(paths),
+                Err(error) => {
+                    archive_log(Tone::Error, "Could not select archive");
+                    self.notice.set(Some((error, true)));
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn drop_native(self, event: &FileDropEvent) {
+        self.open(
+            event
+                .uris
+                .iter()
+                .filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
+                .collect(),
+        );
+    }
+
+    pub fn open(self, paths: Vec<ArchiveInput>) {
+        self.drag_over.set(false);
+        self.open_inputs(paths.into_iter().map(OpenInput::Selected).collect());
+    }
+
+    pub fn handoff_blocked(self) -> bool {
+        self.opening.get() != 0
+            || self.chooser.get()
+            || self.pending_close.get().is_some()
+            || self.active.get().is_some_and(|tab| {
+                tab.busy()
+                    || tab.draft.with(Option::is_some)
+                    || tab.rsg_dialog.with(Option::is_some)
+                    || tab.file_dialog.with(Option::is_some)
+                    || tab.import_dialog.with(Option::is_some)
+                    || tab.attributes_dialog.with(Option::is_some)
+                    || tab.preview.with(Option::is_some)
+            })
+    }
+
+    pub fn open_extracted(self, files: Vec<ToolFile>) {
+        self.open_inputs(files.into_iter().map(OpenInput::Extracted).collect());
+    }
+
+    fn open_inputs(self, inputs: Vec<OpenInput>) {
+        if inputs.is_empty() {
+            return;
+        }
+        self.opening.update(|count| *count += inputs.len());
+        self.notice.set(None);
+        self.drawer.open.set(false);
+        self.task(async move {
+            for input in inputs {
+                let loaded = match input {
+                    OpenInput::Extracted(file) => open_extracted_archive(file).await,
+                    #[cfg(target_arch = "wasm32")]
+                    OpenInput::Selected(file) => rsb_tool::web_file::open_browser(file).await,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    OpenInput::Selected(path) => processing::open_native(path).await,
+                };
+                batch(|| {
+                    self.opening.update(|count| *count -= 1);
+                    match loaded {
+                        Ok(document) => {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if let Some(path) = document.source_path()
+                                && let Some(tab) = self.tabs.with_untracked(|tabs| {
+                                    tabs.iter().copied().find(|tab| {
+                                        tab.data.with_untracked(|data| {
+                                            data.document.source_path() == Some(path)
+                                        })
+                                    })
+                                })
+                            {
+                                self.activate(tab);
+                                return;
+                            }
+                            self.append(document);
+                            archive_log(Tone::Normal, "Opened archive");
+                        }
+                        Err(error) => {
+                            archive_log(Tone::Error, "Could not open archive");
+                            self.notice
+                                .set(Some((format!("打开 RSB 失败：{error}"), true)));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    pub fn save(self, tab: RsbTab, save_as: bool) {
+        let snapshot = tab.data.get_untracked();
+        let dirty = snapshot.dirty();
+        if (!dirty && !save_as) || !tab.begin("正在保存 RSB…") {
+            return;
+        }
+        let selection = tab.selected_resource().map(|row| row.entry);
+        self.drawer.open.set(false);
+        tab.task(async move {
+            // Remember the view running against the original path while the
+            // save dialog and streaming write are in flight.
+            let edit = dirty.then(|| snapshot.archive_edit());
+            #[cfg(target_arch = "wasm32")]
+            let result = save_browser(snapshot, edit).await;
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = self.save_native(tab, snapshot, edit, save_as).await;
+            if !tab.owner.is_live() {
+                return;
+            }
+            batch(|| {
+                tab.operation.set(None);
+                match result {
+                    Ok(SaveResult::Saved(document)) => {
+                        tab.close_preview();
+                        tab.data.set(ArchiveSnapshot::new(*document));
+                        tab.packet.set(None);
+                        tab.packet_dir.set(Vec::new());
+                        tab.file_directories.set(BTreeMap::new());
+                        tab.packet_query.set(String::new());
+                        tab.file_kind.set("all".into());
+                        tab.file_selection.set(None);
+                        tab.file_clicks.set(Clicks::default());
+                        tab.file_history.set(History::default());
+                        tab.file_scroll_y.set(Some(0.0));
+                        tab.file_route_revision
+                            .update(|revision| *revision = revision.wrapping_add(1));
+                        tab.invalidate_file_preview();
+                        if self.explorer.get_untracked()
+                            || !tab.scan.with_untracked(|scan| matches!(scan, Scan::Idle))
+                        {
+                            tab.refresh(selection);
+                        }
+                        archive_log(Tone::Normal, "Saved and verified archive");
+                        tab.status("RSB 归档已保存并重新验证", false);
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    Ok(SaveResult::Original) => {
+                        archive_log(Tone::Normal, "Exported unchanged archive");
+                        tab.status("已导出原始 RSB 归档", false);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Ok(SaveResult::Cancelled) => {}
+                    Err(error) => {
+                        archive_log(Tone::Error, "Could not save archive");
+                        tab.status(format!("保存失败：{error}"), true);
+                    }
+                }
+            });
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn save_native(
+        self,
+        tab: RsbTab,
+        snapshot: ArchiveSnapshot,
+        edit: Option<rsb_archive::RsbArchiveEdit>,
+        save_as: bool,
+    ) -> Result<SaveResult, String> {
+        let path = if let Some(path) = snapshot.document.source_path().filter(|_| !save_as) {
+            path.to_path_buf()
+        } else {
+            use nsh_core::file_dialog::{FileFilter, SaveDialog};
+            let dialog = SaveDialog::new()
+                .file_name(&snapshot.document.display_name)
+                .filter(FileFilter::new("RSB", ["rsb"]));
+            let Some(path) = pick_save_path(dialog).await? else {
+                return Ok(SaveResult::Cancelled);
+            };
+            path
+        };
+        if self.tabs.with_untracked(|tabs| {
+            tabs.iter().any(|other| {
+                *other != tab
+                    && other
+                        .data
+                        .with_untracked(|data| data.document.source_path() == Some(path.as_path()))
+            })
+        }) {
+            return Err("另一个标签页正在使用该文件".into());
+        }
+        let channel_order = snapshot.document.channel_order_mode;
+        let mut document =
+            blocking(move || archive_save::write_native(&snapshot.document, edit.as_ref(), path))
+                .await
+                .map_err(|error| error.to_string())??;
+        document.channel_order_mode = channel_order;
+        Ok(SaveResult::Saved(Box::new(document)))
+    }
+}
+
+async fn open_extracted_archive(file: ToolFile) -> Result<ArchiveDocument, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let name = file.leaf_name().to_owned();
+        let (_, bytes) = file.into_bytes();
+        processing::open_memory(name, bytes).await
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        // Extraction already materialized this individual resource. Move it
+        // into a browser File so the new tab reads bounded slices and an
+        // unchanged Save As uses the original bytes, including any padding.
+        rsb_tool::web_file::check_read_size(file.bytes.len())?;
+        let bytes = js_sys::Uint8Array::from(file.bytes.as_slice());
+        let parts = js_sys::Array::of1(&bytes);
+        let input = web_sys::File::new_with_blob_sequence(&parts, file.leaf_name())
+            .map_err(|error| format!("无法创建内嵌归档文件：{error:?}"))?;
+        drop(file);
+        rsb_tool::web_file::open_browser(input).await
+    }
+}
+
+enum SaveResult {
+    Saved(Box<ArchiveDocument>),
+    #[cfg(target_arch = "wasm32")]
+    Original,
+    #[cfg(not(target_arch = "wasm32"))]
+    Cancelled,
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn save_browser(
+    snapshot: ArchiveSnapshot,
+    edit: Option<rsb_archive::RsbArchiveEdit>,
+) -> Result<SaveResult, String> {
+    let document = snapshot.document;
+    let name = &document.display_name;
+    if edit.is_none()
+        && let Some(file) = document.browser_file()
+    {
+        rsb_tool::platform::save_blob(name, file)?;
+        return Ok(SaveResult::Original);
+    }
+    let file = archive_save::browser_file(document.clone(), &edit.unwrap_or_default()).await?;
+    let mut saved = rsb_tool::web_file::open_browser(file.clone()).await?;
+    saved.channel_order_mode = document.channel_order_mode;
+    rsb_tool::platform::save_blob(name, &file)?;
+    Ok(SaveResult::Saved(Box::new(saved)))
+}
+
+const MAX_PICKED_BYTES: u64 = 128 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+const PHYSICAL_PICK_LIMIT: u64 = MAX_PICKED_BYTES;
+#[cfg(not(target_arch = "wasm32"))]
+const PHYSICAL_PICK_LIMIT: u64 = u32::MAX as u64;
+
+fn file_pick_limit(limit: u64) -> &'static str {
+    if limit == MAX_PICKED_BYTES {
+        "本次选择的文件总量不能超过 128 MiB"
+    } else {
+        "本次选择的文件总量超过 RSG 的 4 GiB 上限"
+    }
+}
+
+fn pick_one_file(limit: u64) -> impl Future<Output = Result<Option<AddedFile>, String>> {
+    let picked = pick_packet_files(false, limit);
+    async move { Ok(picked.await?.into_iter().next()) }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn pick_packet_files(multiple: bool, limit: u64) -> Result<Vec<AddedFile>, String> {
+    use std::io::Read;
+    let paths = pick_paths(nsh_core::file_dialog::OpenDialog::files().multiple(multiple))
+        .await?
+        .unwrap_or_default();
+    blocking(move || {
+        let mut output = Vec::with_capacity(paths.len());
+        let mut remaining = limit;
+        for path in paths {
+            let name = path
+                .file_name()
+                .ok_or("所选文件没有名称")?
+                .to_string_lossy()
+                .into_owned();
+            let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+            if file.metadata().map_err(|error| error.to_string())?.len() > remaining {
+                return Err(file_pick_limit(limit).into());
+            }
+            let mut data = Vec::new();
+            file.take(remaining + 1)
+                .read_to_end(&mut data)
+                .map_err(|error| error.to_string())?;
+            remaining = remaining
+                .checked_sub(data.len() as u64)
+                .ok_or_else(|| file_pick_limit(limit))?;
+            output.push(AddedFile { name, data });
+        }
+        Ok(output)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[cfg(target_arch = "wasm32")]
+fn pick_packet_files(
+    multiple: bool,
+    limit: u64,
+) -> impl Future<Output = Result<Vec<AddedFile>, String>> {
+    let picked = crate::browser_files::pick_selection("", false, multiple);
+    async move {
+        let files = picked?.await;
+        let size = files
+            .iter()
+            .fold(0_u64, |size, file| size.saturating_add(file.size() as u64));
+        if size > limit {
+            return Err(file_pick_limit(limit).into());
+        }
+        let mut output = Vec::with_capacity(files.len());
+        for file in files {
+            output.push(AddedFile {
+                name: file.name(),
+                data: rsb_tool::web_file::read_range(&file, 0, file.size() as usize).await?,
+            });
+        }
+        Ok(output)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
+    crate::browser_files::download(name, &bytes).map(|()| true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
+    let dialog = nsh_core::file_dialog::SaveDialog::new().file_name(name);
+    let Some(path) = pick_save_path(dialog).await? else {
+        return Ok(false);
+    };
+    blocking(move || std::fs::write(path, bytes.as_slice()))
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|()| true)
+        .map_err(|error| error.to_string())
+}

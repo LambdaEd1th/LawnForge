@@ -19,8 +19,8 @@ use nsh_core::{
 use toolkit_ui::{ToolFile, push_application_log};
 
 use crate::{
-    archive_io::Input,
-    converter::{self, FileIo, SelectedFile, Tone},
+    file_io::{FileIo, Tone},
+    platform::files::{Input, SelectedFile, save_file},
     tool_drawer::ToolDrawer,
 };
 
@@ -724,7 +724,7 @@ impl Workspace {
                 #[cfg(target_arch = "wasm32")]
                 let (bytes, validation) = work()?;
                 let len = bytes.len();
-                if !converter::save_file(
+                if !save_file(
                     &name,
                     format.filter_name(),
                     format.filter_extensions(),

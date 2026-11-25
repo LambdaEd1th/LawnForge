@@ -4,10 +4,10 @@ use nsh_core::{keymap::Keystroke, prelude::*};
 
 use crate::{
     animation_workspace::{Model, Tab, Workspace},
-    converter as ui,
-    rsb_page::dialog_layer,
-    rton_page::editor_styles,
-    ui::{Palette, button, card, icon, label},
+    file_io::with_drop,
+    ui::editor::editor_styles,
+    ui::workspace as ui,
+    ui::{Palette, button, card, dialog::dialog_layer, icon, label},
 };
 
 pub(super) const PLUS: &str = "M12 5v14M5 12h14";
@@ -145,7 +145,7 @@ pub(super) fn page<D: Model>(
                 .get()
                 .map(|tab| discard(state, tab, Palette::current(), discard_id))
         }));
-    ui::with_drop(page, test_id, state.io, move |files| {
+    with_drop(page, test_id, state.io, move |files| {
         if shown.get_untracked() {
             state.drop_files(files);
         }
