@@ -290,6 +290,9 @@ pub(crate) fn shell() -> impl IntoElement {
         }
     });
     let rton_active = computed(move || shell.route.get() == AppRoute::Rton);
+    let rton_shortcuts = computed(move || {
+        rton_active.get() && !shell.settings.visible.get() && !(open.get() && compact.get())
+    });
     let compiled_active = computed(move || shell.route.get() == AppRoute::CompiledText);
     let particle_active = computed(move || shell.route.get() == AppRoute::Particle);
     let reanim_active = computed(move || shell.route.get() == AppRoute::Reanim);
@@ -342,6 +345,7 @@ pub(crate) fn shell() -> impl IntoElement {
                         .child(rton_page(
                             shell.rton,
                             rton_active,
+                            rton_shortcuts,
                             content_width,
                             shell.locale,
                         ))

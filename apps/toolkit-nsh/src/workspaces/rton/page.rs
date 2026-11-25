@@ -1,6 +1,6 @@
 use nsh_base::{
-    EditorApi, EditorCommand, EditorContextMenuEvent, EditorSearch, EditorSearchResult,
-    EditorSelection, MenuEvent, MenuItemElement, editor, input, menu, menu_item,
+    EditorApi, EditorContextMenuEvent, EditorSearch, EditorSearchResult, EditorSelection,
+    MenuEvent, MenuItemElement, editor, input, menu, menu_item,
 };
 use nsh_core::{keymap::Keystroke, prelude::*};
 use rton_editor_core::{TextFormat, WorkerEditorMode};
@@ -17,6 +17,7 @@ use crate::{
 mod drawer;
 mod editor_menu;
 mod files;
+mod find;
 mod inspector;
 mod tabs;
 mod text_style;
@@ -29,11 +30,14 @@ const CLOSE: &str = "m6 6 12 12M18 6 6 18";
 pub(crate) fn rton_page(
     state: RtonWorkspace,
     shown: Memo<bool>,
+    shortcuts: Memo<bool>,
     width: Memo<f32>,
     locale: Signal<&'static str>,
 ) -> View {
     let localize = move || I18n::new(locale.get());
     let file_panel = files::Panel::new();
+    let text_find = find::TextFind::new();
+    text_find.bind_shortcut(state, shortcuts);
     let viewport = computed(move || window().width.0);
     let narrow = computed(move || viewport.get() <= 720.0);
     let inset = move || {
@@ -90,7 +94,7 @@ pub(crate) fn rton_page(
         .pb(move || px(if narrow.get() { 1.0 } else { 10.0 }))
         .gap(move || px(if narrow.get() { 7.0 } else { 10.0 }))
         .capture_keys(KeyCapture::keys(
-            ["ctrl+s", "cmd+s", "ctrl+f", "cmd+f"]
+            ["ctrl+s", "cmd+s"]
                 .into_iter()
                 .filter_map(|key| Keystroke::parse_with(key, false).ok()),
         ))
@@ -109,7 +113,6 @@ pub(crate) fn rton_page(
             let command = (event.modifiers.cmd || event.modifiers.ctrl) && !event.modifiers.alt;
             match event.key.as_str() {
                 "s" | "S" if command => state.save(None, localize()),
-                "f" | "F" if command => state.search_open.set(true),
                 "Escape" => {
                     if state.files_open.get() {
                         state.files_open.set(false);
@@ -120,7 +123,7 @@ pub(crate) fn rton_page(
                     } else if state.new_open.get() {
                         state.new_open.set(false);
                     } else {
-                        state.search_open.set(false);
+                        text_find.close(state);
                     }
                 }
                 _ => {}
@@ -145,20 +148,6 @@ pub(crate) fn rton_page(
                 .child(when(
                     move || state.active.get().is_none(),
                     move || dynamic(move || empty_stage(state, Palette::current(), localize())),
-                ))
-                .child(when(
-                    move || {
-                        state.search_open.get()
-                            && state.active.get().is_some_and(|tab| {
-                                tab.opening_mode().is_none()
-                                    && tab.surface.with(Surface::mode).text_format().is_some()
-                            })
-                    },
-                    move || {
-                        dynamic(move || {
-                            search_bar(state, Palette::current(), localize(), width.get())
-                        })
-                    },
                 ))
                 .child(each(
                     state.tabs,
@@ -186,10 +175,10 @@ pub(crate) fn rton_page(
                                     .into_element();
                                 }
                                 match tab.surface.get() {
-                                    Surface::Text { initial, format } => {
-                                        text_editor(state, tab, shown, locale, initial, format)
-                                            .into_element()
-                                    }
+                                    Surface::Text { initial, format } => text_editor(
+                                        state, tab, shown, locale, initial, format, text_find,
+                                    )
+                                    .into_element(),
                                     Surface::Bytes(_) => super::hex::surface(
                                         tab,
                                         width,
@@ -203,6 +192,10 @@ pub(crate) fn rton_page(
                                 }
                             }))
                     },
+                ))
+                .child(when(
+                    move || state.search_open.get() && find::active_text(state).is_some(),
+                    move || dynamic(move || text_find.panel(state, Palette::current(), localize())),
                 ))
                 .child(when(
                     move || {
@@ -243,7 +236,13 @@ pub(crate) fn rton_page(
                     state
                         .drawer
                         .overlay(Palette::current(), width.get(), move || {
-                            drawer::content(state, Palette::current(), localize(), host_width)
+                            drawer::content(
+                                state,
+                                Palette::current(),
+                                localize(),
+                                host_width,
+                                text_find,
+                            )
                         })
                 })
             },
@@ -399,10 +398,12 @@ fn text_editor(
     locale: Signal<&'static str>,
     initial: SharedString,
     format: TextFormat,
+    text_find: find::TextFind,
 ) -> View {
     let visible = computed(move || shown.get() && state.active.get() == Some(tab));
     let edit_menu = editor_menu::EditMenu::new(visible);
     let scrollbars = editor_scrollbars();
+    let last_query = stored(None::<(String, bool)>);
     let label_ = move || {
         Some(SharedString::from(
             I18n::new(locale.get()).t("editor-code-label"),
@@ -433,9 +434,10 @@ fn text_editor(
                 .font_family(Some(SharedString::from(text_style::FONT_FAMILY)))
                 .font_size(Points(13.0))
                 .line_height(Points(21.0))
+                .classes(text_style::editor_classes())
                 .styles(move || text_style::editor(Palette::current()))
                 .search(move || {
-                    state.search_open.get().then(|| {
+                    (visible.get() && state.search_open.get()).then(|| {
                         let mut search = EditorSearch::new(state.search.get());
                         search.case_sensitive = state.match_case.get();
                         search
@@ -455,11 +457,20 @@ fn text_editor(
                 })
                 .on_context_menu(move |event: &EditorContextMenuEvent| edit_menu.show(tab, event))
                 .on_search_change(move |result: &EditorSearchResult| {
-                    tab.matches.set(Some(result.clone()))
+                    tab.matches.set(Some(result.clone()));
+                    let next = find::query(state, tab, visible.get_untracked());
+                    let changed = last_query.replace(next.clone()) != next;
+                    if changed
+                        && result.count > 0
+                        && result.current != Some(0)
+                        && let Some(next) = next
+                    {
+                        find::select_first(state, tab, visible, next);
+                    }
                 })
                 .on_find_with_selection(move |value: &String| {
                     state.search.set(value.clone());
-                    state.search_open.set(true);
+                    text_find.show(state);
                 })
                 .size_full(),
         )
@@ -482,101 +493,6 @@ fn field(palette: Palette, hint: String, value: Signal<String>) -> Input {
         .bg(rgb(palette.control))
         .text_color(rgb(palette.ink))
         .text_size(px(12.0))
-}
-
-fn search_bar(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f32) -> View {
-    let navigate = move |command| {
-        if let Some(tab) = state.active.get() {
-            tab.command(command);
-        }
-    };
-    let replace = move |all| {
-        if let Some(api) = state
-            .active
-            .get()
-            .and_then(|tab| tab.editor.api::<EditorApi>())
-        {
-            if all {
-                api.replace_all(state.replace.get());
-            } else {
-                api.replace(state.replace.get());
-            }
-            api.focus();
-        }
-    };
-    view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(5.0))
-        .px(px(8.0))
-        .py(px(6.0))
-        .test_id("rton-find-bar")
-        .flex_shrink_0()
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .child(
-            field(palette, i18n.t("editor-find-placeholder"), state.search)
-                .w(px(if width > 720.0 { 174.0 } else { 106.0 }))
-                .on_submit(move |_: &str| navigate(EditorCommand::FindNext)),
-        )
-        .child(control(
-            palette,
-            i18n.t("editor-previous"),
-            false,
-            move || navigate(EditorCommand::FindPrevious),
-        ))
-        .child(control(palette, i18n.t("editor-next"), false, move || {
-            navigate(EditorCommand::FindNext)
-        }))
-        .child(
-            control(palette, i18n.t("editor-case"), false, move || {
-                state.match_case.update(|value| *value = !*value)
-            })
-            .bg(move || {
-                rgb(if state.match_case.get() {
-                    palette.accent_soft
-                } else {
-                    palette.control
-                })
-            }),
-        )
-        .child(dynamic(move || {
-            let count = state
-                .active
-                .get()
-                .and_then(|tab| tab.matches.get())
-                .map_or(0, |result| result.count);
-            label(
-                i18n.t_args("editor-matches", &[("count", count.to_string())]),
-                11.0,
-                550,
-                palette.muted,
-            )
-            .test_id("rton-find-count")
-        }))
-        .child(
-            field(palette, i18n.t("editor-replace-placeholder"), state.replace)
-                .w(px(if width > 720.0 { 143.0 } else { 100.0 })),
-        )
-        .child(control(
-            palette,
-            i18n.t("editor-replace"),
-            false,
-            move || replace(false),
-        ))
-        .child(control(
-            palette,
-            i18n.t("editor-replace-all"),
-            false,
-            move || replace(true),
-        ))
-        .child(control(
-            palette,
-            i18n.t("editor-close-search"),
-            false,
-            move || state.search_open.set(false),
-        ))
 }
 
 fn control(

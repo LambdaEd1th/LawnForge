@@ -75,6 +75,21 @@ async function run(engine, launchOptions) {
       await mode.focus();
       await page.keyboard.press('ArrowDown');
       for (const title of ['RTON', 'JSON', 'YAML', 'TOML']) await option(title).waitFor();
+      const current = await option('RTON').getByTestId('rton-mode-option-pill').elementHandle();
+      try {
+        await page.waitForFunction(pill => {
+          const option = pill.closest('[role="option"]');
+          if (!option || option.getAttribute('aria-selected') !== 'true') return false;
+          const style = getComputedStyle(pill);
+          const bounds = pill.getBoundingClientRect();
+          return Math.abs(bounds.width - option.getBoundingClientRect().width) <= 1
+            && Math.abs(bounds.height - 36) <= 1
+            && parseFloat(style.borderTopLeftRadius) >= 18
+            && style.backgroundColor !== 'rgba(0, 0, 0, 0)';
+        }, current);
+      } finally {
+        await current.dispose();
+      }
       await page.keyboard.press('Escape');
       await option('JSON').waitFor({ state: 'hidden' });
       assert.equal(await id('tool-drawer-handle').getAttribute('aria-expanded'), 'true',
@@ -583,6 +598,121 @@ async function run(engine, launchOptions) {
     });
     await noModeOnRail();
     await page.setViewportSize({ width: 1440, height: 960 });
+
+    // Use distinct lines so a native selection or a replacement on the
+    // wrong match is observable in both the result status and saved bytes.
+    await pick('find.yaml', 'first: Needle\nsecond: Needle\nthird: needle\n');
+    const findBar = id('rton-find-bar');
+    const findPart = name => findBar.getByTestId('rton-' + name);
+    const findInput = name => {
+      const field = findPart(name);
+      return field.and(findBar.getByRole('textbox')).or(field.getByRole('textbox'));
+    };
+    const query = findInput('find-query');
+    const replacement = findInput('replace-query');
+    const matchedActions = ['find-previous', 'find-next', 'find-replace', 'find-replace-all'];
+    const expectStatus = pattern => page.waitForFunction(pattern => {
+      const status = document.querySelector('[data-testid="rton-find-count"]')?.textContent ?? '';
+      return new RegExp(pattern).test(status.replace(/[\u2066-\u2069]/g, '').trim());
+    }, typeof pattern === 'string' ? pattern : pattern.source);
+    const matchTotal = count => expectStatus(new RegExp(`(?:/\\s*${count}$|^${count}\\s*个匹配$)`));
+    const focusIn = async target => {
+      const node = await target.elementHandle();
+      try {
+        await page.waitForFunction(el => el.contains(document.activeElement), node);
+      } finally {
+        await node.dispose();
+      }
+    };
+    const actionsDisabled = disabled => page.waitForFunction(([actions, disabled]) => actions.every(action => {
+      const el = document.querySelector(`[data-testid="rton-${action}"]`);
+      return el && (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') === disabled;
+    }), [matchedActions, disabled]);
+    const assertFindLayout = async compact => {
+      const [card, code, bar, findBox, replaceBox, closeBox] = await Promise.all([
+        id('rton-workspace-card'), editor(), findBar, query, replacement, findPart('find-close'),
+      ].map(control => control.boundingBox()));
+      assert.ok([card, code, bar, findBox, replaceBox, closeBox].every(Boolean), 'text Find controls have visible bounds');
+      assert.ok(Math.abs(code.y + code.height - bar.y) <= 2, 'Find follows the native Editor instead of taking a top row');
+      const bottomGap = card.y + card.height - (bar.y + bar.height);
+      assert.ok(bottomGap >= -1 && bottomGap <= 8, 'Find sits inside the bottom of the editor card');
+      const centerY = box => box.y + box.height / 2;
+      if (compact) {
+        assert.ok(centerY(replaceBox) - centerY(findBox) >= 20, 'narrow Find wraps Replace onto a later row');
+        assert.ok(centerY(closeBox) >= centerY(replaceBox) - 1, 'the narrow close action stays at the end of the form');
+      } else {
+        assert.ok(Math.abs(centerY(findBox) - centerY(replaceBox)) <= 2, 'desktop Find and Replace share one row');
+      }
+      for (const control of [findBox, replaceBox, closeBox]) {
+        assert.ok(control.x >= bar.x && control.x + control.width <= bar.x + bar.width + 1,
+          'responsive Find fields and close action stay inside the bar');
+      }
+    };
+    const openTextFind = async () => {
+      // Start before the first match, in the real editor input.
+      await editor().click({ position: { x: 90, y: 11 } });
+      await focusIn(editor());
+      await shortcut('f');
+      await query.waitFor();
+      await focusIn(query);
+    };
+    const assertCurrentMatchPaint = async () => {
+      const frame = await editor().elementHandle();
+      try {
+        await page.waitForFunction(el => {
+          const marks = Array.from(el.querySelectorAll('div')).flatMap(node => {
+            const style = getComputedStyle(node);
+            return style.position === 'absolute' && Number(style.opacity) > 0
+              ? [{ color: style.backgroundColor, height: node.getBoundingClientRect().height }] : [];
+          });
+          const blue = marks.filter(mark => mark.color === 'rgb(41, 69, 111)');
+          return blue.length === 1 && Math.abs(blue[0].height - 15) < 1
+            && !marks.some(mark => /^rgba?\((?:217, 119, 6|126, 148, 235)[,)]/.test(mark.color));
+        }, frame);
+      } finally {
+        await frame.dispose();
+      }
+    };
+    await openTextFind();
+    await assertFindLayout(false);
+    await expectStatus('输入搜索内容');
+    await actionsDisabled(true);
+    await query.fill('ABSENT_TEST_TOKEN');
+    await expectStatus('无匹配');
+    await actionsDisabled(true);
+    await query.fill('Needle');
+    await expectStatus(/^1\s*\/\s*3$/);
+    await assertCurrentMatchPaint();
+    await actionsDisabled(false);
+    await findPart('find-case').click();
+    await matchTotal(2);
+    await findPart('find-case').click();
+    await expectStatus(/^1\s*\/\s*3$/);
+    await query.press('Enter');
+    await expectStatus(/^2\s*\/\s*3$/);
+    await assertCurrentMatchPaint();
+    await focusIn(query);
+    await query.press('Shift+Enter');
+    await expectStatus(/^1\s*\/\s*3$/);
+    await focusIn(query);
+    await replacement.fill('Found');
+    await replacement.press('Enter');
+    await matchTotal(2);
+    await focusIn(replacement);
+    await page.keyboard.press('Escape');
+    await findBar.waitFor({ state: 'hidden' });
+    await focusIn(editor());
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openTextFind();
+    await assertFindLayout(true);
+    await findPart('find-close').click();
+    await findBar.waitFor({ state: 'hidden' });
+    await focusIn(editor());
+    await page.setViewportSize({ width: 1440, height: 960 });
+    assert.equal((await save('find.yaml')).toString(), 'first: Found\nsecond: Needle\nthird: needle\n',
+      'keyboard Replace changes only the current native editor match');
+
     const openAt = Date.now();
     await pick('long.yaml', long);
     await editor().waitFor();

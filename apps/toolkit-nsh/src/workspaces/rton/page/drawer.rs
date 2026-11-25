@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 use rton_editor_core::{TextFormat, WorkerEditorMode};
 use rton_tool::file_paths;
 
-use super::FORMATS;
+use super::{FORMATS, find::TextFind};
 use crate::{
     i18n::RtonI18n as I18n,
     ui::{
@@ -41,7 +41,13 @@ const DOWNLOAD: &str = "M12 3v12m-5-5 5 5 5-5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 
 const SAVE: &str =
     "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2ZM7 3v6h10V3M7 21v-8h10v8";
 
-pub(super) fn content(state: RtonWorkspace, palette: Palette, i18n: I18n, host_width: f32) -> View {
+pub(super) fn content(
+    state: RtonWorkspace,
+    palette: Palette,
+    i18n: I18n,
+    host_width: f32,
+    text_find: TextFind,
+) -> View {
     let no_tab = move || {
         state.busy.get()
             || state
@@ -174,10 +180,16 @@ pub(super) fn content(state: RtonWorkspace, palette: Palette, i18n: I18n, host_w
                         i18n.t("toolbar-search"),
                         move || state.search_open.get(),
                         move |checked| {
-                            state.search_open.set(checked);
                             // Let the user reach the search field behind the
                             // drawer, even when its narrow host is modal.
-                            state.drawer.open.set(false);
+                            batch(|| {
+                                state.drawer.open.set(false);
+                                if checked {
+                                    text_find.show(state);
+                                } else {
+                                    text_find.close(state);
+                                }
+                            });
                         },
                     )
                     .test_id("rton-find")
@@ -449,45 +461,69 @@ fn mode_select(state: RtonWorkspace, palette: Palette, i18n: I18n) -> impl IntoE
         .disabled(move || state.busy.get())
         .align(Align::Start)
         .offset(px(8.0))
-        .popup_class(format!(
-            "border border-[#{:06x}] bg-[#{:06x}] shadow-lg",
-            palette.border, palette.control_hover,
-        ))
-        .popup_style(|style| {
+        .popup_class("")
+        .popup_style(move |style| {
+            let (border, edge, middle, deep) = if palette.dark {
+                (0xdddfe21f, 0xffffff14, 0x00000059, 0x00000073)
+            } else {
+                (0xdddfe2e6, 0x141a260f, 0x141a261a, 0x141a2638)
+            };
             style
                 .w(px(130.0))
                 .min_w(px(130.0))
                 .rounded(px(17.0))
+                .border_1()
+                .border_color(rgba(border))
+                .bg(rgba((palette.card << 8) | 0xb1))
+                .backdrop_blur(px(24.0))
+                .backdrop_saturate(1.9)
+                .shadow([
+                    BoxShadow { spread: px(1.0), color: rgba(edge).into(), ..Default::default() },
+                    BoxShadow { offset_y: px(4.0), blur: px(8.0), spread: px(-2.0), color: rgba(middle).into(), ..Default::default() },
+                    BoxShadow { offset_y: px(16.0), blur: px(32.0), spread: px(-10.0), color: rgba(deep).into(), ..Default::default() },
+                ])
                 .transition()
                 .duration(160.0)
                 .ease_bezier(0.38, 1.21, 0.22, 1.0)
         })
         // Each virtual option is a 39px slot around the old 36px pill.
-        // Centering the pill leaves 3px between adjacent rows.
+        // Stretch the SDK's render-item wrapper across the option's width.
         .list_style(|style| style.px(px(5.0)).py(px(3.5)).max_h(px(280.0)))
         .item_class("group")
         .item_style(|style| {
             style
                 .h(px(39.0))
-                .flex_row()
-                .items_center()
+                .flex_col()
+                .items_stretch()
+                .pt(px(1.0))
                 .cursor(Cursor::Pointer)
         })
         .render_item(move |entry: &SelectEntry| {
             view()
+                .test_id("rton-mode-option-pill")
                 .w_full()
                 .h(px(36.0))
                 .flex_row()
                 .items_center()
                 .px(px(9.0))
                 .gap(px(9.0))
-                .rounded(px(9.0))
+                .rounded_full()
                 .app_class(format!(
-                    "group-focus:bg-[#{0:06x}] group-selected:bg-[#{0:06x}]",
+                    "group-hover:bg-[#{0:06x}] group-focus:bg-[#{0:06x}] group-selected:bg-[#{0:06x}]",
                     palette.accent_soft
                 ))
                 .child(mode_badge(palette, entry.title.as_ref()))
-                .child(label(entry.title.clone(), 12.0, 750, palette.ink))
+                .child(
+                    text(entry.title.clone())
+                        .text_size(px(11.0))
+                        .line_height(px(11.0))
+                        .font_weight(FontWeight(750))
+                        .app_class(format!(
+                            "text-[#{:06x}] group-hover:text-[#{highlight:06x}] group-focus:text-[#{highlight:06x}] group-selected:text-[#{highlight:06x}]",
+                            palette.ink,
+                            highlight = palette.accent_text,
+                        )),
+                )
         })
         .popup_starting_style(|style| style.opacity(0.0).translate_y(px(-5.0)).scale(0.98))
         .popup_ending_style(|style| {
