@@ -302,6 +302,41 @@ test("edits PAM sprite and advanced frame properties on the native desktop", asy
   await app.waitUntil(() => app.value("id:pam-frame-label") === "");
 });
 
+test("reorders PAM tabs with live documents on the native desktop", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("PAM Editor");
+  await app.press("id:pam-new");
+  await app.press("id:pam-insert-frame");
+  await app.waitFor("text:2/2");
+  await app.press("id:pam-new");
+  await app.press("id:pam-new");
+  await app.press("id:pam-insert-frame");
+  await app.press("id:pam-insert-frame");
+  await app.waitFor("text:3/3");
+
+  const first = "id:pam-tab-1";
+  const second = "id:pam-tab-2";
+  const third = "id:pam-tab-3";
+  const source = app.layout(first);
+  const target = app.layout(third);
+  if (!source || !target) throw new Error("PAM document tabs are not laid out");
+  await app.drag(first, { x: target.x + target.width * 0.9 - source.x - source.width / 2, y: 0 });
+  await app.waitUntil(() => {
+    const a = app.layout(first);
+    const b = app.layout(second);
+    const c = app.layout(third);
+    return !!a && !!b && !!c && b.x < c.x && c.x < a.x;
+  });
+  expect(app.shows("text:3/3")).toBe(true);
+  await app.press(first);
+  await app.waitFor("text:2/2");
+  await app.press("id:pam-undo");
+  await app.waitFor("text:1/1");
+  await app.press(third);
+  await app.waitFor("text:3/3");
+});
+
 test("adds, transforms and removes a PAM instance on the native desktop", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);

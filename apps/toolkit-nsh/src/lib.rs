@@ -55,6 +55,7 @@ mod rton_workspace;
 mod settings;
 mod shell;
 mod smf_page;
+mod tab_order;
 mod tool_drawer;
 mod tool_registry;
 mod ui;

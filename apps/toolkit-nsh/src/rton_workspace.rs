@@ -524,20 +524,6 @@ impl RtonWorkspace {
         self.status.set(None);
     }
 
-    pub(super) fn reorder_tab(self, source: u64, target: u64, after: bool) {
-        let positions = self.tabs.with_untracked(|tabs| {
-            let from = tabs.iter().position(|tab| tab.id == source)?;
-            let target = tabs.iter().position(|tab| tab.id == target)?;
-            reorder_index(from, target, after).map(|to| (from, to))
-        });
-        if let Some((from, to)) = positions {
-            self.tabs.update(|tabs| {
-                let tab = tabs.remove(from);
-                tabs.insert(to, tab);
-            });
-        }
-    }
-
     pub fn request_close(self, tab: RtonTab) {
         if tab.dirty.get() {
             self.pending_close.set(Some(tab));
@@ -1160,30 +1146,6 @@ fn initial_document_source(surface: &Surface) -> WorkerDocumentSource {
             format: *format,
         },
         Surface::Bytes(bytes) => WorkerDocumentSource::RtonBytes(bytes.to_vec()),
-    }
-}
-
-fn reorder_index(from: usize, target: usize, after: bool) -> Option<usize> {
-    if from == target {
-        return None;
-    }
-    let to = target + usize::from(after) - usize::from(from < target);
-    (to != from).then_some(to)
-}
-
-#[cfg(test)]
-mod tab_order_tests {
-    use super::reorder_index;
-
-    #[test]
-    fn places_on_the_requested_side_without_removing_the_wrong_tab() {
-        assert_eq!(reorder_index(0, 3, false), Some(2));
-        assert_eq!(reorder_index(0, 3, true), Some(3));
-        assert_eq!(reorder_index(3, 0, false), Some(0));
-        assert_eq!(reorder_index(3, 0, true), Some(1));
-        assert_eq!(reorder_index(1, 1, true), None);
-        assert_eq!(reorder_index(1, 2, false), None);
-        assert_eq!(reorder_index(2, 1, true), None);
     }
 }
 

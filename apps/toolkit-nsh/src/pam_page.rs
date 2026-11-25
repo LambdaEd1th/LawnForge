@@ -24,6 +24,7 @@ mod resources;
 mod sprite;
 mod stage_gesture;
 mod stage_interaction;
+mod tabs;
 mod timeline;
 
 use timeline::timeline;
@@ -69,115 +70,116 @@ pub(crate) fn pam_page(state: PamWorkspace, palette: Palette, width: f32, langua
     let dock_properties = width > 780.0;
     let roomy_properties = width > 1050.0;
     let docking_gap = if roomy_properties { 10.0 } else { 8.0 };
+    let inset = if narrow {
+        6.0
+    } else if roomy_properties {
+        26.0
+    } else {
+        10.0
+    };
+    let compact_transport = width <= 480.0;
     #[cfg(target_arch = "wasm32")]
     watch_drops(state);
 
-    let page = view()
-        .test_id("pam-workspace")
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .mx(px(if narrow { 0.0 } else { -12.0 }))
-        .pl(move || {
-            state
-                .drawer
-                .content_padding(width, if narrow { 8.0 } else { 22.0 }, 0.0)
-        })
-        .pr(px(if narrow { 8.0 } else { 22.0 }))
-        .pt(px(0.0))
-        .pb(px(10.0))
-        .gap(px(8.0))
-        .on_key_down(move |event: &KeyEvent| {
-            if event.key.as_str() == "Escape" {
-                if state.pending_close.get().is_some() {
-                    state.pending_close.set(None);
-                } else if state.resource_sheet.get().is_some() {
-                    state.close_resource_sheet();
-                } else if state.drawer.open.get() {
-                    state.drawer.open.set(false);
-                } else {
-                    state.properties.set(false);
+    let page =
+        view()
+            .test_id("pam-workspace")
+            .flex_1()
+            .min_h(px(0.0))
+            .min_w(px(0.0))
+            .mx(px(if narrow { 0.0 } else { -12.0 }))
+            .pl(move || state.drawer.content_padding(width, inset, 0.0))
+            .pr(px(inset))
+            .pt(px(if narrow { 2.0 } else { 4.0 }))
+            .pb(px(if narrow { 1.0 } else { 10.0 }))
+            .gap(px(8.0))
+            .on_key_down(move |event: &KeyEvent| {
+                if event.key.as_str() == "Escape" {
+                    if state.pending_close.get().is_some() {
+                        state.pending_close.set(None);
+                    } else if state.resource_sheet.get().is_some() {
+                        state.close_resource_sheet();
+                    } else if state.drawer.open.get() {
+                        state.drawer.open.set(false);
+                    } else {
+                        state.properties.set(false);
+                    }
                 }
-            }
-        })
-        .child(dynamic(move || tabs(state, palette, locale)))
-        .child(action_bar(state, palette, locale, narrow, !dock_properties))
-        .child(
-            view()
-                .relative()
-                .flex_1()
-                .min_h(px(0.0))
-                .min_w(px(0.0))
-                .gap(px(docking_gap))
-                .flex_row()
-                .child(
-                    view()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .min_w(px(0.0))
-                        .gap(move || {
-                            px(if dock_properties && loaded.get() {
-                                10.0
+            })
+            .child(tabs::strip(state, palette, locale, width))
+            .child(action_bar(state, palette, locale, width, !dock_properties))
+            .child(
+                view()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .min_w(px(0.0))
+                    .gap(px(docking_gap))
+                    .flex_row()
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .min_w(px(0.0))
+                            .gap(move || px(if loaded.get() { 10.0 } else { 8.0 }))
+                            .child(
+                                card(palette, 17.0)
+                                    .test_id("pam-stage-card")
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .overflow_hidden()
+                                    .child(when(
+                                        move || loaded.get(),
+                                        move || stage_heading(state, palette, locale),
+                                    ))
+                                    .child(stage(state, palette, locale, size, loaded))
+                                    .child(status_bar(state, palette, locale, width)),
+                            )
+                            .child(when(
+                                move || loaded.get(),
+                                move || {
+                                    timeline(state, palette, locale, compact_transport).child(
+                                        playback(state, palette, locale, compact_transport, true),
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || !loaded.get(),
+                                move || playback(state, palette, locale, narrow, false),
+                            )),
+                    )
+                    .child(when(
+                        move || loaded.get() && (dock_properties || state.properties.get()),
+                        move || {
+                            let panel = properties_panel(state, palette, locale, !dock_properties);
+                            if dock_properties {
+                                panel
+                                    .w(px(if roomy_properties { 292.0 } else { 260.0 }))
+                                    .flex_shrink_0()
                             } else {
-                                8.0
-                            })
-                        })
-                        .child(
-                            card(palette, 17.0)
-                                .flex_1()
-                                .min_h(px(0.0))
-                                .overflow_hidden()
-                                .child(when(
-                                    move || loaded.get(),
-                                    move || stage_heading(state, palette, locale),
-                                ))
-                                .child(stage(state, palette, locale, size, loaded))
-                                .child(status_bar(state, palette, locale, width)),
-                        )
-                        .child(when(
-                            move || loaded.get(),
-                            move || {
-                                timeline(state, palette, locale, width <= 480.0)
-                                    .child(playback(state, palette, locale, narrow, true))
-                            },
-                        ))
-                        .child(when(
-                            move || !loaded.get(),
-                            move || playback(state, palette, locale, narrow, false),
-                        )),
-                )
-                .child(when(
-                    move || loaded.get() && (dock_properties || state.properties.get()),
-                    move || {
-                        let panel = properties_panel(state, palette, locale, !dock_properties);
-                        if dock_properties {
-                            panel
-                                .w(px(if roomy_properties { 292.0 } else { 260.0 }))
-                                .flex_shrink_0()
-                        } else {
-                            panel
-                                .absolute()
-                                .top_0()
-                                .right_0()
-                                .bottom_0()
-                                .w(px(300.0))
-                                .max_w(percentage(1.0))
-                                .z_index(30)
-                                .shadow_lg()
-                        }
-                    },
-                )),
-        )
-        .child(state.drawer.overlay(palette, width, move || {
-            drawer_content(state, palette, locale, size)
-        }))
-        .child(resources::layer(state, palette, width, locale))
-        .child(dynamic(move || {
-            state
-                .pending_close
-                .get()
-                .map(|tab| confirm_close(state, tab, palette, locale))
-        }));
+                                panel
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .bottom_0()
+                                    .w(px(300.0))
+                                    .max_w(percentage(1.0))
+                                    .z_index(30)
+                                    .shadow_lg()
+                            }
+                        },
+                    )),
+            )
+            .child(state.drawer.overlay(palette, width, move || {
+                drawer_content(state, palette, locale, size)
+            }))
+            .child(resources::layer(state, palette, width, locale))
+            .child(dynamic(move || {
+                state
+                    .pending_close
+                    .get()
+                    .map(|tab| confirm_close(state, tab, palette, locale))
+            }));
 
     #[cfg(not(target_arch = "wasm32"))]
     let page = page
@@ -204,183 +206,200 @@ fn watch_drops(state: PamWorkspace) {
     }
 }
 
-fn tabs(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
-    let active = state.active.get();
-    view()
-        .h(px(38.0))
-        .flex_shrink_0()
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .child(
-            scroll()
-                .horizontal()
-                .h_full()
-                .role(AccessibilityRole::Tablist)
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.0))
-                        .children(state.tabs.get().into_iter().map(|tab| {
-                            let name = tab.model.with(EditorTab::display_name);
-                            card(palette, 10.0)
-                                .bg(rgb(if Some(tab) == active {
-                                    palette.accent_soft
-                                } else {
-                                    palette.control
-                                }))
-                                .h(px(32.0))
-                                .flex_row()
-                                .items_center()
-                                .px(px(8.0))
-                                .child(
-                                    button(name.clone(), move || state.activate(tab))
-                                        .role(AccessibilityRole::Tab)
-                                        .h_full()
-                                        .px(px(3.0))
-                                        .child(
-                                            label(name.clone(), 12.0, 600, palette.ink)
-                                                .number_of_lines(1),
-                                        )
-                                        .child(when(
-                                            move || tab.model.with(EditorTab::is_dirty),
-                                            move || label("•", 14.0, 800, palette.accent_text),
-                                        )),
-                                )
-                                .child(
-                                    button(
-                                        format!("{} {name}", tr(locale, "close_tab")),
-                                        move || state.request_close(tab),
-                                    )
-                                    .w(px(22.0))
-                                    .h(px(28.0))
-                                    .child(icon(
-                                        X,
-                                        palette.muted,
-                                        12.0,
-                                    )),
-                                )
-                        }))
-                        .child(
-                            button(tr(locale, "load"), move || state.open(true))
-                                .w(px(32.0))
-                                .h(px(32.0))
-                                .child(icon(PLUS, palette.muted, 14.0)),
-                        ),
-                ),
-        )
-}
-
 fn action_bar(
     state: PamWorkspace,
     palette: Palette,
     locale: Locale,
-    narrow: bool,
+    width: f32,
     overlay_properties: bool,
 ) -> View {
+    let compact = width <= 480.0;
+    let command_gap = if compact { 1.0 } else { 4.0 };
     view()
+        .test_id("pam-editor-toolbar")
         .flex_row()
-        .h(px(37.0))
+        .h(px(38.0))
         .gap(px(5.0))
+        .px(px(4.0))
         .flex_shrink_0()
         .items_center()
         .child(view().flex_1().min_w(px(0.0)).child(dynamic(move || {
             state.active.get().map(|tab| {
                 let dirty = tab.model.with(EditorTab::is_dirty);
-                label(
-                    tr(locale, if dirty { "unsaved" } else { "saved" }),
-                    11.0,
-                    600,
-                    if dirty {
-                        palette.warning
-                    } else {
-                        palette.muted
-                    },
-                )
-            })
-        })))
-        .child(
-            action(
-                palette,
-                tr(locale, "new_animation"),
-                PLUS,
-                false,
-                true,
-                move || state.new_document(),
-            )
-            .test_id("pam-new"),
-        )
-        .child(dynamic(move || {
-            state.active.get().map(|tab| {
+                let foreground = if dirty {
+                    palette.warning
+                } else {
+                    palette.muted
+                };
                 view()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .flex_row()
                     .items_center()
                     .gap(px(5.0))
                     .child(
-                        action(palette, tr(locale, "undo"), UNDO, false, true, move || {
-                            state.edit(EditorTab::undo)
-                        })
-                        .test_id("pam-undo")
-                        .disabled(move || {
-                            state.busy.get() || tab.model.with(|model| model.undo_stack.is_empty())
-                        }),
+                        view()
+                            .w(px(5.0))
+                            .h(px(5.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(if dirty { foreground } else { palette.accent })),
                     )
                     .child(
-                        action(palette, tr(locale, "redo"), REDO, false, true, move || {
-                            state.edit(EditorTab::redo)
-                        })
-                        .test_id("pam-redo")
-                        .disabled(move || {
-                            state.busy.get() || tab.model.with(|model| model.redo_stack.is_empty())
-                        }),
-                    )
-                    .child(overlay_properties.then(|| {
-                        action(
-                            palette,
-                            tr(locale, "properties"),
-                            ADJUST,
-                            false,
-                            true,
-                            move || state.properties.update(|open| *open = !*open),
+                        label(
+                            tr(locale, if dirty { "unsaved" } else { "saved" }),
+                            if compact { 9.0 } else { 10.0 },
+                            500,
+                            foreground,
                         )
-                        .test_id("pam-properties-toggle")
-                        .accessibility_state(move || AccessibilityState {
-                            pressed: Some(if state.properties.get() {
-                                Checked::True
-                            } else {
-                                Checked::False
-                            }),
-                            ..AccessibilityState::default()
-                        })
-                    }))
-                    .child(
-                        action(
-                            palette,
-                            tr(locale, "export_all_sprites"),
-                            IMAGES,
-                            false,
-                            narrow,
-                            move || state.save(true, locale),
-                        )
-                        .disabled(move || {
-                            state.busy.get() || tab.model.with(|tab| tab.loaded_images == 0)
-                        })
-                        .test_id("pam-sprites-export"),
-                    )
-                    .child(
-                        action(
-                            palette,
-                            tr(locale, "save_pam"),
-                            SAVE,
-                            true,
-                            narrow,
-                            move || state.save(false, locale),
-                        )
-                        .disabled(move || state.busy.get())
-                        .test_id("pam-save"),
+                        .min_w(px(0.0))
+                        .number_of_lines(1),
                     )
             })
+        })))
+        .child(
+            view()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(command_gap))
+                .child(
+                    editor_command(
+                        palette,
+                        tr(locale, "new_animation"),
+                        PLUS,
+                        false,
+                        true,
+                        move || state.new_document(),
+                    )
+                    .test_id("pam-new"),
+                )
+                .child(dynamic(move || {
+                    state.active.get().map(|tab| {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(command_gap))
+                            .child(
+                                view()
+                                    .w(px(1.0))
+                                    .h(px(18.0))
+                                    .mx(px(if compact { 2.0 } else { 4.0 }))
+                                    .bg(rgb(palette.border)),
+                            )
+                            .child(
+                                editor_command(
+                                    palette,
+                                    tr(locale, "undo"),
+                                    UNDO,
+                                    false,
+                                    true,
+                                    move || state.edit(EditorTab::undo),
+                                )
+                                .test_id("pam-undo")
+                                .disabled(move || {
+                                    state.busy.get()
+                                        || tab.model.with(|model| model.undo_stack.is_empty())
+                                }),
+                            )
+                            .child(
+                                editor_command(
+                                    palette,
+                                    tr(locale, "redo"),
+                                    REDO,
+                                    false,
+                                    true,
+                                    move || state.edit(EditorTab::redo),
+                                )
+                                .test_id("pam-redo")
+                                .disabled(move || {
+                                    state.busy.get()
+                                        || tab.model.with(|model| model.redo_stack.is_empty())
+                                }),
+                            )
+                            .child(overlay_properties.then(|| {
+                                editor_command(
+                                    palette,
+                                    tr(locale, "properties"),
+                                    ADJUST,
+                                    false,
+                                    true,
+                                    move || state.properties.update(|open| *open = !*open),
+                                )
+                                .test_id("pam-properties-toggle")
+                                .accessibility_state(move || AccessibilityState {
+                                    pressed: Some(if state.properties.get() {
+                                        Checked::True
+                                    } else {
+                                        Checked::False
+                                    }),
+                                    ..AccessibilityState::default()
+                                })
+                            }))
+                            .child(
+                                editor_command(
+                                    palette,
+                                    tr(locale, "export_all_sprites"),
+                                    IMAGES,
+                                    false,
+                                    compact,
+                                    move || state.save(true, locale),
+                                )
+                                .disabled(move || {
+                                    state.busy.get() || tab.model.with(|tab| tab.loaded_images == 0)
+                                })
+                                .test_id("pam-sprites-export"),
+                            )
+                            .child(
+                                editor_command(
+                                    palette,
+                                    tr(locale, "save_pam"),
+                                    SAVE,
+                                    true,
+                                    width < 300.0,
+                                    move || state.save(false, locale),
+                                )
+                                .ml(px(6.0))
+                                .disabled(move || state.busy.get())
+                                .test_id("pam-save"),
+                            )
+                    })
+                })),
+        )
+}
+
+fn editor_command(
+    palette: Palette,
+    title: impl Into<SharedString>,
+    glyph: &str,
+    primary: bool,
+    icon_only: bool,
+    run: impl Fn() + 'static,
+) -> View {
+    let title = title.into();
+    let accent = if palette.dark { 0x4dd2c5 } else { 0x007e72 };
+    let foreground = if primary { 0xffffff } else { palette.ink };
+    button(title.clone(), run)
+        .focusable(true)
+        .h(px(30.0))
+        .min_w(px(30.0))
+        .gap(px(6.0))
+        .px(px(if icon_only {
+            0.0
+        } else if primary {
+            12.0
+        } else {
+            10.0
         }))
+        .flex_shrink_0()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(rgb(if primary { accent } else { palette.border }))
+        .bg(rgb(if primary { accent } else { palette.control }))
+        .hover(|style| style.opacity(0.87))
+        .disabled_style(|style| style.opacity(0.42))
+        .child(icon(glyph, foreground, 14.0))
+        .child((!icon_only).then(|| label(title, 11.0, 750, foreground).number_of_lines(1)))
 }
 
 fn action(
@@ -418,6 +437,7 @@ fn action(
 
 fn stage_heading(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
     view()
+        .test_id("pam-stage-heading")
         .flex_row()
         .h(px(34.0))
         .flex_shrink_0()
@@ -629,8 +649,8 @@ fn status_bar(state: PamWorkspace, palette: Palette, locale: Locale, width: f32)
             };
             label(
                 message,
-                11.0,
-                550,
+                10.0,
+                450,
                 if error { palette.error } else { palette.muted },
             )
             .number_of_lines(1)
@@ -704,33 +724,39 @@ fn playback(
     };
     let frame = move || state.active.get().map_or(0, |tab| tab.frame.get());
     let no_tab = move || state.active.get().is_none();
+    let transport_button = move |button: View| {
+        button.when(editor, |view| view.h(px(28.0)).min_w(px(28.0)).px(px(0.0)))
+    };
     let transport = view()
         .flex_row()
         .items_center()
         .gap(px(5.0))
         .flex_shrink_0()
         .child(
-            action(
+            transport_button(action(
                 palette,
                 tr(locale, "previous_frame"),
                 PREV,
                 false,
                 true,
                 move || state.advance(-1, true),
-            )
+            ))
             .disabled(no_tab)
             .test_id("pam-previous-frame"),
         )
         .child(dynamic(move || {
             let playing = state.playing.get();
-            action(
+            transport_button(action(
                 palette,
                 tr(locale, "play_pause"),
                 if playing { PAUSE } else { PLAY },
                 true,
                 true,
                 move || state.toggle_play(),
-            )
+            ))
+            .when(editor, |view| {
+                view.bg(rgb(if palette.dark { 0x4dd2c5 } else { 0x007e72 }))
+            })
             .disabled(no_tab)
             .accessibility_state(AccessibilityState {
                 pressed: Some(if playing {
@@ -743,14 +769,14 @@ fn playback(
             .test_id("pam-play")
         }))
         .child(
-            action(
+            transport_button(action(
                 palette,
                 tr(locale, "next_frame"),
                 NEXT,
                 false,
                 true,
                 move || state.advance(1, true),
-            )
+            ))
             .disabled(no_tab)
             .test_id("pam-next-frame"),
         )
@@ -761,8 +787,8 @@ fn playback(
                 .map_or(0, |tab| tab.model.with(EditorTab::frame_count));
             label(
                 format!("{}/{max}", if max > 0 { frame() + 1 } else { 0 }),
-                11.0,
-                600,
+                10.0,
+                500,
                 palette.muted,
             )
             .min_w(px(44.0))
@@ -799,7 +825,7 @@ fn playback(
                             .w(px(14.0))
                             .h(px(14.0))
                             .rounded(px(7.0))
-                            .bg(rgb(palette.faint))
+                            .bg(rgb(palette.accent))
                     })
                     .on_change(move |value: &SliderValue| state.seek(value.start() as usize)),
             ),
@@ -819,6 +845,9 @@ fn playback(
                     }
                 },
             )
+            .when(editor, |field| {
+                field.w(px(54.0)).h(px(40.0)).rounded(px(13.0))
+            })
             .disabled(no_tab)
             .test_id("pam-frame-range-begin"),
         )
@@ -838,6 +867,9 @@ fn playback(
                     }
                 },
             )
+            .when(editor, |field| {
+                field.w(px(54.0)).h(px(40.0)).rounded(px(13.0))
+            })
             .disabled(no_tab)
             .test_id("pam-frame-range-end"),
         );
@@ -845,7 +877,7 @@ fn playback(
         .when(!narrow, |view| view.flex_row().items_center())
         .min_w(px(0.0))
         .flex_1()
-        .gap(px(6.0))
+        .gap(px(if editor && !narrow { 12.0 } else { 6.0 }))
         .child(transport)
         .child(scrubber);
 
@@ -860,7 +892,7 @@ fn playback(
             // gets two rows without changing the stage on popup open.
             .min_h(px(if narrow { 91.0 } else { 57.0 }))
             .flex_shrink_0()
-            .gap(px(6.0))
+            .gap(px(if narrow { 5.0 } else { 12.0 }))
             .px(px(10.0))
             .py(px(8.0))
             .border_t_1()
@@ -873,8 +905,17 @@ fn playback(
                     .offset(px(12.0))
                     .margin(px(8.0))
                     .trigger(
-                        action(palette, title, ADJUST, false, false, || {})
-                            .test_id("pam-playback-settings"),
+                        button(title.clone(), || {})
+                            .test_id("pam-playback-settings")
+                            .focusable(true)
+                            .flex_shrink_0()
+                            .h(px(25.0))
+                            .px(px(6.0))
+                            .gap(px(5.0))
+                            .rounded(px(6.0))
+                            .hover(move |style| style.bg(rgb(palette.accent_soft)))
+                            .child(icon(ADJUST, palette.muted, 13.0))
+                            .child(label(title, 10.0, 500, palette.muted).number_of_lines(1)),
                     )
                     .child(dynamic(move || {
                         card(palette, 12.0)

@@ -135,6 +135,35 @@ async function exercise(page) {
   await tab(sibling).click();
   await activeFrame(1);
 
+  // Dragging an inactive file is an ordering edit, not a document switch.
+  const tabOrder = expected => page.waitForFunction(names => {
+    const tabs = document.querySelectorAll('[data-testid="pam-tab-strip"] [role="tab"]');
+    return tabs.length === names.length && names.every((name, index) =>
+      tabs[index].getAttribute('aria-label') === name);
+  }, expected);
+  const activeTab = name => tab(name).and(page.locator('[aria-selected="true"]'));
+  const [source, destination] = await Promise.all([tab(filename).boundingBox(), tab(sibling).boundingBox()]);
+  assert.ok(source && destination);
+  const x = source.x + source.width / 2;
+  const y = source.y + source.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 13, y, { steps: 3 });
+  await page.mouse.move(destination.x + destination.width * 0.85, y, { steps: 16 });
+  await id('pam-tab-insertion-marker').waitFor();
+  await page.mouse.up();
+  await id('pam-tab-insertion-marker').waitFor({ state: 'hidden' });
+  await tabOrder([sibling, filename]);
+  await activeTab(sibling).waitFor();
+  await activeFrame(1);
+  await activeTab(sibling).press('Alt+Shift+ArrowRight');
+  await tabOrder([filename, sibling]);
+  await activeTab(sibling).waitFor();
+  await tab(filename).click();
+  await activeFrame(frameCount);
+  await tab(sibling).click();
+  await activeFrame(1);
+
   await openOptions();
   await toggle('pam-loop-toggle').click();
   await toggle('pam-autoplay-toggle').click();
@@ -169,8 +198,22 @@ async function exercise(page) {
   await id('pam-play').click();
   await playing(false).waitFor();
 
-  await page.setViewportSize({ width: 390, height: 844 });
-  await cardHeight(182);
+  // The old workspace wraps transport only at the 480 px breakpoint:
+  // 640 px gets one row, and 390 px keeps the visible Save PAM caption.
+  for (const [width, timelineHeight, stageHeight] of [[640, 148, 436], [390, 182, 402]]) {
+    await page.setViewportSize({ width, height: 844 });
+    await cardHeight(timelineHeight);
+    await page.waitForFunction(([width, h]) => {
+      const stage = document.querySelector('[data-testid="pam-stage"]')?.getBoundingClientRect();
+      const save = document.querySelector('[data-testid="pam-save"]');
+      const sprites = document.querySelector('[data-testid="pam-sprites-export"]');
+      return stage && Math.abs(stage.height - h) <= 2 && Math.abs(stage.x - 7) <= 1
+        && Math.abs(stage.width - (width - 14)) <= 1
+        && save?.textContent.trim() === 'Save PAM'
+        && Boolean(sprites?.textContent.trim()) === (width > 480)
+        && sprites.getBoundingClientRect().right < save.getBoundingClientRect().left;
+    }, [width, stageHeight]);
+  }
   await openOptions();
   const [button, panel] = await Promise.all([opener.boundingBox(), options.boundingBox()]);
   assert.ok(button && panel && panel.y + panel.height <= button.y + 1 && panel.x >= 0 && panel.x + panel.width <= 391,
@@ -197,7 +240,7 @@ async function exercise(page) {
       page.on('console', message => { if (/panicked at/.test(message.text())) errors.push(message.text()); });
       await exercise(page);
       assert.deepEqual(errors, []);
-      console.log(`${engine.name()}: PAM virtual timeline, playback options, legacy migration and autoplay passed`);
+      console.log(`${engine.name()}: PAM virtual timeline, tab drag and keyboard order, responsive stage, playback options and legacy preferences passed`);
     } finally {
       await browser.close();
     }

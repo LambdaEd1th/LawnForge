@@ -24,9 +24,11 @@ With Boundary enabled, drag a stage edge or corner to resize the PAM canvas
 without moving the artwork on screen. A drag is one undoable edit; preset
 export sizes follow the canvas, and custom export sizes remain independent.
 The timeline marks keyframes and frame events and follows the playhead without
-paging. Playback options remember loop, reverse, autoplay, speed and boundary
-settings. Native Shell reads the old PAM preferences if no usable new record exists;
-it does not rewrite the old record or change the toolkit's language or theme.
+paging. Drag document tabs to reorder them without switching the active
+animation or changing its playhead and undo history. Playback options remember
+loop, reverse, autoplay, speed and boundary settings. Native Shell reads the old
+PAM preferences if no usable new record exists; it does not rewrite the old
+record or change the toolkit's language or theme.
 
 ## Project layout
 
@@ -127,6 +129,10 @@ The shell and workspaces share the color, typography, button and drawer
 components in `apps/toolkit-nsh/src/`. Both desktop and Web use these Rust
 views; the legacy interface and its CSS remain available in Git history for
 comparisons.
+
+Settings → Logs includes open, process and export events from Compiled Text,
+SMF and Crypt-Data. These events use file names only and omit source paths,
+keys, seeds, document contents and raw error details.
 
 The PAM **Images** and **Sprites** panels keep each tab's resource visibility
 and regex queries separate from the document. A query only narrows the list;
