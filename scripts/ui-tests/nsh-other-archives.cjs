@@ -109,7 +109,7 @@ function controls(page, engine, workspace) {
     const [add, card] = await Promise.all([opener.boundingBox(), id('archive-workspace-card').boundingBox()]);
     assert.ok(add && card && add.y + add.height <= card.y, 'the empty archive tab opener sits above the workspace');
   };
-  return { app, id, button, tab, panel, inspector, search, status, dialog, blank, menu, item, row,
+  return { page, app, id, button, tab, panel, inspector, search, status, dialog, blank, menu, item, row,
     enter, route, pick, drawer, run, download, save, select, submit, capture, expectEmpty };
 }
 
@@ -177,6 +177,41 @@ async function drawerLayout(h, kind, { narrow = false, format = true } = {}) {
   }
 }
 
+async function workspaceLayout(h, kind, { widths = [], tree = true, inspector = true, summary = [4, 1] } = {}) {
+  const grid = h.id('archive-browser-grid');
+  await grid.waitFor();
+  await h.id('archive-file-table').waitFor();
+  await h.id('archive-directories').waitFor({ state: tree ? 'visible' : 'hidden' });
+  await h.inspector.waitFor({ state: inspector ? 'visible' : 'hidden' });
+  await h.id('archive-summary').waitFor({ state: summary[0] ? 'visible' : 'hidden' });
+  if (widths[0] != null) {
+    // Docking animates the available width as well as translating the drawer.
+    await h.page.waitForFunction(expected => {
+      const rect = document.querySelector('[data-testid="archive-browser-grid"]')?.getBoundingClientRect();
+      return rect && Math.abs(rect.width - expected) <= 0.5;
+    }, widths[0]);
+  }
+  const [outer, directory, fileTable, properties, cards] = await h.id('archive-workspace-card').evaluate(card => {
+    const rect = node => node?.getBoundingClientRect().toJSON();
+    const box = id => rect(card.querySelector(`[data-testid="${id}"]`));
+    return [box('archive-browser-grid'), box('archive-directories'), box('archive-file-table'),
+      box('archive-inspector'), [...card.querySelectorAll('[data-testid="archive-summary-card"]')].map(rect)];
+  });
+  const near = (actual, expected, name) => assert.ok(Math.abs(actual - expected) <= 2,
+    `${kind} ${name}: got ${actual}, expected ${expected}`);
+  for (const [index, rect] of [outer, directory, fileTable, properties].entries()) {
+    if (widths[index] != null) near(rect.width, widths[index], `pane ${index} width`);
+  }
+  const panes = [directory, fileTable, properties].filter(Boolean);
+  for (const [index, pane] of panes.entries()) {
+    near(pane.y, outer.y, 'panes form one row');
+    if (index) near(pane.x - (panes[index - 1].x + panes[index - 1].width), 9, 'pane gap');
+  }
+  assert.equal(cards.length, summary[0], `${kind} summary card count`);
+  assert.equal(new Set(cards.map(card => Math.round(card.y))).size, summary[1], `${kind} summary row count`);
+  for (const card of cards) near(card.height, kind === 'PAK' ? 54 : 52, 'summary card height');
+}
+
 async function pak(page, h) {
   await h.route('PAK Archive');
   await h.id('archive-open').waitFor();
@@ -184,10 +219,12 @@ async function pak(page, h) {
   await h.capture('pak-empty');
   await h.pick(h.id('archive-open-tab'), [path('sample.pak')]);
   await h.tab('sample.pak').waitFor();
+  await workspaceLayout(h, 'PAK', { widths: [1370, 203, 884, 265] });
   await h.run('校验归档');
   await h.status.getByText('sample.pak 已通过结构与元数据校验', { exact: true }).waitFor();
   await h.drawer(true);
   await drawerLayout(h, 'PAK');
+  await workspaceLayout(h, 'PAK', { widths: [1046, 170, 648, 210] });
   const treeToggle = h.button('显示或隐藏目录', h.panel);
   assert.equal(await treeToggle.getAttribute('aria-pressed'), 'true');
   await treeToggle.click();
@@ -197,8 +234,12 @@ async function pak(page, h) {
   await h.id('archive-native-tree').waitFor();
   assert.equal(await treeToggle.getAttribute('aria-pressed'), 'true');
   await h.drawer(false);
+  await page.setViewportSize({ width: 980, height: 844 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="pak-workspace"]').getBoundingClientRect().width < 980);
+  await workspaceLayout(h, 'PAK', { inspector: false, summary: [4, 2] });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.querySelector('[data-testid="pak-workspace"]').getBoundingClientRect().width <= 390);
+  await workspaceLayout(h, 'PAK', { widths: [368, null, 368], tree: false, inspector: false, summary: [0, 0] });
   await h.drawer(true);
   await drawerLayout(h, 'PAK', { narrow: true, format: false });
   await h.drawer(false);
@@ -326,10 +367,12 @@ async function dzip(page, h) {
   await h.pick(h.id('archive-open'), [path('split.001'), path('split.dz')]);
   await h.tab('split.dz').waitFor();
   assert.equal(await h.id('archive-volume-warning').count(), 0);
+  await workspaceLayout(h, 'DZip', { widths: [1374, 218, 860, 278] });
   await h.run('检查归档');
   await h.status.getByText('split.dz 已通过路径、分卷和编辑状态检查', { exact: true }).waitFor();
   await h.drawer(true);
   await drawerLayout(h, 'DZip');
+  await workspaceLayout(h, 'DZip', { widths: [1050, 218, 536, 278] });
   await h.drawer(false);
   await directoryTree(h, 'scene');
   await h.enter('scene');
@@ -360,8 +403,15 @@ async function dzip(page, h) {
   assert.deepEqual(checked.get('scene/extra.txt'), changed);
   assert.equal(checked.get('scene/local.txt').toString(), 'base volume');
   assert.equal(checked.get('scene/added.txt').toString(), 'fresh LZMA entry');
+  await page.setViewportSize({ width: 1100, height: 844 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width < 1100);
+  await workspaceLayout(h, 'DZip', { widths: [null, 188, null, 240] });
+  await page.setViewportSize({ width: 860, height: 844 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width < 860);
+  await workspaceLayout(h, 'DZip', { tree: false, inspector: false, summary: [4, 2] });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width <= 390);
+  await workspaceLayout(h, 'DZip', { widths: [370, null, 370], tree: false, inspector: false, summary: [2, 2] });
   await h.capture('dzip-narrow');
   await h.drawer(true);
   await drawerLayout(h, 'DZip', { narrow: true, format: false });

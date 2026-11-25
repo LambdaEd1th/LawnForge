@@ -50,8 +50,39 @@ pub(crate) fn page(state: Workspace, palette: Palette, width: f32) -> View {
         Kind::Pak => "松开以打开 PAK / TV ZIP",
         Kind::Dzip => "松开以打开 DZip 归档和分卷",
     };
+    let narrow_frame = width <= 720.0;
+    let loaded = move || state.active.with(Option::is_some);
     let page = ui::drawer_frame(width, 10.0, state.drawer)
-        .pt(px(3.0))
+        .pt(move || {
+            px(if !loaded() {
+                3.0
+            } else if narrow_frame {
+                2.0
+            } else {
+                5.0
+            })
+        })
+        .gap(move || px(if loaded() && !narrow_frame { 10.0 } else { 9.0 }))
+        .pl(move || {
+            let rest = if narrow_frame && loaded() {
+                2.0
+            } else if width < 720.0 {
+                8.0
+            } else {
+                10.0
+            };
+            state.drawer.content_padding(width, rest, -12.0)
+        })
+        .pr(move || {
+            px(if loaded() {
+                if narrow_frame { 2.0 } else { 10.0 }
+            } else if width < 720.0 {
+                8.0
+            } else {
+                12.0
+            })
+        })
+        .pb(move || px(if loaded() && narrow_frame { 0.0 } else { 10.0 }))
         .capture_keys(KeyCapture::keys(
             ["ctrl+s", "cmd+s", "ctrl+o", "cmd+o"]
                 .into_iter()
@@ -82,7 +113,19 @@ pub(crate) fn page(state: Workspace, palette: Palette, width: f32) -> View {
                     Some(tab) => document(state, tab, palette, width),
                     None => empty(state, palette, width),
                 }))
-                .child(ui::status(state.io, palette).test_id("archive-status")),
+                .child(dynamic(move || {
+                    ui::status(state.io, palette)
+                        .test_id("archive-status")
+                        .when(loaded(), |status| {
+                            status
+                                .absolute()
+                                .left(px(10.0))
+                                .right(px(2.0))
+                                .bottom(px(12.0))
+                                .pointer_events(PointerEvents::None)
+                                .when(state.kind == Kind::Dzip, |v| v.items_end())
+                        })
+                })),
         )
         .child(
             view()
@@ -604,17 +647,31 @@ fn empty(state: Workspace, palette: Palette, width: f32) -> View {
 }
 
 fn document(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {
-    let compact = width <= 1000.0;
-    let narrow = width <= 750.0;
+    let kind = state.kind;
+    // These are legacy viewport media queries; only the tracks themselves
+    // depend on the space left by the sidebar or a docked tool drawer.
+    let viewport = untracked(window).width.0;
+    let show_tree =
+        move || state.tree.get() && viewport > if kind == Kind::Pak { 680.0 } else { 860.0 };
+    let show_inspector =
+        move || state.inspector.get() && viewport > if kind == Kind::Pak { 980.0 } else { 860.0 };
+    let padding = match kind {
+        Kind::Pak if viewport <= 680.0 => 8.0,
+        Kind::Pak => 12.0,
+        Kind::Dzip if viewport <= 560.0 => 7.0,
+        Kind::Dzip => 10.0,
+    };
     view()
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .p(px(9.0))
-        .gap(px(8.0))
-        .child(dynamic(move || {
-            tab.doc.with(|doc| summary(doc, palette, width))
-        }))
+        .p(px(padding))
+        .gap(px(10.0))
+        .child(
+            (kind == Kind::Dzip || viewport > 680.0).then(|| {
+                dynamic(move || tab.doc.with(|doc| summary(doc, palette, kind, viewport)))
+            }),
+        )
         .child(dynamic(move || {
             tab.doc.with(|doc| {
                 matches!(&doc.data, Data::Dzip(draft) if !draft.complete).then(|| {
@@ -631,40 +688,59 @@ fn document(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {
         }))
         .child(
             view()
+                .test_id("archive-browser-grid")
+                .grid()
+                .grid_template_rows(SharedString::from("minmax(0px, 1fr)"))
+                .grid_template_columns(move || {
+                    SharedString::from(browser_tracks(
+                        kind,
+                        viewport,
+                        show_tree(),
+                        state.inspector.get(),
+                    ))
+                })
                 .flex_1()
                 .min_h(px(0.0))
                 .min_w(px(0.0))
-                .when(!narrow, |v| v.flex_row())
-                .gap(px(8.0))
-                .child(when(
-                    move || !narrow && state.tree.get(),
-                    move || directory_tree(state, tab, palette, compact),
-                ))
-                .child(file_table(state, tab, palette, width))
-                .child(when(
-                    move || {
-                        state.inspector.get() && (!narrow || tab.selection.with(Option::is_some))
-                    },
-                    move || {
-                        inspector(
-                            state,
-                            tab,
-                            palette,
-                            if compact {
-                                232.0
-                            } else if state.kind == Kind::Pak {
-                                264.0
-                            } else {
-                                278.0
-                            },
-                            narrow,
-                        )
-                    },
-                )),
+                .gap(px(9.0))
+                .child(when(show_tree, move || directory_tree(state, tab, palette)))
+                .child(file_table(state, tab, palette, width, viewport))
+                .child(when(show_inspector, move || inspector(state, tab, palette))),
         )
 }
 
-fn summary(doc: &Document, palette: Palette, width: f32) -> View {
+fn browser_tracks(kind: Kind, viewport: f32, tree: bool, inspector: bool) -> &'static str {
+    match (kind, viewport, tree, inspector) {
+        (Kind::Pak, width, _, _) if width <= 680.0 => "minmax(0px, 1fr)",
+        (Kind::Pak, width, true, true) if width <= 980.0 => {
+            "minmax(150px, 0.25fr) minmax(300px, 1fr)"
+        }
+        (Kind::Pak, width, false, _) if width <= 980.0 => "minmax(0px, 1fr)",
+        (Kind::Pak, _, true, true) => {
+            "minmax(170px, 0.23fr) minmax(320px, 1fr) minmax(210px, 0.3fr)"
+        }
+        (Kind::Pak, _, true, false) => "minmax(170px, 0.23fr) minmax(320px, 1fr)",
+        (Kind::Pak, _, false, true) => "minmax(320px, 1fr) minmax(210px, 0.3fr)",
+        (Kind::Dzip, width, _, _) if width <= 860.0 => "minmax(0px, 1fr)",
+        (Kind::Dzip, width, true, true) if width <= 1100.0 => {
+            "minmax(150px, 188px) minmax(320px, 1fr) minmax(210px, 240px)"
+        }
+        (Kind::Dzip, width, true, false) if width <= 1100.0 => {
+            "minmax(150px, 188px) minmax(320px, 1fr)"
+        }
+        (Kind::Dzip, width, false, true) if width <= 1100.0 => {
+            "minmax(320px, 1fr) minmax(210px, 240px)"
+        }
+        (Kind::Dzip, _, true, true) => {
+            "minmax(170px, 218px) minmax(360px, 1fr) minmax(228px, 278px)"
+        }
+        (Kind::Dzip, _, true, false) => "minmax(170px, 218px) minmax(360px, 1fr)",
+        (Kind::Dzip, _, false, true) => "minmax(360px, 1fr) minmax(228px, 278px)",
+        (_, _, false, false) => "minmax(0px, 1fr)",
+    }
+}
+
+fn summary(doc: &Document, palette: Palette, kind: Kind, viewport: f32) -> View {
     let values = match &doc.data {
         Data::Pak(archive) => [
             ("格式", doc.format(), ARCHIVE),
@@ -689,26 +765,81 @@ fn summary(doc: &Document, palette: Palette, width: f32) -> View {
             ),
         ],
     };
-    let row = |range: &[(&'static str, String, &'static str)]| {
-        view().flex_row().gap(px(7.0)).children(
-            range.iter().map(|(key, value, glyph)| {
-                ui::metric(palette, key, value.clone(), Some(glyph), false)
-            }),
-        )
+    let (columns, count) = match kind {
+        Kind::Pak if viewport <= 980.0 => (2_u16, 4),
+        Kind::Dzip if viewport <= 560.0 => (1, 2),
+        Kind::Dzip if viewport <= 860.0 => (2, 4),
+        _ => (4, 4),
     };
-    if width <= 560.0 {
-        view().gap(px(6.0)).child(row(&values[..2]))
-    } else if width < 980.0 {
-        view()
-            .gap(px(6.0))
-            .child(row(&values[..2]))
-            .child(row(&values[2..]))
-    } else {
-        row(&values)
-    }
+    view()
+        .test_id("archive-summary")
+        .grid()
+        .grid_cols(columns)
+        .flex_shrink_0()
+        .gap(px(if kind == Kind::Pak { 9.0 } else { 8.0 }))
+        .children(
+            values
+                .into_iter()
+                .take(count)
+                .map(|(name, value, glyph)| summary_metric(palette, kind, name, value, glyph)),
+        )
 }
 
-fn directory_tree(state: Workspace, tab: Tab, palette: Palette, compact: bool) -> View {
+fn summary_metric(
+    palette: Palette,
+    kind: Kind,
+    name: &'static str,
+    value: String,
+    glyph: &'static str,
+) -> View {
+    let pak = kind == Kind::Pak;
+    let badge_size = px(if pak { 34.0 } else { 31.0 });
+    card(palette, if pak { 16.0 } else { 14.0 })
+        .test_id("archive-summary-card")
+        .h(px(if pak { 54.0 } else { 52.0 }))
+        .bg(rgb(palette.surface))
+        .px(px(if pak { 12.0 } else { 11.0 }))
+        .flex_row()
+        .items_center()
+        .gap(px(if pak { 11.0 } else { 10.0 }))
+        .child(
+            view()
+                .w(badge_size)
+                .h(badge_size)
+                .flex_shrink_0()
+                .rounded(px(11.0))
+                .items_center()
+                .justify_center()
+                .bg(rgb(palette.accent_soft))
+                .when(pak, |badge| {
+                    badge
+                        .border_1()
+                        .border_color(rgba((palette.accent << 8) | 0x47))
+                })
+                .child(icon(glyph, palette.accent_text, 17.0)),
+        )
+        .child(
+            view()
+                .min_w(px(0.0))
+                .gap(px(if pak { 3.0 } else { 2.0 }))
+                .child(
+                    label(
+                        name,
+                        if pak { 9.0 } else { 10.0 },
+                        400,
+                        if pak { palette.muted } else { palette.faint },
+                    )
+                    .when(pak, |caption| caption.letter_spacing(px(0.72)))
+                    .number_of_lines(1),
+                )
+                .child(
+                    label(value, if pak { 14.0 } else { 13.0 }, 700, palette.ink)
+                        .number_of_lines(1),
+                ),
+        )
+}
+
+fn directory_tree(state: Workspace, tab: Tab, palette: Palette) -> View {
     let directories = computed(move || {
         tab.doc
             .with(|doc| Arc::new(doc.catalog.directories.iter().cloned().collect::<Vec<_>>()))
@@ -730,15 +861,7 @@ fn directory_tree(state: Workspace, tab: Tab, palette: Palette, compact: bool) -
     });
     card(palette, 14.0)
         .bg(rgb(palette.surface))
-        .w(px(if compact {
-            162.0
-        } else if state.kind == Kind::Pak {
-            203.0
-        } else {
-            218.0
-        }))
         .min_h(px(0.0))
-        .flex_shrink_0()
         .overflow_hidden()
         .test_id("archive-directories")
         .child(panel_title(palette, "目录", TREE).child(dynamic(move || {
@@ -961,7 +1084,7 @@ fn panel_title(palette: Palette, caption: &'static str, glyph: &'static str) -> 
         .child(label(caption, 11.0, 680, palette.ink).flex_1())
 }
 
-fn file_table(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {
+fn file_table(state: Workspace, tab: Tab, palette: Palette, width: f32, viewport: f32) -> View {
     let rows = computed(move || {
         tab.doc.with(|doc| {
             Arc::new(
@@ -971,12 +1094,23 @@ fn file_table(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View 
         })
     });
     let length = computed(move || rows.with(|rows| rows.len()).min(tab.limit.get()));
-    let show_details = width > 1020.0;
-    let show_columns = width > 650.0;
-    let narrow = width <= 750.0;
+    let pak = state.kind == Kind::Pak;
+    let show_details = if pak {
+        viewport > 680.0
+    } else {
+        width > 1020.0
+    };
+    let show_columns = pak || width > 650.0;
+    let stacked = !pak && viewport <= 860.0;
+    let search_width = if pak {
+        if viewport <= 680.0 { 116.0 } else { 190.0 }
+    } else {
+        (viewport * 0.22).clamp(120.0, 220.0)
+    };
     let list_height = signal(0.0_f32);
     let blank_height = move || (list_height.get() - length.get() as f32 * ROW_HEIGHT).max(0.0);
     card(palette, 14.0)
+        .test_id("archive-file-table")
         .bg(rgb(palette.surface))
         .min_h(px(0.0))
         .min_w(px(0.0))
@@ -984,22 +1118,43 @@ fn file_table(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View 
         .overflow_hidden()
         .child(
             view()
-                .when(!narrow, |v| v.flex_row().items_center())
-                .gap(px(8.0))
-                .p(px(7.0))
+                .when(!stacked, |v| v.flex_row().items_center())
+                .h(px(if pak {
+                    47.0
+                } else if stacked {
+                    81.0
+                } else {
+                    53.0
+                }))
+                .gap(px(if pak {
+                    12.0
+                } else if stacked {
+                    5.0
+                } else {
+                    10.0
+                }))
+                .pl(px(if pak {
+                    10.0
+                } else if stacked {
+                    8.0
+                } else {
+                    11.0
+                }))
+                .pr(px(if pak { 10.0 } else { 8.0 }))
+                .when(stacked, |v| v.py(px(5.0)))
+                .border_b_1()
+                .border_color(rgb(palette.border))
                 .flex_shrink_0()
-                .child(breadcrumb(state, tab, palette, narrow))
+                .child(breadcrumb(state, tab, palette, stacked))
                 .child(
                     card(palette, 10.0)
+                        .h(px(if pak { 31.0 } else { 42.0 }))
                         .flex_row()
                         .items_center()
                         .pl(px(8.0))
-                        .when(!narrow, |field| {
-                            field.w(px(if state.kind == Kind::Pak {
-                                190.0
-                            } else {
-                                213.0
-                            }))
+                        .when(!stacked, |field| field.w(px(search_width)))
+                        .when(pak && viewport > 680.0, |field| {
+                            field.max_w(percentage(0.35)).min_w(px(104.0))
                         })
                         .child(icon(SEARCH, palette.muted, 13.0))
                         .child(
@@ -1007,6 +1162,8 @@ fn file_table(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View 
                                 tab.limit.set(state.kind.page_size());
                                 tab.selection.set(None);
                             })
+                            .h_full()
+                            .text_size(px(10.0))
                             .bg(rgb(palette.card))
                             .border_color(rgb(palette.card))
                             .flex_1()
@@ -1122,12 +1279,12 @@ fn empty_file_list(kind: Kind, tab: Tab, palette: Palette) -> View {
         }))
 }
 
-fn breadcrumb(state: Workspace, tab: Tab, palette: Palette, narrow: bool) -> Scroll {
+fn breadcrumb(state: Workspace, tab: Tab, palette: Palette, stacked: bool) -> Scroll {
     scroll()
         .horizontal()
         .min_w(px(0.0))
-        .h(px(30.0))
-        .when(!narrow, |v| v.flex_1())
+        .h(px(if stacked { 23.0 } else { 30.0 }))
+        .when(!stacked, |v| v.flex_1())
         .test_id("archive-breadcrumb")
         .child(dynamic(move || {
             let dir = tab.directory.get();
@@ -1483,13 +1640,10 @@ fn entry_icon(kind: PakEntryKind) -> &'static str {
     }
 }
 
-fn inspector(state: Workspace, tab: Tab, palette: Palette, width: f32, narrow: bool) -> View {
+fn inspector(state: Workspace, tab: Tab, palette: Palette) -> View {
     card(palette, 14.0)
         .bg(rgb(palette.surface))
         .min_h(px(0.0))
-        .flex_shrink_0()
-        .when(narrow, |v| v.h(px(146.0)).w_full())
-        .when(!narrow, |v| v.w(px(width)))
         .test_id("archive-inspector")
         .child(panel_title(palette, "属性", PANELS))
         .child(scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
