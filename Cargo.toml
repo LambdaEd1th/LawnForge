@@ -108,6 +108,14 @@ toolkit-handoff = { path = "crates/runtime/toolkit-handoff" }
 web-worker-client = { path = "crates/runtime/web-worker-client" }
 wem_audio_worker = { path = "crates/runtime/wem/worker" }
 
+# Native Shell crates are pinned together with the CLI in nsh.json.
+nsh-base = { version = "=0.7.0", default-features = false }
+nsh-core = "=0.7.0"
+nsh-i18n = "=0.7.0"
+nsh-platform-linux = { version = "=0.7.0", default-features = false }
+nsh-platform-macos = { version = "=0.7.0", default-features = false }
+nsh-platform-windows = { version = "=0.7.0", default-features = false }
+
 # Third-party dependencies.
 arboard = "3.7.0"
 base64 = "0.23.1"
@@ -117,7 +125,8 @@ console_error_panic_hook = "0.1.7"
 directories = "6.0.0"
 futures-channel = "0.3.34"
 futures-util = "0.3.34"
-gloo-timers = { version = "0.4.0", features = ["futures"] }
+gloo-timers = { version = "0.4.1", features = ["futures"] }
+gstreamer = "0.25.4"
 hex = "0.4.3"
 hound = "3.5.1"
 image = { version = "0.25.10", default-features = false, features = [
@@ -125,7 +134,7 @@ image = { version = "0.25.10", default-features = false, features = [
     "png",
     "webp",
 ] }
-js-sys = "0.3.106"
+js-sys = "0.3.107"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
@@ -136,12 +145,14 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSWindow",
 ] }
 ogg = "0.9.2"
-parking_lot = "0.12.5"
+parking_lot = "0.13.0"
 png = "0.18.1"
-pollster = "1.0.1"
+pollster = "1.0.3"
 rayon = "1.12.0"
-regex = "1.13.1"
-rfd = "0.17.2"
+regex = "1.13.2"
+rfd = "0.18.0"
+rusqlite = { version = "0.43.0", default-features = false }
+rusty-leveldb = { version = "4.0.2", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde-wasm-bindgen = "0.6.5"
 serde_bytes = "0.11.19"
@@ -154,16 +165,18 @@ symphonia = { version = "0.6.1", default-features = false, features = [
     "ogg",
     "vorbis",
 ] }
+tempfile = "3.27.0"
 thiserror = "2.0.21"
-toml = "1.1.8"
+toml = "1.2.3"
+url = "2.5.9"
 # The NSH CLI resolves its generated workspace separately. Keep its Wasm
 # runtime and the built Workers on the same bindgen CLI version.
-wasm-bindgen = "=0.2.129"
-wasm-bindgen-futures = "0.4.79"
-web-sys = "0.3.106"
-wgpu = { version = "30.0.1", features = ["webgl"] }
-# NSH resolves a separate Web lockfile. Newer zip releases enable getrandom's
-# wasm_js backend, which conflicts with NSH 0.6's unsupported-backend cfg.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = "0.3.107"
+wgpu = { version = "30.0.2", features = ["webgl"] }
+# zip 9.1+ enables getrandom's wasm_js feature even with defaults off.
+# getrandom 0.4.3 cannot combine that feature with NSH's custom Wasm backend.
 zip = { version = "=9.0.5", default-features = false, features = [
     "deflate-flate2-zlib-rs",
     "unreserved",

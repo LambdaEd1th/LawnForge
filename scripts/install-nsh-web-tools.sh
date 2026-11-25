@@ -6,7 +6,7 @@ root="${NSH_WASM_TOOLS_DIR:-$repo/target/nsh-wasm-tools}"
 mkdir -p "$root/bin"
 root="$(cd "$root" && pwd -P)"
 export PATH="$root/bin:$PATH"
-pack_version=0.15.0
+pack_version=0.15.1
 bindgen_version="$(awk '
   /^name = "wasm-bindgen"$/ { bindgen = 1; next }
   bindgen && /^version = / { gsub(/"/, "", $3); print $3; bindgen = 0 }

@@ -16,6 +16,11 @@ The workspace keeps crate roles explicit:
 Native Shell views and application logging live in the app, under
 `apps/toolkit-nsh/src/ui/` and `apps/toolkit-nsh/src/app_logs.rs`, respectively.
 
+Declare dependency versions for the app, runtime, and tools in the root
+`[workspace.dependencies]` table. Member manifests inherit those dependencies
+and select any extra features they need. The independent format submodules keep
+their own dependency declarations so they can also build outside Toolkit.
+
 New reusable libraries belong in `formats/<crate-name>`. New application-only
 workers or helper crates belong in `runtime/<feature>/`; tool-specific document
 state and services belong in `tools/<feature>-tool`.

@@ -8,7 +8,7 @@ publish.workspace = true
 description = "Native Shell application for Ed1th's PvZ Toolkit"
 
 [build-dependencies]
-nsh-i18n = { version = "=0.7.0", features = ["build"] }
+nsh-i18n = { workspace = true, features = ["build"] }
 
 [dependencies]
 base64.workspace = true
@@ -22,8 +22,8 @@ dzip-tool.workspace = true
 hound.workspace = true
 newton-manifest.workspace = true
 newton-tool.workspace = true
-nsh-base = { version = "=0.7.0", default-features = false, features = ["editor", "highlight"] }
-nsh-core = { version = "=0.7.0", features = ["svg"] }
+nsh-base = { workspace = true, features = ["editor", "highlight"] }
+nsh-core = { workspace = true, features = ["svg"] }
 pak-archive.workspace = true
 pak-tool.workspace = true
 particle-codec.workspace = true
@@ -54,17 +54,17 @@ wem-tool.workspace = true
 directories.workspace = true
 pollster.workspace = true
 symphonia.workspace = true
-tempfile = "3.27.0"
-url = "2.5"
+tempfile.workspace = true
+url.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-nsh-i18n = { version = "=0.7.0", features = ["build"] }
-rusty-leveldb = { version = "4.0.2", default-features = false }
+nsh-i18n = { workspace = true, features = ["build"] }
+rusty-leveldb.workspace = true
 serde-rton.workspace = true
 zip.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+rusqlite = { workspace = true, features = ["bundled"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-channel.workspace = true
@@ -85,18 +85,18 @@ web-sys = { workspace = true, features = [
 zip.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "=0.7.0", default-features = false, features = ["svg"] }
+nsh-platform-macos = { workspace = true, features = ["svg"] }
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["NSView"] }
 wgpu.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "=0.7.0", default-features = false, features = ["media", "svg"] }
-rusty-leveldb = { version = "4.0.2", default-features = false }
+nsh-platform-windows = { workspace = true, features = ["media", "svg"] }
+rusty-leveldb.workspace = true
 wgpu.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-channel.workspace = true
 futures-util.workspace = true
-gstreamer = "0.25.4"
-nsh-platform-linux = { version = "=0.7.0", default-features = false, features = ["svg"] }
+gstreamer.workspace = true
+nsh-platform-linux = { workspace = true, features = ["svg"] }
