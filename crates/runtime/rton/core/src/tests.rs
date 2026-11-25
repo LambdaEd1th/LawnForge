@@ -498,6 +498,96 @@ fn decrypts_encrypted_rton_bytes_for_display() {
     );
 }
 
+fn worker_crypto(operation: WorkerRtonCryptoOperation, bytes: Vec<u8>) -> Option<Vec<u8>> {
+    match perform_worker_rton_crypto(WorkerRtonCryptoRequest { operation, bytes })
+        .unwrap()
+        .surface
+    {
+        Some(WorkerSurface::RtonBytes(bytes)) => Some(bytes),
+        None => None,
+        Some(_) => panic!("expected a byte surface"),
+    }
+}
+
+#[test]
+fn encrypted_hex_returns_the_exact_standard_and_compact_frames() {
+    let doc = parse_text(SAMPLE, TextFormat::Json).unwrap();
+    let value = Value::Object(vec![(
+        "nested".into(),
+        Value::Array(vec![doc.value, Value::String("DONE".into())]),
+    )]);
+    for encoding in [BinaryEncoding::Standard, BinaryEncoding::Compact] {
+        let plain = encode_rton_bytes(
+            &value,
+            EncodeOptions {
+                encoding,
+                encrypted: false,
+            },
+        )
+        .unwrap();
+        let mut source = plain.clone();
+        source.extend_from_slice(b"other bytes ending in DONE");
+        let wrapped = serde_rton::encrypt_data(&source).unwrap();
+
+        assert_eq!(
+            worker_crypto(WorkerRtonCryptoOperation::OpenEncrypted, wrapped),
+            Some(plain.clone())
+        );
+        assert_eq!(detect_rton_binary_encoding(&plain), encoding);
+        assert_eq!(open_encrypted_rton_hex(&plain), None);
+    }
+}
+
+#[test]
+fn encrypted_hex_does_not_expose_guessed_plaintext_for_opaque_sources() {
+    for input in [
+        b"\x10\x00\xA5".as_slice(),
+        &serde_rton::encrypt_data(b"not an RTON frame\xffDONE").unwrap(),
+        &serde_rton::encrypt_data(b"RTON\x01\0\0\0\x81\x01x\x7f\xffDONEsuffix").unwrap(),
+        &serde_rton::encrypt_data(b"RTON\x01\0\0\0\x81\x04DONE").unwrap(),
+        &serde_rton::encrypt_data(b"RTON\x01\0\0\0\0").unwrap(),
+    ] {
+        assert_eq!(
+            worker_crypto(WorkerRtonCryptoOperation::OpenEncrypted, input.to_vec()),
+            None
+        );
+    }
+}
+
+#[test]
+fn encrypted_hex_reopens_framed_but_invalid_bytes_for_repair() {
+    for edited in [
+        b"RTON\x01\0\0\0\x81\x01x\xfe\xffDONE".as_slice(),
+        b"RTON\x01\0\x01\0\xb8\x81\x01x\xfe\xffDONE".as_slice(),
+    ] {
+        assert!(decode_rton_bytes(edited).is_err());
+        let encrypted = worker_crypto(WorkerRtonCryptoOperation::WrapHex, edited.to_vec()).unwrap();
+        assert_eq!(
+            worker_crypto(WorkerRtonCryptoOperation::OpenEncrypted, encrypted),
+            Some(edited.to_vec())
+        );
+    }
+}
+
+#[test]
+fn encrypted_hex_save_wraps_arbitrary_edited_bytes_without_reencoding() {
+    let edited = b"RTON\x01\0\0\0\x81\x01x\x7f\xffDONE\x90\0";
+    assert!(decode_rton_bytes(edited).is_err());
+    let wrapped = worker_crypto(WorkerRtonCryptoOperation::WrapHex, edited.to_vec()).unwrap();
+    assert!(wrapped.starts_with(ENCRYPTED_RTON_PREFIX));
+    let payload = serde_rton::decrypt_data(&wrapped).unwrap();
+    assert_eq!(&payload[..edited.len()], edited);
+    assert!(payload[edited.len()..].iter().all(|&byte| byte == 0));
+    assert_eq!(open_encrypted_rton_hex(&wrapped), None);
+    let wrap = WorkerRtonCryptoOperation::WrapHex;
+    assert!(check_web_rton_crypto_size(wrap, WEB_RTON_CRYPTO_LIMIT).is_ok());
+    assert!(check_web_rton_crypto_size(wrap, WEB_RTON_CRYPTO_LIMIT + 1).is_err());
+    let open = WorkerRtonCryptoOperation::OpenEncrypted;
+    assert!(open.web_input_limit() > wrap.web_input_limit());
+    assert!(check_web_rton_crypto_size(open, open.web_input_limit()).is_ok());
+    assert!(check_web_rton_crypto_size(open, open.web_input_limit() + 1).is_err());
+}
+
 #[test]
 fn worker_mode_switch_decodes_rton_and_returns_text_surface() {
     let doc = parse_text(SAMPLE, TextFormat::Json).expect("json parses");

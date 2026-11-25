@@ -8,10 +8,9 @@ use std::{
 use nsh_base::{Editor, EditorApi, EditorCommand, EditorSearchResult, EditorSelection};
 use nsh_core::{element::create_root, prelude::*};
 use rton_editor_core::{
-    BinaryEncoding, ByteDocument, ENCRYPTED_RTON_PREFIX, EncodeOptions, INSPECTOR_SOURCE_LIMIT,
-    SourceFormat, TextFormat, TreeRows, ValueStats, WorkerDocumentSource, WorkerEditorMode,
-    WorkerInspectRequest, WorkerInspectResponse, WorkerModeSwitchRequest, WorkerParseRequest,
-    WorkerSurface,
+    BinaryEncoding, ByteDocument, EncodeOptions, INSPECTOR_SOURCE_LIMIT, SourceFormat, TextFormat,
+    TreeRows, ValueStats, WorkerDocumentSource, WorkerEditorMode, WorkerInspectRequest,
+    WorkerInspectResponse, WorkerModeSwitchRequest, WorkerParseRequest, WorkerSurface,
 };
 use rton_tool::file_paths;
 
@@ -20,9 +19,11 @@ use crate::{
 };
 
 mod batch_export;
+mod encoded;
 mod files;
 mod inspector;
 pub(crate) use batch_export::BatchProgress;
+use encoded::{CipherOrigin, LoadedSurface, RetainedHex, SaveBytes};
 pub(crate) use files::{FileListItem, FileListKey};
 pub(crate) use inspector::{InspectorSearch, InspectorState};
 
@@ -102,6 +103,8 @@ pub(crate) struct RtonTab {
     pub inspector: InspectorState,
     pub matches: Signal<Option<EditorSearchResult>>,
     pub selection: Signal<Option<EditorSelection>>,
+    cipher_origin: Stored<Option<CipherOrigin>>,
+    retained_hex: Stored<Option<RetainedHex>>,
     owner: Owner,
     revision: Signal<u64>,
     saved: Signal<Option<SharedString>>,
@@ -198,8 +201,16 @@ impl RtonTab {
         }
     }
 
-    fn replace_surface(self, surface: Surface) {
-        self.dirty_at_switch.set(self.dirty.get());
+    fn replace_surface(self, surface: Surface, encoding: BinaryEncoding) {
+        let dirty = self.dirty.get_untracked();
+        if matches!(surface, Surface::Text { .. }) {
+            self.retain_hex_before_text();
+        } else if self.restore_hex(encoding, dirty) {
+            self.matches.set(None);
+            self.selection.set(None);
+            return;
+        }
+        self.dirty_at_switch.set(dirty);
         self.saved.set(surface.baseline());
         self.hex.reset(surface.binary());
         self.surface.set(surface);
@@ -340,7 +351,13 @@ impl RtonWorkspace {
         self.status.set(Some((message, error)));
     }
 
-    fn append(self, name: String, surface: Surface, origin: Option<u64>) -> RtonTab {
+    fn append(
+        self,
+        name: String,
+        surface: Surface,
+        origin: Option<u64>,
+        original_ciphertext: Option<Arc<[u8]>>,
+    ) -> RtonTab {
         let id = self.next_tab.get();
         self.next_tab.set(id.wrapping_add(1).max(1));
         let initializer = surface.baseline();
@@ -348,6 +365,12 @@ impl RtonWorkspace {
             create_root(|| {
                 let name = signal(name);
                 let hex = HexBuffer::new(surface.binary());
+                let cipher_origin = stored(
+                    original_ciphertext
+                        .zip(hex.current.get_untracked())
+                        .map(|(ciphertext, clear)| CipherOrigin { ciphertext, clear }),
+                );
+                let retained_hex = stored(None);
                 let surface = signal(surface);
                 let editor = component_ref::<Editor>();
                 let dirty = signal(false);
@@ -373,6 +396,8 @@ impl RtonWorkspace {
                     inspector,
                     matches,
                     selection,
+                    cipher_origin,
+                    retained_hex,
                     owner,
                     revision,
                     saved,
@@ -399,6 +424,7 @@ impl RtonWorkspace {
                     initial: "".into(),
                     format,
                 },
+                None,
                 None,
             );
             self.notice(
@@ -588,21 +614,26 @@ impl RtonWorkspace {
         self,
         name: String,
         origin: Option<u64>,
-        result: Result<Surface, String>,
+        result: Result<LoadedSurface, String>,
         i18n: &I18n,
     ) {
         batch(|| match result {
-            Ok(surface) => {
-                if let Surface::Bytes(bytes) = &surface {
-                    self.encrypted.set(bytes.starts_with(ENCRYPTED_RTON_PREFIX));
-                    self.compact.set(
-                        rton_editor_core::detect_rton_binary_encoding(bytes)
-                            == BinaryEncoding::Compact,
-                    );
+            Ok(loaded) => {
+                self.encrypted.set(loaded.source_options.encrypted);
+                self.compact
+                    .set(loaded.source_options.encoding == BinaryEncoding::Compact);
+                let tab = self.append(
+                    name.clone(),
+                    loaded.view.clone(),
+                    origin,
+                    loaded.original_ciphertext,
+                );
+                if let Some(warning) = loaded.warning {
+                    self.notice(warning.message(*i18n), true);
+                } else {
+                    self.notice(i18n.t_args("status-opened-file", &[("name", name)]), false);
                 }
-                let tab = self.append(name.clone(), surface.clone(), origin);
-                self.notice(i18n.t_args("status-opened-file", &[("name", name)]), false);
-                self.queue_auto_index(tab, surface);
+                self.queue_auto_index(tab, loaded.view);
             }
             Err(error) => self.notice(
                 i18n.t_args(
@@ -686,6 +717,13 @@ impl RtonWorkspace {
         }
     }
 
+    fn display_options(self) -> EncodeOptions {
+        EncodeOptions {
+            encrypted: false,
+            ..self.options()
+        }
+    }
+
     pub fn switch(self, target: WorkerEditorMode, i18n: I18n) {
         let Some(tab) = self
             .active
@@ -697,6 +735,30 @@ impl RtonWorkspace {
         if self.busy.get() {
             return;
         }
+        self.convert_display(tab, target, false, i18n);
+    }
+
+    pub fn toggle_compact(self, i18n: I18n) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.compact.update(|compact| *compact = !*compact);
+        if let Some(tab) = self.active.get_untracked()
+            && tab.surface.with_untracked(Surface::mode) == WorkerEditorMode::RtonHex
+        {
+            // Legacy Compact also changes the active binary view. Changing
+            // Encrypted does not: it is only an explicit export option.
+            self.convert_display(tab, WorkerEditorMode::RtonHex, true, i18n);
+        }
+    }
+
+    fn convert_display(
+        self,
+        tab: RtonTab,
+        target: WorkerEditorMode,
+        refresh_hex: bool,
+        i18n: I18n,
+    ) {
         let source = match tab.source() {
             Ok(source) => source,
             Err(error) => {
@@ -705,11 +767,12 @@ impl RtonWorkspace {
             }
         };
         let revision = tab.revision.get();
+        let options = self.display_options();
         let request = WorkerModeSwitchRequest {
             previous_document_id: None,
             source: Some(source),
             target_mode: target,
-            encode_options: self.options(),
+            encode_options: options,
             search_query: String::new(),
         };
         self.busy.set(true);
@@ -733,7 +796,20 @@ impl RtonWorkspace {
                 }
                 match result {
                     Ok(result) => {
-                        tab.replace_surface(result.surface.into());
+                        if refresh_hex {
+                            let WorkerSurface::RtonBytes(bytes) = result.surface else {
+                                self.notice(i18n.t("status-no-export-value"), true);
+                                return;
+                            };
+                            let len = tab.hex.current.with_untracked(|bytes| {
+                                bytes.as_ref().map_or(0, ByteDocument::len)
+                            });
+                            // Keep the mounted grid and let Undo restore the exact
+                            // previous byte representation, including its wrapper on Save.
+                            tab.edit_bytes(0..len, bytes.into());
+                        } else {
+                            tab.replace_surface(result.surface.into(), options.encoding);
+                        }
                         tab.install_index(Index {
                             stats: result.stats,
                             rows: result.tree_rows,
@@ -741,7 +817,15 @@ impl RtonWorkspace {
                         self.notice(
                             i18n.t_args(
                                 "status-switched",
-                                &[("mode", mode_name(target).to_owned())],
+                                &[(
+                                    "mode",
+                                    if refresh_hex {
+                                        options.encoding.label()
+                                    } else {
+                                        mode_name(target)
+                                    }
+                                    .to_owned(),
+                                )],
                             ),
                             false,
                         );
@@ -806,18 +890,27 @@ impl RtonWorkspace {
         if self.busy.get() {
             return;
         }
-        let source = match tab.source() {
-            Ok(source) => source,
-            Err(error) => {
-                self.notice(error, true);
-                return;
-            }
-        };
         let revision = tab.revision.get();
         let mode = export_as.unwrap_or_else(|| tab.surface.with(Surface::mode));
         let binary_baseline = (export_as.is_none() && mode == WorkerEditorMode::RtonHex)
             .then(|| tab.hex.current.get_untracked())
             .flatten();
+        let source = if binary_baseline.is_none() {
+            match tab.source() {
+                Ok(source) => Some(source),
+                Err(error) => {
+                    self.notice(error, true);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let cipher_origin = if binary_baseline.is_some() {
+            tab.cipher_origin.with(|original| original.clone())
+        } else {
+            None
+        };
         let source_name = tab.name.get();
         let name = match mode.text_format() {
             Some(format)
@@ -836,16 +929,15 @@ impl RtonWorkspace {
         let options = self.options();
         self.busy.set(true);
         self.task(async move {
-            let payload = if export_as.is_none() {
-                match source {
-                    WorkerDocumentSource::RtonBytes(bytes) => Ok((bytes, None)),
-                    WorkerDocumentSource::Text { text, .. } => {
-                        let baseline = SharedString::from(text.as_str().to_owned());
-                        Ok((text.into_bytes(), Some(baseline)))
-                    }
+            let payload = match (binary_baseline.clone(), source, export_as.is_none()) {
+                (Some(bytes), _, true) => encoded::hex_save_bytes(cipher_origin, bytes)
+                    .await
+                    .map(|bytes| (bytes, None)),
+                (None, Some(WorkerDocumentSource::Text { text, .. }), true) => {
+                    let baseline = SharedString::from(text.as_str().to_owned());
+                    Ok((SaveBytes::Owned(text.into_bytes()), Some(baseline)))
                 }
-            } else {
-                rton_processing::convert(WorkerModeSwitchRequest {
+                (_, Some(source), false) => rton_processing::convert(WorkerModeSwitchRequest {
                     previous_document_id: None,
                     source: Some(source),
                     target_mode: mode,
@@ -858,8 +950,9 @@ impl RtonWorkspace {
                         WorkerSurface::RtonBytes(bytes) => bytes,
                         WorkerSurface::Text { text, .. } => text.into_bytes(),
                     };
-                    (bytes, None)
-                })
+                    (SaveBytes::Owned(bytes), None)
+                }),
+                _ => Err(i18n.t("status-no-export-value")),
             };
             let result = match payload {
                 Ok((bytes, clean)) => save_bytes(&name, bytes).await.map(|saved| (saved, clean)),
@@ -918,13 +1011,13 @@ fn text_format(name: &str) -> Option<TextFormat> {
     }
 }
 
-async fn load_surface(file: &IndexedFile) -> Result<Surface, String> {
+async fn load_surface(file: &IndexedFile) -> Result<LoadedSurface, String> {
     let format = text_format(&file.name);
     #[cfg(target_arch = "wasm32")]
     if let (FileSource::Browser(file), Some(format)) = (&file.source, format) {
         return rton_processing::text_file(file.clone(), format)
             .await
-            .map(Surface::from);
+            .map(|surface| LoadedSurface::text(surface.into()));
     }
     #[cfg(target_arch = "wasm32")]
     let bytes = {
@@ -946,12 +1039,15 @@ async fn load_surface(file: &IndexedFile) -> Result<Surface, String> {
     surface_from_bytes(bytes, format).await
 }
 
-async fn surface_from_bytes(bytes: Vec<u8>, format: Option<TextFormat>) -> Result<Surface, String> {
+async fn surface_from_bytes(
+    bytes: Vec<u8>,
+    format: Option<TextFormat>,
+) -> Result<LoadedSurface, String> {
     match format {
         Some(format) => rton_processing::text(bytes, format)
             .await
-            .map(Surface::from),
-        None => Ok(Surface::Bytes(bytes.into())),
+            .map(|surface| LoadedSurface::text(surface.into())),
+        None => Ok(LoadedSurface::binary(bytes.into()).await),
     }
 }
 
@@ -1007,12 +1103,12 @@ async fn native_drafts(paths: Vec<std::path::PathBuf>) -> Result<Vec<FileDraft>,
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn save_bytes(name: &str, bytes: Vec<u8>) -> Result<bool, String> {
-    crate::browser_files::download(name, &bytes).map(|()| true)
+async fn save_bytes(name: &str, bytes: impl AsRef<[u8]>) -> Result<bool, String> {
+    crate::browser_files::download(name, bytes.as_ref()).map(|()| true)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn save_bytes(name: &str, bytes: Vec<u8>) -> Result<bool, String> {
+async fn save_bytes(name: &str, bytes: impl AsRef<[u8]> + Send + 'static) -> Result<bool, String> {
     use nsh_core::file_dialog::{FileFilter, SaveDialog};
     let mut dialog = SaveDialog::new().file_name(name);
     if let Some((_, extension)) = name.rsplit_once('.') {

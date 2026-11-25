@@ -325,6 +325,31 @@ test("jumps from an RTON Inspector match to native binary bytes", async () => {
   await app.waitFor("text:0x00");
 });
 
+test("keeps native RTON mode clear with the encrypted output option", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  await app.press("id:rton-new");
+  await app.press("id:rton-new-json");
+  await app.type("id:rton-code-editor-1", '{"value":"visible-in-both-modes"}');
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:rton-encrypted");
+  await app.press("id:rton-mode-rton");
+  await app.waitFor("id:rton-hex-byte-7");
+  await app.press("id:rton-hex-byte-0");
+  await app.waitFor("text:0x52");
+  await app.press("id:rton-compact");
+  await app.press("id:rton-hex-byte-6");
+  await app.waitFor("text:0x01");
+  await app.press("id:rton-mode-json");
+  await app.waitFor("id:rton-code-editor-1");
+  expect(app.texts().some(text => text.includes("visible-in-both-modes"))).toBe(true);
+  await app.press("id:rton-mode-rton");
+  await app.waitFor("id:rton-hex-byte-0");
+  await app.press("id:rton-hex-byte-0");
+  await app.waitFor("text:0x52");
+});
+
 test("protects a dirty document removed from the native RTON file list", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);

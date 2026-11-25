@@ -424,6 +424,62 @@ pub struct WorkerBatchZipResponse {
     pub bytes: Vec<u8>,
 }
 
+pub const WEB_RTON_CRYPTO_LIMIT: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum WorkerRtonCryptoOperation {
+    OpenEncrypted,
+    WrapHex,
+}
+
+impl WorkerRtonCryptoOperation {
+    pub const fn web_input_limit(self) -> usize {
+        use crate::rton::RTON_CBC_BLOCK_LEN;
+        match self {
+            Self::OpenEncrypted => {
+                WEB_RTON_CRYPTO_LIMIT.div_ceil(RTON_CBC_BLOCK_LEN) * RTON_CBC_BLOCK_LEN
+                    + ENCRYPTED_RTON_PREFIX.len()
+            }
+            Self::WrapHex => WEB_RTON_CRYPTO_LIMIT,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WorkerRtonCryptoRequest {
+    pub operation: WorkerRtonCryptoOperation,
+    #[serde(with = "serde_bytes")]
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WorkerRtonCryptoResponse {
+    pub surface: Option<WorkerSurface>,
+}
+
+pub fn check_web_rton_crypto_size(operation: WorkerRtonCryptoOperation, size: usize) -> Result<()> {
+    if size > operation.web_input_limit() {
+        return Err(crate::CoreError::InvalidWorkerRequest(
+            "Web encrypted RTON processing supports up to 64 MiB before wrapper padding".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn perform_worker_rton_crypto(
+    request: WorkerRtonCryptoRequest,
+) -> Result<WorkerRtonCryptoResponse> {
+    #[cfg(target_arch = "wasm32")]
+    check_web_rton_crypto_size(request.operation, request.bytes.len())?;
+    let bytes = match request.operation {
+        WorkerRtonCryptoOperation::OpenEncrypted => crate::open_encrypted_rton_hex(&request.bytes),
+        WorkerRtonCryptoOperation::WrapHex => Some(crate::wrap_rton_hex(&request.bytes)?),
+    };
+    Ok(WorkerRtonCryptoResponse {
+        surface: bytes.map(WorkerSurface::RtonBytes),
+    })
+}
+
 #[derive(Debug)]
 pub struct WorkerModeSwitchOutcome {
     pub response: WorkerModeSwitchResponse,

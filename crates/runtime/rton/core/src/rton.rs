@@ -4,6 +4,7 @@ use std::io::{Read, Seek, SeekFrom};
 use crate::{BinaryEncoding, CoreError, DecodedDocument, EncodeOptions, Result};
 
 pub const ENCRYPTED_RTON_PREFIX: &[u8] = &[0x10, 0x00];
+pub(crate) const RTON_CBC_BLOCK_LEN: usize = 24;
 const RTON_FILE_HEADER: &[u8] = b"RTON";
 const COMPACT_RTON_FILE_VERSION: u32 = 0x0001_0001;
 const RTON_DONE_MARKER: &[u8] = b"DONE";
@@ -20,6 +21,36 @@ pub fn decrypt_rton_bytes_if_needed(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
     } else {
         Ok(None)
     }
+}
+
+/// Returns the original plaintext RTON frame for Hex editing, without
+/// canonicalizing or re-encoding it. Unrecognized or opaque sources should
+/// keep displaying the original bytes.
+pub fn open_encrypted_rton_hex(bytes: &[u8]) -> Option<Vec<u8>> {
+    let payload = bytes.strip_prefix(ENCRYPTED_RTON_PREFIX)?;
+    // The existing wrapper uses Rijndael-192 CBC (24-byte blocks).
+    if payload.is_empty() || !payload.len().is_multiple_of(RTON_CBC_BLOCK_LEN) {
+        return None;
+    }
+    let mut plaintext = decrypt_data(bytes).ok()?;
+    let end = crate::rton_inspector::framed_rton_end(&plaintext).or_else(|| {
+        // A user can intentionally save malformed interior bytes in Hex mode
+        // and reopen them for repair. Only fall back when a recognizable
+        // header and terminal object/footer survive, with at most one
+        // normal block of zero padding. This is not a parse/index success.
+        let first_entry = crate::rton_inspector::framed_rton_start(&plaintext)?;
+        let end = plaintext.iter().rposition(|&byte| byte != 0)? + 1;
+        let padded = end.div_ceil(RTON_CBC_BLOCK_LEN) * RTON_CBC_BLOCK_LEN;
+        (padded == payload.len() && plaintext.get(first_entry..end)?.ends_with(b"\xffDONE"))
+            .then_some(end)
+    })?;
+    plaintext.truncate(end);
+    Some(plaintext)
+}
+
+/// Wraps the exact edited Hex bytes, including edits that no longer parse.
+pub fn wrap_rton_hex(bytes: &[u8]) -> Result<Vec<u8>> {
+    encrypt_data(bytes).map_err(|error| CoreError::Rton(error.to_string()))
 }
 
 fn truncate_decrypted_rton_padding(bytes: &mut Vec<u8>) -> Result<()> {
@@ -131,7 +162,7 @@ pub fn encode_rton_bytes(value: &Value, options: EncodeOptions) -> Result<Vec<u8
     .map_err(|error| CoreError::Rton(error.to_string()))?;
 
     if options.encrypted {
-        encrypt_data(&bytes).map_err(|error| CoreError::Rton(error.to_string()))
+        wrap_rton_hex(&bytes)
     } else {
         Ok(bytes)
     }

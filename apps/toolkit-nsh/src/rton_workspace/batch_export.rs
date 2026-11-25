@@ -24,7 +24,7 @@ struct Job {
 
 enum JobSource {
     Ready(BatchSource),
-    TextTab { tab: RtonTab, revision: u64 },
+    TextTab { tab_id: u64, revision: u64 },
     Indexed(IndexedFile),
 }
 
@@ -34,21 +34,26 @@ impl JobSource {
             Self::Ready(BatchSource::Bytes(bytes))
         } else {
             Self::TextTab {
-                tab,
+                tab_id: tab.id,
                 revision: tab.revision.get_untracked(),
             }
         }
     }
 
-    fn materialize(self, i18n: I18n) -> Result<BatchSource, String> {
+    fn materialize(self, workspace: RtonWorkspace, i18n: I18n) -> Result<BatchSource, String> {
         match self {
             Self::Ready(source) => Ok(source),
-            Self::TextTab { tab, revision } => {
-                // Hold the tab/revision and copy one text buffer at a time.
+            Self::TextTab { tab_id, revision } => {
+                // Resolve the same tab/revision and copy one text buffer at a time.
                 // A later edit must not silently replace the chosen input.
-                if !tab.owner.is_live() || tab.revision.get_untracked() != revision {
+                let tab = workspace
+                    .tabs
+                    .with_untracked(|tabs| tabs.iter().find(|tab| tab.id == tab_id).copied());
+                let Some(tab) = tab
+                    .filter(|tab| tab.owner.is_live() && tab.revision.get_untracked() == revision)
+                else {
                     return Err(i18n.t("status-file-list-item-stale"));
-                }
+                };
                 let format = tab.surface.with_untracked(Surface::mode).text_format();
                 match (format, tab.editor.api::<EditorApi>()) {
                     (Some(format), Some(editor)) => Ok(BatchSource::Text(editor.value(), format)),
@@ -199,18 +204,19 @@ impl RtonWorkspace {
         let mut first_error = None;
         for (index, job) in jobs.into_iter().enumerate() {
             let entry = archive_entry_path(&job.path, mode).and_then(|path| paths.choose(&path));
-            let result = match entry.and_then(|path| Ok((path, job.source.materialize(i18n)?))) {
-                Ok((path, source)) => match archive.push(path.clone(), source).await {
-                    Ok(()) => {
-                        paths.record(&path);
-                        exported += 1;
-                        Ok(())
-                    }
-                    Err(BatchPushError::Entry(error)) => Err(error),
-                    Err(BatchPushError::Session(error)) => return Err(error),
-                },
-                Err(error) => Err(error),
-            };
+            let result =
+                match entry.and_then(|path| Ok((path, job.source.materialize(self, i18n)?))) {
+                    Ok((path, source)) => match archive.push(path.clone(), source).await {
+                        Ok(()) => {
+                            paths.record(&path);
+                            exported += 1;
+                            Ok(())
+                        }
+                        Err(BatchPushError::Entry(error)) => Err(error),
+                        Err(BatchPushError::Session(error)) => return Err(error),
+                    },
+                    Err(error) => Err(error),
+                };
             if let Err(error) = result {
                 first_error.get_or_insert_with(|| {
                     i18n.t_args("status-file-error", &[("name", job.path), ("error", error)])

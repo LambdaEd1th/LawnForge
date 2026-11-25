@@ -67,6 +67,14 @@ async function dispatch(message) {
   if (message.kind === "inspect") {
     return runtime.rton_worker_inspect(message.request);
   }
+  if (message.kind === "crypto") {
+    const bytes = message.request?.bytes;
+    if (!(bytes instanceof Uint8Array)) throw new Error("Missing encrypted RTON byte snapshot");
+    if (bytes.byteLength > runtime.rton_worker_crypto_limit(message.request.operation)) {
+      throw new Error("Web encrypted RTON processing supports up to 64 MiB before wrapper padding");
+    }
+    return runtime.rton_worker_crypto(message.request);
+  }
   if (message.kind === "text-search") {
     return runtime.rton_worker_text_search(message.request);
   }

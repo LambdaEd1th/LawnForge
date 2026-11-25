@@ -11,6 +11,12 @@ struct History {
     future: Vec<ByteDocument>,
 }
 
+pub(crate) struct HexSnapshot {
+    current: Option<ByteDocument>,
+    saved: Option<ByteDocument>,
+    history: History,
+}
+
 /// Per-tab binary state. Keeping it apart from the tab's surface type means
 /// byte edits don't replace the mounted list or its keyboard focus.
 #[derive(Clone, Copy)]
@@ -38,6 +44,21 @@ impl HexBuffer {
         self.current.set(document);
         self.jump_to.set(None);
         self.history.set(History::default());
+    }
+
+    pub(crate) fn snapshot(self) -> HexSnapshot {
+        HexSnapshot {
+            current: self.current.get_untracked(),
+            saved: self.saved.get_untracked(),
+            history: self.history.get_untracked(),
+        }
+    }
+
+    pub(crate) fn restore(self, snapshot: HexSnapshot) {
+        self.current.set(snapshot.current);
+        self.saved.set(snapshot.saved);
+        self.history.set(snapshot.history);
+        self.jump_to.set(None);
     }
 
     pub(crate) fn dirty(self) -> bool {

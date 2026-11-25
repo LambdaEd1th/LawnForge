@@ -4,7 +4,10 @@ use super::primitives::{
 };
 use super::types::RtonVarintInfo;
 use crate::{ByteRead, ValuePathSegment, parse_value_path_segments};
-use serde_rton::RtonTag;
+use serde_rton::{
+    RtonTag,
+    tags::{COMPACT_FILE_VERSION, FILE_FOOTER, STANDARD_FILE_VERSION},
+};
 
 // Bound the stack even if an untrusted hex snapshot contains a deeply nested
 // value that must be skipped to reach a sibling.
@@ -16,6 +19,31 @@ pub fn locate_rton_value_offset(bytes: &impl ByteRead, path: &str) -> Option<usi
         return None;
     }
     RtonOffsetLocator { bytes }.locate(&segments).ok().flatten()
+}
+
+pub(crate) fn framed_rton_start(bytes: &impl ByteRead) -> Option<usize> {
+    if !has_rton_header(bytes) {
+        return None;
+    }
+    let root = bytes.byte_at(8)?;
+    match (read_u32(bytes, 4)?, RtonTag::try_from(root).ok()) {
+        (COMPACT_FILE_VERSION, Some(RtonTag::CompactObjectBegin))
+        | (STANDARD_FILE_VERSION, Some(RtonTag::ObjectBegin | RtonTag::CompactObjectBegin)) => {
+            Some(9)
+        }
+        (STANDARD_FILE_VERSION, _) => Some(8),
+        _ => None,
+    }
+}
+
+/// Finds the end of a plaintext RTON frame without constructing a value tree
+/// or mistaking an embedded DONE string (or a trailing suffix) for the footer.
+pub(crate) fn framed_rton_end(bytes: &impl ByteRead) -> Option<usize> {
+    let first_entry = framed_rton_start(bytes)?;
+    let footer = RtonOffsetLocator { bytes }
+        .skip_object(first_entry, 0)
+        .ok()?;
+    is_footer_at(bytes, footer).then(|| footer + FILE_FOOTER.len())
 }
 
 struct RtonOffsetLocator<'a, B: ByteRead> {
@@ -177,7 +205,7 @@ impl<B: ByteRead> RtonOffsetLocator<'_, B> {
 
         match tag {
             0x00 | 0x01 | 0x02 | 0x09 | 0x0b | 0x11 | 0x13 | 0x21 | 0x23 | 0x27 | 0x41 | 0x43
-            | 0x47 | 0x84 | 0xfe | 0xff => Ok(cursor),
+            | 0x47 | 0x84 => Ok(cursor),
             0x08 | 0x0a | 0xbc => self.advance_fixed(cursor, 1),
             0x10 | 0x12 => self.advance_fixed(cursor, 2),
             0x20 | 0x22 | 0x26 => self.advance_fixed(cursor, 4),
@@ -241,15 +269,15 @@ impl<B: ByteRead> RtonOffsetLocator<'_, B> {
         let count = safe_length(capacity.raw_value)?;
 
         for _ in 0..count {
-            if cursor >= self.bytes.len() || self.byte_at(cursor)? == 0xfe {
+            if self.byte_at(cursor)? == 0xfe {
                 return Ok(cursor + 1);
             }
             cursor = self.skip_value_at_depth(cursor, depth)?;
         }
-        if cursor < self.bytes.len() && self.byte_at(cursor)? == 0xfe {
+        if self.byte_at(cursor)? == 0xfe {
             Ok(cursor + 1)
         } else {
-            Ok(cursor)
+            Err("Missing RTON array end tag".into())
         }
     }
 
@@ -260,11 +288,23 @@ impl<B: ByteRead> RtonOffsetLocator<'_, B> {
         }
         cursor += 1;
         let count = self.read_u32(cursor)? as usize;
-        cursor = self.compact_array_values_offset(cursor + 4, count)?;
-        for _ in 0..count {
+        let table = cursor + 4;
+        cursor = self.compact_array_values_offset(table, count)?;
+        for index in 0..count {
+            self.check_compact_array_offset(table + index * 4, cursor)?;
             cursor = self.skip_value_at_depth(cursor, depth)?;
         }
+        self.check_compact_array_offset(table + count * 4, cursor)?;
         Ok(cursor)
+    }
+
+    fn check_compact_array_offset(&self, slot: usize, actual: usize) -> Result<(), String> {
+        let expected = self.read_u32(slot)? as usize;
+        if expected == 0 || expected == actual {
+            Ok(())
+        } else {
+            Err("Invalid compact RTON array offset".into())
+        }
     }
 
     fn compact_array_values_offset(&self, table: usize, count: usize) -> Result<usize, String> {

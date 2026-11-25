@@ -756,7 +756,17 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                 )
                 .child(
                     control(palette, i18n.t("toolbar-compact"), false, move || {
-                        state.compact.update(|value| *value = !*value)
+                        state.toggle_compact(i18n)
+                    })
+                    .test_id("rton-compact")
+                    .disabled(move || state.busy.get())
+                    .accessibility_state(move || AccessibilityState {
+                        pressed: Some(if state.compact.get() {
+                            nsh_core::Checked::True
+                        } else {
+                            nsh_core::Checked::False
+                        }),
+                        ..Default::default()
                     })
                     .bg(move || {
                         rgb(if state.compact.get() {
@@ -769,6 +779,16 @@ fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                 .child(
                     control(palette, i18n.t("toolbar-encrypted"), false, move || {
                         state.encrypted.update(|value| *value = !*value)
+                    })
+                    .test_id("rton-encrypted")
+                    .disabled(move || state.busy.get())
+                    .accessibility_state(move || AccessibilityState {
+                        pressed: Some(if state.encrypted.get() {
+                            nsh_core::Checked::True
+                        } else {
+                            nsh_core::Checked::False
+                        }),
+                        ..Default::default()
                     })
                     .bg(move || {
                         rgb(if state.encrypted.get() {

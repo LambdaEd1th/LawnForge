@@ -7,7 +7,9 @@ use rton_editor_core::{
 };
 
 mod batch;
+mod crypto;
 pub(crate) use batch::{BatchArchive, BatchExport, BatchPushError, BatchSource};
+pub(crate) use crypto::{open_encrypted, wrap_hex};
 
 pub(crate) async fn inspect(
     request: WorkerInspectRequest,

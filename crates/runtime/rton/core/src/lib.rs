@@ -29,7 +29,7 @@ pub use formats::{BinaryEncoding, EncodeOptions, SourceFormat, TextFormat};
 pub use rton::{
     ENCRYPTED_RTON_PREFIX, bytes_to_hex, decode_hex_rton, decode_rton_bytes, decode_rton_reader,
     decrypt_rton_bytes_if_needed, detect_rton_binary_encoding, encode_rton_bytes, format_bytes,
-    hex_to_bytes,
+    hex_to_bytes, open_encrypted_rton_hex, wrap_rton_hex,
 };
 pub use rton_inspector::{
     RtonAsciiRun, RtonPayloadInfo, RtonStringInfo, RtonStringMode, RtonStringTables, RtonTagInfo,
@@ -52,21 +52,23 @@ pub use value_tree::{
     flatten_expanded_value_tree, flatten_value_tree, search_value_tree, value_kind, value_preview,
 };
 pub use worker_protocol::{
-    INSPECTOR_QUERY_LIMIT, INSPECTOR_SOURCE_LIMIT, WorkerBatchItemResponse, WorkerBatchJob,
-    WorkerBatchRequest, WorkerBatchResponse, WorkerBatchSource, WorkerBatchZipEntry,
-    WorkerBatchZipEntryResponse, WorkerBatchZipResponse, WorkerBatchZipStart, WorkerDocumentSource,
-    WorkerEditorMode, WorkerHexSearchRequest, WorkerHexSearchResponse, WorkerInspectRequest,
-    WorkerInspectResponse, WorkerInspectorPosition, WorkerLocateTextRequest,
+    INSPECTOR_QUERY_LIMIT, INSPECTOR_SOURCE_LIMIT, WEB_RTON_CRYPTO_LIMIT, WorkerBatchItemResponse,
+    WorkerBatchJob, WorkerBatchRequest, WorkerBatchResponse, WorkerBatchSource,
+    WorkerBatchZipEntry, WorkerBatchZipEntryResponse, WorkerBatchZipResponse, WorkerBatchZipStart,
+    WorkerDocumentSource, WorkerEditorMode, WorkerHexSearchRequest, WorkerHexSearchResponse,
+    WorkerInspectRequest, WorkerInspectResponse, WorkerInspectorPosition, WorkerLocateTextRequest,
     WorkerLocateTextResponse, WorkerModeSwitchOutcome, WorkerModeSwitchRequest,
     WorkerModeSwitchResponse, WorkerOpenTextOutcome, WorkerOpenTextRequest, WorkerOpenTextResponse,
     WorkerParseOutcome, WorkerParseRequest, WorkerParseResponse, WorkerReleaseDocumentRequest,
-    WorkerReleaseDocumentResponse, WorkerRtonSizeRequest, WorkerRtonSizeResponse, WorkerSurface,
+    WorkerReleaseDocumentResponse, WorkerRtonCryptoOperation, WorkerRtonCryptoRequest,
+    WorkerRtonCryptoResponse, WorkerRtonSizeRequest, WorkerRtonSizeResponse, WorkerSurface,
     WorkerSurfaceSearchSource, WorkerTextSearchRequest, WorkerTextSearchResponse,
     WorkerTextSurfaceRequest, WorkerTextSurfaceResponse, WorkerTreeRequest, WorkerTreeResponse,
-    WorkerValueSearchRequest, WorkerValueSearchResponse, decode_worker_document_source,
-    perform_worker_hex_search, perform_worker_inspect, perform_worker_locate_text,
-    perform_worker_mode_switch, perform_worker_mode_switch_for_document, perform_worker_open_text,
-    perform_worker_parse, perform_worker_parse_for_document, perform_worker_rton_size,
+    WorkerValueSearchRequest, WorkerValueSearchResponse, check_web_rton_crypto_size,
+    decode_worker_document_source, perform_worker_hex_search, perform_worker_inspect,
+    perform_worker_locate_text, perform_worker_mode_switch,
+    perform_worker_mode_switch_for_document, perform_worker_open_text, perform_worker_parse,
+    perform_worker_parse_for_document, perform_worker_rton_crypto, perform_worker_rton_size,
     perform_worker_rton_size_for_document, perform_worker_text_search, perform_worker_text_surface,
 };
 

@@ -23,6 +23,9 @@ use rton_editor_core::{
     perform_worker_rton_size_for_document, perform_worker_text_search, perform_worker_text_surface,
     search_value_tree,
 };
+use rton_editor_core::{
+    WorkerRtonCryptoOperation, WorkerRtonCryptoRequest, perform_worker_rton_crypto,
+};
 
 #[derive(Serialize)]
 struct WorkerRuntimeInfo {
@@ -418,6 +421,23 @@ pub fn rton_worker_inspect(request: JsValue) -> Result<JsValue, JsValue> {
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
     let response =
         perform_worker_inspect(request).map_err(|error| JsValue::from_str(&error.to_string()))?;
+    to_js_value(&response)
+}
+
+#[wasm_bindgen]
+pub fn rton_worker_crypto_limit(operation: JsValue) -> Result<u32, JsValue> {
+    let operation: WorkerRtonCryptoOperation = serde_wasm_bindgen::from_value(operation)
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    Ok(operation.web_input_limit() as u32)
+}
+
+#[wasm_bindgen]
+pub fn rton_worker_crypto(request: JsValue) -> Result<JsValue, JsValue> {
+    console_error_panic_hook::set_once();
+    let request: WorkerRtonCryptoRequest = serde_wasm_bindgen::from_value(request)
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    let response = perform_worker_rton_crypto(request)
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
     to_js_value(&response)
 }
 
