@@ -114,6 +114,85 @@ function controls(page) {
     value, enter, choose, advanced, snapshot, apply, save };
 }
 
+async function inputShell(field) {
+  return field.evaluate(node => {
+    const input = node.matches('input') ? node : node.querySelector('input');
+    const shell = input.parentElement;
+    return {
+      height: shell.getBoundingClientRect().height,
+      radius: getComputedStyle(shell).borderRadius,
+    };
+  });
+}
+
+async function inspectorGeometry(ui) {
+  const names = [
+    'pam-document-fps', 'pam-sprite-name', 'pam-sprite-fps',
+    'pam-instance-transform-a', 'pam-instance-transform-d', 'pam-instance-alpha', 'pam-frame-label',
+  ];
+  for (const name of names) {
+    const field = ui.text(name);
+    await field.waitFor();
+    assert.deepEqual(await inputShell(field), { height: 40, radius: '12px' }, `${name} uses legacy text-field geometry`);
+  }
+  assert.equal((await ui.instance.boundingBox()).height, 32, 'native instance Select keeps its compact height');
+  assert.deepEqual(await inputShell(ui.text('pam-frame-range-begin')), { height: 40, radius: '13px' }, 'transport range retains its own style');
+}
+
+const stageCanvas = ui => ui.id('pam-stage').locator('canvas[data-renderer="pam-wgpu"]');
+
+async function sameStageCanvas(ui, initial, action) {
+  await ui.id('pam-gpu-ready').waitFor();
+  const canvas = stageCanvas(ui);
+  assert.equal(await canvas.count(), 1, `${action}: the stage owns one renderer canvas`);
+  assert.ok(await canvas.evaluate((current, original) => current === original, initial),
+    `${action}: keep the actual WGPU canvas, even if its NSH host remounts`);
+}
+
+async function stageSettings(page, ui, engine) {
+  const initial = await stageCanvas(ui).elementHandle();
+  const inspectorColor = () => ui.properties.evaluate(node => getComputedStyle(node).backgroundColor);
+  const systemDark = await inspectorColor();
+  const settings = async change => {
+    await ui.id('toolkit-settings-open').click();
+    await change();
+    await ui.id('toolkit-settings-close').click();
+    await ui.id('toolkit-settings').waitFor({ state: 'hidden' });
+  };
+  const choose = language => settings(async () => {
+    await ui.id('toolkit-settings-language').getByRole('combobox').click();
+    await ui.option(language).click();
+  });
+  const appearance = name => settings(() => ui.id(`toolkit-appearance-${name}`).click());
+  const en = 'properties.pam.json: 0/2 images, 1 sprites';
+  await ui.status.getByText(en, { exact: true }).waitFor();
+
+  await choose('中文');
+  await ui.status.getByText('properties.pam.json：已加载 0/2 个图像，1 个 Sprite', { exact: true }).waitFor();
+  await sameStageCanvas(ui, initial, 'switching to Chinese');
+  if (screenshots) await page.screenshot({ path: join(screenshots, `pam-properties-${engine}-locale-zh.png`) });
+  await choose('English');
+  await ui.status.getByText(en, { exact: true }).waitFor();
+  await sameStageCanvas(ui, initial, 'restoring English');
+
+  await appearance('light');
+  await page.locator('.nsh-root.nsh-scheme-light').waitFor();
+  await ui.status.getByText(en, { exact: true }).waitFor();
+  await sameStageCanvas(ui, initial, 'switching to Light');
+  assert.notEqual(await inspectorColor(), systemDark, 'Light changes the actual inspector surface');
+  if (screenshots) await page.screenshot({ path: join(screenshots, `pam-properties-${engine}-theme-light.png`) });
+  await appearance('system');
+  await page.waitForFunction(expected => {
+    const panel = document.querySelector('[data-testid="pam-properties-panel"]');
+    return !!document.querySelector('.nsh-root:not(.nsh-scheme-light)')
+      && matchMedia('(prefers-color-scheme: dark)').matches
+      && panel && getComputedStyle(panel).backgroundColor === expected;
+  }, systemDark);
+  await ui.status.getByText(en, { exact: true }).waitFor();
+  await sameStageCanvas(ui, initial, 'restoring System appearance');
+  return initial;
+}
+
 async function capture(page, ui, engine, size) {
   const prefix = join(screenshots, `${engine}-${size}-nsh`);
   await page.evaluate(async () => {
@@ -138,6 +217,8 @@ async function v6(page, engine) {
   await ui.route();
   await ui.load('properties.pam.json', Buffer.from(JSON.stringify(document)));
   await ui.properties.waitFor();
+  await inspectorGeometry(ui);
+  const initialCanvas = await stageSettings(page, ui, engine);
   const sectionNames = ['Document', 'Sprite', 'Instance', 'Frame', 'Frame events / advanced editing'];
   const positions = await Promise.all(sectionNames.map(async name => {
     const summary = ui.properties.getByRole('button', { name, exact: true });
@@ -290,6 +371,7 @@ async function v6(page, engine) {
   assert.equal(bytes.readUInt32LE(0), 0xBAF01954);
   assert.equal(bytes.readUInt32LE(4), 6);
   await ui.load('properties-reopened.pam', bytes);
+  await sameStageCanvas(ui, initialCanvas, 'opening the saved document in a second tab');
   await value('pam-sprite-name', 'renamed-main');
   await value('pam-sprite-fps', 24.5);
   await frame(2, 5);
@@ -301,11 +383,28 @@ async function v6(page, engine) {
   assert.equal(reopened.change[0].color[3], 0.4);
   assert.ok(reopened.append.some(append => append.index === 10 && append.resource === 0 && append.sprite));
   assert.deepEqual(await ui.save('properties-reopened.pam'), bytes, 'untouched reopened binary is byte-exact');
+
+  const navigation = id('toolkit-nav-toggle');
+  if (await navigation.getAttribute('aria-expanded') === 'false') await navigation.click();
+  await id('toolkit-nav-home').click();
+  await id('toolkit-welcome').waitFor();
+  await page.waitForFunction(canvas => !canvas.isConnected && canvas.width === 1 && canvas.height === 1, initialCanvas);
+  await ui.route();
+  await sameStageCanvas(ui, initialCanvas, 'returning to PAM from Home');
+  await page.waitForFunction(canvas => canvas.isConnected && canvas.width > 1 && canvas.height > 1, initialCanvas);
+  const active = ui.role('properties-reopened.pam', 'tab');
+  assert.equal(await active.getAttribute('aria-selected'), 'true', 'PAM restores the active tab');
+  await id('pam-frame-number').getByText('2/5', { exact: true }).waitFor();
+  await value('pam-sprite-name', 'renamed-main');
+  await value('pam-sprite-fps', 24.5);
+  await value('pam-frame-label', 'restored label');
+  assert.deepEqual(await ui.snapshot(), reopened, 'PAM preserves the frame state while the canvas is parked');
+  await initialCanvas.dispose();
 }
 
 async function oldVersions(page) {
   const ui = controls(page);
-  const { id, text, properties } = ui;
+  const { id, text, properties, status } = ui;
   await page.goto(url);
   await ui.route();
   await ui.load('legacy.pam.json', Buffer.from(JSON.stringify(legacy)));
@@ -332,6 +431,12 @@ async function oldVersions(page) {
   // Version 4 is the exact boundary at which the codec stores these fields.
   const v4 = { ...legacy, version: 4, main_sprite: { ...legacy.main_sprite, name: 'v4-main', frame_rate: 24 } };
   await ui.load('v4.pam.json', Buffer.from(JSON.stringify(v4)));
+  const emptyCount = 'v4.pam.json: 0/0 images, 0 sprites';
+  await status.getByText(emptyCount, { exact: true }).waitFor();
+  await ui.role('legacy-reopened.pam', 'tab').click();
+  await status.getByText('legacy-reopened.pam: 0/0 images, 1 sprites', { exact: true }).waitFor();
+  await ui.role('v4.pam.json', 'tab').click();
+  await status.getByText(emptyCount, { exact: true }).waitFor();
   await id('pam-properties-toggle').click();
   await ui.value('pam-sprite-name', 'v4-main');
   await ui.value('pam-sprite-fps', 24);
@@ -340,6 +445,36 @@ async function oldVersions(page) {
   await ui.value('pam-sprite-fps', 24);
   await id('pam-close-properties').click();
   assert.equal((await ui.save('v4.pam')).readUInt32LE(4), 4);
+}
+
+async function compactV6(page, engine) {
+  const ui = controls(page);
+  await page.goto(url);
+  await ui.route();
+  await ui.load('properties.pam.json', Buffer.from(JSON.stringify(document)));
+  await ui.id('pam-properties-toggle').click();
+  await ui.properties.waitFor();
+  assert.equal((await ui.properties.boundingBox()).width, 300, 'compact inspector keeps its original sheet width');
+  await inspectorGeometry(ui);
+
+  const field = ui.text('pam-frame-label');
+  const panel = await ui.properties.boundingBox();
+  assert.ok((await field.boundingBox()).y >= panel.y + panel.height, 'Frame follows the full Instance section below the compact fold');
+  await field.scrollIntoViewIfNeeded();
+  const frame = await field.boundingBox();
+  assert.ok(frame.y >= panel.y && frame.y + frame.height <= panel.y + panel.height, 'Frame field scrolls into the compact sheet');
+  await ui.enter('pam-frame-label', 'compact-label');
+  await ui.value('pam-frame-label', 'compact-label');
+  await ui.id('pam-undo').click();
+  await ui.value('pam-frame-label', '');
+  if (screenshots) await capture(page, ui, engine, 'narrow');
+
+  // Check the document summary in a clean workspace rather than one whose
+  // explicit validation error is intentionally still shown in the status bar.
+  await ui.id('pam-add-sprite').click();
+  await ui.status.getByText('properties.pam.json: 0/2 images, 2 sprites', { exact: true }).waitFor();
+  await ui.id('pam-undo').click();
+  await ui.status.getByText('properties.pam.json: 0/2 images, 1 sprites', { exact: true }).waitFor();
 }
 
 async function check(engine, options) {
@@ -358,17 +493,9 @@ async function check(engine, options) {
     };
     await run({ width: 1440, height: 960 }, v6);
     await run({ width: 390, height: 844 }, oldVersions);
-    if (screenshots) await run({ width: 390, height: 844 }, async (page, name) => {
-      const ui = controls(page);
-      await page.goto(url);
-      await ui.route();
-      await ui.load('properties.pam.json', Buffer.from(JSON.stringify(document)));
-      await ui.id('pam-properties-toggle').click();
-      await ui.properties.waitFor();
-      await capture(page, ui, name, 'narrow');
-    });
+    await run({ width: 390, height: 844 }, compactV6);
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()}: PAM v6 Sprite, Instance lifetimes and Frame Source undo/save/reopen; compact PAM v3/v4 controls passed`);
+    console.log(`${engine.name()}: PAM v6 Sprite, Instance lifetimes and Frame Source undo/save/reopen; inspector geometry, localized document status and compact PAM v3/v4/v6 controls passed`);
   } finally {
     await browser.close();
   }

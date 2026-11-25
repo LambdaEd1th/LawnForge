@@ -200,7 +200,7 @@ async function exercise(page) {
     }, [[name, [...content]], ['swatch.png', [...swatch()]]]);
     await tab(name).waitFor();
     await id('pam-gpu-ready').waitFor({ timeout: 45_000 });
-    await id('pam-status').getByText('Images 1/1', { exact: false }).waitFor();
+    await id('pam-status').getByText(`${name}: 1/1 images, 0 sprites`, { exact: true }).waitFor();
   };
   const frame = async which => {
     await id('pam-timeline').getByRole('button', { name: String(which), exact: true }).click();

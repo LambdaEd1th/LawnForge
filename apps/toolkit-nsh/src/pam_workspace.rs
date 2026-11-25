@@ -75,6 +75,7 @@ pub(crate) struct PamWorkspace {
     pub drag_over: Signal<bool>,
     pub drawer: ToolDrawer,
     pub properties: Signal<bool>,
+    pub stage: crate::pam_stage::Presentation,
     pub resource_sheet: Signal<Option<ResourceSheet>>,
     pub resource_triggers: [ElementRef; 2],
     pub playing: Signal<bool>,
@@ -119,6 +120,7 @@ impl PamWorkspace {
             drag_over: signal(false),
             drawer: ToolDrawer::new(),
             properties: signal(false),
+            stage: crate::pam_stage::Presentation::new(),
             resource_sheet: signal(None),
             resource_triggers: [element_ref(), element_ref()],
             playing: signal(false),
@@ -296,6 +298,10 @@ impl PamWorkspace {
             self.stop();
             self.cursor_world.set(None);
             self.active.set(next);
+            #[cfg(target_arch = "wasm32")]
+            if next.is_none() {
+                self.stage.park();
+            }
             if next.is_some() && play {
                 self.toggle_play();
             }

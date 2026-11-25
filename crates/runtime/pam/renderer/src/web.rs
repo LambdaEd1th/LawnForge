@@ -114,6 +114,16 @@ impl RendererHandle {
         runtime.stage.replace(scene);
         Ok(())
     }
+
+    /// Release the hidden stage's document, image textures and large canvas
+    /// buffers without needing to acquire a new context when it is reopened.
+    pub fn park(&self) {
+        if let Some(runtime) = self.runtime.borrow_mut().as_mut() {
+            runtime.stage.replace(StageScene::default());
+            runtime.renderer.ensure_document_textures(&runtime.stage);
+            runtime.resize(1, 1, 1.0);
+        }
+    }
 }
 
 #[wasm_bindgen]

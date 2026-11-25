@@ -164,7 +164,7 @@ async function exercise(page, engine) {
       target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
     }, [[name, [...documentBytes]], ['red_tile.png', [...solidTile(red)]], ['green_tile.png', [...solidTile(green)]]]);
     await tab(name).waitFor();
-    await id('pam-status').getByText('Images 2/3', { exact: false }).waitFor();
+    await id('pam-status').getByText(`${name}: 2/3 images, 3 sprites`, { exact: true }).waitFor();
     await id('pam-gpu-ready').waitFor({ timeout: 45_000 });
   };
   const download = async (button, filename) => {
@@ -236,6 +236,18 @@ async function exercise(page, engine) {
   await load(filename, doc);
   await checkStage(page, stage, [true, true]);
   const original = await download(id('pam-save'), 'resource-probe.pam');
+  const renderer = stage.locator('canvas[data-renderer="pam-wgpu"]');
+  const originalCanvas = await renderer.elementHandle();
+  const nav = id('toolkit-nav-toggle');
+  if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
+  await id('toolkit-nav-home').click();
+  await id('pam-workspace').waitFor({ state: 'hidden' });
+  await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+  await id('pam-gpu-ready').waitFor();
+  assert.ok(await renderer.evaluate((node, previous) => node === previous, originalCanvas),
+    'reopening the workspace reuses the parked renderer canvas');
+  await originalCanvas.dispose();
+  await checkStage(page, stage, [true, true]);
 
   // Image names are shown normalized, but the filter matches the raw wire name.
   await open('images');

@@ -71,6 +71,10 @@ impl Shell {
         }
         if route != AppRoute::Pam {
             self.pam.stop();
+            #[cfg(target_arch = "wasm32")]
+            if self.route.get_untracked() == AppRoute::Pam {
+                self.pam.stage.park();
+            }
         }
         self.route.set(route);
         if window().width.0 <= 1200.0 || TOOLS.iter().any(|tool| tool.route == route) {

@@ -11,7 +11,7 @@ use pam_editor_core::{SpecialLayerIndices, SpriteKey};
 use pam_tool::model::{EditorTab, Locale};
 
 use crate::{
-    i18n::pam as tr,
+    i18n::{I18n, pam as tr},
     pam_stage,
     pam_workspace::{PamTab, PamWorkspace},
     ui::{Palette, button, card, icon, label},
@@ -547,7 +547,7 @@ fn stage(
         ))
         .child(when(
             move || loaded.get(),
-            move || pam_stage::surface(move |_| scene.get(), size, gpu_status),
+            move || state.stage.surface(move |_| scene.get(), size, gpu_status),
         ))
         .child(when(
             move || loaded.get(),
@@ -616,6 +616,7 @@ fn checkerboard(palette: Palette, [width, height]: [f32; 2]) -> Painter {
 }
 
 fn status_bar(state: PamWorkspace, palette: Palette, locale: Locale, width: f32) -> View {
+    let i18n = I18n::new(if locale == Locale::ZhCn { "zh" } else { "en" });
     view()
         .h(px(29.0))
         .flex_shrink_0()
@@ -628,32 +629,45 @@ fn status_bar(state: PamWorkspace, palette: Palette, locale: Locale, width: f32)
         .border_color(rgb(palette.border))
         .test_id("pam-status")
         .child(dynamic(move || {
-            let (message, error) = match (state.exporting(), state.status.get()) {
-                (Some(format), _) => (format!("{} · {format}", tr(locale, "exporting")), false),
-                _ if state.busy.get() => (tr(locale, "loading").to_owned(), false),
-                (_, Some(status)) => status,
-                (_, None) => (
-                    state.active.get().map_or_else(
-                        || tr(locale, "status_hint").to_owned(),
-                        |tab| {
-                            tab.model.with(|tab| {
-                                let name = tab.display_name();
-                                let loaded = tab.loaded_images;
-                                let count = tab.document.images.len();
-                                format!("{name} · {} {loaded}/{count}", tr(locale, "images"))
-                            })
-                        },
-                    ),
-                    false,
+            let (message, foreground) = match (state.exporting(), state.status.get()) {
+                (Some(format), _) => (
+                    format!("{} · {format}", tr(locale, "exporting")),
+                    palette.muted,
+                ),
+                _ if state.busy.get() => (tr(locale, "loading"), palette.muted),
+                (_, Some((message, error))) => {
+                    (message, if error { palette.error } else { palette.muted })
+                }
+                (_, None) => state.active.get().map_or_else(
+                    || (tr(locale, "status_hint"), palette.muted),
+                    |tab| {
+                        tab.model.with(|tab| {
+                            let loaded = tab.loaded_images;
+                            let count = tab.document.pam.image.len();
+                            let message = i18n.t_args(
+                                "pam.stage_summary",
+                                &[
+                                    ("name", tab.display_name()),
+                                    ("loaded", loaded.to_string()),
+                                    ("images", count.to_string()),
+                                    ("sprites", tab.document.pam.sprite.len().to_string()),
+                                ],
+                            );
+                            (
+                                message,
+                                if loaded == count {
+                                    palette.accent_text
+                                } else {
+                                    palette.warning
+                                },
+                            )
+                        })
+                    },
                 ),
             };
-            label(
-                message,
-                10.0,
-                450,
-                if error { palette.error } else { palette.muted },
-            )
-            .number_of_lines(1)
+            label(message, 10.0, 450, foreground)
+                .test_id("pam-stage-message")
+                .number_of_lines(1)
         }))
         .child(export::cancel(state, palette, locale, "pam-export-cancel"))
         .child((width > 640.0).then(|| {
@@ -1740,7 +1754,24 @@ fn property_field(palette: Palette, name: impl Into<SharedString>, field: Input)
         .min_w(px(0.0))
         .gap(px(5.0))
         .child(label(name, 10.0, 500, palette.muted))
-        .child(field)
+        // The legacy shell's text-field style overrode PAM's local compact
+        // declarations. Apply it only here: export and transport fields
+        // intentionally keep their own sizes, as does the instance Select.
+        .child(
+            field
+                .min_w(px(0.0))
+                .h(px(40.0))
+                .px(px(8.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(rgb(palette.faint))
+                .focus_within(move |style| {
+                    style
+                        .outline(px(2.0))
+                        .outline_offset(px(1.0))
+                        .outline_color(rgb(palette.accent))
+                }),
+        )
 }
 
 /// Keep local text while typing, but commit a single document edit on Enter
