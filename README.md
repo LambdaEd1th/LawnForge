@@ -423,6 +423,26 @@ ZIP, and a Web ZIP. On Windows, extract the entire ZIP and launch
 checks the launcher's PE architecture and version, then starts the extracted
 app on its Windows runner before uploading it. Manually running the workflow
 builds artifacts for the original matrix without publishing a release or Pages.
+GitHub requires the [manual workflow trigger on the default branch](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+before you can select a migration branch to run.
+
+To build either Windows ZIP without pushing a branch, use Git Bash on a
+Windows machine of that architecture, with the MSVC C++ build tools and Windows
+SDK installed, and the repository's submodules initialized. Verify the `host`
+from `rustc -vV`: `x86_64-pc-windows-msvc` for x64 or
+`aarch64-pc-windows-msvc` for ARM64.
+
+```bash
+nsh_arch=x86_64; artifact_arch=x86_64  # ARM64: nsh_arch=arm64; artifact_arch=aarch64
+export PATH="$(bash scripts/install-nsh.sh windows "$nsh_arch" target/nsh-tools):$PATH"
+CARGO_PROFILE_RELEASE_STRIP=symbols bash scripts/package-nsh-desktop.sh \
+  windows "pvz-toolkit-windows-$artifact_arch" v0.2.0 target/nsh-release
+```
+
+For a launch check using isolated settings, run
+`./scripts/ui-tests/test-nsh-windows-package.ps1 -Archive <zip>` from PowerShell 7
+in a Windows desktop session. This only checks startup; open your own sample
+files in the extracted app to verify the workflows you use.
 
 ## Localization
 
