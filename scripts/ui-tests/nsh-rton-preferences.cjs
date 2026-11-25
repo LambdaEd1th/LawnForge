@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
-const { rtonMode, selectRtonMode } = require('./rton-mode.cjs');
+const { rtonDrawer, setRtonDrawer, withRtonDrawer, selectRtonMode } = require('./rton-mode.cjs');
 const { hexByteSelector } = require('./rton-hex-selectors.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
@@ -33,7 +33,7 @@ function pakWithRton(name, value) {
 async function controls(page) {
   const id = name => page.getByTestId(name);
   const app = id('rton-workspace');
-  const toolbar = id('tool-drawer-panel').filter({ visible: true });
+  const toolbar = rtonDrawer(page);
   const action = name => toolbar.getByTestId(name);
   const tab = name => app.getByRole('tab', { name, exact: typeof name === 'string' });
   const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
@@ -41,12 +41,7 @@ async function controls(page) {
   const field = editor.locator('textarea');
   const grid = app.getByTestId('rton-hex-grid').filter({ visible: true });
   const sheet = id('rton-file-sheet');
-  const drawer = async open => {
-    if (await toolbar.isVisible() !== open) {
-      await (open ? app.getByTestId('tool-drawer-handle') : action('tool-drawer-close')).click();
-    }
-    await toolbar.waitFor({ state: open ? 'visible' : 'hidden' });
-  };
+  const drawer = open => setRtonDrawer(page, open);
   const go = async name => {
     const toggle = id('toolkit-nav-toggle');
     await toggle.waitFor();
@@ -94,16 +89,18 @@ async function controls(page) {
   };
   const wrapIs = async enabled => {
     await drawer(true);
-    assert.equal(await action('rton-wrap').getAttribute('aria-pressed'), String(enabled));
+    assert.equal(await action('rton-wrap').getAttribute('aria-checked'), String(enabled));
     await drawer(false);
   };
-  const activeModeIs = async format => {
-    const mode = rtonMode(page);
-    await mode.getByText(format.toUpperCase(), { exact: true }).waitFor();
+  const activeModeIs = format => withRtonDrawer(page, async mode => {
+    const title = format.toUpperCase();
+    await mode.getByText(title, { exact: true }).waitFor();
     await mode.click();
-    await page.getByRole('option', { name: format.toUpperCase(), exact: true, selected: true }).waitFor();
+    const option = page.getByRole('option', { name: title, exact: true, selected: true });
+    await option.waitFor();
     await page.keyboard.press('Escape');
-  };
+    await option.waitFor({ state: 'hidden' });
+  });
   const status = async message => {
     await drawer(true);
     await action('rton-status').filter({ hasText: message }).waitFor();

@@ -1,17 +1,12 @@
 //! RTON tab gestures act on stable document IDs, not editor instances.
-use nsh_base::{OpenChangeReason, SelectEvent, SelectItem, SelectValue};
 use nsh_core::prelude::*;
 use rton_editor_core::WorkerEditorMode;
 use rton_tool::file_paths;
 
-use super::EDITOR_MODES;
 use crate::{
     i18n::RtonI18n as I18n,
     tab_order::{self, Insertion, TabOrder},
-    ui::{
-        Palette, document_tabs,
-        select::{SelectAppearance, select_control, select_trigger},
-    },
+    ui::{Palette, document_tabs},
     workspaces::rton::workspace::{RtonTab, RtonWorkspace, mode_name},
 };
 
@@ -71,84 +66,6 @@ pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f
                         ),
                 ),
         )
-        .child(mode_select(state, palette, i18n))
-}
-
-fn mode_select(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
-    let default_title = mode_name(WorkerEditorMode::RtonHex);
-    let changed = stored(false);
-    view().flex_shrink_0().child(
-        select_control(palette)
-            .accessibility_label(i18n.t("toolbar-group-format"))
-            .items(
-                EDITOR_MODES
-                    .map(|mode| SelectItem::new(mode_name(mode), mode_name(mode)))
-                    .to_vec(),
-            )
-            .value(move || {
-                SelectValue::from(
-                    state
-                        .indicated_mode()
-                        .map(mode_name)
-                        .map(SharedString::from),
-                )
-            })
-            .placeholder(default_title)
-            .disabled(move || state.busy.get())
-            .align(Align::End)
-            .offset(px(5.0))
-            .popup_style(|style| {
-                style
-                    .min_w(px(108.0))
-                    .transition()
-                    .duration(160.0)
-                    .ease_bezier(0.38, 1.21, 0.22, 1.0)
-            })
-            .popup_starting_style(|style| style.opacity(0.0).translate_y(px(-5.0)).scale(0.98))
-            .popup_ending_style(|style| {
-                style
-                    .opacity(0.0)
-                    .transition_opacity()
-                    .duration(150.0)
-                    .ease_bezier(0.25, 0.1, 0.25, 1.0)
-            })
-            .trigger(
-                select_trigger(palette, SelectAppearance::Compact, move || {
-                    state
-                        .indicated_mode()
-                        .map_or(default_title, mode_name)
-                        .into()
-                })
-                .test_id("rton-mode-select")
-                .w(px(86.0))
-                .h(px(32.0)),
-            )
-            .on_change(move |selection: &Option<SharedString>| {
-                if let Some(mode) = EDITOR_MODES
-                    .into_iter()
-                    .find(|mode| selection.as_deref() == Some(mode_name(*mode)))
-                {
-                    changed.replace(true);
-                    state.switch(mode, i18n);
-                }
-            })
-            .on_open_change(move |event: &SelectEvent| match event {
-                SelectEvent::OpenChange(true, _) => {
-                    changed.replace(false);
-                }
-                // NSH reports a value change before the selection closes.
-                // Choosing the already visible mode still sets the user's
-                // preference or cancels a background conversion to another mode.
-                SelectEvent::OpenChange(false, OpenChangeReason::Select)
-                    if !changed.replace(false) =>
-                {
-                    if let Some(mode) = untracked(|| state.indicated_mode()) {
-                        state.switch(mode, i18n);
-                    }
-                }
-                _ => {}
-            }),
-    )
 }
 
 fn header(

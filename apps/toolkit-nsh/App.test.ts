@@ -1,9 +1,23 @@
 import { expect, open, test } from "nsh/test";
 import { platform } from "process";
 
-async function selectRtonMode(app, title: string) {
+async function selectRtonMode(app, title: "RTON" | "JSON" | "YAML" | "TOML") {
+  const panel = "id:tool-drawer-panel";
+  const wasOpen = app.shows(panel);
+  if (!wasOpen) await app.press("id:tool-drawer-handle");
+  await app.waitFor(panel);
   await app.press("id:rton-mode-select");
-  await app.press("label:" + title);
+  // The RTON Export button shares the "RTON" label with a Select option.
+  // Choose via the focused list, not by searching the whole drawer for text.
+  await app.keyboard.press("home");
+  for (let i = 0; i < ["RTON", "JSON", "YAML", "TOML"].indexOf(title); i++) {
+    await app.keyboard.press("down");
+  }
+  await app.keyboard.press("enter");
+  if (!wasOpen) {
+    await app.press("id:tool-drawer-close");
+    await app.waitFor(panel, { state: "gone" });
+  }
 }
 
 function rtonHexByte(offset: number) {
@@ -614,7 +628,9 @@ test("creates a default RTON tab using the preferred mode and then the active mo
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
+  expect(app.shows("id:rton-mode-select")).toBe(false);
   await selectRtonMode(app, "YAML");
+  expect(app.shows("id:rton-mode-select")).toBe(false);
   await app.press("id:tool-drawer-handle");
   await app.press("id:rton-wrap");
   expect(app.shows("id:rton-code-editor-1")).toBe(false);

@@ -17,8 +17,12 @@ appKitTest("uses the RTON Hex edit menu after AppKit secondary clicks", async ()
   await app.press("id:rton-new-menu");
   await app.press("id:rton-new-json");
   await app.type("id:rton-code-editor-1", '{"ok":true}');
+  await app.press("id:tool-drawer-handle");
   await app.press("id:rton-mode-select");
-  await app.press("label:RTON");
+  await app.keyboard.press("home");
+  await app.keyboard.press("enter");
+  await app.press("id:tool-drawer-close");
+  await app.waitFor("id:tool-drawer-panel", { state: "gone" });
   await app.waitFor(rtonByte(0));
 
   await app.press(rtonByte(0));

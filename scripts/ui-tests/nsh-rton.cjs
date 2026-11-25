@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { mkdir, readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
-const { rtonMode, selectRtonMode } = require('./rton-mode.cjs');
+const { rtonDrawer, setRtonDrawer, withRtonDrawer, selectRtonMode } = require('./rton-mode.cjs');
 const { hexByteSelector } = require('./rton-hex-selectors.cjs');
 
 const base = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
@@ -29,19 +29,59 @@ async function run(engine, launchOptions) {
     const button = name => app.getByRole('button', { name, exact: true });
     const id = name => app.getByTestId(name);
     // The compact toolbar is a modal portalled outside the workspace.
-    const panel = page.getByTestId('tool-drawer-panel').filter({ visible: true });
+    const panel = rtonDrawer(page);
     const action = name => panel.getByTestId(name);
     const editor = () => app.locator('[data-testid^="rton-code-editor-"]:visible');
     await tool().click();
-    const mode = rtonMode(page);
     const option = title => page.getByRole('option', { name: title, exact: true });
-    await mode.getByText('RTON', { exact: true }).waitFor();
-    await mode.focus();
-    await page.keyboard.press('ArrowDown');
-    for (const title of ['RTON', 'JSON', 'YAML', 'TOML']) await option(title).waitFor();
-    await page.keyboard.press('Escape');
-    await option('JSON').waitFor({ state: 'hidden' });
-    await mode.getByText('RTON', { exact: true }).waitFor();
+    const rail = id('rton-tab-strip');
+    await rail.waitFor();
+    const railMode = rail.getByTestId('rton-mode-select');
+    const noModeOnRail = async () => {
+      assert.equal(await railMode.count(), 0, 'the tab rail has no duplicate format selector');
+      assert.equal(await page.getByTestId('rton-mode-select').filter({ visible: true }).count(), 0,
+        'the editor format selector stays hidden when the tool drawer is closed');
+    };
+    const drawerGroupsAreArranged = async () => {
+      const lead = action('rton-drawer-lead');
+      await lead.getByTestId('rton-mode-select').waitFor();
+      await lead.getByRole('button', { name: '文件列表', exact: true }).waitFor();
+      await lead.getByTestId('rton-inspector').waitFor();
+      const leadBox = await lead.boundingBox();
+      let bottom = leadBox.y + leadBox.height;
+      for (const [group, child] of [
+        ['file', 'rton-open'], ['edit', 'rton-undo'], ['text-export', 'rton-export-json'],
+        ['rton-export', 'rton-export-binary'], ['preferences', 'rton-wrap'],
+      ]) {
+        const section = action('rton-drawer-group-' + group);
+        await section.getByTestId(child).waitFor();
+        const box = await section.boundingBox();
+        assert.ok(box.y >= bottom && box.height >= 58, group + ' has its own stacked action group');
+        if (group === 'file') {
+          assert.ok(Math.abs(box.height - 58) <= 0.5, `the File group fits on one 58px row, got ${box.height}px`);
+        }
+        bottom = box.y + box.height;
+      }
+      for (const name of ['rton-wrap', 'rton-find', 'rton-compact', 'rton-encrypted']) {
+        await panel.getByRole('switch').and(action(name)).waitFor();
+      }
+    };
+    await noModeOnRail();
+    await withRtonDrawer(page, async mode => {
+      await mode.getByText('RTON', { exact: true }).waitFor();
+      await drawerGroupsAreArranged();
+      assert.equal(await railMode.count(), 0);
+      assert.equal(await page.getByTestId('rton-mode-select').filter({ visible: true }).count(), 1);
+      await mode.focus();
+      await page.keyboard.press('ArrowDown');
+      for (const title of ['RTON', 'JSON', 'YAML', 'TOML']) await option(title).waitFor();
+      await page.keyboard.press('Escape');
+      await option('JSON').waitFor({ state: 'hidden' });
+      assert.equal(await id('tool-drawer-handle').getAttribute('aria-expanded'), 'true',
+        'Escape from the mode list keeps the tool drawer open');
+      await mode.getByText('RTON', { exact: true }).waitFor();
+    });
+    await noModeOnRail();
     if (screenshots) {
       await mkdir(screenshots, { recursive: true });
       await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-empty-dark.png`) });
@@ -49,12 +89,7 @@ async function run(engine, launchOptions) {
     const mod = await page.evaluate(() => /Mac/.test(navigator.platform) ? 'Meta' : 'Control');
     const shortcut = key => page.keyboard.press(`${mod}+${key}`);
 
-    async function drawer(open) {
-      if (await panel.isVisible() !== open) {
-        await (open ? id('tool-drawer-handle') : action('tool-drawer-close')).click();
-      }
-      await panel.waitFor({ state: open ? 'visible' : 'hidden' });
-    }
+    const drawer = open => setRtonDrawer(page, open);
     async function pick(name, data, viaMenu = false) {
       const empty = id('rton-open-empty');
       const emptyVisible = await empty.isVisible();
@@ -488,13 +523,16 @@ async function run(engine, launchOptions) {
     await shortcut('z');
     assert.deepEqual(await save('roundtrip.rton'), edited, 'binary Replace All is one history entry');
 
-    await mode.focus();
-    await page.keyboard.press('ArrowDown');
-    await option('JSON').waitFor();
-    await page.keyboard.press('ArrowDown');
-    await page.keyboard.press('Enter');
+    await withRtonDrawer(page, async mode => {
+      await mode.focus();
+      await page.keyboard.press('ArrowDown');
+      await option('JSON').waitFor();
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      await option('JSON').waitFor({ state: 'hidden' });
+      await mode.getByText('JSON', { exact: true }).waitFor();
+    });
     await editor().waitFor();
-    await mode.getByText('JSON', { exact: true }).waitFor();
     assert.deepEqual(JSON.parse((await save('roundtrip.json')).toString()), {
       ...value, marker: 'Raw-payload-xyz-xyz',
     });
@@ -508,8 +546,15 @@ async function run(engine, launchOptions) {
     // Opening files follows the chosen mode. Stay in YAML here so this test
     // exercises the full original text, including all comment lines.
     await page.setViewportSize({ width: 390, height: 844 });
-    await selectRtonMode(page, 'yaml');
-    await mode.getByText('YAML', { exact: true }).waitFor();
+    await noModeOnRail();
+    await withRtonDrawer(page, async mode => {
+      await drawerGroupsAreArranged();
+      await selectRtonMode(page, 'yaml');
+      assert.equal(await id('tool-drawer-handle').getAttribute('aria-expanded'), 'true',
+        'selection in the narrow modal retains the open drawer');
+      await mode.getByText('YAML', { exact: true }).waitFor();
+    });
+    await noModeOnRail();
     await page.setViewportSize({ width: 1440, height: 960 });
     const openAt = Date.now();
     await pick('long.yaml', long);
@@ -538,7 +583,7 @@ async function run(engine, launchOptions) {
     ]) {
       await id('rton-new-menu').click();
       await page.getByTestId(`rton-new-${format}`).click();
-      await mode.getByText(format.toUpperCase(), { exact: true }).waitFor();
+      await withRtonDrawer(page, mode => mode.getByText(format.toUpperCase(), { exact: true }).waitFor());
       await editor().click({ position: { x: 220, y: 13 } });
       await page.keyboard.insertText(source);
       const editorId = await editor().getAttribute('data-testid');

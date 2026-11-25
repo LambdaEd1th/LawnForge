@@ -160,8 +160,8 @@ async function controls(page) {
     editor, expectHex, load, write, inspectSizes, selectTagFromInspector,
     assertOptions: async (compact, encrypted) => {
       await openToolbar();
-      assert.equal(await action('rton-compact').getAttribute('aria-pressed'), String(compact));
-      assert.equal(await action('rton-encrypted').getAttribute('aria-pressed'), String(encrypted));
+      assert.equal(await action('rton-compact').getAttribute('aria-checked'), String(compact));
+      assert.equal(await action('rton-encrypted').getAttribute('aria-checked'), String(encrypted));
       await closeToolbar();
     },
     undo: async offset => {

@@ -1,7 +1,6 @@
 use nsh_base::{
     EditorApi, EditorCommand, EditorContextMenuEvent, EditorSearch, EditorSearchResult,
-    EditorSelection, MenuEvent, MenuItemElement, ToggleElement, editor, input, menu, menu_item,
-    toggle,
+    EditorSelection, MenuEvent, MenuItemElement, editor, input, menu, menu_item,
 };
 use nsh_core::{keymap::Keystroke, prelude::*};
 use rton_editor_core::{TextFormat, WorkerEditorMode};
@@ -12,9 +11,10 @@ use crate::{
     ui::{
         Palette, button, card, editor::editor_scrollbars, icon, label, workspace::document_shadow,
     },
-    workspaces::rton::workspace::{RtonTab, RtonWorkspace, Surface, mode_name, text_mode},
+    workspaces::rton::workspace::{RtonTab, RtonWorkspace, Surface, mode_name},
 };
 
+mod drawer;
 mod editor_menu;
 mod files;
 mod inspector;
@@ -22,12 +22,6 @@ mod tabs;
 mod text_style;
 
 const FORMATS: [TextFormat; 3] = [TextFormat::Json, TextFormat::Yaml, TextFormat::Toml];
-const EDITOR_MODES: [WorkerEditorMode; 4] = [
-    WorkerEditorMode::RtonHex,
-    WorkerEditorMode::Json,
-    WorkerEditorMode::Yaml,
-    WorkerEditorMode::Toml,
-];
 const FOLDER: &str =
     "M3 19h15a2 2 0 0 0 2-1.5l2-7H7l-2 7M3 19V6a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
@@ -241,11 +235,15 @@ pub(crate) fn rton_page(
             move || shown.get(),
             move || {
                 dynamic(move || {
+                    let host_width = if viewport.get() <= 1200.0 {
+                        viewport.get()
+                    } else {
+                        width.get() + 12.0
+                    };
                     state
                         .drawer
                         .overlay(Palette::current(), width.get(), move || {
-                            tool_controls(state, Palette::current(), localize())
-                                .child(status_bar(state, locale))
+                            drawer::content(state, Palette::current(), localize(), host_width)
                         })
                 })
             },
@@ -469,57 +467,6 @@ fn text_editor(
         .child(edit_menu.popup(tab, locale))
 }
 
-fn status_bar(state: RtonWorkspace, locale: Signal<&'static str>) -> View {
-    view()
-        .h(px(29.0))
-        .flex_shrink_0()
-        .px(px(10.0))
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .border_t_1()
-        .border_color(move || rgb(Palette::current().border))
-        .child(dynamic(move || {
-            let palette = Palette::current();
-            let i18n = I18n::new(locale.get());
-            let (message, error) = state
-                .status
-                .get()
-                .unwrap_or_else(|| (i18n.t("status-ready"), false));
-            label(
-                message,
-                11.0,
-                520,
-                if error { palette.error } else { palette.muted },
-            )
-            .test_id("rton-status")
-            .number_of_lines(1)
-        }))
-        .child(dynamic(move || {
-            state
-                .active
-                .get()
-                .and_then(|tab| tab.selection.get())
-                .map(|selection| {
-                    let point = selection.head;
-                    label(
-                        I18n::new(locale.get()).t_args(
-                            "editor-caret-position",
-                            &[
-                                ("line", (point.line + 1).to_string()),
-                                ("column", (point.column + 1).to_string()),
-                            ],
-                        ),
-                        11.0,
-                        520,
-                        Palette::current().muted,
-                    )
-                    .test_id("rton-caret")
-                    .flex_shrink_0()
-                })
-        }))
-}
-
 fn field(palette: Palette, hint: String, value: Signal<String>) -> Input {
     input()
         .placeholder(hint.clone())
@@ -665,219 +612,6 @@ fn control(
                 if primary { 0x062d2a } else { palette.ink },
             )
             .number_of_lines(1),
-        )
-}
-
-fn toggle_control(
-    palette: Palette,
-    title: impl Into<SharedString>,
-    pressed: impl Fn() -> bool + Copy + 'static,
-    action: impl Fn() + 'static,
-) -> ToggleElement {
-    let title = title.into();
-    toggle()
-        .pressed(pressed)
-        .on_change(move |_: &bool| action())
-        .accessibility_label(title.clone())
-        .items_center()
-        .justify_center()
-        .h(px(32.0))
-        .flex_shrink_0()
-        .rounded(px(8.0))
-        .px(px(10.0))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(move || {
-            rgb(if pressed() {
-                palette.accent_soft
-            } else {
-                palette.control
-            })
-        })
-        .hover(|style| style.opacity(0.85))
-        .child(label(title, 12.0, 630, palette.ink).number_of_lines(1))
-}
-
-fn tool_controls(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
-    let no_tab = move || {
-        state.busy.get()
-            || state
-                .active
-                .get()
-                .is_none_or(|tab| tab.opening_mode().is_some())
-    };
-    view()
-        .gap(px(9.0))
-        .child(label(
-            i18n.t("toolbar-group-file"),
-            12.0,
-            700,
-            palette.muted,
-        ))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(5.0))
-                .child(
-                    control(palette, i18n.t("toolbar-open"), true, move || {
-                        state.choose(false, i18n)
-                    })
-                    .test_id("rton-open")
-                    .disabled(move || state.busy.get()),
-                )
-                .child(
-                    control(palette, i18n.t("toolbar-folder"), false, move || {
-                        state.choose(true, i18n)
-                    })
-                    .disabled(move || state.busy.get()),
-                )
-                .child(control(
-                    palette,
-                    i18n.t("file-list-title"),
-                    false,
-                    move || {
-                        state.drawer.open.set(false);
-                        state.files_open.set(true);
-                    },
-                ))
-                .child(
-                    control(palette, i18n.t("toolbar-save-source"), true, move || {
-                        state.save(None, i18n)
-                    })
-                    .test_id("rton-save")
-                    .disabled(no_tab),
-                ),
-        )
-        .child(label(
-            i18n.t("toolbar-group-edit"),
-            12.0,
-            700,
-            palette.muted,
-        ))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(5.0))
-                .child(
-                    control(palette, i18n.t("toolbar-undo"), false, move || {
-                        if let Some(tab) = state.active.get() {
-                            tab.command(EditorCommand::Undo);
-                        }
-                    })
-                    .test_id("rton-undo")
-                    .disabled(move || state.active.get().is_none_or(|tab| !tab.undo.get())),
-                )
-                .child(
-                    control(palette, i18n.t("toolbar-redo"), false, move || {
-                        if let Some(tab) = state.active.get() {
-                            tab.command(EditorCommand::Redo);
-                        }
-                    })
-                    .test_id("rton-redo")
-                    .disabled(move || state.active.get().is_none_or(|tab| !tab.redo.get())),
-                )
-                .child(
-                    control(palette, i18n.t("toolbar-validate"), false, move || {
-                        state.validate(i18n)
-                    })
-                    .disabled(no_tab),
-                ),
-        )
-        .child(label(
-            i18n.t("toolbar-group-text-export"),
-            12.0,
-            700,
-            palette.muted,
-        ))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(5.0))
-                .children(FORMATS.map(|format| {
-                    control(palette, format.label(), false, move || {
-                        state.save(Some(text_mode(format)), i18n);
-                    })
-                    .test_id(&format!("rton-export-{}", format.extension()))
-                    .disabled(no_tab)
-                })),
-        )
-        .child(label(
-            i18n.t("toolbar-group-rton-export"),
-            12.0,
-            700,
-            palette.muted,
-        ))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(5.0))
-                .child(
-                    control(palette, "RTON", true, move || {
-                        state.save(Some(WorkerEditorMode::RtonHex), i18n)
-                    })
-                    .test_id("rton-export-binary")
-                    .disabled(no_tab),
-                )
-                .child(
-                    toggle_control(
-                        palette,
-                        i18n.t("toolbar-compact"),
-                        move || state.compact.get(),
-                        move || state.toggle_compact(i18n),
-                    )
-                    .test_id("rton-compact")
-                    .disabled(move || state.busy.get()),
-                )
-                .child(
-                    toggle_control(
-                        palette,
-                        i18n.t("toolbar-encrypted"),
-                        move || state.encrypted.get(),
-                        move || state.encrypted.update(|value| *value = !*value),
-                    )
-                    .test_id("rton-encrypted")
-                    .disabled(move || state.busy.get()),
-                ),
-        )
-        .child(label(
-            i18n.t("toolbar-group-preferences"),
-            12.0,
-            700,
-            palette.muted,
-        ))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(5.0))
-                .child(
-                    toggle_control(
-                        palette,
-                        i18n.t("toolbar-wrap"),
-                        move || state.wrap.get(),
-                        move || state.toggle_wrap(),
-                    )
-                    .test_id("rton-wrap"),
-                )
-                .child(
-                    control(palette, i18n.t("toolbar-search"), false, move || {
-                        state.search_open.update(|value| *value = !*value);
-                        state.drawer.open.set(false);
-                    })
-                    .test_id("rton-find"),
-                )
-                .child(
-                    control(palette, i18n.t("panel-inspector"), false, move || {
-                        state.index_open.set(true);
-                        state.drawer.open.set(false);
-                    })
-                    .test_id("rton-inspector")
-                    .disabled(no_tab),
-                ),
         )
 }
 

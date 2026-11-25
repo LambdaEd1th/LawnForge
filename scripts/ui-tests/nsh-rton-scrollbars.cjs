@@ -177,7 +177,7 @@ async function check(browser) {
     const toggleWrap = async (from) => {
       await app.getByTestId('tool-drawer-handle').click();
       const wrap = toolbar.getByTestId('rton-wrap');
-      assert.equal(await wrap.getAttribute('aria-pressed'), String(from));
+      assert.equal(await wrap.getAttribute('aria-checked'), String(from));
       await wrap.click();
       await toolbar.getByTestId('tool-drawer-close').click();
       await toolbar.waitFor({ state: 'hidden' });
