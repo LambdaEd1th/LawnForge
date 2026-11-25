@@ -3639,7 +3639,7 @@ dependencies = [
  "serde-wasm-bindgen",
  "serde_bytes",
  "serde_json",
- "toolkit-ui",
+ "toolkit-handoff",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -4659,6 +4659,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
 
 [[package]]
+name = "toolkit-handoff"
+version = "0.2.0"
+
+[[package]]
 name = "toolkit-nsh"
 version = "0.2.0"
 dependencies = [
@@ -4715,7 +4719,7 @@ dependencies = [
  "smf_worker",
  "symphonia",
  "tempfile",
- "toolkit-ui",
+ "toolkit-handoff",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -4724,13 +4728,6 @@ dependencies = [
  "wem_audio_worker",
  "wgpu",
  "zip",
-]
-
-[[package]]
-name = "toolkit-ui"
-version = "0.2.0"
-dependencies = [
- "js-sys",
 ]
 
 [[package]]

@@ -31,11 +31,9 @@ members = [
     "crates/runtime/rton/core",
     "crates/runtime/rton/worker",
     "crates/runtime/smf/worker",
+    "crates/runtime/toolkit-handoff",
     "crates/runtime/web-worker-client",
     "crates/runtime/wem/worker",
-
-    # Shared UI infrastructure.
-    "crates/ui/toolkit-ui",
 
     # Toolkit tool crates.
     "crates/tools/bnk-tool",
@@ -96,7 +94,7 @@ rton-tool = { path = "crates/tools/rton-tool" }
 smf-tool = { path = "crates/tools/smf-tool" }
 wem-tool = { path = "crates/tools/wem-tool" }
 
-# Private application runtime crates and shared UI.
+# Private application runtime crates and shared infrastructure.
 compiled_text_worker = { path = "crates/runtime/compiled-text/worker" }
 pam_editor_core = { path = "crates/runtime/pam/core" }
 pam_editor_formats = { path = "crates/runtime/pam/formats" }
@@ -106,7 +104,7 @@ rsb_patch_worker = { path = "crates/runtime/rsb-patch/worker" }
 rsb_preview_worker = { path = "crates/runtime/rsb/worker" }
 rton_editor_core = { path = "crates/runtime/rton/core" }
 smf_worker = { path = "crates/runtime/smf/worker" }
-toolkit-ui = { path = "crates/ui/toolkit-ui" }
+toolkit-handoff = { path = "crates/runtime/toolkit-handoff" }
 web-worker-client = { path = "crates/runtime/web-worker-client" }
 wem_audio_worker = { path = "crates/runtime/wem/worker" }
 

@@ -4,17 +4,17 @@ use nsh_base::{SelectItem, SelectValue, select};
 use nsh_core::{element::create_root, prelude::*};
 use smf_tool::{model::SmfTab, processing};
 use smf_worker::{HeaderVariant, PrepareRequest, RebuildRequest, SourceKind};
-use toolkit_ui::{ToolFile, push_application_log};
-
-const LOG: &str = "SMF";
+use toolkit_handoff::ToolFile;
 
 use crate::{
+    app_logs::push_application_log,
     file_io::{ExportOutcome, FileIo, Tone, log_file_name, with_drop},
     platform::files::{Input, SelectedFile},
     ui::workspace::{self as ui, ARCHIVE, CODE, DOWNLOAD, FILE, FOLDER, SETTINGS, SHIELD},
     ui::{Palette, card, icon, label},
 };
 
+const LOG: &str = "SMF";
 const COMPRESS: &str = "M10 4V10H4M14 20V14H20M10 10L5 5M14 14L19 19";
 const REFRESH: &str = "M20 8A8 8 0 0 0 6 6L3 9M3 4V9H8M4 16A8 8 0 0 0 18 18L21 15M21 20V15H16";
 

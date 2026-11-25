@@ -7,9 +7,10 @@ use crypt_data_tool::{
 };
 use nsh_base::input;
 use nsh_core::prelude::*;
-use toolkit_ui::{ToolFile, push_application_log};
+use toolkit_handoff::ToolFile;
 
 use crate::{
+    app_logs::push_application_log,
     file_io::log_file_name,
     ui::{Palette, button, card, document_tabs as tabs, icon, label},
 };

@@ -14,9 +14,9 @@ use nsh_core::{
     platform::HttpRequest,
     prelude::*,
 };
-use toolkit_ui::{application_log_lines, clear_application_logs, push_application_log};
 
 use crate::{
+    app_logs::{application_log_lines, clear_application_logs, push_application_log},
     i18n::{self, I18n, LANGUAGES},
     preferences::{self, Preference},
     ui::editor::editor_styles,

@@ -16,9 +16,10 @@ use nsh_core::{
     element::{Stored, create_root, stored},
     prelude::*,
 };
-use toolkit_ui::{ToolFile, push_application_log};
+use toolkit_handoff::ToolFile;
 
 use crate::{
+    app_logs::push_application_log,
     file_io::{FileIo, Tone},
     platform::files::{Input, SelectedFile, save_file},
     tool_drawer::ToolDrawer,

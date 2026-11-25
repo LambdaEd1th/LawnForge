@@ -7,12 +7,14 @@ The workspace keeps crate roles explicit:
   runtime crates.
 - `runtime/` contains private application support code: editor cores, renderers,
   native integration, and Web Workers. Group related crates under the format or
-  feature name.
+  feature name. `runtime/toolkit-handoff/` defines the shared in-memory file
+  payload and routing rules with only the Rust standard library.
 - `tools/` contains shared document models and processing services for each
-  Toolkit workspace. Tool crates may depend on public format libraries, runtime
-  crates, and `toolkit-ui`.
-- `ui/` contains shared application logs and data for opening files across tools.
-  Native Shell views are in `apps/toolkit-nsh/src/`.
+  Toolkit workspace. Tool crates may depend on public format libraries and
+  private runtime crates.
+
+Native Shell views and application logging live in the app, under
+`apps/toolkit-nsh/src/ui/` and `apps/toolkit-nsh/src/app_logs.rs`, respectively.
 
 New reusable libraries belong in `formats/<crate-name>`. New application-only
 workers or helper crates belong in `runtime/<feature>/`; tool-specific document
@@ -23,5 +25,5 @@ The intended dependency direction is:
 ```text
 formats -> runtime -> tools -> toolkit-nsh
     \----------------> tools
-ui -----------------> tools
+           runtime ----------> toolkit-nsh
 ```

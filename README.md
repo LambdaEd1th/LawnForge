@@ -39,6 +39,7 @@ apps/toolkit-nsh/         Native Shell application for desktop and Web
   src/workspaces/        PAM, RTON, RSB/RSG, and the shared PAK/DZip workspace
   src/ui/                Shared NSH controls, forms, lists, dialogs, and workspace chrome
   src/platform/         Platform file I/O; file_io.rs owns the reactive task state
+  src/app_logs.rs        Bounded application log buffer for Settings
 crates/formats/
   bnk-archive/            Public Wwise BNK reader/writer and embedded media API
   compiled-text/          Public Compiled Text reader/writer
@@ -61,10 +62,9 @@ crates/runtime/           Private application runtime crates
   rsb-patch/worker/       RSB patch worker
   rton/                   RTON editor core and worker
   smf/worker/             SMF processing worker
+  toolkit-handoff/       In-memory file payloads and routing across tools
   web-worker-client/      Shared browser request/response transport for converter Workers
   wem/worker/             WEM conversion worker
-crates/ui/
-  toolkit-ui/             Shared application logs and cross-tool file handoff
 crates/tools/
   bnk-tool/               Experimental BNK/HIRC/media editor and rebuilder
   compiled-text-tool/     Compiled Text editor, encoder, and decoder
@@ -85,15 +85,16 @@ crates/tools/
 The dependency direction is intentionally one-way:
 
 ```text
-public format crates -> private runtime crates -> tool crates ─┐
+public format crates -> private runtime crates -> tool crates ──┐
 public format crates --------------------------> tool crates ──┼-> toolkit-nsh
-toolkit-ui ------------------------------------> tool crates ──┘
+private runtime crates ----------------------------------------┘
 ```
 
-`toolkit-ui` is private and contains no format APIs. The app registers tools at
-compile time, keeps their workspaces mounted while switching pages, and owns the
-single appearance preference. Tool-specific state never flows back into the app
-shell.
+`toolkit-handoff` uses only the Rust standard library and defines the shared file
+payload and tool routing without depending on NSH or the format crates. The app
+registers tools at compile time, keeps their workspaces mounted while switching
+pages, and owns application logs and the single appearance preference.
+Tool-specific state never flows back into the app shell.
 
 The `workspaces` modules own their pages and document state. Shared NSH views
 belong in the app's `ui` modules rather than being imported from another tool's

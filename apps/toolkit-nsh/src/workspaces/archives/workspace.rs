@@ -7,9 +7,10 @@ use nsh_core::{
 use pak_archive::{EncodeOptions, PakEntryKind};
 use pak_tool::model::normalized_pak_name;
 use rsb_tool::view_model::BrowserSort;
-use toolkit_ui::{ToolFile, ToolKind, push_application_log};
+use toolkit_handoff::{ToolFile, ToolKind};
 
 use crate::{
+    app_logs::push_application_log,
     file_io::{FileIo, Tone},
     open_in_tool::OpenInTool,
     platform::files::{Input, SelectedFile},

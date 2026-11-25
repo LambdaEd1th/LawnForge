@@ -3,9 +3,10 @@ use std::{collections::BTreeMap, sync::Arc};
 use bnk_archive::{BankChunk, EmbeddedMediaLocation, HierarchyObject, SoundBank};
 use bnk_tool::{model::*, processing};
 use nsh_core::{element::create_root, prelude::*};
-use toolkit_ui::{ToolFile, ToolKind, push_application_log};
+use toolkit_handoff::{ToolFile, ToolKind};
 
 use crate::{
+    app_logs::push_application_log,
     file_io::{FileIo, Tone},
     open_in_tool::OpenInTool,
     platform::files::{Input, SelectedFile, save_file},

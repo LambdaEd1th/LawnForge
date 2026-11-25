@@ -1,3 +1,5 @@
+//! Bounded log buffer for the application settings and export panel.
+
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,12 +39,7 @@ fn timestamp() -> String {
     )
 }
 
-pub fn format_application_log_line(
-    source: &str,
-    level: &str,
-    scope: &str,
-    message: &str,
-) -> String {
+fn format_application_log_line(source: &str, level: &str, scope: &str, message: &str) -> String {
     format!(
         "[{}] [{}] [{}] [{}] {message}",
         timestamp(),
@@ -52,7 +49,12 @@ pub fn format_application_log_line(
     )
 }
 
-pub fn push_application_log(source: &str, level: &str, scope: &str, message: impl AsRef<str>) {
+pub(crate) fn push_application_log(
+    source: &str,
+    level: &str,
+    scope: &str,
+    message: impl AsRef<str>,
+) {
     let message = message.as_ref();
     if message.is_empty() {
         return;
@@ -67,11 +69,11 @@ pub fn push_application_log(source: &str, level: &str, scope: &str, message: imp
     }
 }
 
-pub fn application_log_lines() -> Vec<String> {
+pub(crate) fn application_log_lines() -> Vec<String> {
     lines().iter().cloned().collect()
 }
 
-pub fn clear_application_logs() {
+pub(crate) fn clear_application_logs() {
     lines().clear();
 }
 

@@ -6,9 +6,10 @@ use compiled_text_tool::{
 };
 use compiled_text_worker::{DecodeRequest, DocumentMetadata, EncodeRequest, HeaderVariant};
 use nsh_core::{element::create_root, prelude::*};
-use toolkit_ui::{ToolFile, push_application_log};
+use toolkit_handoff::ToolFile;
 
 use crate::{
+    app_logs::push_application_log,
     file_io::{FileIo, Tone, log_file_name},
     platform::files::{SelectedFile, read_file},
 };

@@ -1,6 +1,7 @@
 mod about;
 mod animation_page;
 mod animation_workspace;
+mod app_logs;
 mod bnk_page;
 mod bnk_workspace;
 #[cfg(target_arch = "wasm32")]

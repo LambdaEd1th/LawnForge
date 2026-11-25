@@ -3,9 +3,10 @@ use std::{rc::Rc, sync::Arc};
 use nsh_core::{element::create_root, prelude::*};
 use rsb_patch_tool::processing;
 use rsb_patch_worker::{ApplyRequest, CreateRequest, InspectRequest, PatchMode, PatchSummary};
-use toolkit_ui::{ToolFile, push_application_log};
+use toolkit_handoff::ToolFile;
 
 use crate::{
+    app_logs::push_application_log,
     file_io::{ExportOutcome, FileIo, Tone, log_file_name},
     platform::files::{Input as OpenInput, SelectedFile, read_file, save_file},
     tool_drawer::ToolDrawer,

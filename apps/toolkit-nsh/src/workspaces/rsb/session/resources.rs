@@ -9,13 +9,13 @@ use rsb_tool::{
     resource_edit::{self, ResourceDraft, ResourceEditMode},
     resources::{MappedResource, MappingState, ResourceCatalog, ResourceEntry},
 };
-use toolkit_ui::{ToolFile, ToolKind, push_application_log};
+use toolkit_handoff::{ToolFile, ToolKind};
 
 use super::super::catalog;
 use super::{
     ArchiveSnapshot, CatalogView, MAX_PICKED_BYTES, RsbTab, Scan, archive_log, pick_one_file,
 };
-use crate::{file_io::Tone, open_in_tool::OpenInTool};
+use crate::{app_logs::push_application_log, file_io::Tone, open_in_tool::OpenInTool};
 
 impl RsbTab {
     pub(in crate::workspaces::rsb) fn ensure_scan(self) {

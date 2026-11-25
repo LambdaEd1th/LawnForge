@@ -46,7 +46,7 @@ serde.workspace = true
 serde_json.workspace = true
 smf-tool.workspace = true
 smf_worker.workspace = true
-toolkit-ui.workspace = true
+toolkit-handoff.workspace = true
 wem_audio_worker.workspace = true
 wem-tool.workspace = true
 

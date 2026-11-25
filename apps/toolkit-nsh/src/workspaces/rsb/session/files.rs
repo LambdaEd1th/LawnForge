@@ -7,7 +7,7 @@ use rsb_tool::{
     domain::{BrowserLocation, PacketDocument, RowSelection},
     processing,
 };
-use toolkit_ui::ToolFile;
+use toolkit_handoff::ToolFile;
 
 use super::super::file_navigation::{Bookmark, Clicks, Selection, Visit};
 use super::{RsbTab, packet_file_tool};

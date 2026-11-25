@@ -14,9 +14,10 @@ use rton_editor_core::{
     encode_rton_bytes, value_to_text,
 };
 use rton_tool::file_paths;
-use toolkit_ui::push_application_log;
+use toolkit_handoff::ToolFile;
 
 use crate::{
+    app_logs::push_application_log,
     file_io::Tone,
     i18n::RtonI18n as I18n,
     tool_drawer::ToolDrawer,
@@ -688,7 +689,7 @@ impl RtonWorkspace {
         });
     }
 
-    pub fn open_extracted(self, files: Vec<toolkit_ui::ToolFile>, i18n: I18n) {
+    pub fn open_extracted(self, files: Vec<ToolFile>, i18n: I18n) {
         self.busy.set(true);
         self.task(async move {
             for file in files {

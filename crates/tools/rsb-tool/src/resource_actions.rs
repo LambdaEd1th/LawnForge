@@ -13,8 +13,8 @@ use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::io::{Seek, Write};
 use std::sync::Arc;
-pub use toolkit_ui::ToolFile as ResourceFile;
-use toolkit_ui::ToolKind;
+pub use toolkit_handoff::ToolFile as ResourceFile;
+use toolkit_handoff::ToolKind;
 
 /// Per-ZIP cap for browser downloads and PAM companion images. Native desktop
 /// exports stream to disk and are not limited by this value.

@@ -6,9 +6,10 @@ use nsh_core::{
     element::{SignalEquals, Stored, create_root, signal_with, stored},
     prelude::*,
 };
-use toolkit_ui::{ToolFile, push_application_log};
+use toolkit_handoff::ToolFile;
 
 use crate::{
+    app_logs::push_application_log,
     file_io::{FileIo, Tone},
     platform::files::{Input, SelectedFile, save_file},
 };

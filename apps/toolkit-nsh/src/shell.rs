@@ -1,5 +1,5 @@
 use nsh_core::prelude::*;
-use toolkit_ui::{ToolFile, ToolKind};
+use toolkit_handoff::{ToolFile, ToolKind};
 
 use crate::{
     bnk_page,

@@ -24,7 +24,7 @@ use rsb_tool::{
     resources::{ResourceCatalog, ResourceLocation, normalize_path},
     view_model::BrowserSort,
 };
-use toolkit_ui::{ToolFile, ToolKind, push_application_log};
+use toolkit_handoff::{ToolFile, ToolKind};
 
 use super::{
     catalog,
@@ -32,7 +32,10 @@ use super::{
     preview_geometry::Viewport,
     texture_dialog::{AttributeForm, AttributesDialog, ImportDraft},
 };
-use crate::{file_io::Tone, open_in_tool::OpenInTool, tool_drawer::ToolDrawer};
+use crate::{
+    app_logs::push_application_log, file_io::Tone, open_in_tool::OpenInTool,
+    tool_drawer::ToolDrawer,
+};
 
 mod extraction;
 mod files;

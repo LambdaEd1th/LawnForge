@@ -1,4 +1,4 @@
-//! Format routing and owned bytes for in-memory handoffs.
+//! Framework-independent format routing and files for in-memory handoffs.
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

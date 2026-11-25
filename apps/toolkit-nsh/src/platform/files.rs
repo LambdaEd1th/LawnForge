@@ -4,7 +4,7 @@ use std::{future::Future, sync::Arc};
 
 #[cfg(not(target_arch = "wasm32"))]
 use nsh_core::prelude::*;
-use toolkit_ui::ToolFile;
+use toolkit_handoff::ToolFile;
 
 pub(crate) fn pick_files(
     accept: &'static str,

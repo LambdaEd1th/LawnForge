@@ -9,9 +9,9 @@ use pam_editor_core::{ExportKind, PamInfo, SpecialLayerIndices, SpriteKey};
 use pam_editor_formats::{InputFile, LoadedPam, load_pam_document};
 use pam_editor_renderer::StageScene;
 use pam_tool::model::{EditorTab, FrameRange, Locale};
-use toolkit_ui::push_application_log;
+use toolkit_handoff::ToolFile;
 
-use crate::{i18n::pam as tr, tool_drawer::ToolDrawer};
+use crate::{app_logs::push_application_log, i18n::pam as tr, tool_drawer::ToolDrawer};
 
 use super::stage::Presentation;
 
@@ -281,7 +281,7 @@ impl PamWorkspace {
         });
     }
 
-    pub(crate) fn open_extracted(self, files: Vec<toolkit_ui::ToolFile>) {
+    pub(crate) fn open_extracted(self, files: Vec<ToolFile>) {
         self.file_busy.set(true);
         self.task(async move {
             #[cfg(target_arch = "wasm32")]
@@ -851,7 +851,7 @@ fn file_budget(total: &mut u64, next: u64) -> Result<(), String> {
     }
 }
 
-fn read_extracted(files: Vec<toolkit_ui::ToolFile>) -> Result<LoadedPam, String> {
+fn read_extracted(files: Vec<ToolFile>) -> Result<LoadedPam, String> {
     let mut total = 0;
     let mut inputs = Vec::with_capacity(files.len());
     for file in files {
