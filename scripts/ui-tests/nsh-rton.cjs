@@ -170,6 +170,62 @@ async function run(engine, launchOptions) {
     await shortcut('Shift+z');
     assert.equal((await save('typing.yaml')).toString(), 'aXef中文!😀');
 
+    // Use a memory-backed Clipboard API in both engines; drive the actual
+    // NSH menu, editor selection, edits and undo through mouse/keyboard.
+    await page.evaluate(() => {
+      let clipboard = '';
+      const exec = document.execCommand;
+      document.execCommand = function(command, ...args) {
+        return command === 'copy' ? false : exec.call(this, command, ...args);
+      };
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async text => { clipboard = text; },
+          readText: async () => clipboard,
+        },
+      });
+    });
+    const copy = page.getByRole('menuitem', { name: '复制', exact: true });
+    const cut = page.getByRole('menuitem', { name: '剪切', exact: true });
+    const paste = page.getByRole('menuitem', { name: '粘贴', exact: true });
+    const selectAll = page.getByRole('menuitem', { name: '全选', exact: true });
+    async function textContextMenu() {
+      await editor().click({ button: 'right', position: { x: 220, y: 13 } });
+      await paste.waitFor();
+    }
+    const original = 'aXef中文!😀';
+    await clickLineEnd();
+    await textContextMenu();
+    assert.equal(await copy.getAttribute('aria-disabled'), 'true');
+    assert.equal(await cut.getAttribute('aria-disabled'), 'true');
+    await page.keyboard.press('Escape');
+    await paste.waitFor({ state: 'hidden' });
+    await textContextMenu();
+    await selectAll.click();
+    await paste.waitFor({ state: 'hidden' });
+    await textContextMenu();
+    assert.notEqual(await copy.getAttribute('aria-disabled'), 'true');
+    assert.notEqual(await cut.getAttribute('aria-disabled'), 'true');
+    await copy.click();
+    await page.waitForFunction(async text => await navigator.clipboard.readText() === text, original);
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+    await textContextMenu();
+    await cut.click();
+    await page.waitForFunction(async text => await navigator.clipboard.readText() === text, original);
+    await editor().getByText(original, { exact: true }).waitFor({ state: 'hidden' });
+    await shortcut('z');
+    await editor().getByText(original, { exact: true }).waitFor();
+    await textContextMenu();
+    await selectAll.click();
+    await paste.waitFor({ state: 'hidden' });
+    await page.evaluate(() => navigator.clipboard.writeText('粘贴🌻'));
+    await textContextMenu();
+    await paste.click();
+    await editor().getByText('粘贴🌻', { exact: true }).waitFor();
+    await shortcut('z');
+    assert.equal((await save('typing.yaml')).toString(), original, 'context menu cut/paste preserves native undo and exact save');
+
     await clickLineEnd();
     await page.keyboard.insertText('待保存');
     await button('关闭标签 typing.yaml').click();
@@ -302,7 +358,7 @@ async function run(engine, launchOptions) {
     assert.deepEqual(await save('long.yaml'), changed, 'wrapped large file edits and saves at the found selection');
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-long-dark-390.png`) });
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()}: NSH Editor input/drag/history, Hex+ASCII edits, binary search/replace/undo, exact save and ${Buffer.byteLength(long)} B soft-wrapped document in ${Date.now() - openAt} ms`);
+    console.log(`${engine.name()}: NSH Editor input/drag/history and edit menu, Hex+ASCII edits, binary search/replace/undo, exact save and ${Buffer.byteLength(long)} B soft-wrapped document in ${Date.now() - openAt} ms`);
   } catch (error) {
     console.error('RTON PAGE:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1600));
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-failure.png`) }).catch(() => {});

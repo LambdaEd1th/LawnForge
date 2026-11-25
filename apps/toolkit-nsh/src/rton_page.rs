@@ -1,6 +1,7 @@
 use nsh_base::{
-    EditorApi, EditorCommand, EditorSearch, EditorSearchResult, EditorSelection, EditorStyles,
-    MenuEvent, MenuItemElement, ToggleElement, editor, input, menu, menu_item, toggle,
+    EditorApi, EditorCommand, EditorContextMenuEvent, EditorSearch, EditorSearchResult,
+    EditorSelection, EditorStyles, MenuEvent, MenuItemElement, ToggleElement, editor, input, menu,
+    menu_item, toggle,
 };
 use nsh_core::{
     element::{Style, StyleRefinement},
@@ -15,6 +16,7 @@ use crate::{
     ui::{Palette, button, card, icon, label},
 };
 
+mod editor_menu;
 mod files;
 mod inspector;
 mod tabs;
@@ -177,7 +179,7 @@ pub(crate) fn rton_page(
                                 }
                                 match tab.surface.get() {
                                     Surface::Text { initial, format } => {
-                                        text_editor(state, tab, locale, initial, format)
+                                        text_editor(state, tab, shown, locale, initial, format)
                                             .into_element()
                                     }
                                     Surface::Bytes(_) => crate::rton_hex::surface(
@@ -381,10 +383,13 @@ fn conversion_stage(target: WorkerEditorMode, palette: Palette, i18n: I18n) -> V
 fn text_editor(
     state: RtonWorkspace,
     tab: RtonTab,
+    shown: Memo<bool>,
     locale: Signal<&'static str>,
     initial: SharedString,
     format: TextFormat,
 ) -> View {
+    let visible = computed(move || shown.get() && state.active.get() == Some(tab));
+    let edit_menu = editor_menu::EditMenu::new(visible);
     let label_ = move || {
         Some(SharedString::from(
             I18n::new(locale.get()).t("editor-code-label"),
@@ -394,6 +399,8 @@ fn text_editor(
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
+        .relative()
+        .element_ref(&edit_menu.editor_frame)
         .test_id(&format!("rton-code-editor-{}", tab.id))
         .child(
             editor()
@@ -421,8 +428,10 @@ fn text_editor(
                 })
                 .on_change(move |text: &SharedString| tab.changed(text))
                 .on_selection_change(move |selections: &Vec<EditorSelection>| {
-                    tab.selection.set(selections.last().copied())
+                    tab.selection.set(selections.last().copied());
+                    edit_menu.selection_changed(selections);
                 })
+                .on_context_menu(move |event: &EditorContextMenuEvent| edit_menu.show(event))
                 .on_search_change(move |result: &EditorSearchResult| {
                     tab.matches.set(Some(result.clone()))
                 })
@@ -432,6 +441,7 @@ fn text_editor(
                 })
                 .size_full(),
         )
+        .child(edit_menu.popup(tab, locale))
 }
 
 pub(super) fn editor_styles(palette: Palette) -> EditorStyles {
