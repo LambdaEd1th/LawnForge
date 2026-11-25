@@ -431,12 +431,19 @@ fn text_editor(
                         search
                     })
                 })
-                .on_change(move |text: &SharedString| tab.changed(text))
-                .on_selection_change(move |selections: &Vec<EditorSelection>| {
-                    tab.selection.set(selections.last().copied());
-                    edit_menu.selection_changed(selections);
+                .on_change(move |text: &SharedString| {
+                    edit_menu.edited();
+                    tab.changed(text);
                 })
-                .on_context_menu(move |event: &EditorContextMenuEvent| edit_menu.show(event))
+                .on_selection_change(move |selections: &Vec<EditorSelection>| {
+                    let next = selections.last().copied();
+                    let moved = tab.selection.get_untracked() != next;
+                    if moved {
+                        tab.selection.set(next);
+                    }
+                    edit_menu.selection_changed(tab, selections, moved);
+                })
+                .on_context_menu(move |event: &EditorContextMenuEvent| edit_menu.show(tab, event))
                 .on_search_change(move |result: &EditorSearchResult| {
                     tab.matches.set(Some(result.clone()))
                 })

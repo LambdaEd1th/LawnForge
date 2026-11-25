@@ -44,6 +44,24 @@ appKitTest("uses the RTON Hex edit menu after AppKit secondary clicks", async ()
   await app.waitFor(paste);
   expect(app.enabled("id:rton-hex-copy")).toBe(true);
   expect(app.enabled("id:rton-hex-cut")).toBe(true);
+
+  // Target the backdrop at the underlying byte's position, rather than
+  // having the driver try to scroll the covered virtual-list row into view.
+  const backdrop = "id:rton-hex-menu-backdrop";
+  const shield = app.layout(backdrop);
+  const otherByte = app.layout("id:rton-hex-byte-0");
+  if (!shield || !otherByte) throw new Error("Expected the menu backdrop over the grid");
+  await app.press(backdrop, { position: { x: otherByte.x - shield.x + 3, y: otherByte.y - shield.y + 3 } });
+  await app.waitFor(paste, { state: "gone" });
+  await app.waitFor("text:/^00000002 · 4F · /");
+  await app.rightClick(byte);
+  await app.waitFor(paste);
+  await app.rightClick(backdrop);
+  await app.waitFor(paste, { state: "gone" });
+  await app.waitFor("text:/^00000002 · 4F · /");
+
+  await app.rightClick(byte);
+  await app.waitFor(paste);
   await app.press("id:rton-hex-select-all");
   await app.waitFor(paste, { state: "gone" });
   await app.rightClick(byte);

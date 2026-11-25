@@ -1355,6 +1355,30 @@ impl RsbTab {
             .with(|entries| entries.get(&index).cloned().unwrap_or_default())
     }
 
+    pub(super) fn can_delete_file_context(self, target: &RowSelection) -> bool {
+        match target {
+            RowSelection::Packet(index) => self.data.with(|data| {
+                !data.removed.contains(index)
+                    && editing::packet_record(&data.document, &data.edits, *index).is_some()
+            }),
+            RowSelection::Directory(path) => self.packet.with(|packet| {
+                packet.as_ref().is_some_and(|packet| {
+                    packet.directory_index.directory_summary(path).0 > 0
+                        || self.file_directories.with(|entries| {
+                            entries.get(&packet.record.index).is_some_and(|dirs| {
+                                dirs.iter().any(|candidate| candidate.starts_with(path))
+                            })
+                        })
+                })
+            }),
+            RowSelection::File(index) => self.packet.with(|packet| {
+                packet
+                    .as_ref()
+                    .is_some_and(|packet| *index < packet.files.len())
+            }),
+        }
+    }
+
     pub(super) fn can_edit_file_item(self) -> bool {
         !self.busy()
             && self.packet.with(Option::is_some)

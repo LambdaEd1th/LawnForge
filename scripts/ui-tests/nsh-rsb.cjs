@@ -1199,12 +1199,14 @@ async function menusAndScroll(page, engine) {
   await menu('打开').waitFor();
   assert.equal(await packet.getAttribute('aria-selected'), 'true');
   assert.deepEqual(await allItems(), ['打开', '替换 RSG', '重命名', '删除', '属性', '提取']);
+  assert.ok(await menu('删除').isEnabled(), 'a visible RSG can be deleted');
   await page.keyboard.press('Escape');
   await menu('打开').waitFor({ state: 'hidden' });
   await openMenu(packet, '打开');
   await menu('打开').click();
   const folder = row('packet-directory', /^scroll$/i);
   await openMenu(folder, '新建文件夹');
+  assert.ok(await menu('删除').isEnabled(), 'a folder containing packed files can be deleted');
   await menu('打开').click();
 
   const files = id('rsb-packet-files');
@@ -1247,10 +1249,16 @@ async function menusAndScroll(page, engine) {
   await openMenu(packet, '打开');
   await menu('打开').click();
   await openMenu(folder, '添加文件或纹理到此处');
-  const importFile = { name: '00-menu.txt', mimeType: 'text/plain', buffer: Buffer.from('from context menu') };
+  const importFile = { name: '00-menu.PTX', mimeType: 'application/octet-stream', buffer: Buffer.from('raw Part 0 data') };
   await pick(menu('添加文件或纹理到此处'), importFile);
   await id('rsb-packet-import-dialog').getByRole('button', { name: '添加', exact: true }).click();
-  await row('packet-file', /^00-menu\.txt$/i).waitFor();
+  const rawPtx = row('packet-file', /^00-menu\.ptx$/i);
+  await openMenu(rawPtx, '替换文件');
+  assert.deepEqual(await allItems(), ['替换文件', '重命名', '删除', '属性', '提取'],
+    'a raw Part 0 file named .PTX cannot be previewed or exported as PNG');
+  assert.ok(await menu('删除').isEnabled());
+  await page.keyboard.press('Escape');
+  await menu('替换文件').waitFor({ state: 'hidden' });
   await id('rsb-file-path').getByRole('button', { name: /^scroll$/i }).waitFor();
   await id('rsb-file-up').click();
   await openMenu(folder, '打开');
@@ -1261,6 +1269,19 @@ async function menusAndScroll(page, engine) {
   assert.notEqual(await folder.getAttribute('aria-selected'), 'true');
   await page.keyboard.press('Escape');
   await menu('新建文件夹').waitFor({ state: 'hidden' });
+
+  await openMenu(id('rsb-packet-blank'), '新建文件夹');
+  await menu('新建文件夹').click();
+  const folderDialog = id('rsb-packet-file-dialog');
+  await folderDialog.getByRole('textbox', { name: '文件夹名称' }).fill('menu-only-folder');
+  await folderDialog.getByRole('button', { name: '创建', exact: true }).click();
+  const virtualFolder = row('packet-directory', /^menu-only-folder$/i);
+  await openMenu(virtualFolder, '删除');
+  assert.ok(await menu('删除').isEnabled(), 'a virtual folder needs no packed files to be deleted');
+  await menu('删除').click();
+  await folderDialog.getByRole('button', { name: '确认删除', exact: true }).click();
+  await virtualFolder.waitFor({ state: 'hidden' });
+
   await folder.dblclick();
   await id('rsb-file-path').getByRole('button', { name: /^scroll$/i }).waitFor();
 
@@ -1269,6 +1290,7 @@ async function menusAndScroll(page, engine) {
   const ptx = row('packet-file', /^wide\.ptx$/i);
   await openMenu(ptx, '预览');
   assert.equal(await ptx.getAttribute('aria-selected'), 'true');
+  assert.ok(await menu('导出为 PNG').isEnabled(), 'a Part 1 PTX still has both texture operations');
   await menu('预览').click();
   const image = id('rsb-image-preview');
   await image.waitFor();

@@ -479,9 +479,12 @@ pub(crate) fn surface(
                             .estimated_item_size(Points(ROW))
                             .flex_1()
                             .min_h(px(0.0))
-                            .on_scroll(move |_: &ScrollEvent| grid.menu.scrolled(grid.focus))
+                            .on_scroll(move |_: &ScrollEvent| {
+                                grid.menu.dismiss(grid.focus);
+                            })
                             .element_ref(&grid.list),
                         )
+                        .child(grid.menu.backdrop(grid.focus))
                         .child(grid.menu.popup(grid, locale)),
                 )
                 .child(when(
@@ -690,13 +693,18 @@ fn cell(grid: Grid, offset: usize, len: usize, byte: u8, lane: Lane, palette: Pa
             }))
         })
         .on_press_down(move |event: &PressEvent| {
+            // A press that reaches the grid while the menu is still open is
+            // for dismissal, not selection.
+            if grid.menu.dismiss(grid.focus) {
+                return;
+            }
             grid.go(offset, lane, event.modifiers.shift, false);
             grid.focus.focus();
         })
         .on_press(move |event: &PressEvent| {
             // An accessibility/keyboard activation has no pointer-down
             // transition. Don't reset a pointer selection on release.
-            if event.clicks == 0 {
+            if event.clicks == 0 && !grid.menu.dismiss(grid.focus) {
                 grid.go(offset, lane, event.modifiers.shift, false);
                 grid.focus.focus();
             }
@@ -709,7 +717,9 @@ fn cell(grid: Grid, offset: usize, len: usize, byte: u8, lane: Lane, palette: Pa
         })
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
         .on_context_menu(move |event: &ContextMenuEvent| {
-            grid.menu.show(grid, offset, lane, event.page_position);
+            if !grid.menu.dismiss(grid.focus) {
+                grid.menu.show(grid, offset, lane, event.page_position);
+            }
         })
         .child(dynamic(move || {
             let cursor = grid.cursor.get();

@@ -49,14 +49,46 @@ impl EditMenu {
         });
     }
 
-    pub(super) fn scrolled(self, focus: ElementRef) {
-        if self.open.get_untracked() {
-            self.open.set(false);
-            focus.focus();
+    /// Returns whether the gesture belonged to the menu, not the grid.
+    pub(super) fn dismiss(self, focus: ElementRef) -> bool {
+        if !self.open.get_untracked() {
+            return false;
         }
+        self.open.set(false);
+        focus.focus();
+        true
+    }
+
+    pub(super) fn backdrop(self, focus: ElementRef) -> impl IntoElement {
+        let desktop = is_desktop();
+        // Keep the legacy input shield under the stock popup. Otherwise NSH
+        // dismisses on mouse-down and the same click also edits the grid.
+        // Touch menus already have their own backdrop.
+        when(
+            move || desktop && self.open.get() && self.active.get(),
+            move || {
+                overlay()
+                    .absolute()
+                    .inset_0()
+                    .pointer_events(PointerEvents::Auto)
+                    .focusable(false)
+                    .accessibility_elements_hidden(true)
+                    .test_id("rton-hex-menu-backdrop")
+                    .on_press(move || {
+                        self.dismiss(focus);
+                    })
+                    .on_context_menu(move |_: &ContextMenuEvent| {
+                        self.dismiss(focus);
+                    })
+                    .on_wheel(move |_: &WheelEvent| {
+                        self.dismiss(focus);
+                    })
+            },
+        )
     }
 
     pub(super) fn popup(self, grid: Grid, locale: Signal<&'static str>) -> impl IntoElement {
+        let desktop = is_desktop();
         dynamic(move || {
             let palette = Palette::current();
             let i18n = I18n::new(locale.get());
@@ -78,8 +110,19 @@ impl EditMenu {
                 .trigger(view().size(px(1.0)).pointer_events(PointerEvents::None))
                 .on_open_change(move |event: &ContextMenuEvents| {
                     if let ContextMenuEvents::OpenChange(false, reason) = event {
+                        // On desktop the backdrop finishes this gesture. Do
+                        // not unmount it before a right-click is delivered.
+                        if desktop && *reason == OpenChangeReason::PressOutside {
+                            return;
+                        }
                         self.open.set(false);
-                        if matches!(reason, OpenChangeReason::Select | OpenChangeReason::Cancel) {
+                        if matches!(
+                            reason,
+                            OpenChangeReason::Select
+                                | OpenChangeReason::Cancel
+                                | OpenChangeReason::PressOutside
+                                | OpenChangeReason::BackdropPress
+                        ) {
                             after_answer(move || {
                                 if self.active.get_untracked() {
                                     grid.focus.focus();

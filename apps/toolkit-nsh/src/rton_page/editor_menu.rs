@@ -17,6 +17,7 @@ pub(super) struct EditMenu {
     open: Signal<bool>,
     point: Signal<Point<Points>>,
     has_selection: Signal<bool>,
+    request: Stored<u64>,
 }
 
 impl EditMenu {
@@ -27,6 +28,7 @@ impl EditMenu {
             open: signal(false),
             point: signal(Point::default()),
             has_selection: signal(false),
+            request: stored(0),
         };
         effect(move || {
             if !visible.get() && menu.open.get_untracked() {
@@ -36,12 +38,28 @@ impl EditMenu {
         menu
     }
 
-    pub(super) fn selection_changed(self, selections: &[EditorSelection]) {
+    pub(super) fn selection_changed(
+        self,
+        tab: RtonTab,
+        selections: &[EditorSelection],
+        moved: bool,
+    ) {
         self.has_selection.set(has_text_selection(selections));
+        if moved && self.open.get_untracked() {
+            self.close_and_refocus(tab);
+        }
     }
 
-    pub(super) fn show(self, event: &EditorContextMenuEvent) {
+    pub(super) fn edited(self) {
+        if self.open.get_untracked() {
+            self.open.set(false);
+        }
+    }
+
+    pub(super) fn show(self, tab: RtonTab, event: &EditorContextMenuEvent) {
         let (x, y) = (event.x, event.y);
+        let request = self.request.get().wrapping_add(1);
+        self.request.replace(request);
         // The editor handles the secondary click/hold itself and reports its
         // coordinates without moving the selection. Re-anchor a stock menu to
         // that point instead of competing with the editor's gesture handler.
@@ -49,11 +67,69 @@ impl EditMenu {
             let Some(frame) = self.editor_frame.measure().await else {
                 return;
             };
-            if self.visible.get_untracked() {
-                self.point.set(point(x - frame.page.x, y - frame.page.y));
-                self.open.set(true);
+            if !self.visible.get_untracked() || self.request.get() != request {
+                return;
+            }
+            self.point.set(point(x - frame.page.x, y - frame.page.y));
+            let Some(api) = tab.editor.api::<EditorApi>() else {
+                return;
+            };
+            let offset = api.scroll_offset();
+            self.open.set(true);
+            // The stock Editor exposes its offset, but no scroll event.
+            // Check only for the lifetime of this menu opening, so wheel,
+            // scrollbar and programmatic scrolling all retire the popup.
+            loop {
+                next_frame().await;
+                if !self.open.get_untracked()
+                    || !self.visible.get_untracked()
+                    || self.request.get() != request
+                {
+                    break;
+                }
+                let Some(api) = tab.editor.api::<EditorApi>() else {
+                    break;
+                };
+                if api.scroll_offset() != offset {
+                    self.close_and_refocus(tab);
+                    break;
+                }
             }
         });
+    }
+
+    fn close_and_refocus(self, tab: RtonTab) {
+        let request = self.request.get();
+        self.open.set(false);
+        after_answer(move || {
+            if self.visible.get_untracked()
+                && self.request.get() == request
+                && let Some(api) = tab.editor.api::<EditorApi>()
+            {
+                api.focus();
+            }
+        });
+    }
+
+    fn keep_editor_focus(self, tab: RtonTab) {
+        if !is_desktop() {
+            return;
+        }
+        let request = self.request.get();
+        // NSH focuses the first item on a programmatic opening. This was a
+        // pointer opening reported by the Editor, so hand focus back to its
+        // input after the menu lays out. NSH's popup still handles arrow
+        // entry, Escape and choosing menu items; typing uses the real input.
+        drop(spawn(async move {
+            next_frame().await;
+            if self.open.get_untracked()
+                && self.visible.get_untracked()
+                && self.request.get() == request
+                && let Some(api) = tab.editor.api::<EditorApi>()
+            {
+                api.focus();
+            }
+        }));
     }
 
     pub(super) fn popup(self, tab: RtonTab, locale: Signal<&'static str>) -> impl IntoElement {
@@ -76,6 +152,11 @@ impl EditMenu {
                         if let Some(api) = tab.editor.api::<EditorApi>()
                             && (!needs_selection || has_text_selection(&api.selections()))
                         {
+                            // Release menu focus before the command: it can
+                            // edit synchronously or return after a clipboard
+                            // request, and stock closing starts after Select.
+                            self.close_and_refocus(tab);
+                            api.focus();
                             api.run(command);
                         }
                     })
@@ -83,17 +164,13 @@ impl EditMenu {
             context_menu()
                 .open(move || Some(self.open.get() && self.visible.get()))
                 .trigger(view().size(px(1.0)).pointer_events(PointerEvents::None))
+                .on_open(move || self.keep_editor_focus(tab))
                 .on_open_change(move |event: &ContextMenuEvents| {
                     if let ContextMenuEvents::OpenChange(false, reason) = event {
-                        self.open.set(false);
                         if matches!(reason, OpenChangeReason::Select | OpenChangeReason::Cancel) {
-                            after_answer(move || {
-                                if self.visible.get_untracked()
-                                    && let Some(api) = tab.editor.api::<EditorApi>()
-                                {
-                                    api.focus();
-                                }
-                            });
+                            self.close_and_refocus(tab);
+                        } else {
+                            self.open.set(false);
                         }
                     }
                 })

@@ -664,7 +664,7 @@ fn archive_packets(tab: RsbTab, palette: Palette, narrow: bool, full: bool) -> V
                                 .w(px(77.0))
                                 .disabled(move || tab.busy()),
                             );
-                        rsb_context::row(tab, palette, target, Some("打开"), false, trigger)
+                        rsb_context::row(tab, palette, target, trigger)
                     },
                 ),
                 42.0,
@@ -761,12 +761,10 @@ fn packet_files(
                                 .child(full.then(|| column(palette, "—", 74.0)))
                                 .child(full.then(|| column(palette, "—", 58.0)))
                                 .child(view().w(px(77.0)).flex_shrink_0());
-                            rsb_context::row(tab, palette, target, Some("打开"), false, row)
+                            rsb_context::row(tab, palette, target, row)
                         }
                         Some(BrowserItem::File { name, file_index }) => {
                             let file = &packet.files[file_index];
-                            let texture =
-                                file.is_part1 || file.path.to_ascii_lowercase().ends_with(".ptx");
                             let tool_label = packet_file_tool(&file.path).map(|(_, title)| title);
                             let kind = file_kind(&file.path, file.is_part1);
                             let size = format_bytes(file.data.len() as u64);
@@ -827,8 +825,7 @@ fn packet_files(
                                     .w(px(77.0))
                                     .disabled(move || tab.busy()),
                                 );
-                            let title = if texture { Some("预览") } else { tool_label };
-                            rsb_context::row(tab, palette, target, title, texture, row)
+                            rsb_context::row(tab, palette, target, row)
                         }
                         None => view(),
                     },

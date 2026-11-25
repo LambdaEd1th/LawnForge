@@ -329,6 +329,25 @@ async function run(engine, launchOptions) {
         assert.deepEqual(await save('roundtrip.rton'), binary, label);
       };
 
+      // The first outside gesture only dismisses; it neither changes the
+      // inspected byte nor opens another menu on the byte under the pointer.
+      const outsideByte = await byte(0).boundingBox();
+      assert.ok(outsideByte && address > 0);
+      const outside = { x: outsideByte.x + 3, y: outsideByte.y + 3 };
+      for (const button of ['left', 'right']) {
+        await rightClick(address);
+        await page.mouse.click(outside.x, outside.y, { button });
+        await hexPaste.waitFor({ state: 'hidden' });
+        await caret(address);
+      }
+      await rightClick(address);
+      await page.mouse.move(outside.x, outside.y);
+      await page.mouse.wheel(0, 120);
+      await hexPaste.waitFor({ state: 'hidden' });
+      await caret(address);
+      await byte(0).click();
+      await caret(0);
+
       await rightClick(address);
       assert.notEqual(await hexCopy.getAttribute('aria-disabled'), 'true');
       assert.notEqual(await hexCut.getAttribute('aria-disabled'), 'true');

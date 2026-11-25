@@ -1,9 +1,11 @@
-use nsh_base::{ContextMenuElement, ContextMenuEvents, context_menu, menu_item, menu_separator};
+use nsh_base::{
+    ContextMenuElement, ContextMenuEvents, MenuItemElement, context_menu, menu_item, menu_separator,
+};
 use nsh_core::prelude::*;
 use rsb_tool::{domain::RowSelection, preview::PreviewAsset};
 
 use crate::{
-    rsb_workspace::{FileDialogMode, RsbTab, RsgEditMode},
+    rsb_workspace::{FileDialogMode, RsbTab, RsgEditMode, packet_file_tool},
     ui::{Palette, label},
 };
 
@@ -23,7 +25,7 @@ fn popup(tab: RsbTab, palette: Palette) -> ContextMenuElement {
         })
 }
 
-fn item(palette: Palette, title: &'static str, select: impl Fn() + 'static) -> impl IntoElement {
+fn item(palette: Palette, title: &'static str, select: impl Fn() + 'static) -> MenuItemElement {
     let ink = if title == "删除" {
         palette.error
     } else {
@@ -66,15 +68,34 @@ fn create_or_import(
     }))
 }
 
-pub(super) fn row(
-    tab: RsbTab,
-    palette: Palette,
-    target: RowSelection,
-    open: Option<&'static str>,
-    texture: bool,
-    trigger: View,
-) -> View {
+fn file_actions(path: &str, is_part1: bool) -> (Option<&'static str>, bool) {
+    // A Part 0 entry has no RSG texture metadata, even if named `*.ptx`.
+    let texture = is_part1
+        && path
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("ptx"));
+    (packet_file_tool(path).map(|(_, title)| title), texture)
+}
+
+pub(super) fn row(tab: RsbTab, palette: Palette, target: RowSelection, trigger: View) -> View {
+    let (tool, texture) = match &target {
+        RowSelection::File(index) => tab.packet.with_untracked(|packet| {
+            packet
+                .as_ref()
+                .and_then(|packet| packet.files.get(*index))
+                .map_or((None, false), |file| {
+                    file_actions(&file.path, file.is_part1)
+                })
+        }),
+        _ => (None, false),
+    };
+    let open = match &target {
+        RowSelection::Packet(_) | RowSelection::Directory(_) => Some("打开"),
+        RowSelection::File(_) => tool.or_else(|| texture.then_some("预览")),
+    };
     let focused = target.clone();
+    let delete_target = target.clone();
+    let delete_disabled = move || !tab.can_delete_file_context(&delete_target);
     let menu = popup(tab, palette)
         .trigger(trigger)
         .on_open_change(move |event: &ContextMenuEvents| {
@@ -85,7 +106,15 @@ pub(super) fn row(
         .child(open.map(|title| {
             let target = target.clone();
             item(palette, title, move || {
-                tab.activate_file_row(target.clone())
+                if tool.is_some() {
+                    if let RowSelection::File(index) = &target
+                        && let Some(packet) = tab.packet.get_untracked()
+                    {
+                        tab.open_packet_file(&packet, *index);
+                    }
+                } else {
+                    tab.activate_file_row(target.clone());
+                }
             })
         }));
     let menu = match target {
@@ -97,9 +126,13 @@ pub(super) fn row(
             .child(item(palette, "重命名", move || {
                 tab.open_rsg_dialog(RsgEditMode::Rename)
             }))
-            .child(item(palette, "删除", move || {
-                tab.open_rsg_dialog(RsgEditMode::Remove)
-            }))
+            .child(
+                item(palette, "删除", move || {
+                    tab.open_rsg_dialog(RsgEditMode::Remove)
+                })
+                .disabled(delete_disabled)
+                .disabled_style(|style| style.opacity(0.35)),
+            )
             .child(item(palette, "属性", move || {
                 tab.open_rsg_dialog(RsgEditMode::Properties)
             })),
@@ -108,9 +141,13 @@ pub(super) fn row(
             .child(item(palette, "重命名", move || {
                 tab.open_file_dialog(FileDialogMode::Rename)
             }))
-            .child(item(palette, "删除", move || {
-                tab.open_file_dialog(FileDialogMode::Delete)
-            })),
+            .child(
+                item(palette, "删除", move || {
+                    tab.open_file_dialog(FileDialogMode::Delete)
+                })
+                .disabled(delete_disabled)
+                .disabled_style(|style| style.opacity(0.35)),
+            ),
         RowSelection::File(_) => menu
             .child(item(palette, "替换文件", move || {
                 tab.replace_packet_file()
@@ -119,9 +156,13 @@ pub(super) fn row(
             .child(item(palette, "重命名", move || {
                 tab.open_file_dialog(FileDialogMode::Rename)
             }))
-            .child(item(palette, "删除", move || {
-                tab.open_file_dialog(FileDialogMode::Delete)
-            }))
+            .child(
+                item(palette, "删除", move || {
+                    tab.open_file_dialog(FileDialogMode::Delete)
+                })
+                .disabled(delete_disabled)
+                .disabled_style(|style| style.opacity(0.35)),
+            )
             .child(item(palette, "属性", move || tab.open_file_attributes())),
     };
     view().child(

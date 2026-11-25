@@ -35,4 +35,22 @@ appKitTest("uses the native RTON text edit menu after an AppKit secondary click"
   await app.waitUntil(() => app.value(editor) === "");
   await app.keyboard.press("mod+z");
   await app.waitUntil(() => app.value(editor) === original);
+
+  // Typing while the menu has focus replaces the editor's selection and
+  // leaves a normal undo step instead of swallowing the first keystroke.
+  await app.keyboard.press("mod+a");
+  await app.rightClick("text:" + original);
+  await app.waitFor(paste);
+  await app.keyboard.press("q");
+  await app.waitFor(paste, { state: "gone" }).catch((error) => {
+    throw new Error(`Typing q did not dismiss RTON text menu: ${error}; editor=${app.value(editor)}`);
+  });
+  await app.waitUntil(() => app.value(editor) === "q");
+  await app.rightClick("text:q");
+  await app.waitFor(paste);
+  await app.keyboard.press("mod+z");
+  await app.waitFor(paste, { state: "gone" }).catch((error) => {
+    throw new Error(`Undo did not dismiss RTON text menu: ${error}; editor=${app.value(editor)}`);
+  });
+  await app.waitUntil(() => app.value(editor) === original);
 });
