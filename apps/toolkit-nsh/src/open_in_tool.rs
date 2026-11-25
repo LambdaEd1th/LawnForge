@@ -17,18 +17,7 @@ pub(crate) struct Request {
 pub(crate) struct OpenInTool(Signal<VecDeque<Request>>);
 
 impl OpenInTool {
-    pub const DESTINATIONS: &[ToolKind] = &[
-        ToolKind::Particle,
-        ToolKind::Reanim,
-        ToolKind::Wem,
-        ToolKind::Bnk,
-        ToolKind::Newton,
-        ToolKind::Pak,
-        ToolKind::Dzip,
-        ToolKind::Rton,
-        ToolKind::Pam,
-        ToolKind::CompiledText,
-    ];
+    pub const DESTINATIONS: &[ToolKind] = &ToolKind::ALL;
 
     pub fn new() -> Self {
         Self(signal_with(VecDeque::new(), SignalEquals::Never))
@@ -42,7 +31,7 @@ impl OpenInTool {
     }
 
     pub fn enqueue(self, kind: ToolKind, files: Vec<ToolFile>) {
-        if !files.is_empty() && Self::DESTINATIONS.contains(&kind) {
+        if !files.is_empty() {
             self.0
                 .update(|requests| requests.push_back(Request { kind, files }));
         }

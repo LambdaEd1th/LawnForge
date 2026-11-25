@@ -7,6 +7,7 @@ use crypt_data_tool::{
 };
 use nsh_base::input;
 use nsh_core::prelude::*;
+use toolkit_ui::ToolFile;
 
 use crate::ui::{Palette, button, card, icon, label};
 
@@ -93,6 +94,26 @@ impl CryptWorkspace {
                 ),
             }
         });
+    }
+
+    pub(crate) fn handoff_blocked(self) -> bool {
+        self.busy.get()
+    }
+
+    pub(crate) fn open_extracted(self, files: Vec<ToolFile>) {
+        if files.is_empty() || self.busy.get_untracked() {
+            return;
+        }
+        self.append(
+            files
+                .into_iter()
+                .map(|file| {
+                    let name = file.leaf_name().to_owned();
+                    let (_, bytes) = file.into_bytes();
+                    Ok((name, bytes))
+                })
+                .collect(),
+        );
     }
 
     fn open(self) {

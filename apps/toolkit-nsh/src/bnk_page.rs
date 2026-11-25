@@ -30,7 +30,7 @@ const SECTIONS: [BrowserSection; 4] = [
     BrowserSection::Media,
 ];
 
-pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
+pub(super) fn page(state: Workspace, palette: Palette, width: f32, height: Memo<f32>) -> View {
     let page = ui::drawer_frame(width, if width <= 480.0 { 5.0 } else { 10.0 }, state.drawer)
         .pt(px(4.0))
         .capture_keys(KeyCapture::keys(
@@ -61,7 +61,7 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
         .child(
             ui::workspace_card(palette, state.io, "拖放一个或多个 BNK 以打开")
                 .child(dynamic(move || match state.active.get() {
-                    Some(tab) => document(state, tab, palette, width),
+                    Some(tab) => document(state, tab, palette, width, height),
                     None => empty(state, palette),
                 }))
                 .child(status(state, palette, width <= 720.0)),
@@ -245,7 +245,7 @@ fn empty(state: Workspace, palette: Palette) -> View {
         )
 }
 
-fn document(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {
+fn document(state: Workspace, tab: Tab, palette: Palette, width: f32, height: Memo<f32>) -> View {
     let compact = width <= 720.0;
     let medium = width <= 1006.0;
     let content = view()
@@ -267,12 +267,12 @@ fn document(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {
                 .when(!compact, |v| v.flex_row().flex_grow(1.0))
                 .child(navigation(tab, palette, width))
                 .child(browser(tab, palette, compact).when(compact, |v| {
-                    v.h(px((window().height.0 * 0.58).clamp(360.0, 640.0)))
+                    v.h(move || px((height.get() * 0.58).clamp(360.0, 640.0)))
                         .flex_shrink_0()
                 }));
             panes.child(browser_row).child(
                 inspector(state, tab, palette, compact, !compact).when(!compact, |v| {
-                    v.h(px((window().height.0 * 0.29).clamp(195.0, 294.0)))
+                    v.h(move || px((height.get() * 0.29).clamp(195.0, 294.0)))
                 }),
             )
         } else {

@@ -1717,7 +1717,10 @@ async function resourceZipWorker(page, engine) {
   };
 
   await pick(id('rsb-open'), atlasFixture);
-  await page.getByRole('row', { name: 'Textures_768', exact: true }).dblclick();
+  // The physical-browser tests cover pointer double clicks. Start this ZIP
+  // test via the row's keyboard action so it doesn't depend on click timing.
+  await page.getByRole('row', { name: 'Textures_768', exact: true }).press('Enter');
+  await id('rsb-packet-files').waitFor();
   const directory = id('rsb-packet-directory-row').and(page.getByRole('row', { name: /^atlases$/i }));
   await directory.click();
   const physicalZip = await download(id('rsb-extract-selected'), 'Textures_768.zip');

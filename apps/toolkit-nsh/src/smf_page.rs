@@ -4,8 +4,10 @@ use nsh_base::{SelectItem, SelectValue, select};
 use nsh_core::{element::create_root, prelude::*};
 use smf_tool::{model::SmfTab, processing};
 use smf_worker::{HeaderVariant, PrepareRequest, RebuildRequest, SourceKind};
+use toolkit_ui::ToolFile;
 
 use crate::{
+    archive_io::Input,
     converter::{
         self as ui, ARCHIVE, CODE, DOWNLOAD, FILE, FOLDER, FileIo, SETTINGS, SHIELD, SelectedFile,
         Tone,
@@ -54,6 +56,18 @@ impl SmfWorkspace {
     }
 
     fn load(self, files: Vec<SelectedFile>) {
+        self.load_inputs(files.into_iter().map(Input::Selected).collect());
+    }
+
+    pub(crate) fn handoff_blocked(self) -> bool {
+        self.io.busy.get()
+    }
+
+    pub(crate) fn open_extracted(self, files: Vec<ToolFile>) {
+        self.load_inputs(files.into_iter().map(Input::Extracted).collect());
+    }
+
+    fn load_inputs(self, files: Vec<Input>) {
         if files.is_empty() || !self.io.begin("正在打开文件…") {
             return;
         }
@@ -62,14 +76,14 @@ impl SmfWorkspace {
             let mut failures = Vec::new();
             for file in files {
                 let result = async {
-                    let (name, data) = ui::read_file(file).await?;
+                    let file = file.bytes().await?;
                     let request = PrepareRequest {
-                        name: name.clone(),
-                        data,
+                        name: file.name.clone(),
+                        data: file.bytes,
                     };
                     processing::prepare_document(request)
                         .await
-                        .map_err(|e| format!("{name}：{e}"))
+                        .map_err(|error| format!("{}：{error}", file.name))
                 }
                 .await;
                 match result {

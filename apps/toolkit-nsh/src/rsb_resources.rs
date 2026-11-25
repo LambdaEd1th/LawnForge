@@ -484,12 +484,10 @@ fn operations(
     let destinations = computed(move || {
         let automatic = current.with(|row| match row.as_ref().filter(|row| can_extract(row)) {
             Some(row) if can_preview(row) => "自动 · 预览图片".to_owned(),
-            Some(row) => tool_kind(row)
-                .filter(|kind| OpenInTool::DESTINATIONS.contains(kind))
-                .map_or_else(
-                    || "自动识别".to_owned(),
-                    |kind| format!("自动 · {}", kind.label()),
-                ),
+            Some(row) => tool_kind(row).map_or_else(
+                || "自动识别".to_owned(),
+                |kind| format!("自动 · {}", kind.label()),
+            ),
             None => "打开方式…".to_owned(),
         });
         std::iter::once(SelectItem::new("", automatic))

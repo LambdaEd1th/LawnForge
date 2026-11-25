@@ -80,6 +80,10 @@ impl Shell {
 
     fn destination_busy(self, kind: ToolKind) -> bool {
         match kind {
+            ToolKind::Rsb => self.rsb.handoff_blocked(),
+            ToolKind::RsbPatch => self.rsb_patch.handoff_blocked(),
+            ToolKind::Smf => self.smf.handoff_blocked(),
+            ToolKind::CryptData => self.crypt.handoff_blocked(),
             ToolKind::Wem => self.wem.io.busy.get(),
             ToolKind::Bnk => self.bnk.io.busy.get() || self.bnk.discard.with(Option::is_some),
             ToolKind::Newton => {
@@ -96,12 +100,27 @@ impl Shell {
             ToolKind::Rton => self.rton.busy.get(),
             ToolKind::Pam => self.pam.busy.get(),
             ToolKind::CompiledText => self.compiled.io.busy.get(),
-            _ => false,
         }
     }
 
     fn open_extracted(self, kind: ToolKind, files: Vec<ToolFile>) {
         batch(|| match kind {
+            ToolKind::Rsb => {
+                self.open(AppRoute::Rsb);
+                self.rsb.open_extracted(files);
+            }
+            ToolKind::RsbPatch => {
+                self.open(AppRoute::RsbPatch);
+                self.rsb_patch.open_extracted(files);
+            }
+            ToolKind::Smf => {
+                self.open(AppRoute::Smf);
+                self.smf.open_extracted(files);
+            }
+            ToolKind::CryptData => {
+                self.open(AppRoute::CryptData);
+                self.crypt.open_extracted(files);
+            }
             ToolKind::Wem => {
                 self.open(AppRoute::Wem);
                 self.wem.open_extracted(files);
@@ -143,7 +162,6 @@ impl Shell {
                 self.open(AppRoute::CompiledText);
                 self.compiled.open_extracted(files);
             }
-            _ => {}
         });
     }
 }
@@ -220,26 +238,31 @@ pub(crate) fn shell() -> impl IntoElement {
         }
     });
     #[cfg(target_arch = "wasm32")]
-    let viewport_width = {
-        let width = signal(window().width.0);
+    let viewport = {
+        let size = signal(window());
+        let scheduled = stored(false);
         // The Web host reports viewport changes from ResizeObserver. Remounting
         // the workspace's inputs inside that callback interrupts WebKit's
         // delivery of their own ResizeObserver notifications.
         effect(move || {
-            let next = window().width.0;
-            if next != untracked(|| width.get()) {
-                drop(request_animation_frame(move |_| width.set(next)));
+            if window() != size.get_untracked() && !scheduled.replace(true) {
+                drop(request_animation_frame(move |_| {
+                    scheduled.replace(false);
+                    // Publish both axes from the same frame; never combine a
+                    // new height with the previous width's workspace layout.
+                    size.set(window());
+                }));
             }
         });
-        width
+        move || size.get()
     };
-    #[cfg(target_arch = "wasm32")]
-    let width = move || viewport_width.get();
     #[cfg(not(target_arch = "wasm32"))]
-    let width = || window().width.0;
-    let compact = computed(move || width() <= 1200.0);
-    let narrow = computed(move || width() <= 720.0);
-    let preview_narrow = computed(move || width() <= 640.0);
+    let viewport = window;
+    let width = computed(move || viewport().width.0);
+    let height = computed(move || viewport().height.0);
+    let compact = computed(move || width.get() <= 1200.0);
+    let narrow = computed(move || width.get() <= 720.0);
+    let preview_narrow = computed(move || width.get() <= 640.0);
     let previous_compact = signal(compact.get_untracked());
     effect(move || {
         let compact = compact.get();
@@ -253,9 +276,9 @@ pub(crate) fn shell() -> impl IntoElement {
     let open = computed(move || shell.sidebar.get().unwrap_or(!compact.get()));
     let content_width = computed(move || {
         if narrow.get() {
-            width()
+            width.get()
         } else {
-            width()
+            width.get()
                 - if open.get() && !compact.get() {
                     292.0
                 } else {
@@ -314,7 +337,7 @@ pub(crate) fn shell() -> impl IntoElement {
         }))
         // Keep the sidebar before workspaces in the desktop's reading and Tab
         // order, but above them in the compact overlay's visual order.
-        .child(sidebar::panel(shell, open, compact, computed(width)))
+        .child(sidebar::panel(shell, open, compact, width))
         .child(
             view()
                 .flex_1()
@@ -366,7 +389,8 @@ pub(crate) fn shell() -> impl IntoElement {
                                         .into_element()
                                 }
                                 AppRoute::Libraries => {
-                                    libraries(palette, i18n, content_width, width()).into_element()
+                                    libraries(palette, i18n, content_width, width.get())
+                                        .into_element()
                                 }
                                 AppRoute::About => {
                                     crate::about::page(palette, i18n, content_width).into_element()
@@ -393,7 +417,8 @@ pub(crate) fn shell() -> impl IntoElement {
                                     wem_page::page(shell.wem, palette, content_width).into_element()
                                 }
                                 AppRoute::Bnk => {
-                                    bnk_page::page(shell.bnk, palette, content_width).into_element()
+                                    bnk_page::page(shell.bnk, palette, content_width, height)
+                                        .into_element()
                                 }
                                 AppRoute::Newton => {
                                     newton_page::page(shell.newton, palette, content_width)

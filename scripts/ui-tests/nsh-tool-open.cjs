@@ -1,12 +1,103 @@
 // RSB_TOOL_OPEN_FIXTURE_PATH="$PWD/target/resource-tool-open.rsb" cargo test -p rsb-tool --no-default-features write_tool_open_fixture_when_requested
 const assert = require('node:assert/strict');
-const { readFile } = require('node:fs/promises');
+const { access, readFile } = require('node:fs/promises');
 const { basename, resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
 const { selectRtonMode } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const fixture = process.env.RSB_TOOL_OPEN_FIXTURE_PATH || resolve(__dirname, '../../target/resource-tool-open.rsb');
+const archiveFixtures = process.env.NSH_ARCHIVE_FIXTURE_DIR || resolve(__dirname, '../../target/nsh-archive-fixtures');
+
+async function additionalDestinations(page, { id, button, tab, rsb, search, route, download, downloadCount }) {
+  const name = 'nested-handoffs.rsb';
+  const path = resolve(archiveFixtures, name);
+  if (!await access(path).then(() => true, () => false)) return false;
+  const picker = page.waitForEvent('filechooser');
+  await id('rsb-new-tab').click();
+  await (await picker).setFiles(path);
+  const source = tab(name);
+  const ready = () => id('rsb-catalog-ready').waitFor();
+  await source.waitFor();
+  await ready();
+  const openAs = rsb.getByRole('combobox', { name: '打开方式', exact: true });
+  const handoff = async (entry, selection, expectedTab, automatic = true) => {
+    await search.fill(entry);
+    await rsb.getByTestId('rsb-resource-row').filter({ hasText: entry }).click();
+    await openAs.getByText(automatic ? selection : '自动识别', { exact: true }).waitFor();
+    if (!automatic) {
+      await openAs.click();
+      for (const target of ['RSB', 'RSB Patch', 'PAK', 'DZIP', 'SMF', 'Compiled Text',
+        'CryptData', 'RTON', 'PAM', 'Particle', 'Reanim', 'WEM', 'BNK', 'NEWTON']) {
+        await page.getByRole('option', { name: target, exact: true }).waitFor();
+      }
+      await page.getByRole('option', { name: selection, exact: true }).click();
+    }
+    const before = downloadCount();
+    await id('rsb-open-resource').click();
+    await tab(expectedTab).waitFor();
+    assert.equal(downloadCount(), before, 'handoff never downloads a temporary file');
+  };
+  const returnToSource = async (query, otherTool) => {
+    if (otherTool) await route('RSB Archive');
+    await source.click();
+    await ready();
+    assert.equal(await search.inputValue(), query);
+    assert.ok(await id('rsb-open-resource').isEnabled());
+    assert.equal(await id('rsb-unsaved').count(), 0);
+  };
+  const drawer = async workspace => {
+    await id(workspace).getByTestId('tool-drawer-handle').click();
+    return id('tool-drawer-panel').filter({ visible: true });
+  };
+
+  const inner = 'nested-inner.rsb';
+  await handoff(inner, '自动 · RSB', inner);
+  await ready();
+  assert.ok(await source.isVisible(), 'opening a nested RSB does not replace its parent');
+  assert.equal(await search.inputValue(), '', 'each archive has its own search state');
+  await search.fill('config');
+  await rsb.getByTestId('rsb-resource-row').filter({ hasText: 'config.txt' }).waitFor();
+  await drawer('rsb-workspace');
+  assert.deepEqual(await download(id('rsb-save-as'), inner), await readFile(resolve(archiveFixtures, inner)));
+  await returnToSource(inner, false);
+  await tab(inner).click();
+  await ready();
+  assert.equal(await search.inputValue(), 'config');
+  await returnToSource(inner, false);
+
+  const patch = 'nested-change.rsbp';
+  const patchName = patch + '.rsbpatch';
+  await handoff(patch, '自动 · RSB Patch', patchName);
+  await id('rsb-patch-records-table').getByText('Patch_Fixture_Common', { exact: true }).waitFor();
+  assert.deepEqual(
+    await download(button('导出补丁', await drawer('rsb-patch-workspace')), patchName),
+    await readFile(resolve(archiveFixtures, patch)),
+  );
+  await returnToSource(patch, true);
+
+  const secret = 'nested-secret.txt.cdat';
+  await handoff(secret, '自动 · CryptData', secret);
+  await button('256', id('crypt-workspace')).click();
+  await button('开始解密', id('crypt-workspace')).click();
+  assert.equal(
+    (await download(id('crypt-export'), 'nested-secret.txt')).toString(),
+    'nested Crypt-Data fixture\n'.repeat(12),
+  );
+  await returnToSource(secret, true);
+
+  const smf = 'nested-payload.txt.smf';
+  await handoff(smf, '自动 · SMF', smf);
+  assert.equal((await download(id('smf-save-payload'), 'nested-payload.txt')).toString(), 'nested SMF payload\n');
+  await returnToSource(smf, true);
+
+  await handoff('nested-payload.bin', 'SMF', 'nested-payload.bin', false);
+  assert.equal((await download(id('smf-save-payload'), 'decoded.bin')).toString(), 'nested SMF payload\n');
+  assert.ok(await tab(smf).isVisible());
+  await returnToSource('nested-payload.bin', true);
+  await openAs.getByText('SMF', { exact: true }).waitFor();
+  return true;
+}
 
 async function check(engine) {
   const browser = await engine.launch(engine === chromium ? {
@@ -120,10 +211,14 @@ async function check(engine) {
     await restoredRsb('CONFIG');
     await rsb.getByRole('combobox', { name: '打开方式', exact: true })
       .getByText('Compiled Text', { exact: true }).waitFor();
+    const expanded = await additionalDestinations(page, {
+      id, button, tab, rsb, search, route, download, downloadCount: () => downloads,
+    });
     await route('RTON Editor');
     await editor.waitFor();
     assert.deepEqual(errors, []);
     console.log(engine.name(), 'RSB → RTON, PAM with cropped PNG, Compiled Text, retained source tab: OK');
+    if (expanded) console.log(engine.name(), 'RSB → nested RSB, RSB Patch, Crypt-Data and SMF, automatic/explicit and exact exports: OK');
   } finally {
     await browser.close();
   }

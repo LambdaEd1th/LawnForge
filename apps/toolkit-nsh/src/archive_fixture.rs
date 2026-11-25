@@ -98,38 +98,98 @@ fn write_archive_fixtures_when_requested() {
         fs::write(dir.join(name), bytes).unwrap();
     }
     if let Some(base) = std::env::var_os("NSH_ARCHIVE_RSB_BASE") {
+        use crypt_data_tool::model::CryptTab;
         use rsb_archive::{RsbArchiveEdit, RsgPacketAddition, RsgPacketGroup, UnpackedFile};
+        use rsb_patch_worker::{CreateRequest, PatchMode};
+        use smf_worker::{HeaderVariant, RebuildRequest};
+
+        let base = fs::read(base).unwrap();
         let file = |path: &str, data| UnpackedFile {
             path: path.into(),
             data,
             is_part1: false,
             part1_info: None,
         };
-        let nested = rsb_archive::rebuild_rsb(
-            &fs::read(base).unwrap(),
-            &RsbArchiveEdit {
-                added_packets: vec![RsgPacketAddition {
-                    name: "Nested_Common".into(),
-                    version: 4,
-                    compression_flags: 3,
-                    files: vec![
-                        file("nested/nested-example.pak", flat),
-                        file(
-                            "nested/nested-example.dz",
-                            dz(&["nested-example.dz"]).pop().unwrap(),
-                        ),
-                    ],
-                    group: Some(RsgPacketGroup {
-                        name: "Nested_Common".into(),
-                        is_composite: false,
-                        category: ["0".into(), String::new()],
-                    }),
-                }],
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let rebuild = |name: &str, files| {
+            rsb_archive::rebuild_rsb(
+                &base,
+                &RsbArchiveEdit {
+                    added_packets: vec![RsgPacketAddition {
+                        name: name.into(),
+                        version: 4,
+                        compression_flags: 3,
+                        files,
+                        group: Some(RsgPacketGroup {
+                            name: name.into(),
+                            is_composite: false,
+                            category: ["0".into(), String::new()],
+                        }),
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+
+        let nested = rebuild(
+            "Nested_Common",
+            vec![
+                file("nested/nested-example.pak", flat),
+                file(
+                    "nested/nested-example.dz",
+                    dz(&["nested-example.dz"]).pop().unwrap(),
+                ),
+            ],
+        );
         fs::write(dir.join("nested.rsb"), nested).unwrap();
+
+        let patched = rebuild(
+            "Patch_Fixture_Common",
+            vec![file(
+                "data/new-entry.txt",
+                b"nested patch target\n".to_vec(),
+            )],
+        );
+        let patch = rsb_patch_worker::create(CreateRequest {
+            before_name: "nested-inner.rsb".into(),
+            before: base.clone(),
+            after_name: "nested-patch-target.rsb".into(),
+            after: patched,
+            mode: PatchMode::Stored,
+        })
+        .unwrap()
+        .data;
+        let smf = smf_worker::rebuild(RebuildRequest {
+            payload: b"nested SMF payload\n".to_vec(),
+            variant: HeaderVariant::Extended64,
+            compression_level: 6,
+        })
+        .unwrap()
+        .encoded;
+        let crypt = CryptTab::new(
+            0,
+            "nested-secret".into(),
+            b"nested Crypt-Data fixture\n".repeat(12),
+        );
+        let crypt = pollster::block_on(crypt.transform()).unwrap();
+        assert!(
+            crypt.starts_with(b"CRYPT_RES\n\0"),
+            "fixture must be wrapped"
+        );
+
+        fs::write(dir.join("nested-inner.rsb"), &base).unwrap();
+        fs::write(dir.join("nested-change.rsbp"), &patch).unwrap();
+        let handoffs = rebuild(
+            "Nested_Handoffs_Common",
+            vec![
+                file("nested/nested-inner.rsb", base.clone()),
+                file("nested/nested-change.rsbp", patch),
+                file("nested/nested-payload.txt.smf", smf.clone()),
+                file("nested/nested-payload.bin", smf),
+                file("nested/nested-secret.txt.cdat", crypt),
+            ],
+        );
+        fs::write(dir.join("nested-handoffs.rsb"), handoffs).unwrap();
     }
 }
 

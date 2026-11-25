@@ -3,8 +3,10 @@ use std::{rc::Rc, sync::Arc};
 use nsh_core::{element::create_root, prelude::*};
 use rsb_patch_tool::processing;
 use rsb_patch_worker::{ApplyRequest, CreateRequest, InspectRequest, PatchMode, PatchSummary};
+use toolkit_ui::ToolFile;
 
 use crate::{
+    archive_io::Input as OpenInput,
     converter::{self, FileIo, SelectedFile, Tone},
     tool_drawer::ToolDrawer,
 };
@@ -160,6 +162,18 @@ impl Workspace {
     }
 
     pub fn open(self, files: Vec<SelectedFile>) {
+        self.load(files.into_iter().map(OpenInput::Selected).collect());
+    }
+
+    pub(crate) fn handoff_blocked(self) -> bool {
+        self.io.busy.get() || self.draft.workflow.with(Option::is_some)
+    }
+
+    pub(crate) fn open_extracted(self, files: Vec<ToolFile>) {
+        self.load(files.into_iter().map(OpenInput::Extracted).collect());
+    }
+
+    fn load(self, files: Vec<OpenInput>) {
         if files.is_empty()
             || self.draft.workflow.get_untracked().is_some()
             || !self.io.begin("正在检查 RSBP…")
@@ -171,8 +185,12 @@ impl Workspace {
             let mut errors = Vec::new();
             for file in files {
                 let result = async {
-                    let (name, data) = converter::read_file(file).await?;
-                    processing::inspect_patch(InspectRequest { name, data }).await
+                    let file = file.bytes().await?;
+                    processing::inspect_patch(InspectRequest {
+                        name: file.name,
+                        data: file.bytes,
+                    })
+                    .await
                 }
                 .await;
                 match result {

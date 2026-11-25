@@ -411,11 +411,38 @@ async function bnk(page, h, { wire, alternate }) {
   await page.setViewportSize({ width: 390, height: 844 });
   await pickSection('内嵌媒体');
   await row('123.wem').click();
+  await search.fill('123');
+  await row('123.wem').click();
+  const waitForBrowserHeight = height => page.waitForFunction(height => {
+    const browser = document.querySelector('[data-testid="bnk-browser"]');
+    return browser && Math.abs(browser.getBoundingClientRect().height - height) < 2;
+  }, height);
+  await waitForBrowserHeight(844 * 0.58);
+  await search.focus();
+  await page.setViewportSize({ width: 390, height: 720 });
+  await waitForBrowserHeight(720 * 0.58);
+  assert.ok(await search.evaluate(input => input === document.activeElement),
+    'a height-only resize must not remount the active search field');
+  assert.equal(await search.inputValue(), '123');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await waitForBrowserHeight(844 * 0.58);
   await h.button(inspector, '提取 WEM').scrollIntoViewIfNeeded();
   assert.deepEqual(await h.download(h.button(inspector, '提取 WEM'), '123.wem'), wire);
   await h.capture('bnk-mobile');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
     'narrow SoundBank stays within the viewport');
+
+  // Keep BNK visible across the actual breakpoint before leaving for another
+  // tool. A mixed old width / new height used to rebuild its search DOM inside
+  // WebKit's own ResizeObserver delivery (and reported a page error).
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.waitForFunction(() => {
+    const sidebar = document.querySelector('[data-testid="toolkit-sidebar"]');
+    const browser = document.querySelector('[data-testid="bnk-browser"]');
+    return sidebar?.getBoundingClientRect().width === 256 && browser?.getBoundingClientRect().height > 550;
+  });
+  assert.equal(await search.inputValue(), '123');
+  assert.deepEqual(await h.download(h.button(inspector, '提取 WEM'), '123.wem'), wire);
 }
 
 // Optional archive fixtures:
@@ -488,7 +515,8 @@ async function check(engine) {
       viewport: { width: 1440, height: 960 },
     });
     page.setDefaultTimeout(20_000);
-    page.on('pageerror', error => console.error(`[${engine.name()}] ${error}`));
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto(url);
     const h = controls(page, engine.name());
     const audio = await wem(page, h);
@@ -499,6 +527,7 @@ async function check(engine) {
       await archiveHandoffs(page, h, engine.name());
       await compressedInputs(h, engine.name());
     }
+    assert.deepEqual(pageErrors, [], `${engine.name()}: uncaught audio workspace errors`);
   } finally {
     await browser.close();
   }

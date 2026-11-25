@@ -203,7 +203,10 @@ parts. Ordinary files preserve their original bytes; atlas children are
 cropped to transparent PNGs at full resolution. Double-click an image to
 preview it at fit/100–400% zoom, or double-click a supported file to open its
 existing Toolkit workspace.
-The **Open with** menu also supports ambiguous extensions such as JSON/XML.
+The **Open with** menu offers all 14 workspaces for ambiguous extensions such
+as JSON/XML. Ordinary resource files are passed in memory, including nested
+RSB archives, RSB patches, SMF containers and Crypt-Data files. A nested RSB
+opens in its own tab; the parent keeps its filter and selection.
 Opening a PAM automatically resolves image IDs, prefers the matching group,
 locale, resolution and dimensions, crops its atlas children, and passes all
 images to the PAM editor in memory. Equally ranked matches and missing images

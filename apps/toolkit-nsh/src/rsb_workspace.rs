@@ -51,6 +51,11 @@ type ArchiveInput = std::path::PathBuf;
 #[cfg(target_arch = "wasm32")]
 type ArchiveInput = web_sys::File;
 
+enum OpenInput {
+    Selected(ArchiveInput),
+    Extracted(ToolFile),
+}
+
 pub(super) fn packet_file_tool(path: &str) -> Option<(ToolKind, &'static str)> {
     let kind = ToolKind::from_path(path)?;
     let label = match kind {
@@ -1033,10 +1038,7 @@ impl RsbTab {
             self.preview_row(row);
             return;
         }
-        let Some(kind) = explicit
-            .or_else(|| resource_actions::tool_kind(&row))
-            .filter(|kind| OpenInTool::DESTINATIONS.contains(kind))
-        else {
+        let Some(kind) = explicit.or_else(|| resource_actions::tool_kind(&row)) else {
             self.status(
                 "没有可用的对应工具。请从“打开方式”选择工具，或导出原始文件。",
                 true,
@@ -2311,30 +2313,58 @@ impl RsbWorkspace {
 
     pub fn open(self, paths: Vec<ArchiveInput>) {
         self.drag_over.set(false);
-        if paths.is_empty() {
+        self.open_inputs(paths.into_iter().map(OpenInput::Selected).collect());
+    }
+
+    pub fn handoff_blocked(self) -> bool {
+        self.opening.get() != 0
+            || self.chooser.get()
+            || self.pending_close.get().is_some()
+            || self.active.get().is_some_and(|tab| {
+                tab.busy()
+                    || tab.draft.with(Option::is_some)
+                    || tab.rsg_dialog.with(Option::is_some)
+                    || tab.file_dialog.with(Option::is_some)
+                    || tab.import_dialog.with(Option::is_some)
+                    || tab.attributes_dialog.with(Option::is_some)
+                    || tab.preview.with(Option::is_some)
+            })
+    }
+
+    pub fn open_extracted(self, files: Vec<ToolFile>) {
+        self.open_inputs(files.into_iter().map(OpenInput::Extracted).collect());
+    }
+
+    fn open_inputs(self, inputs: Vec<OpenInput>) {
+        if inputs.is_empty() {
             return;
         }
-        self.opening.update(|count| *count += paths.len());
+        self.opening.update(|count| *count += inputs.len());
         self.notice.set(None);
         self.drawer.open.set(false);
         self.task(async move {
-            for path in paths {
-                #[cfg(target_arch = "wasm32")]
-                let loaded = rsb_tool::web_file::open_browser(path).await;
-                #[cfg(not(target_arch = "wasm32"))]
-                let loaded = processing::open_native(path).await;
+            for input in inputs {
+                let loaded = match input {
+                    OpenInput::Extracted(file) => open_extracted_archive(file).await,
+                    #[cfg(target_arch = "wasm32")]
+                    OpenInput::Selected(file) => rsb_tool::web_file::open_browser(file).await,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    OpenInput::Selected(path) => processing::open_native(path).await,
+                };
                 batch(|| {
                     self.opening.update(|count| *count -= 1);
                     match loaded {
                         Ok(document) => {
                             #[cfg(not(target_arch = "wasm32"))]
-                            if let Some(tab) = self.tabs.with_untracked(|tabs| {
-                                tabs.iter().copied().find(|tab| {
-                                    tab.data.with_untracked(|data| {
-                                        data.document.source_path() == document.source_path()
+                            if let Some(path) = document.source_path()
+                                && let Some(tab) = self.tabs.with_untracked(|tabs| {
+                                    tabs.iter().copied().find(|tab| {
+                                        tab.data.with_untracked(|data| {
+                                            data.document.source_path() == Some(path)
+                                        })
                                     })
                                 })
-                            }) {
+                            {
                                 self.activate(tab);
                                 return;
                             }
@@ -2440,6 +2470,28 @@ impl RsbWorkspace {
                 .map_err(|error| error.to_string())??;
         document.channel_order_mode = channel_order;
         Ok(SaveResult::Saved(Box::new(document)))
+    }
+}
+
+async fn open_extracted_archive(file: ToolFile) -> Result<ArchiveDocument, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let name = file.leaf_name().to_owned();
+        let (_, bytes) = file.into_bytes();
+        processing::open_memory(name, bytes).await
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        // Extraction already materialized this individual resource. Move it
+        // into a browser File so the new tab reads bounded slices and an
+        // unchanged Save As uses the original bytes, including any padding.
+        rsb_tool::web_file::check_read_size(file.bytes.len())?;
+        let bytes = js_sys::Uint8Array::from(file.bytes.as_slice());
+        let parts = js_sys::Array::of1(&bytes);
+        let input = web_sys::File::new_with_blob_sequence(&parts, file.leaf_name())
+            .map_err(|error| format!("无法创建内嵌归档文件：{error:?}"))?;
+        drop(file);
+        rsb_tool::web_file::open_browser(input).await
     }
 }
 
