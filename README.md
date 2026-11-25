@@ -250,6 +250,12 @@ payloads are required.
 
 ## Run
 
+The NSH macOS ARM64 package targets macOS 14 or newer. The Linux `.deb` packages
+require GTK 4.14+ and glibc 2.39+. NSH's Windows backend lists Windows 10 1809+
+as its minimum; the Toolkit's minimum Windows version has not been verified.
+PAM preview and rendered export also need a graphics device and driver
+supported by WGPU.
+
 Clone with submodules and use stable Rust. On Linux, install GTK 4 and GStreamer
 development headers and `pkg-config` to build the standalone desktop application.
 Linux WEM previews also use GStreamer's base and good plugin packs for
