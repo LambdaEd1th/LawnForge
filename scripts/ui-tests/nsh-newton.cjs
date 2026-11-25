@@ -275,6 +275,35 @@ async function paging(h) {
   assert.equal(await h.field('Slot').inputValue(), '15');
 }
 
+async function pathHint(page, h) {
+  const path = `images/collections/${'mobile-animation-variant/'.repeat(5)}sprite-atlas.ptx`;
+  await h.open('path-hint.json', Buffer.from(JSON.stringify({
+    slot_count: 1,
+    groups: [{ type: 'simple', id: 'LONG_PATHS', resources: [
+      { type: 'Image', slot: 0, id: 'DEEP_IMAGE', path },
+    ] }],
+  })));
+  const row = h.record('DEEP_IMAGE');
+  await row.waitFor();
+  assert.equal(await row.getAttribute('aria-description'), path);
+  const hint = h.id('newton-resource-path-tooltip');
+  await row.hover();
+  await hint.getByText(path, { exact: true }).waitFor();
+  await page.mouse.move(0, 0);
+  await hint.waitFor({ state: 'hidden' });
+  await h.id('newton-add-record').focus();
+  await page.keyboard.press('Tab');
+  assert.ok(await row.evaluate(node => node === document.activeElement));
+  await hint.getByText(path, { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await hint.waitFor({ state: 'hidden' });
+  assert.ok(await row.evaluate(node => node === document.activeElement));
+  await row.click();
+  assert.equal(await h.field('路径').inputValue(), path);
+  await h.button(h.app, '关闭 path-hint.json').click();
+  await h.tab('path-hint.json').waitFor({ state: 'hidden' });
+}
+
 // Generate optional handoff fixtures with:
 // NSH_NEWTON_FIXTURE_DIR="$PWD/target/nsh-newton-fixtures" \
 // NSH_ARCHIVE_RSB_BASE="$PWD/target/resource-edit.rsb" \
@@ -325,6 +354,7 @@ async function check(engine) {
     const h = controls(page, engine.name());
     await blank(h);
     await edit(page, h);
+    await pathHint(page, h);
     await paging(h);
     await archives(page, h, engine.name());
     console.log(`${engine.name()}: NEWTON editing, four format round-trips, validation, unsaved protection, pagination and narrow layout passed`);

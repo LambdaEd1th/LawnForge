@@ -4,6 +4,7 @@ use newton_tool::model::{
 };
 use nsh_base::{
     MenuEvent, PaginationItemKind, PaginationItemState, menu, menu_item, pagination as pager,
+    tooltip,
 };
 use nsh_core::{keymap::Keystroke, prelude::*};
 
@@ -649,6 +650,7 @@ fn group_panel(state: Workspace, tab: Tab, palette: Palette, compact: bool) -> V
                             count,
                             if composite { "C" } else { "S" },
                             "",
+                            false,
                             compact,
                             move || tab.select_group(index),
                             move || tab.group.get() == index,
@@ -900,6 +902,7 @@ fn records(
                             row.detail,
                             row.kind,
                             &row.meta,
+                            !composite,
                             compact,
                             move || tab.selection.set(selected),
                             move || tab.selection.get() == selected,
@@ -925,12 +928,28 @@ fn tile(
     detail: String,
     mark: &'static str,
     meta: &str,
+    expose_path: bool,
     compact: bool,
     selected: impl Fn() + 'static,
     is_selected: impl Fn() -> bool + Copy + 'static,
 ) -> View {
+    let mut trigger = button(name.clone(), selected);
+    if expose_path && !detail.is_empty() {
+        // Keep the path on the existing row's keyboard stop, rather than
+        // adding another focus target to the truncated text.
+        trigger = trigger.accessibility_description(detail.clone()).tooltip(
+            tooltip().child(
+                card(palette, 8.0)
+                    .max_w(px(360.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .test_id("newton-resource-path-tooltip")
+                    .child(label(detail.clone(), 11.0, 550, palette.ink)),
+            ),
+        );
+    }
     view().p(px(2.0)).px(px(6.0)).h_full().w_full().child(
-        button(name.clone(), selected)
+        trigger
             .h_full()
             .test_id(test)
             .focusable(true)
