@@ -6,7 +6,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 for suite in nsh-shell nsh-navigation nsh-libraries nsh-i18n nsh-tool-drawer nsh-crypt-data nsh-converters nsh-rton \
   nsh-rton-tabs nsh-rton-inspector nsh-rton-inspector-tree nsh-rton-auto-index nsh-rton-hex-index nsh-rton-file-batch nsh-rton-encrypted nsh-rton-preferences \
-  nsh-pam nsh-pam-properties nsh-pam-export nsh-pam-resources nsh-pam-stage-geometry \
+  nsh-pam nsh-pam-properties nsh-pam-export nsh-pam-resources nsh-pam-stage-geometry nsh-pam-playback \
   nsh-rsb nsh-rsb-patch nsh-tool-open nsh-audio nsh-animation nsh-newton nsh-other-archives; do
   node "$suite.cjs"
 done

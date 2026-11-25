@@ -97,6 +97,7 @@ async function check(engine, options) {
     const speed = page.getByRole('combobox', { name: '速度', exact: true });
     const playbackFps = id('pam-playback-fps').getByRole('textbox');
     const option = name => page.getByRole('option', { name, exact: true });
+    await id('pam-playback-settings').click();
     await speed.click();
     await option('2x').click();
     assert.equal(await playbackFps.inputValue(), '60');
@@ -109,8 +110,6 @@ async function check(engine, options) {
     await speed.click();
     await option('1x').click();
     assert.equal(await playbackFps.inputValue(), '30');
-    const first = await stage.screenshot();
-    assert.ok(await sunflowerPixels(page, first) > 100, 'WGPU presented sunflower pixels');
     const reverse = page.getByRole('switch', { name: '反向', exact: true });
     assert.equal(await reverse.getAttribute('aria-checked'), 'false');
     await reverse.focus();
@@ -118,6 +117,10 @@ async function check(engine, options) {
     await reverse.and(page.locator('[aria-checked=true]')).waitFor();
     await reverse.click();
     await reverse.and(page.locator('[aria-checked=false]')).waitFor();
+    await id('pam-playback-settings').click();
+    await id('pam-playback-options').waitFor({ state: 'hidden' });
+    const first = await stage.screenshot();
+    assert.ok(await sunflowerPixels(page, first) > 100, 'WGPU presented sunflower pixels');
     await button('下一帧').click();
     await frame.getByText(`2/${total}`, { exact: true }).waitFor();
     assert.notDeepEqual(await stage.screenshot(), first, 'rendered frame changed');
@@ -288,7 +291,10 @@ async function check(engine, options) {
     await swatch.and(page.locator('[aria-checked=false]')).waitFor();
     await compactDrawer.getByTestId('tool-drawer-close').click();
     await frame.getByText('1/3', { exact: true }).waitFor();
+    await id('pam-playback-settings').click();
     assert.equal(await playbackFps.inputValue(), '20', 'sprite selection sets its playback FPS');
+    await id('pam-playback-settings').click();
+    await id('pam-playback-options').waitFor({ state: 'hidden' });
     await button('下一帧').click();
     await frame.getByText('2/3', { exact: true }).waitFor();
     await button('下一帧').click();

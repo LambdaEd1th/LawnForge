@@ -154,7 +154,7 @@ async function exercise(page, engine) {
     await drawer.waitFor();
   };
   const closeDrawer = async () => {
-    await drawer.getByTestId('tool-drawer-close').click();
+    if (await drawer.isVisible()) await drawer.getByTestId('tool-drawer-close').click();
     await drawer.waitFor({ state: 'hidden' });
   };
   const load = async (name, documentBytes) => {
@@ -325,8 +325,14 @@ async function exercise(page, engine) {
   await id('pam-sprite-activate-1').click();
   await id('pam-sprite-activate-1').and(page.locator('[aria-current="true"]')).waitFor();
   await id('pam-frame-number').getByText('1/2', { exact: true }).waitFor();
-  assert.equal(await input('pam-playback-fps').inputValue(), '18');
   assert.ok(await sheet('sprites').isVisible());
+  await close('sprites');
+  await closeDrawer();
+  await id('pam-playback-settings').click();
+  assert.equal(await input('pam-playback-fps').inputValue(), '18');
+  await id('pam-playback-settings').click();
+  await id('pam-playback-options').waitFor({ state: 'hidden' });
+  await open('sprites');
   await spritesFilter.fill('  ^mainsprite$  ');
   await id('pam-sprite-row-main').waitFor();
   await id('pam-sprite-activate-main').click();

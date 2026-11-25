@@ -307,7 +307,10 @@ async function exercise(page) {
   await close();
   await write(page.getByRole('textbox', { name: 'First frame', exact: true }), 1);
   await write(page.getByRole('textbox', { name: 'Last frame', exact: true }), 2);
+  await id('pam-playback-settings').click();
   await write(input('pam-playback-fps'), fps);
+  await id('pam-playback-settings').click();
+  await id('pam-playback-options').waitFor({ state: 'hidden' });
   await frame(3);
 
   // Only the inclusive selected range is rendered, independent of the

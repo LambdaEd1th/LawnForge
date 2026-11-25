@@ -35,6 +35,13 @@ async function exercise(page, engine) {
   const drawer = id('pam-workspace').getByTestId('tool-drawer-panel');
   const boundary = id('pam-stage-boundary-toggle').and(page.getByRole('switch'))
     .or(id('pam-stage-boundary-toggle').getByRole('switch'));
+  const expectBoundary = async (checked, change = false) => {
+    await id('pam-playback-settings').click();
+    if (change) await boundary.click();
+    await boundary.and(page.locator(`[aria-checked="${checked}"]`)).waitFor();
+    await id('pam-playback-settings').click();
+    await id('pam-playback-options').waitFor({ state: 'hidden' });
+  };
   const heading = size => id('pam-workspace').getByText(`${size[0]} × ${size[1]} · 30 FPS`, { exact: true });
   const dims = async size => {
     const expected = size.map(Math.round).join(' x ');
@@ -79,7 +86,7 @@ async function exercise(page, engine) {
   await input.waitFor();
   await heading(fixture.size).waitFor();
 
-  assert.equal(await boundary.getAttribute('aria-checked'), 'true');
+  await expectBoundary(true);
   await handle.click();
   await drawer.waitFor();
   await drawer.getByTestId('pam-export-scale').click();
@@ -126,8 +133,7 @@ async function exercise(page, engine) {
   await coordinate.waitFor({ state: 'hidden' });
 
   // The same geometry is a pan, not a document edit, when handles are hidden.
-  await boundary.click();
-  assert.equal(await boundary.getAttribute('aria-checked'), 'false');
+  await expectBoundary(false, true);
   const pan = [27, -13];
   await cross(east);
   assert.notEqual(await input.evaluate(element => getComputedStyle(element).cursor), 'col-resize');
@@ -142,8 +148,7 @@ async function exercise(page, engine) {
   await button('重置视图').click();
   await handle.click();
   await drawer.waitFor({ state: 'hidden' });
-  await boundary.click();
-  assert.equal(await boundary.getAttribute('aria-checked'), 'true');
+  await expectBoundary(true, true);
 
   // The last event lands above the stage. A genuine captured pointer must still
   // move both boundary sides, end the gesture, and coalesce history to one edit.

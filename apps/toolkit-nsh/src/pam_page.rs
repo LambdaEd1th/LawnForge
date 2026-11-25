@@ -1,8 +1,12 @@
 use nsh_base::{
-    SelectItem, SelectValue, SliderValue, SwitchElement, checkbox, collapsible, input, select,
-    slider, switch,
+    SelectItem, SelectValue, SliderValue, SwitchElement, checkbox, collapsible, input, popover,
+    select, slider, switch,
 };
-use nsh_core::{Checked, prelude::*};
+use nsh_core::{
+    Checked,
+    overlay::{Align, Placement},
+    prelude::*,
+};
 use pam_editor_core::{SpecialLayerIndices, SpriteKey};
 use pam_tool::model::{EditorTab, Locale};
 
@@ -20,6 +24,9 @@ mod resources;
 mod sprite;
 mod stage_gesture;
 mod stage_interaction;
+mod timeline;
+
+use timeline::timeline;
 
 const PLUS: &str = "M12 5v14m-7-7h14";
 const MINUS: &str = "M5 12h14";
@@ -129,9 +136,15 @@ pub(crate) fn pam_page(state: PamWorkspace, palette: Palette, width: f32, langua
                         )
                         .child(when(
                             move || loaded.get(),
-                            move || timeline(state, palette, locale),
+                            move || {
+                                timeline(state, palette, locale, width <= 480.0)
+                                    .child(playback(state, palette, locale, narrow, true))
+                            },
                         ))
-                        .child(playback(state, palette, locale, narrow)),
+                        .child(when(
+                            move || !loaded.get(),
+                            move || playback(state, palette, locale, narrow, false),
+                        )),
                 )
                 .child(when(
                     move || loaded.get() && (dock_properties || state.properties.get()),
@@ -676,7 +689,13 @@ fn status_chip(palette: Palette, value: String, id: &'static str) -> Text {
         .test_id(id)
 }
 
-fn playback(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool) -> View {
+fn playback(
+    state: PamWorkspace,
+    palette: Palette,
+    locale: Locale,
+    narrow: bool,
+    editor: bool,
+) -> View {
     let range = move || {
         state
             .active
@@ -684,167 +703,283 @@ fn playback(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool)
             .map(|tab| tab.model.with(|tab| tab.frame_range))
     };
     let frame = move || state.active.get().map_or(0, |tab| tab.frame.get());
-    card(palette, 19.0)
+    let no_tab = move || state.active.get().is_none();
+    let transport = view()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
         .flex_shrink_0()
-        .p(px(7.0))
-        .gap(px(6.0))
-        .bg(rgb(palette.surface))
-        .when(!narrow, |view| view.flex_row().items_center().h(px(56.0)))
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .min_w(px(0.0))
-                .flex_1()
-                .child(
-                    action(
-                        palette,
-                        tr(locale, "previous_frame"),
-                        PREV,
-                        false,
-                        true,
-                        move || state.advance(-1, true),
-                    )
-                    .disabled(move || state.active.get().is_none()),
-                )
-                .child(dynamic(move || {
-                    action(
-                        palette,
-                        tr(locale, "play_pause"),
-                        if state.playing.get() { PAUSE } else { PLAY },
-                        true,
-                        true,
-                        move || state.toggle_play(),
-                    )
-                    .disabled(move || state.active.get().is_none())
-                    .test_id("pam-play")
-                }))
-                .child(
-                    action(
-                        palette,
-                        tr(locale, "next_frame"),
-                        NEXT,
-                        false,
-                        true,
-                        move || state.advance(1, true),
-                    )
-                    .disabled(move || state.active.get().is_none()),
-                )
-                .child(dynamic(move || {
-                    let max = state
-                        .active
-                        .get()
-                        .map_or(0, |tab| tab.model.with(EditorTab::frame_count));
-                    label(
-                        format!("{}/{max}", if max > 0 { frame() + 1 } else { 0 }),
-                        11.0,
-                        600,
-                        palette.muted,
-                    )
-                    .min_w(px(44.0))
-                    .text_center()
-                    .test_id("pam-frame-number")
-                }))
-                .child(
-                    view().flex_1().min_w(px(40.0)).child(
-                        slider()
-                            .value(move || Some(SliderValue::Single(frame() as f64)))
-                            .min(move || range().map_or(0.0, |range| range.begin as f64))
-                            .max(move || range().map_or(0.0, |range| range.end as f64))
-                            .disabled(move || state.active.get().is_none())
-                            .accessibility_label(Some(SharedString::from(tr(locale, "timeline"))))
-                            .track_style(|style| style.h(px(32.0)).px(px(8.0)).justify_center())
-                            .indicator_style(|style| {
-                                style
-                                    .h(px(7.0))
-                                    .rounded(px(4.0))
-                                    .border_1()
-                                    .border_color(rgb(palette.border))
-                                    .bg(rgb(palette.control_hover))
-                            })
-                            .range_style(|style| style.rounded(px(4.0)).bg(rgb(palette.accent)))
-                            .thumb_style(|style| {
-                                style
-                                    .w(px(14.0))
-                                    .h(px(14.0))
-                                    .rounded(px(7.0))
-                                    .bg(rgb(palette.faint))
-                            })
-                            .on_change(move |value: &SliderValue| {
-                                state.seek(value.start() as usize)
-                            }),
-                    ),
-                ),
+            action(
+                palette,
+                tr(locale, "previous_frame"),
+                PREV,
+                false,
+                true,
+                move || state.advance(-1, true),
+            )
+            .disabled(no_tab)
+            .test_id("pam-previous-frame"),
+        )
+        .child(dynamic(move || {
+            let playing = state.playing.get();
+            action(
+                palette,
+                tr(locale, "play_pause"),
+                if playing { PAUSE } else { PLAY },
+                true,
+                true,
+                move || state.toggle_play(),
+            )
+            .disabled(no_tab)
+            .accessibility_state(AccessibilityState {
+                pressed: Some(if playing {
+                    Checked::True
+                } else {
+                    Checked::False
+                }),
+                ..Default::default()
+            })
+            .test_id("pam-play")
+        }))
+        .child(
+            action(
+                palette,
+                tr(locale, "next_frame"),
+                NEXT,
+                false,
+                true,
+                move || state.advance(1, true),
+            )
+            .disabled(no_tab)
+            .test_id("pam-next-frame"),
+        )
+        .child(dynamic(move || {
+            let max = state
+                .active
+                .get()
+                .map_or(0, |tab| tab.model.with(EditorTab::frame_count));
+            label(
+                format!("{}/{max}", if max > 0 { frame() + 1 } else { 0 }),
+                11.0,
+                600,
+                palette.muted,
+            )
+            .min_w(px(44.0))
+            .text_center()
+            .test_id("pam-frame-number")
+        }));
+    let scrubber = view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap(px(4.0))
+        .child(
+            view().flex_1().min_w(px(34.0)).child(
+                slider()
+                    .value(move || Some(SliderValue::Single(frame() as f64)))
+                    .min(move || range().map_or(0.0, |range| range.begin as f64))
+                    .max(move || range().map_or(0.0, |range| range.end as f64))
+                    .disabled(no_tab)
+                    .test_id("pam-frame-scrubber")
+                    .accessibility_label(Some(SharedString::from(tr(locale, "timeline"))))
+                    .track_style(|style| style.h(px(32.0)).px(px(8.0)).justify_center())
+                    .indicator_style(|style| {
+                        style
+                            .h(px(7.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(rgb(palette.border))
+                            .bg(rgb(palette.control_hover))
+                    })
+                    .range_style(|style| style.rounded(px(4.0)).bg(rgb(palette.accent)))
+                    .thumb_style(|style| {
+                        style
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .rounded(px(7.0))
+                            .bg(rgb(palette.faint))
+                    })
+                    .on_change(move |value: &SliderValue| state.seek(value.start() as usize)),
+            ),
         )
         .child(
-            scroll().horizontal().h(px(36.0)).scrollbar(false).child(
-                view()
-                    .flex_row()
-                    .gap(px(6.0))
-                    .items_center()
-                    .child(number_field(
-                        palette,
-                        if locale == Locale::ZhCn {
-                            "起始帧"
-                        } else {
-                            "First frame"
-                        },
-                        move || range().map_or(0, |r| r.begin).to_string(),
-                        move |value| {
-                            if let Ok(value) = value.parse() {
-                                state.set_range(true, value)
-                            }
-                        },
-                    ))
-                    .child(label("–", 11.0, 500, palette.muted))
-                    .child(number_field(
-                        palette,
-                        if locale == Locale::ZhCn {
-                            "结束帧"
-                        } else {
-                            "Last frame"
-                        },
-                        move || range().map_or(0, |r| r.end).to_string(),
-                        move |value| {
-                            if let Ok(value) = value.parse() {
-                                state.set_range(false, value)
-                            }
-                        },
-                    ))
-                    .child(label(tr(locale, "speed"), 11.0, 500, palette.muted))
-                    .child(
-                        number_field(
-                            palette,
-                            "FPS",
-                            move || {
-                                state
-                                    .active
-                                    .get()
-                                    .map_or(30, |tab| tab.model.with(|model| model.speed_fps))
-                                    .to_string()
-                            },
-                            move |value| {
-                                if let Ok(value) = value.parse() {
-                                    state.set_speed(value)
-                                }
-                            },
-                        )
-                        .test_id("pam-playback-fps"),
+            number_field(
+                palette,
+                if locale == Locale::ZhCn {
+                    "起始帧"
+                } else {
+                    "First frame"
+                },
+                move || range().map_or(0, |r| r.begin).to_string(),
+                move |value| {
+                    if let Ok(value) = value.parse() {
+                        state.set_range(true, value)
+                    }
+                },
+            )
+            .disabled(no_tab)
+            .test_id("pam-frame-range-begin"),
+        )
+        .child(label("–", 11.0, 500, palette.muted))
+        .child(
+            number_field(
+                palette,
+                if locale == Locale::ZhCn {
+                    "结束帧"
+                } else {
+                    "Last frame"
+                },
+                move || range().map_or(0, |r| r.end).to_string(),
+                move |value| {
+                    if let Ok(value) = value.parse() {
+                        state.set_range(false, value)
+                    }
+                },
+            )
+            .disabled(no_tab)
+            .test_id("pam-frame-range-end"),
+        );
+    let transport_and_range = view()
+        .when(!narrow, |view| view.flex_row().items_center())
+        .min_w(px(0.0))
+        .flex_1()
+        .gap(px(6.0))
+        .child(transport)
+        .child(scrubber);
+
+    if editor {
+        let title = tr(locale, "playback_settings");
+        view()
+            .test_id("pam-playback-dock")
+            .flex_row()
+            .when(narrow, |view| view.items_end())
+            .when(!narrow, |view| view.items_center())
+            // Match the measured editor dock; wrapped compact transport
+            // gets two rows without changing the stage on popup open.
+            .min_h(px(if narrow { 91.0 } else { 57.0 }))
+            .flex_shrink_0()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(8.0))
+            .border_t_1()
+            .border_color(rgb(palette.border))
+            .child(transport_and_range)
+            .child(
+                popover()
+                    .placement(Placement::Top)
+                    .align(Align::End)
+                    .offset(px(12.0))
+                    .margin(px(8.0))
+                    .trigger(
+                        action(palette, title, ADJUST, false, false, || {})
+                            .test_id("pam-playback-settings"),
                     )
-                    .child(label("FPS", 11.0, 500, palette.muted))
-                    .child(playback_speed_select(state, palette, locale))
-                    .child(toggle(palette, tr(locale, "loop"), state.loop_playback))
-                    .child(toggle(palette, tr(locale, "reverse"), state.reverse))
-                    .child(toggle(palette, tr(locale, "autoplay"), state.autoplay))
-                    .child(toggle(palette, tr(locale, "keep_speed"), state.keep_speed))
-                    .child(
-                        styled_switch(palette, tr(locale, "boundary"))
-                            .checked(state.boundary)
-                            .on_change(move |&checked: &bool| state.boundary.set(checked))
-                            .test_id("pam-stage-boundary-toggle"),
-                    ),
-            ),
+                    .child(dynamic(move || {
+                        card(palette, 12.0)
+                            .w(px(254.0))
+                            .p(px(12.0))
+                            .shadow_lg()
+                            .test_id("pam-playback-options")
+                            .child(playback_options(state, palette, locale, true))
+                    })),
+            )
+    } else {
+        card(palette, 19.0)
+            .test_id("pam-playback-dock")
+            .flex_shrink_0()
+            .p(px(7.0))
+            .gap(px(6.0))
+            .bg(rgb(palette.surface))
+            .when(!narrow, |view| view.flex_row().items_center())
+            .child(transport_and_range)
+            .child(
+                scroll()
+                    .horizontal()
+                    .h(px(36.0))
+                    .scrollbar(false)
+                    .child(playback_options(state, palette, locale, false)),
+            )
+    }
+}
+
+fn playback_options(state: PamWorkspace, palette: Palette, locale: Locale, stacked: bool) -> View {
+    let speed = view()
+        .flex_row()
+        .gap(px(6.0))
+        .items_center()
+        .child(label(tr(locale, "speed"), 11.0, 500, palette.muted))
+        .child(
+            number_field(
+                palette,
+                "FPS",
+                move || {
+                    state
+                        .active
+                        .get()
+                        .map_or(30, |tab| tab.model.with(|model| model.speed_fps))
+                        .to_string()
+                },
+                move |value| {
+                    if let Ok(value) = value.parse() {
+                        state.set_speed(value)
+                    }
+                },
+            )
+            .disabled(move || state.active.get().is_none())
+            .test_id("pam-playback-fps"),
+        )
+        .child(label("FPS", 11.0, 500, palette.muted))
+        .child(playback_speed_select(state, palette, locale));
+    type Setter = fn(PamWorkspace, bool);
+    let controls: [(&str, &str, Signal<bool>, Setter); 5] = [
+        (
+            "loop",
+            "pam-loop-toggle",
+            state.loop_playback,
+            PamWorkspace::set_loop,
+        ),
+        (
+            "reverse",
+            "pam-reverse-toggle",
+            state.reverse,
+            PamWorkspace::set_reverse,
+        ),
+        (
+            "autoplay",
+            "pam-autoplay-toggle",
+            state.autoplay,
+            PamWorkspace::set_autoplay,
+        ),
+        (
+            "keep_speed",
+            "pam-keep-speed-toggle",
+            state.keep_speed,
+            PamWorkspace::set_keep_speed,
+        ),
+        (
+            "boundary",
+            "pam-stage-boundary-toggle",
+            state.boundary,
+            PamWorkspace::set_boundary,
+        ),
+    ];
+    view()
+        .gap(px(6.0))
+        .when(!stacked, |view| view.flex_row().items_center())
+        .child(speed)
+        .child(
+            view()
+                .gap(px(6.0))
+                .when(!stacked, |view| view.flex_row().items_center())
+                .children(controls.into_iter().map(|(key, id, checked, setter)| {
+                    styled_switch(palette, tr(locale, key))
+                        .checked(checked)
+                        .on_change(move |&checked: &bool| setter(state, checked))
+                        .test_id(id)
+                        .when(stacked, |control| control.w_full().justify_between())
+                })),
         )
 }
 
@@ -891,12 +1026,6 @@ fn playback_speed_select(state: PamWorkspace, palette: Palette, locale: Locale) 
             }
         },
     ))
-}
-
-fn toggle(palette: Palette, title: String, value: Signal<bool>) -> impl IntoElement {
-    styled_switch(palette, title)
-        .checked(value)
-        .on_change(move |&checked: &bool| value.set(checked))
 }
 
 fn styled_switch(palette: Palette, title: String) -> SwitchElement {
@@ -958,87 +1087,6 @@ fn number_field(
         .text_color(rgb(palette.ink))
         .text_size(px(11.0))
         .on_submit(commit)
-}
-
-fn timeline(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
-    card(palette, 15.0)
-        .flex_shrink_0()
-        .p(px(6.0))
-        .gap(px(6.0))
-        .child(
-            view()
-                .flex_row()
-                .gap(px(5.0))
-                .items_center()
-                .child(
-                    view()
-                        .flex_1()
-                        .child(label(tr(locale, "frames"), 11.0, 650, palette.muted)),
-                )
-                .child(
-                    action(
-                        palette,
-                        tr(locale, "add_frame"),
-                        PLUS,
-                        false,
-                        true,
-                        move || state.edit(|tab| tab.insert_frame(false)),
-                    )
-                    .test_id("pam-insert-frame")
-                    .disabled(move || state.busy.get()),
-                )
-                .child(
-                    action(
-                        palette,
-                        tr(locale, "delete_frame"),
-                        MINUS,
-                        false,
-                        true,
-                        move || state.edit(EditorTab::delete_frame),
-                    )
-                    .test_id("pam-delete-frame")
-                    .disabled(move || {
-                        state.busy.get()
-                            || state
-                                .active
-                                .get()
-                                .is_none_or(|tab| tab.model.with(EditorTab::frame_count) <= 1)
-                    }),
-                ),
-        )
-        .child(dynamic(move || {
-            state.active.get().map(|tab| {
-                let count = computed(move || tab.model.with(EditorTab::frame_count));
-                let page = computed(move || tab.frame.get() / 64);
-                scroll()
-                    .horizontal()
-                    .h(px(28.0))
-                    .test_id("pam-timeline")
-                    .child(dynamic(move || {
-                        let begin = page.get() * 64;
-                        let end = (begin + 64).min(count.get());
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(3.0))
-                            .children((begin..end).map(|index| {
-                                let name = format!("{}", index + 1);
-                                button(name.clone(), move || state.seek(index))
-                                    .w(px(28.0))
-                                    .h(px(25.0))
-                                    .rounded(px(6.0))
-                                    .bg(move || {
-                                        rgb(if tab.frame.get() == index {
-                                            palette.accent_soft
-                                        } else {
-                                            palette.control
-                                        })
-                                    })
-                                    .child(label(name, 10.0, 650, palette.ink))
-                            }))
-                    }))
-            })
-        }))
 }
 
 fn drawer_content(

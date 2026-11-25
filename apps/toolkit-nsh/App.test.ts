@@ -236,17 +236,21 @@ test("mounts the PAM WGPU stage and edits frames", async () => {
   await app.press("PAM Editor");
   expect(app.texts()).toContain("1/2");
   await app.waitFor("id:pam-gpu-ready", { timeout: 20_000 });
+  await app.press("id:pam-playback-settings");
   await app.press("id:pam-speed-select");
   await app.press("label:2x");
   expect(app.value("id:pam-playback-fps")).toBe("60");
+  await app.press("id:pam-playback-settings");
 
   // Play at a deliberately observable cadence on the mounted WGPU stage.
   await app.press("id:pam-insert-frame");
   await app.waitFor("text:2/3");
+  await app.press("id:pam-playback-settings");
   await app.clear("id:pam-playback-fps");
   await app.type("id:pam-playback-fps", "4");
   await app.keyboard.press("enter");
   expect(app.value("id:pam-playback-fps")).toBe("4");
+  await app.press("id:pam-playback-settings");
   await app.press(app.shows("label:Previous frame") ? "label:Previous frame" : "label:上一帧");
   await app.waitFor("text:1/3");
   await app.press("id:pam-play");
@@ -416,6 +420,30 @@ test("resizes the PAM boundary with the native pointer and undoes it in one step
   await app.waitFor("id:pam-export-dimensions", { state: "gone" });
   await app.press("id:tool-drawer-handle");
   await app.waitFor("id:tool-drawer-panel");
+});
+
+test("remembers the PAM playback speed across native app instances", async () => {
+  const launchPam = async () => {
+    const app = await open(".", { locale: "en-US" });
+    await app.setViewport(1440, 960);
+    await app.press("PAM Editor");
+    await app.press("id:pam-new");
+    await app.press("id:pam-playback-settings");
+    await app.waitFor("id:pam-playback-options");
+    return app;
+  };
+  const fps = "id:pam-playback-fps";
+  const keep = "id:pam-keep-speed-toggle";
+  const app = await launchPam();
+  await app.press(keep);
+  await app.clear(fps);
+  await app.type(fps, "8");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value(fps) === "8");
+
+  const reopened = await launchPam();
+  expect(reopened.value(fps)).toBe("8");
+  await reopened.press(keep);
 });
 
 test("keeps the native RTON code editor and undo history on navigation", async () => {

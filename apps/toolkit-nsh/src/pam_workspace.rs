@@ -13,6 +13,9 @@ use pam_tool::model::{EditorTab, FrameRange, Locale};
 use crate::{i18n::pam as tr, tool_drawer::ToolDrawer};
 
 mod export;
+mod preferences;
+
+use preferences::PlaybackPreferences;
 
 const PAM_EXTENSIONS: &[&str] = &["pam", "json", "yaml", "yml", "toml", "png"];
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
@@ -75,6 +78,7 @@ pub(crate) struct PamWorkspace {
 
 impl PamWorkspace {
     pub(crate) fn new() -> Self {
+        let preferences = PlaybackPreferences::load();
         let tabs = signal(Vec::<PamTab>::new());
         cleanup(move || {
             for tab in tabs.get() {
@@ -108,25 +112,71 @@ impl PamWorkspace {
             resource_triggers: [element_ref(), element_ref()],
             playing: signal(false),
             play_generation: signal(0),
-            loop_playback: signal(true),
-            reverse: signal(false),
-            autoplay: signal(false),
-            keep_speed: signal(false),
-            boundary: signal(true),
-            speed_fps: signal(None),
+            loop_playback: signal(preferences.loop_playback),
+            reverse: signal(preferences.reverse),
+            autoplay: signal(preferences.autoplay),
+            keep_speed: signal(preferences.keep_speed),
+            boundary: signal(preferences.boundary),
+            speed_fps: signal(preferences.speed_fps),
         }
     }
 
     fn preferences(self) -> pam_tool::model::Preferences {
-        pam_tool::model::Preferences {
-            loop_playback: self.loop_playback.get(),
-            reverse: self.reverse.get(),
-            autoplay: self.autoplay.get(),
-            keep_speed: self.keep_speed.get(),
-            boundary: self.boundary.get(),
-            speed_fps: self.speed_fps.get(),
-            ..Default::default()
+        self.playback_preferences().into()
+    }
+
+    fn playback_preferences(self) -> PlaybackPreferences {
+        PlaybackPreferences {
+            loop_playback: self.loop_playback.get_untracked(),
+            reverse: self.reverse.get_untracked(),
+            autoplay: self.autoplay.get_untracked(),
+            keep_speed: self.keep_speed.get_untracked(),
+            boundary: self.boundary.get_untracked(),
+            speed_fps: self.speed_fps.get_untracked(),
         }
+    }
+
+    fn set_playback_flag(self, flag: Signal<bool>, value: bool) {
+        if flag.get_untracked() != value {
+            flag.set(value);
+            self.playback_preferences().save();
+        }
+    }
+
+    pub(crate) fn set_loop(self, value: bool) {
+        self.set_playback_flag(self.loop_playback, value);
+    }
+
+    pub(crate) fn set_reverse(self, value: bool) {
+        self.set_playback_flag(self.reverse, value);
+    }
+
+    pub(crate) fn set_autoplay(self, value: bool) {
+        self.set_playback_flag(self.autoplay, value);
+    }
+
+    pub(crate) fn set_keep_speed(self, value: bool) {
+        if self.keep_speed.get_untracked() == value {
+            return;
+        }
+        // The previous editor remembers the active document's FPS at the
+        // moment the switch is enabled; disabling it clears that value.
+        let speed_fps = if value {
+            self.active
+                .get_untracked()
+                .map(|tab| tab.model.with_untracked(|model| model.speed_fps))
+        } else {
+            None
+        };
+        batch(|| {
+            self.keep_speed.set(value);
+            self.speed_fps.set(speed_fps);
+        });
+        self.playback_preferences().save();
+    }
+
+    pub(crate) fn set_boundary(self, value: bool) {
+        self.set_playback_flag(self.boundary, value);
     }
 
     fn task(self, task: impl Future<Output = ()> + 'static) {
@@ -152,7 +202,7 @@ impl PamWorkspace {
         });
     }
 
-    fn append(self, tab: EditorTab) {
+    fn append(self, tab: EditorTab, play: bool) {
         let id = tab.id;
         let frame = tab.current_frame;
         let (owner, (model, frame)) = self
@@ -167,13 +217,14 @@ impl PamWorkspace {
         self.next_id.set(id.wrapping_add(1).max(1));
         batch(|| {
             self.tabs.update(|tabs| tabs.push(tab));
-            self.activate(tab);
+            self.switch_to(Some(tab), play);
+            self.status.set(None);
         });
     }
 
     pub(crate) fn new_document(self) {
         match EditorTab::new_document(self.next_id.get(), &self.preferences()) {
-            Ok(tab) => self.append(tab),
+            Ok(tab) => self.append(tab, false),
             Err(error) => self.error(error),
         }
     }
@@ -183,14 +234,18 @@ impl PamWorkspace {
             self.file_busy.set(false);
             match result {
                 Ok(Some(loaded)) => {
-                    self.append(EditorTab::from_document(
-                        self.next_id.get(),
-                        loaded.document,
-                        loaded.loaded_images,
-                        loaded.original_pam_bytes,
-                        &self.preferences(),
-                        Vec::new(),
-                    ));
+                    let preferences = self.preferences();
+                    self.append(
+                        EditorTab::from_document(
+                            self.next_id.get(),
+                            loaded.document,
+                            loaded.loaded_images,
+                            loaded.original_pam_bytes,
+                            &preferences,
+                            Vec::new(),
+                        ),
+                        preferences.autoplay,
+                    );
                 }
                 Ok(None) => {}
                 Err(error) => self.error(error),
@@ -213,13 +268,23 @@ impl PamWorkspace {
     }
 
     pub(crate) fn activate(self, tab: PamTab) {
-        self.stop();
-        self.cursor_world.set(None);
-        self.active.set(Some(tab));
-        self.status.set(None);
-        if self.autoplay.get() {
-            self.toggle_play();
+        if self.active.get_untracked() != Some(tab) {
+            self.switch_to(Some(tab), self.playing.get_untracked());
         }
+        self.status.set(None);
+    }
+
+    fn switch_to(self, next: Option<PamTab>, play: bool) {
+        batch(|| {
+            // The running timer is bound to a tab. Only restart it when
+            // switching an already playing workspace or loading with autoplay.
+            self.stop();
+            self.cursor_world.set(None);
+            self.active.set(next);
+            if next.is_some() && play {
+                self.toggle_play();
+            }
+        });
     }
 
     pub(crate) fn request_close(self, tab: PamTab) {
@@ -240,9 +305,7 @@ impl PamWorkspace {
         });
         batch(|| {
             if self.active.get() == Some(tab) {
-                self.stop();
-                self.cursor_world.set(None);
-                self.active.set(next);
+                self.switch_to(next, self.playing.get_untracked());
             }
             self.tabs
                 .update(|tabs| tabs.retain(|current| *current != tab));
@@ -501,8 +564,9 @@ impl PamWorkspace {
         let value = value.clamp(1, 120);
         if let Some(tab) = self.active.get() {
             tab.model.update(|tab| tab.speed_fps = value);
-            if self.keep_speed.get() {
+            if self.keep_speed.get_untracked() && self.speed_fps.get_untracked() != Some(value) {
                 self.speed_fps.set(Some(value));
+                self.playback_preferences().save();
             }
         }
     }
