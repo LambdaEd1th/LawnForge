@@ -4,6 +4,7 @@ const { mkdir, readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
 const { rtonMode, selectRtonMode } = require('./rton-mode.cjs');
+const { hexByteSelector } = require('./rton-hex-selectors.cjs');
 
 const base = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
@@ -248,7 +249,8 @@ async function run(engine, launchOptions) {
     assert.deepEqual(await save('roundtrip.rton'), binary, 'unedited RTON saves exact bytes');
     const address = binary.indexOf(Buffer.from(marker));
     assert.ok(address >= 0, 'fixture keeps a direct ASCII payload in the binary');
-    const selected = id('rton-hex-byte-' + address);
+    const byte = (offset, pane) => hex.locator(hexByteSelector(offset, pane));
+    const selected = byte(address);
     const inspect = id('rton-hex-inspector');
     const place = await hex.elementHandle();
 
@@ -259,7 +261,6 @@ async function run(engine, launchOptions) {
       const hexCut = page.getByTestId('rton-hex-cut');
       const hexPaste = page.getByTestId('rton-hex-paste');
       const hexSelectAll = page.getByTestId('rton-hex-select-all');
-      const byte = (offset, pane = 'hex') => id(`rton-${pane}-byte-${offset}`);
       const caret = offset => inspect.getByText(offset.toString(16).toUpperCase().padStart(8, '0'), { exact: true }).waitFor();
       const setClipboard = value => page.evaluate(text => navigator.clipboard.writeText(text), value);
       const clipboardIs = value => page.waitForFunction(async value => await navigator.clipboard.readText() === value, value);
@@ -436,11 +437,11 @@ async function run(engine, launchOptions) {
     edited[address] = 0x52;
     assert.deepEqual(await save('roundtrip.rton'), edited, 'hex edit saves exactly one changed byte');
 
-    await id('rton-ascii-byte-' + (address + 1)).click();
+    await byte(address + 1, 'ascii').click();
     await page.keyboard.type('A');
-    await id('rton-hex-byte-' + (address + 1)).getByText('41', { exact: true }).waitFor();
+    await byte(address + 1).getByText('41', { exact: true }).waitFor();
     await shortcut('z');
-    await id('rton-hex-byte-' + (address + 1)).getByText('61', { exact: true }).waitFor();
+    await byte(address + 1).getByText('61', { exact: true }).waitFor();
 
     await id('rton-hex-mode').click();
     await selected.click();

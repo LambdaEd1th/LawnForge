@@ -6,6 +6,11 @@ async function selectRtonMode(app, title: string) {
   await app.press("label:" + title);
 }
 
+function rtonHexByte(offset: number) {
+  const address = offset.toString(16).toUpperCase().padStart(8, "0");
+  return `label:/^${address}: [0-9A-F]{2}$/`;
+}
+
 test("lays out the home sunflower at its display size on the native desktop", async () => {
   const app = await open(".");
   for (const [width, height, side] of [[1440, 960, 403.2], [390, 844, 294.4]]) {
@@ -703,11 +708,11 @@ test("edits binary RTON bytes and undoes on the native desktop", async () => {
   await app.press("id:rton-new-yaml");
   await app.type("id:rton-code-editor-1", "name: example");
   await selectRtonMode(app, "RTON");
-  await app.waitFor("id:rton-hex-byte-0");
-  await app.press("id:rton-hex-byte-0");
+  await app.waitFor(rtonHexByte(0));
+  await app.press(rtonHexByte(0));
   await app.keyboard.press("5");
   await app.keyboard.press("1");
-  await app.press("id:rton-hex-byte-0");
+  await app.press(rtonHexByte(0));
   await app.waitFor("text:0x51");
   await app.press("id:tool-drawer-handle");
   await app.press("id:rton-undo");
@@ -742,7 +747,7 @@ test("jumps from an RTON Inspector match to native binary bytes", async () => {
   expect(app.value("id:rton-index-search")).toBe("");
   await app.press("id:rton-close-index");
   await app.waitFor("id:rton-inspector-sheet", { state: "gone" });
-  const byte = "id:rton-hex-byte-" + 0x17;
+  const byte = rtonHexByte(0x17);
   await app.press(byte);
   await app.keyboard.press("0");
   await app.keyboard.press("0");
@@ -761,20 +766,20 @@ test("keeps native RTON mode clear with the encrypted output option", async () =
   await app.press("id:rton-encrypted");
   await app.press("id:tool-drawer-close");
   await selectRtonMode(app, "RTON");
-  await app.waitFor("id:rton-hex-byte-7");
-  await app.press("id:rton-hex-byte-0");
+  await app.waitFor(rtonHexByte(7));
+  await app.press(rtonHexByte(0));
   await app.waitFor("text:0x52");
   await app.press("id:tool-drawer-handle");
   await app.press("id:rton-compact");
   await app.press("id:tool-drawer-close");
-  await app.press("id:rton-hex-byte-6");
+  await app.press(rtonHexByte(6));
   await app.waitFor("text:0x01");
   await selectRtonMode(app, "JSON");
   await app.waitFor("id:rton-code-editor-1");
   expect(app.texts().some(text => text.includes("visible-in-both-modes"))).toBe(true);
   await selectRtonMode(app, "RTON");
-  await app.waitFor("id:rton-hex-byte-0");
-  await app.press("id:rton-hex-byte-0");
+  await app.waitFor(rtonHexByte(0));
+  await app.press(rtonHexByte(0));
   await app.waitFor("text:0x52");
 });
 

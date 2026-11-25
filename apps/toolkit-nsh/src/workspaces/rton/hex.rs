@@ -14,6 +14,7 @@ use crate::{
 
 mod edit_menu;
 mod find;
+mod row;
 use edit_menu::EditMenu;
 use find::Find;
 
@@ -53,17 +54,6 @@ impl Selection {
             ..self.head.max(self.anchor).saturating_add(1).min(len)
     }
 
-    fn highlight(self, offset: usize, len: usize) -> Highlight {
-        let range = self.range(len);
-        if !range.contains(&offset) {
-            Highlight::None
-        } else if self.caret == offset && range.len() > 1 {
-            Highlight::RangeCaret
-        } else {
-            Highlight::Selected
-        }
-    }
-
     fn context_target(self, offset: usize, lane: Lane, len: usize) -> Self {
         if self.range(len).contains(&offset) {
             // The clicked byte supplies the caret and pane, not a new range end.
@@ -76,13 +66,6 @@ impl Selection {
             Self::new(offset, offset, lane)
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Highlight {
-    None,
-    Selected,
-    RangeCaret,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,6 +81,7 @@ struct Grid {
     pending: Signal<Option<u8>>,
     insert: Signal<bool>,
     columns: Memo<usize>,
+    length: Memo<usize>,
     focus: ElementRef,
     list: ElementRef,
     find: Find,
@@ -106,10 +90,7 @@ struct Grid {
 
 impl Grid {
     fn len(self) -> usize {
-        self.tab
-            .hex
-            .current
-            .with_untracked(|doc| doc.as_ref().map_or(0, ByteDocument::len))
+        self.length.get_untracked()
     }
 
     fn go(self, head: usize, lane: Lane, extend: bool, reveal: bool) {
@@ -405,6 +386,11 @@ pub(crate) fn surface(
         pending: signal(None),
         insert: signal(false),
         columns,
+        length: computed(move || {
+            tab.hex
+                .current
+                .with(|doc| doc.as_ref().map_or(0, ByteDocument::len))
+        }),
         focus: element_ref(),
         list: element_ref(),
         find,
@@ -464,17 +450,8 @@ pub(crate) fn surface(
                         .child(dynamic(move || header(columns.get(), Palette::current())))
                         .child(
                             virtual_list(
-                                move || {
-                                    tab.hex
-                                        .current
-                                        .with(|bytes| bytes.as_ref().map_or(0, ByteDocument::len))
-                                        .div_ceil(columns.get())
-                                },
-                                move |pos| {
-                                    // NSH recycles cells when the viewport jumps. Read
-                                    // the current position inside the reactive binding.
-                                    dynamic(move || line(grid, pos.index(), Palette::current()))
-                                },
+                                move || grid.length.get().div_ceil(columns.get()),
+                                move |pos| row::line(grid, pos),
                             )
                             .estimated_item_size(Points(ROW))
                             .flex_1()
@@ -499,7 +476,20 @@ pub(crate) fn surface(
 }
 
 fn mono(value: impl Into<SharedString>, ink: u32, size: f32) -> Text {
-    label(value, size, 520, ink)
+    mono_text(value.into(), rgb(ink), size)
+}
+
+fn mono_text(
+    value: impl IntoReactive<SharedString>,
+    ink: impl IntoReactive<AdaptiveColor>,
+    size: f32,
+) -> Text {
+    text(value)
+        .text_color(ink)
+        .text_size(px(size))
+        .line_height(px(size * 1.35))
+        .font_weight(FontWeight(520))
+        .min_w(px(0.0))
         .font_family("monospace")
         .number_of_lines(1)
 }
@@ -600,146 +590,6 @@ fn header(columns: usize, palette: Palette) -> View {
                 .text_center()
         })))
         .child(mono("ASCII", palette.faint, 11.0))
-}
-
-fn line(grid: Grid, row: usize, palette: Palette) -> View {
-    let columns = grid.columns.get();
-    let base = row.saturating_mul(columns);
-    let len = grid
-        .tab
-        .hex
-        .current
-        .with(|document| document.as_ref().map_or(0, ByteDocument::len));
-    let document = grid.tab.hex.current.get();
-    let cells = move |lane| {
-        let document = document.clone();
-        (0..columns).map(move |column| {
-            let offset = base + column;
-            match document
-                .as_ref()
-                .and_then(|document| document.byte_at(offset))
-            {
-                Some(byte) => cell(grid, offset, len, byte, lane, palette),
-                None => view().w(px(if lane == Lane::Hex { CELL } else { ASCII })),
-            }
-        })
-    };
-    view()
-        .h(px(ROW))
-        .px(px(12.0))
-        .flex_row()
-        .items_center()
-        .gap(px(9.0))
-        .when(!row.is_multiple_of(2), |view| view.bg(rgb(palette.surface)))
-        .child(mono(format!("{base:08X}"), palette.faint, 11.0).w(px(OFFSET)))
-        .child(view().flex_row().children(cells(Lane::Hex)))
-        .child(view().flex_row().children(cells(Lane::Ascii)))
-}
-
-fn cell(grid: Grid, offset: usize, len: usize, byte: u8, lane: Lane, palette: Palette) -> View {
-    let highlight = move || grid.cursor.get().highlight(offset, len);
-    let hovered = signal(false);
-    // Legacy uses a stronger sRGB mint mix at the caret in both panes, and
-    // an accent edge around the Hex cell. ASCII keeps its full glyph width.
-    let caret_fill = rgb(if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    })
-    .blend(rgb(palette.accent).alpha(if lane == Lane::Hex { 0.30 } else { 0.34 }));
-    let selection_ink = if palette.dark {
-        palette.accent_text
-    } else {
-        // Darken the original light-theme teal for small byte glyphs on mint.
-        u32::from(rgb(palette.accent_text).blend(rgb(palette.ink).alpha(0.25))) >> 8
-    };
-    let title = match lane {
-        Lane::Hex => format!("{byte:02X}"),
-        Lane::Ascii => ascii(byte).to_string(),
-    };
-    let description = format!("{offset:08X}: {title}");
-    view()
-        .role(AccessibilityRole::Button)
-        .label(description)
-        .items_center()
-        .justify_center()
-        .test_id(&format!(
-            "rton-{}-byte-{offset}",
-            if lane == Lane::Hex { "hex" } else { "ascii" }
-        ))
-        .w(px(if lane == Lane::Hex { CELL } else { ASCII }))
-        .h(px(20.0))
-        .rounded(px(3.0))
-        .flex_shrink_0()
-        .bg(move || match highlight() {
-            Highlight::RangeCaret => caret_fill,
-            Highlight::Selected => rgb(palette.accent_soft),
-            _ if hovered.get() => rgb(palette.control_hover),
-            _ if grid.find.contains(offset) => rgba((palette.warning << 8) | 0x30),
-            _ => rgba(0),
-        })
-        .when(lane == Lane::Hex, |cell| {
-            cell.inset_ring(move || {
-                px(if highlight() == Highlight::RangeCaret {
-                    1.0
-                } else {
-                    0.0
-                })
-            })
-            .inset_ring_color(rgb(if palette.dark {
-                palette.accent
-            } else {
-                palette.accent_text
-            }))
-        })
-        .on_press_down(move |event: &PressEvent| {
-            // A press that reaches the grid while the menu is still open is
-            // for dismissal, not selection.
-            if grid.menu.dismiss(grid.focus) {
-                return;
-            }
-            grid.go(offset, lane, event.modifiers.shift, false);
-            grid.focus.focus();
-        })
-        .on_press(move |event: &PressEvent| {
-            // An accessibility/keyboard activation has no pointer-down
-            // transition. Don't reset a pointer selection on release.
-            if event.clicks == 0 && !grid.menu.dismiss(grid.focus) {
-                grid.go(offset, lane, event.modifiers.shift, false);
-                grid.focus.focus();
-            }
-        })
-        .on_mouse_enter(move |event: &MouseEvent| {
-            hovered.set(true);
-            if event.pressed_button == Some(MouseButton::Left) {
-                grid.go(offset, lane, true, false);
-            }
-        })
-        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-        .on_context_menu(move |event: &ContextMenuEvent| {
-            if !grid.menu.dismiss(grid.focus) {
-                grid.menu.show(grid, offset, lane, event.page_position);
-            }
-        })
-        .child(dynamic(move || {
-            let cursor = grid.cursor.get();
-            let next = if lane == Lane::Hex && cursor.caret == offset {
-                grid.pending.get().map(|digit| format!("{digit:X}_"))
-            } else {
-                None
-            };
-            mono(
-                next.unwrap_or_else(|| title.clone()),
-                if cursor.highlight(offset, len) != Highlight::None {
-                    selection_ink
-                } else if lane == Lane::Hex {
-                    palette.ink
-                } else {
-                    palette.muted
-                },
-                12.0,
-            )
-        }))
 }
 
 fn ascii(byte: u8) -> char {
@@ -873,22 +723,5 @@ mod tests {
         assert_eq!(outside.range(20), 0..1);
         assert_eq!(outside.caret, 0);
         assert!(outside.lane == Lane::Hex);
-    }
-
-    #[test]
-    fn highlight_follows_the_current_byte_not_the_range_bounds_or_active_pane() {
-        let range = Selection::new(5, 2, Lane::Hex);
-        assert_eq!(range.highlight(2, 8), Highlight::RangeCaret);
-        let moved = range.context_target(4, Lane::Ascii, 8);
-        assert_eq!(moved.highlight(4, 8), Highlight::RangeCaret);
-        for offset in [2, 3, 5] {
-            assert_eq!(moved.highlight(offset, 8), Highlight::Selected);
-        }
-        assert_eq!(moved.highlight(6, 8), Highlight::None);
-        assert_eq!(moved.highlight(4, 3), Highlight::None);
-        assert_eq!(
-            Selection::new(2, 2, Lane::Ascii).highlight(2, 8),
-            Highlight::Selected
-        );
     }
 }

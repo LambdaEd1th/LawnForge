@@ -4,6 +4,7 @@ const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
 const { selectRtonMode } = require('./rton-mode.cjs');
 const { copyConverterLogs } = require('./converter-logs.cjs');
+const { hexAddress, hexByteSelector, hexCellsSelector } = require('./rton-hex-selectors.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const marker = 'plaintext_fixture_marker';
@@ -47,7 +48,7 @@ async function controls(page) {
   const tab = name => app.getByRole('tab', { name, exact: true });
   const grid = id('rton-hex-grid').filter({ visible: true });
   const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
-  const byte = offset => grid.getByTestId(`rton-hex-byte-${offset}`);
+  const byte = offset => grid.locator(hexByteSelector(offset));
   const openToolbar = async () => {
     if (!await toolbar.isVisible()) await app.getByTestId('tool-drawer-handle').click();
     await toolbar.waitFor();
@@ -89,17 +90,17 @@ async function controls(page) {
     // The small fixtures fit one viewport; verify every rendered offset,
     // including absence of the encrypted block padding beyond the footer.
     try {
-      await page.waitForFunction(expected => {
+      await page.waitForFunction(({ selector, expected, addresses }) => {
         const grid = [...document.querySelectorAll('[data-testid="rton-hex-grid"]')]
           .find(node => node.getBoundingClientRect().height > 0);
-        const cells = grid?.querySelectorAll('[data-testid^="rton-hex-byte-"]');
-        return cells?.length === expected.length && [...cells].every((cell, i) =>
-          cell.dataset.testid === `rton-hex-byte-${i}` && cell.textContent.trim() === expected[i]);
-      }, expected, { timeout: 5000 });
+        const cells = [...(grid?.querySelectorAll(selector) ?? [])]
+          .filter(cell => cell.getAttribute('aria-label'));
+        const byAddress = new Map(cells.map(cell => [cell.getAttribute('aria-label').split(': ')[0], cell.textContent.trim()]));
+        return cells.length === expected.length && addresses.every((address, i) => byAddress.get(address) === expected[i]);
+      }, { selector: hexCellsSelector(), expected, addresses: expected.map((_, i) => hexAddress(i)) }, { timeout: 5000 });
     } catch (error) {
-      const actual = await grid.locator('[data-testid^="rton-hex-byte-"]').allTextContents();
-      assert.deepEqual(actual.map(text => text.trim()), expected, message);
-      throw error;
+      const actual = await grid.locator(`${hexCellsSelector()}[aria-label]`).allTextContents();
+      throw new Error(`${message} (${actual.length} addressed cells, expected ${expected.length})`, { cause: error });
     }
   };
   const write = async (offset, replacement) => {

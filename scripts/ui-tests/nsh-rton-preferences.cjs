@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
 const { rtonMode, selectRtonMode } = require('./rton-mode.cjs');
+const { hexByteSelector } = require('./rton-hex-selectors.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const keys = ['rton-editor-editor-mode', 'rton-editor-line-wrapping'];
@@ -142,7 +143,7 @@ async function controls(page) {
     toggleWrap: () => press('rton-wrap'),
     save: name => download(action('rton-save'), name),
     exportJson: name => download(action('rton-export-json'), name),
-    hexByte: (offset, text) => grid.getByTestId(`rton-hex-byte-${offset}`).getByText(text, { exact: true }).waitFor(),
+    hexByte: (offset, text) => grid.locator(hexByteSelector(offset)).getByText(text, { exact: true }).waitFor(),
   };
 }
 

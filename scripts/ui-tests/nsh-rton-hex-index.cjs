@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { mkdir, readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { hexAddress, hexByteSelector, hexCellsSelector } = require('./rton-hex-selectors.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
@@ -21,14 +22,74 @@ function string(value) {
 }
 
 const token = 'desired_second_value';
+// Vary the printable bytes so a recycled glyph must actually change text,
+// regardless of whether the scroll distance lines up with a repeated word.
+const padding = Buffer.alloc(48 * 1024);
+let seed = 0x12345;
+for (let i = 0; i < padding.length; i++) {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  padding[i] = 0x41 + (seed >>> 24) % 26;
+}
 const prefix = Buffer.concat([
   Buffer.from('RTON\x01\0\0\0', 'binary'),
-  string('padding'), string('x'.repeat(48 * 1024)),
+  string('padding'), string(padding.toString('ascii')),
   string('duplicate'), string('different_first_value'),
   string('duplicate'), Buffer.of(0x85), string('leaf'),
 ]);
 const offset = prefix.length;
 const binary = Buffer.concat([prefix, string(token), Buffer.of(0xff, 0xff), Buffer.from('DONE')]);
+
+async function checkRecycledCells(page, grid, status) {
+  const scroller = grid.locator('.nsh-scroll');
+  const selectors = { hex: hexCellsSelector(), ascii: hexCellsSelector('ascii') };
+  const before = await scroller.evaluateHandle((root, selectors) => {
+    return new Map(Object.values(selectors).flatMap(selector => [...root.querySelectorAll(selector)]).map(cell => [
+      cell, { label: cell.getAttribute('aria-label'), glyph: cell.firstElementChild, text: cell.textContent },
+    ]));
+  }, selectors);
+  const scrollNode = await scroller.elementHandle();
+  let recycled;
+  try {
+    // Skip several full viewports so none of the old byte addresses remains
+    // visible. The same cell and its glyph should gain new data in each pane.
+    await scroller.evaluate(node => { node.scrollTop = node.clientHeight * 8; });
+    const observed = await page.waitForFunction(({ before, root, selectors }) => {
+      const bounds = root.getBoundingClientRect();
+      const result = {};
+      for (const [pane, selector] of Object.entries(selectors)) {
+        for (const cell of root.querySelectorAll(selector)) {
+          const previous = before.get(cell);
+          const label = cell.getAttribute('aria-label');
+          if (!previous?.label || !label || label === previous.label || cell.textContent === previous.text
+            || !previous.glyph || cell.firstElementChild !== previous.glyph) continue;
+          const rect = cell.getBoundingClientRect();
+          if (rect.height > 0 && rect.top >= bounds.top && rect.bottom <= bounds.bottom) {
+            result[pane] = Number.parseInt(label, 16);
+            break;
+          }
+        }
+      }
+      return result.hex !== undefined && result.ascii !== undefined ? result : false;
+    }, { before, root: scrollNode, selectors });
+    recycled = await observed.jsonValue();
+    await observed.dispose();
+  } finally {
+    await before.dispose();
+    await scrollNode.dispose();
+  }
+
+  for (const [pane, current] of Object.entries(recycled)) {
+    const raw = binary[current];
+    const hex = raw.toString(16).toUpperCase().padStart(2, '0');
+    const ascii = String.fromCharCode(raw);
+    const cell = grid.locator(hexByteSelector(current, pane));
+    assert.equal((await cell.textContent()).trim(), pane === 'hex' ? hex : ascii);
+    await cell.click();
+    await status.filter({ hasText: `${hexAddress(current)} · ${hex}` }).waitFor();
+    await page.keyboard.press('Control+c');
+    await page.waitForFunction(value => window.rtonHexCopied === value, pane === 'hex' ? hex : ascii);
+  }
+}
 
 async function run(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
@@ -56,7 +117,9 @@ async function run(engine) {
     const sheet = id('rton-inspector-sheet');
     const panel = id('rton-index-panel');
     const grid = id('rton-hex-grid');
-    const byte = id(`rton-hex-byte-${offset}`);
+    const selector = hexByteSelector(offset);
+    const byte = grid.locator(selector);
+    const status = id('rton-hex-status');
     const toolbar = id('tool-drawer-panel').filter({ visible: true });
     const openToolbar = async () => {
       if (!await toolbar.isVisible()) await app.getByTestId('tool-drawer-handle').click();
@@ -72,8 +135,11 @@ async function run(engine) {
     await id('rton-files').getByRole('button', { name: 'raw-offset.rton', exact: true }).click();
     await grid.waitFor();
     await id('rton-close-files').click();
+    await id('rton-file-sheet').waitFor({ state: 'hidden' });
+    await grid.locator(hexByteSelector(0)).waitFor();
     const original = await grid.elementHandle();
     assert.equal(await byte.count(), 0, 'the target starts outside the virtualized viewport');
+    await checkRecycledCells(page, grid, status);
 
     await openToolbar();
     await toolbar.getByTestId('rton-inspector').click();
@@ -84,31 +150,31 @@ async function run(engine) {
     await target.getByText(token, { exact: false }).waitFor();
     await target.click();
 
-    const address = offset.toString(16).toUpperCase().padStart(8, '0');
-    await id('rton-hex-status').filter({ hasText: new RegExp(`${address} · 81`) }).waitFor();
+    const address = hexAddress(offset);
+    await status.filter({ hasText: `${address} · 81` }).waitFor();
     try {
       await byte.waitFor();
     } catch (error) {
-      const state = await grid.evaluate(node => {
-        const mounted = [...node.querySelectorAll('[data-testid^="rton-hex-byte-"]')];
+      const state = await grid.evaluate((node, cellsSelector) => {
+        const mounted = [...node.querySelectorAll(`${cellsSelector}[aria-label]`)];
         const scrolls = [...node.querySelectorAll('*')].filter(el => el.scrollHeight > el.clientHeight + 16);
         return {
-          first: mounted[0]?.dataset.testid,
-          last: mounted.at(-1)?.dataset.testid,
+          first: mounted[0]?.getAttribute('aria-label'),
+          last: mounted.at(-1)?.getAttribute('aria-label'),
           active: document.activeElement?.dataset.testid,
           scroll: scrolls.map(el => [el.tagName, el.className, el.scrollTop, el.scrollHeight, el.clientHeight]).slice(0, 5),
         };
-      });
+      }, hexCellsSelector());
       throw new Error(`Hex grid did not reveal ${address}: ${JSON.stringify(state)}`, { cause: error });
     }
-    await page.waitForFunction(({ offset }) => {
+    await page.waitForFunction(selector => {
       const grid = document.querySelector('[data-testid="rton-hex-grid"]');
-      const byte = document.querySelector(`[data-testid="rton-hex-byte-${offset}"]`);
+      const byte = grid?.querySelector(selector);
       if (!grid || !byte) return false;
       const bounds = grid.getBoundingClientRect();
       const target = byte.getBoundingClientRect();
       return target.top >= bounds.top && target.bottom <= bounds.bottom;
-    }, { offset });
+    }, selector);
     assert.ok(await sheet.isVisible(), 'the byte jump leaves Inspector open');
     assert.ok(await target.evaluate(node => node === document.activeElement), 'focus stays on the clicked result, not the Hex grid');
     assert.ok(await grid.evaluate((node, previous) => node === previous, original), 'the jump reuses the mounted grid');
@@ -139,7 +205,7 @@ async function run(engine) {
     expected[offset] = 0x80;
     assert.deepEqual(await readFile(await download.path()), expected);
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()} RTON binary Inspector: exact duplicate-key offset, virtual scroll, focus, hex clipboard and unchanged surrounding bytes passed`);
+    console.log(`${engine.name()} RTON binary Inspector: recycled Hex/ASCII cells, exact duplicate-key offset, virtual scroll, focus, clipboard and unchanged surrounding bytes passed`);
   } finally {
     await browser.close();
   }
