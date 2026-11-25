@@ -19,7 +19,7 @@ use crate::{
     settings::{self, Settings},
     smf_page::{self, SmfWorkspace},
     tool_registry::TOOLS,
-    ui::{Palette, button, icon, island, label},
+    ui::{Palette, appearance_motion, button, icon, island, label},
     wem_page,
     wem_workspace::Workspace as WemWorkspace,
     workspaces::archives::{
@@ -219,6 +219,7 @@ pub(crate) fn shell() -> impl IntoElement {
         compiled: compiled_workspace::Workspace::new(),
         pam: PamWorkspace::new(),
     };
+    let theme_ready = appearance_motion::ready(shell.appearance);
     if appearance != Appearance::System {
         // A host appearance change can invalidate reactive component props.
         // Wait for the first commit instead of re-entering Rust UI startup
@@ -294,12 +295,17 @@ pub(crate) fn shell() -> impl IntoElement {
     let compiled_active = computed(move || shell.route.get() == AppRoute::CompiledText);
     let particle_active = computed(move || shell.route.get() == AppRoute::Particle);
     let reanim_active = computed(move || shell.route.get() == AppRoute::Reanim);
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .overflow_hidden()
-        .bg(move || rgb(Palette::current().background))
-        .p(px(12.0))
+    let root = appearance_motion::colors(
+        view()
+            .test_id("toolkit-shell")
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .bg(|| rgb(Palette::current().background)),
+        appearance_motion::BACKGROUND_MS,
+        theme_ready,
+    );
+    root.p(px(12.0))
         .gap(px(12.0))
         .child(
             view()
@@ -325,20 +331,11 @@ pub(crate) fn shell() -> impl IntoElement {
                 .gradient_to(rgba(0x6dbeff00))
                 .gradient_to_position(percentage(0.65)),
         )
-        .child(dynamic(move || {
-            topbar(
-                shell,
-                Palette::current(),
-                &I18n::new(shell.locale.get()),
-                open.get(),
-                compact.get(),
-                narrow.get(),
-            )
-        }))
+        .child(topbar(shell, open, compact, narrow, theme_ready))
         .child(sidebar::backdrop(shell, open, compact, narrow))
         // Keep the sidebar before workspaces in the desktop's reading and Tab
         // order, but above them in the compact overlay's visual order.
-        .child(sidebar::panel(shell, open, compact, width))
+        .child(sidebar::panel(shell, open, compact, width, theme_ready))
         .child(
             view()
                 .flex_1()
@@ -481,27 +478,29 @@ pub(crate) fn drawer_workspace_origin(viewport_width: f32, content_width: f32) -
 
 fn topbar(
     shell: Shell,
-    palette: Palette,
-    i18n: &I18n,
-    open: bool,
-    compact: bool,
-    narrow: bool,
+    open: Memo<bool>,
+    compact: Memo<bool>,
+    narrow: Memo<bool>,
+    theme_ready: Memo<bool>,
 ) -> View {
-    let route = shell.route.get();
     let focus = shell.nav_focus;
     let keys = sidebar::overlay_keys();
-    island(palette)
+    let i18n = move || I18n::new(shell.locale.get());
+    let surface = island(untracked(Palette::current))
+        .bg(|| rgba((Palette::current().card << 8) | 0xc2))
+        .border_color(|| rgb(Palette::current().border));
+    appearance_motion::colors(surface, appearance_motion::CHROME_MS, theme_ready)
         .test_id("toolkit-topbar")
-        .when(narrow, |v| v.rounded(px(20.0)))
+        .rounded(move || px(if narrow.get() { 20.0 } else { 28.0 }))
         .capture_keys(move || {
-            if open && compact && !shell.settings.visible.get() {
+            if open.get() && compact.get() && !shell.settings.visible.get() {
                 keys.clone()
             } else {
                 KeyCapture::None
             }
         })
         .on_key_down(move |event: &KeyEvent| focus.key(shell, None, event))
-        .h(px(topbar_height(narrow)))
+        .h(move || px(topbar_height(narrow.get())))
         .flex_shrink_0()
         .px(px(13.0))
         .flex_row()
@@ -514,94 +513,132 @@ fn topbar(
                 .items_center()
                 .gap(px(10.0))
                 .child(
-                    button(i18n.t("topbar-toggle-navigation"), move || {
-                        focus.toggle(shell, open, compact);
+                    button("", move || {
+                        focus.toggle(shell, open.get_untracked(), compact.get_untracked());
                     })
+                    .label(move || SharedString::from(i18n().t("topbar-toggle-navigation")))
                     .test_id("toolkit-nav-toggle")
                     .element_ref(&focus.trigger)
                     .focusable(true)
                     .accessibility_controls(Some(focus.sidebar))
-                    .accessibility_state(AccessibilityState {
-                        expanded: Some(open),
+                    .accessibility_state(move || AccessibilityState {
+                        expanded: Some(open.get()),
                         ..Default::default()
                     })
                     .w(px(40.0))
                     .h(px(40.0))
                     .rounded(px(16.0))
-                    .hover(|s| s.bg(rgb(palette.control)))
-                    .child(icon(MENU_ICON, palette.muted, 18.0)),
+                    .hover(|s| s.bg(|| rgb(Palette::current().control)))
+                    .child(dynamic(|| icon(MENU_ICON, Palette::current().muted, 18.0))),
                 )
                 .child(
-                    button(i18n.t("app-name"), move || shell.open(AppRoute::Home))
+                    button("", move || shell.open(AppRoute::Home))
+                        .label(move || SharedString::from(i18n().t("app-name")))
                         .test_id("toolkit-home")
-                        .child(
-                            label(
-                                if narrow {
-                                    route_label(route, i18n)
+                        .child(appearance_motion::colors(
+                            text(move || {
+                                let i18n = i18n();
+                                SharedString::from(if narrow.get() {
+                                    route_label(shell.route.get(), &i18n)
                                 } else {
                                     i18n.t("app-name")
-                                },
-                                if narrow { 12.0 } else { 13.0 },
-                                if narrow { 600 } else { 700 },
-                                palette.ink,
-                            )
+                                })
+                            })
+                            .text_size(move || px(if narrow.get() { 12.0 } else { 13.0 }))
+                            .line_height(move || px(if narrow.get() { 16.2 } else { 17.55 }))
+                            .style_with(move |style| {
+                                style.font_weight(FontWeight(if narrow.get() { 600 } else { 700 }))
+                            })
+                            .text_color(|| rgb(Palette::current().ink))
+                            .min_w(px(0.0))
                             .number_of_lines(1),
-                        ),
+                            appearance_motion::CHROME_MS,
+                            theme_ready,
+                        )),
                 )
-                .child((!narrow).then(|| {
-                    view()
-                        .h(px(24.0))
-                        .w(px(1.0))
-                        .mx(px(3.0))
-                        .bg(rgb(palette.border))
-                }))
-                .child((!narrow).then(|| {
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .min_w(px(0.0))
-                        .child(label("Toolkit", 12.0, 400, palette.muted))
-                        .child(label("/", 12.0, 400, palette.faint))
-                        .child(
-                            label(route_label(route, i18n), 12.0, 600, palette.ink)
-                                .number_of_lines(1),
+                .child(when(
+                    move || !narrow.get(),
+                    move || {
+                        appearance_motion::colors(
+                            view()
+                                .h(px(24.0))
+                                .w(px(1.0))
+                                .mx(px(3.0))
+                                .bg(|| rgb(Palette::current().border)),
+                            appearance_motion::CHROME_MS,
+                            theme_ready,
                         )
-                })),
+                    },
+                ))
+                .child(when(
+                    move || !narrow.get(),
+                    move || {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .min_w(px(0.0))
+                            .child(appearance_motion::colors(
+                                label("Toolkit", 12.0, 400, 0)
+                                    .text_color(|| rgb(Palette::current().muted)),
+                                appearance_motion::CHROME_MS,
+                                theme_ready,
+                            ))
+                            .child(appearance_motion::colors(
+                                label("/", 12.0, 400, 0)
+                                    .text_color(|| rgb(Palette::current().faint)),
+                                appearance_motion::CHROME_MS,
+                                theme_ready,
+                            ))
+                            .child(appearance_motion::colors(
+                                text(move || {
+                                    SharedString::from(route_label(shell.route.get(), &i18n()))
+                                })
+                                .text_size(px(12.0))
+                                .line_height(px(16.2))
+                                .font_weight(FontWeight(600))
+                                .text_color(|| rgb(Palette::current().ink))
+                                .min_w(px(0.0))
+                                .number_of_lines(1),
+                                appearance_motion::CHROME_MS,
+                                theme_ready,
+                            ))
+                    },
+                )),
         )
         .child(
-            button(i18n.t("topbar-open-settings"), move || {
-                shell.settings.toggle()
-            })
-            .test_id("toolkit-settings-open")
-            .element_ref(&shell.settings.trigger)
-            .focusable(true)
-            .accessibility_state(move || AccessibilityState {
-                expanded: Some(shell.settings.visible.get()),
-                ..Default::default()
-            })
-            .w(px(if narrow { 40.0 } else { 42.0 }))
-            .h(px(36.0))
-            .rounded_full()
-            .bg(move || {
-                if shell.settings.visible.get() {
-                    rgb(palette.accent_soft)
-                } else {
-                    rgba(0)
-                }
-            })
-            .hover(move |s| s.bg(rgb(palette.accent_soft)))
-            .child(dynamic(move || {
-                icon(
-                    settings::GEAR,
+            button("", move || shell.settings.toggle())
+                .label(move || SharedString::from(i18n().t("topbar-open-settings")))
+                .test_id("toolkit-settings-open")
+                .element_ref(&shell.settings.trigger)
+                .focusable(true)
+                .accessibility_state(move || AccessibilityState {
+                    expanded: Some(shell.settings.visible.get()),
+                    ..Default::default()
+                })
+                .w(move || px(if narrow.get() { 40.0 } else { 42.0 }))
+                .h(px(36.0))
+                .rounded_full()
+                .bg(move || {
                     if shell.settings.visible.get() {
-                        settings::selected_tab_ink(palette)
+                        rgb(Palette::current().accent_soft)
                     } else {
-                        palette.muted
-                    },
-                    19.0,
-                )
-            })),
+                        rgba(0)
+                    }
+                })
+                .hover(|s| s.bg(|| rgb(Palette::current().accent_soft)))
+                .child(dynamic(move || {
+                    let palette = Palette::current();
+                    icon(
+                        settings::GEAR,
+                        if shell.settings.visible.get() {
+                            settings::selected_tab_ink(palette)
+                        } else {
+                            palette.muted
+                        },
+                        19.0,
+                    )
+                })),
         )
 }
 

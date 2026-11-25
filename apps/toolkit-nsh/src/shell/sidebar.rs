@@ -5,7 +5,13 @@ use nsh_core::{
 };
 
 use super::{Shell, available, route_label};
-use crate::{i18n::I18n, navigation::AppRoute, settings, tool_registry::TOOLS, ui::Palette};
+use crate::{
+    i18n::I18n,
+    navigation::AppRoute,
+    settings,
+    tool_registry::TOOLS,
+    ui::{Palette, appearance_motion},
+};
 
 pub(super) const DOCKED_WIDTH: f32 = 256.0;
 const SLIDE_MS: f32 = 420.0;
@@ -201,7 +207,13 @@ fn pointer_events(enabled: bool) -> PointerEvents {
     }
 }
 
-pub(super) fn panel(shell: Shell, open: Memo<bool>, compact: Memo<bool>, width: Memo<f32>) -> View {
+pub(super) fn panel(
+    shell: Shell,
+    open: Memo<bool>,
+    compact: Memo<bool>,
+    width: Memo<f32>,
+    theme_ready: Memo<bool>,
+) -> View {
     let focus = shell.nav_focus;
     let keys = overlay_keys();
     let rail_width = computed(move || {
@@ -242,7 +254,7 @@ pub(super) fn panel(shell: Shell, open: Memo<bool>, compact: Memo<bool>, width: 
             }
         }
     });
-    view()
+    let panel = view()
         .test_id("toolkit-sidebar")
         .element_ref(&focus.sidebar)
         .role(AccessibilityRole::Navigation)
@@ -310,7 +322,8 @@ pub(super) fn panel(shell: Shell, open: Memo<bool>, compact: Memo<bool>, width: 
                             [LIBRARIES, ABOUT].map(|index| row(shell, open, compact, index)),
                         )),
                 ),
-        )
+        );
+    appearance_motion::colors(panel, appearance_motion::CHROME_MS, theme_ready)
 }
 
 fn group(shell: Shell, key: &'static str) -> View {

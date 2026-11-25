@@ -1,6 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nsh_core::prelude::*;
 
+pub(crate) mod appearance_motion;
 pub(crate) mod controls;
 pub(crate) mod dialog;
 pub(crate) mod document_tabs;
