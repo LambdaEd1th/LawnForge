@@ -199,7 +199,7 @@ async function check(engine) {
     await search.fill('CONFIG');
     await row('CONFIG').click();
     const openAs = rsb.getByRole('combobox', { name: '打开方式', exact: true });
-    assert.equal(await openAs.evaluate(el => el.offsetHeight), 30, 'the compact toolbar trigger is 30px high');
+    assert.equal(await openAs.evaluate(el => el.offsetHeight), 34, 'the resource toolbar uses the legacy 34px Select');
     await openAs.click();
     const options = page.getByRole('listbox');
     const otherDestination = options.getByRole('option', { name: 'RSB', exact: true });
