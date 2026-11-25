@@ -192,12 +192,39 @@ async function checkPosition(browser) {
   }
 }
 
+async function checkPanelPaint(panel, expected) {
+  const surface = await panel.evaluate(el => {
+    const style = getComputedStyle(el);
+    const header = el.querySelector('[data-testid="tool-drawer-header"]');
+    const title = el.querySelector('[data-testid="tool-drawer-title"]');
+    const bounds = el.getBoundingClientRect();
+    const rgba = style.backgroundColor.match(/[\d.]+/g).map(Number);
+    return { width: bounds.width, top: bounds.y, bottom: bounds.bottom,
+      radius: parseFloat(style.borderTopLeftRadius), rgb: rgba.slice(0, 3), alpha: rgba[3] ?? 1,
+      shadow: style.boxShadow, header: header.getBoundingClientRect().height,
+      titleTracking: parseFloat(getComputedStyle(title.querySelector('span') || title).letterSpacing),
+      blur: style.backdropFilter || style.webkitBackdropFilter,
+      supportsLegacyBlur: CSS.supports('-webkit-backdrop-filter', 'blur(1px)') };
+  });
+  for (const key of ['width', 'top', 'bottom', 'radius']) {
+    assert.ok(Math.abs(surface[key] - expected[key]) <= 1,
+      `drawer ${key}: expected ${expected[key]}, got ${surface[key]}`);
+  }
+  assert.deepEqual(surface.rgb, [255, 255, 255]);
+  assert.ok(Math.abs(surface.alpha - 0.88) < 0.005, 'legacy 88% panel fill');
+  assert.match(surface.shadow, /16px 32px -10px/, 'legacy high elevation ambient layer');
+  assert.equal(surface.header, 52, 'legacy toolbar header has 11px top and 10px bottom padding');
+  assert.equal(surface.titleTracking, 0.96);
+  assert.equal(surface.blur, surface.supportsLegacyBlur ? 'blur(20px) saturate(1.7)' : 'none');
+}
+
 async function check(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
     ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
   try {
     // Motion timing and intermediate poses are covered by nsh-motion.cjs.
-    const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'en-US', reducedMotion: 'reduce' });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'en-US',
+      colorScheme: 'light', reducedMotion: 'reduce' });
     page.setDefaultTimeout(12_000);
     const failures = [];
     page.on('pageerror', error => failures.push(error.message));
@@ -218,6 +245,7 @@ async function check(engine) {
     await pak.click();
     await panel.waitFor();
     assert.equal(await pak.getAttribute('aria-expanded'), 'true');
+    await checkPanelPaint(panel, { width: 320, top: 88, bottom: 936, radius: 28 });
     const dock = await panel.boundingBox();
     const moved = await picker.boundingBox();
     assert.ok(dock.x + dock.width <= moved.x && moved.x > before.x + 120, 'the workspace makes room for the dock');
@@ -238,7 +266,9 @@ async function check(engine) {
     await focus('tool-drawer-close');
     assert.equal(await pak.isVisible(), false, 'a modal drawer hides its drag handle');
     assert.equal(await panel.evaluate(el => !!el.closest('[aria-modal="true"]')), true);
-    assert.ok(Math.abs((await panel.boundingBox()).width - 366) <= 1, 'narrow drawer uses both gutters');
+    await checkPanelPaint(panel, { width: 366, top: 130, bottom: 827, radius: 16 });
+    const backdrop = await id('tool-drawer-backdrop').boundingBox();
+    assert.equal(backdrop.y + backdrop.height, 837, 'narrow scrim ends seven pixels above the window edge');
     for (const key of ['Shift+Tab', ...Array(6).fill('Tab'), ...Array(6).fill('Shift+Tab')]) {
       await page.keyboard.press(key);
       assert.equal(await panel.evaluate(el => el.contains(document.activeElement)), true, key + ' stays in the drawer');
@@ -250,6 +280,18 @@ async function check(engine) {
     await id('tool-drawer-backdrop').click({ position: { x: 5, y: 20 } });
     await panel.waitFor({ state: 'hidden' });
     await focus('tool-drawer-handle');
+
+    for (const [width, docked, panelTop] of [[721, false, 136], [1023, false, 136], [1024, true, 88]]) {
+      await page.setViewportSize({ width, height: 960 });
+      await page.waitForFunction(expected => document.querySelector('[data-testid="toolkit-content"]')
+        ?.getBoundingClientRect().width === expected, width - 24);
+      await pak.click();
+      await panel.waitFor();
+      await checkPanelPaint(panel, { width: 320, top: panelTop, bottom: 936, radius: 28 });
+      assert.equal(await id('tool-drawer-backdrop').isVisible(), !docked, `dock breakpoint at ${width}px`);
+      await close.click();
+      await panel.waitFor({ state: 'hidden' });
+    }
 
     // RTON keeps the editor and history mounted even off-route. Its portal
     // must not reappear on another workspace when the window narrows.

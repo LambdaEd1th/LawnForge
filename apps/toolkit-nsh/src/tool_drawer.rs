@@ -3,7 +3,7 @@ use nsh_core::{LayoutCurve, LayoutTransition, animation::Easing, keymap::Keystro
 
 use crate::{
     preferences,
-    ui::{Palette, button, icon, icon_with_stroke, island, label},
+    ui::{Palette, button, card, icon_with_stroke, label},
 };
 
 // The circles are the three hollow knobs of the legacy toolbar glyph.
@@ -110,7 +110,7 @@ impl HandleCaption {
     }
 }
 
-fn handle_shadow(dark: bool) -> [BoxShadow; 3] {
+fn drawer_shadow(dark: bool) -> [BoxShadow; 3] {
     let layer = |y, blur, spread, color| BoxShadow {
         offset_y: px(y),
         blur: px(blur),
@@ -130,6 +130,79 @@ fn handle_shadow(dark: bool) -> [BoxShadow; 3] {
             layer(4.0, 8.0, -2.0, 0x141a261a),
             layer(16.0, 32.0, -10.0, 0x141a2638),
         ]
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DrawerLayout {
+    left: f32,
+    right: f32,
+    top: f32,
+    content_width: f32,
+}
+
+impl DrawerLayout {
+    fn new(viewport_width: f32, workspace_width: f32) -> Self {
+        let [left, top] = crate::shell::drawer_workspace_origin(viewport_width, workspace_width);
+        // The original container extends to the window edges through 1200px.
+        // Above that it keeps the right shell gutter and starts at the handle.
+        let right = if viewport_width <= 1200.0 {
+            0.0
+        } else {
+            GUTTER
+        };
+        Self {
+            left,
+            right,
+            top,
+            content_width: (viewport_width - left - right).max(0.0),
+        }
+    }
+
+    fn docked(self) -> bool {
+        self.content_width >= DOCK_BREAKPOINT
+    }
+
+    fn narrow(self) -> bool {
+        self.content_width <= 720.0
+    }
+
+    fn modal_width(self) -> f32 {
+        if self.narrow() {
+            (self.content_width - 2.0 * GUTTER).max(0.0)
+        } else {
+            DOCK_WIDTH
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum DrawerSurface {
+    Glass,
+    DenseGlass,
+    Opaque,
+}
+
+impl DrawerSurface {
+    fn alpha(self) -> u32 {
+        match self {
+            Self::Glass => 0xe0,
+            Self::DenseGlass => 0xf5,
+            Self::Opaque => 0xff,
+        }
+    }
+}
+
+fn legacy_backdrop_filters() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        // The shipped Dioxus stylesheet retains the prefixed filter only.
+        // Match the Safari glass and the unblurred Chromium surface.
+        web_sys::css::supports_with_value("-webkit-backdrop-filter", "blur(1px)").unwrap_or(false)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        true
     }
 }
 
@@ -301,7 +374,8 @@ impl ToolDrawer {
     }
 
     pub(crate) fn content_padding(self, width: f32, resting: f32, drawer_origin: f32) -> Points {
-        px(if width >= DOCK_BREAKPOINT && self.open.get() {
+        let layout = DrawerLayout::new(untracked(window).width.0, width);
+        px(if layout.docked() && self.open.get() {
             DOCK_INSET + drawer_origin
         } else {
             resting
@@ -342,9 +416,25 @@ impl ToolDrawer {
         });
     }
 
-    fn panel(self, palette: Palette, actions: impl IntoElement) -> View {
-        island(palette)
+    fn panel(
+        self,
+        palette: Palette,
+        narrow: bool,
+        surface: impl Fn() -> DrawerSurface + Copy + 'static,
+        actions: impl IntoElement,
+    ) -> View {
+        let glass = legacy_backdrop_filters();
+        card(palette, if narrow { 16.0 } else { 28.0 })
             .test_id("tool-drawer-panel")
+            .bg(move || rgba((palette.card << 8) | surface().alpha()))
+            .shadow(drawer_shadow(palette.dark))
+            .style_with(move |style| {
+                if glass && surface() != DrawerSurface::Opaque {
+                    style.backdrop_blur(px(20.0)).backdrop_saturate(1.7)
+                } else {
+                    style
+                }
+            })
             .min_h(px(0.0))
             .accessibility_elements_hidden(move || !self.open.get())
             .pointer_events(move || {
@@ -364,13 +454,16 @@ impl ToolDrawer {
             })
             .child(
                 view()
+                    .test_id("tool-drawer-header")
                     .flex_row()
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.0))
                     .pl(px(16.0))
                     .pr(px(12.0))
-                    .py(px(10.0))
+                    .pt(px(11.0))
+                    .pb(px(10.0))
                     .border_b_1()
                     .border_color(rgb(palette.border))
                     .child(dynamic(move || {
@@ -380,6 +473,9 @@ impl ToolDrawer {
                             650,
                             palette.muted,
                         )
+                        .test_id("tool-drawer-title")
+                        .letter_spacing(px(0.96))
+                        .number_of_lines(1)
                     }))
                     .child(
                         button("", move || self.dismiss())
@@ -387,11 +483,18 @@ impl ToolDrawer {
                             .element_ref(&self.close_button)
                             .test_id("tool-drawer-close")
                             .focusable(true)
+                            .flex_shrink_0()
                             .w(px(30.0))
                             .h(px(30.0))
                             .rounded_full()
                             .hover(move |style| style.bg(rgb(palette.control_hover)))
-                            .child(icon(CLOSE, palette.muted, 15.0)),
+                            .focus(move |style| {
+                                style
+                                    .outline(px(2.0))
+                                    .outline_offset(px(2.0))
+                                    .outline_color(rgba((palette.accent << 8) | 0x9e))
+                            })
+                            .child(icon_with_stroke(CLOSE, palette.muted, 15.0, 2.0)),
                     ),
             )
             .child(
@@ -406,8 +509,9 @@ impl ToolDrawer {
     fn modal(
         self,
         palette: Palette,
-        width: f32,
+        layout: DrawerLayout,
         motion: DrawerMotion,
+        surface: impl Fn() -> DrawerSurface + Copy + 'static,
         actions: impl IntoElement,
     ) -> Modal {
         #[cfg(target_arch = "wasm32")]
@@ -429,13 +533,9 @@ impl ToolDrawer {
                 },
             ))
         };
-        let narrow = width <= 720.0;
-        let [left, top] = crate::shell::drawer_workspace_origin(untracked(window).width.0, width);
-        let pane_width = if narrow {
-            (width - 24.0).max(0.0)
-        } else {
-            (width - 76.0).clamp(120.0, 320.0)
-        };
+        let narrow = layout.narrow();
+        let pane_width = layout.modal_width();
+        let glass = legacy_backdrop_filters();
         nsh_core::element::modal()
             .animation(ModalAnimation::None)
             // Although presented in its own layer, NSH inherits pointer
@@ -452,12 +552,13 @@ impl ToolDrawer {
                 move || {
                     view()
                         .absolute()
-                        .left(px(left))
-                        .right_0()
-                        .top(px(top))
-                        .bottom(px(12.0))
+                        .left(px(layout.left))
+                        .right(px(layout.right))
+                        .top(px(layout.top))
+                        .bottom(px(if narrow { 7.0 } else { 12.0 }))
+                        .rounded(px(if narrow { 22.0 } else { 28.0 }))
                         .bg(rgba(0x00000059))
-                        .backdrop_blur(px(8.0))
+                        .when(glass, |style| style.backdrop_blur(px(8.0)))
                         .focusable(false)
                         .test_id("tool-drawer-backdrop")
                         .on_press(move || self.dismiss())
@@ -466,15 +567,15 @@ impl ToolDrawer {
             .child(
                 view()
                     .absolute()
-                    .left(px(left))
-                    .right_0()
-                    .top(px(top))
+                    .left(px(layout.left))
+                    .right(px(layout.right))
+                    .top(px(layout.top))
                     .bottom_0()
                     .overflow_hidden()
                     .pointer_events(PointerEvents::None)
                     .child(
                         motion.panel(
-                            self.panel(palette, actions)
+                            self.panel(palette, narrow, surface, actions)
                                 .absolute()
                                 .left(px(GUTTER))
                                 .top(px(48.0))
@@ -492,18 +593,27 @@ impl ToolDrawer {
         width: f32,
         actions: impl Fn() -> E + 'static,
     ) -> impl IntoElement {
-        let docked = width >= DOCK_BREAKPOINT;
+        self.overlay_with_surface(palette, width, || DrawerSurface::Glass, actions)
+    }
+
+    pub(crate) fn overlay_with_surface<E: IntoElement + 'static>(
+        self,
+        palette: Palette,
+        width: f32,
+        surface: impl Fn() -> DrawerSurface + Copy + 'static,
+        actions: impl Fn() -> E + 'static,
+    ) -> impl IntoElement {
+        // `width` follows the shell's frame-deferred Web viewport. An
+        // immediate subscription would rebuild during WebKit's ResizeObserver.
+        let viewport = untracked(window);
+        let layout = DrawerLayout::new(viewport.width.0, width);
+        let docked = layout.docked();
         let motion = DrawerMotion::new(self, docked);
         let handle_x = motion
             .slide
             .mul(if docked { GUTTER + DOCK_WIDTH } else { 0.0 });
-        // `width` comes from the shell's frame-deferred browser viewport. An
-        // additional immediate window subscription here would rebuild the
-        // workspace during WebKit's own ResizeObserver delivery.
-        let viewport = untracked(window);
         let viewport_narrow = viewport.width.0 <= 720.0;
-        let [_, origin_y] = crate::shell::drawer_workspace_origin(viewport.width.0, width);
-        let height = signal((viewport.height.0 - origin_y - EDGE_INSET).max(0.0));
+        let height = signal((viewport.height.0 - layout.top - EDGE_INSET).max(0.0));
         let caption = computed(HandleCaption::localized);
         let handle_height = computed(move || caption.with(HandleCaption::handle_height));
         let rail = move |height| {
@@ -567,7 +677,7 @@ impl ToolDrawer {
                             .overflow_hidden()
                             .child(
                                 motion.panel(
-                                    self.panel(palette, actions())
+                                    self.panel(palette, false, surface, actions())
                                         .absolute()
                                         .left(px(GUTTER))
                                         .top_0()
@@ -578,7 +688,8 @@ impl ToolDrawer {
                             )
                             .into_element()
                     } else {
-                        self.modal(palette, width, motion, actions()).into_element()
+                        self.modal(palette, layout, motion, surface, actions())
+                            .into_element()
                     }
                 },
             ))
@@ -624,7 +735,7 @@ impl ToolDrawer {
                     .border_l(px(0.0))
                     .border_color(rgba(if palette.dark { 0xdddfe21f } else { 0xdddfe2e6 }))
                     .bg(rgb(palette.card))
-                    .shadow(handle_shadow(palette.dark))
+                    .shadow(drawer_shadow(palette.dark))
                     .group()
                     .hover(move |s| s.bg(rgb(palette.control_hover)))
                     .transition_colors()
@@ -725,6 +836,25 @@ impl ToolDrawer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_uses_the_legacy_container_width_not_the_inner_workspace() {
+        let phone = DrawerLayout::new(720.0, 720.0);
+        assert!(phone.narrow());
+        assert_eq!(phone.modal_width(), 696.0);
+        let tablet = DrawerLayout::new(721.0, 697.0);
+        assert!(!tablet.narrow());
+        assert_eq!(tablet.modal_width(), DOCK_WIDTH);
+        assert!(!DrawerLayout::new(1023.0, 999.0).docked());
+        assert!(DrawerLayout::new(1024.0, 1000.0).docked());
+        assert!(!DrawerLayout::new(1303.0, 1011.0).docked());
+        let desktop = DrawerLayout::new(1304.0, 1012.0);
+        assert!(desktop.docked());
+        assert_eq!(
+            (desktop.left, desktop.right, desktop.top),
+            (268.0, 12.0, 88.0)
+        );
+    }
 
     #[test]
     fn measured_rail_keeps_the_legacy_default_and_maps_a_ratio_across_layouts() {

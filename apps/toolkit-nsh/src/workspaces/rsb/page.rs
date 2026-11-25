@@ -17,14 +17,17 @@ use super::{
     },
     texture_dialog,
 };
-use crate::ui::{
-    Palette, button, card,
-    controls::{action, icon_action, primary},
-    dialog::dialog_layer,
-    document_tabs as tabs,
-    form::input_field,
-    icon, label,
-    list::{live_rows, row_layout},
+use crate::{
+    tool_drawer::DrawerSurface,
+    ui::{
+        Palette, button, card,
+        controls::{action, icon_action, primary},
+        dialog::dialog_layer,
+        document_tabs as tabs,
+        form::input_field,
+        icon, label,
+        list::{live_rows, row_layout},
+    },
 };
 
 pub(super) const ARCHIVE: &str = "M4 7h16v13H4V7Zm-1-3h18v3H3V4Zm6 7h6";
@@ -115,11 +118,18 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
                     },
                 )),
         )
-        .child(
-            state
-                .drawer
-                .overlay(palette, width, move || drawer_content(state, palette)),
-        )
+        .child(state.drawer.overlay_with_surface(
+            palette,
+            width,
+            move || {
+                if state.explorer.get() && state.active.get().is_some() {
+                    DrawerSurface::Opaque
+                } else {
+                    DrawerSurface::DenseGlass
+                }
+            },
+            move || drawer_content(state, palette),
+        ))
         .child(dynamic(move || {
             state
                 .pending_close
