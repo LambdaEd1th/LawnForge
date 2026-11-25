@@ -306,6 +306,29 @@ test("adds, transforms and removes a PAM instance on the native desktop", async 
   await app.waitUntil(() => app.value(translation) === "0");
 });
 
+test("keeps PAM export dimensions and presets separate from native document edits", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("PAM Editor");
+  await app.press("id:pam-new");
+  await app.press("id:tool-drawer-handle");
+  const width = "id:pam-export-width";
+  const height = "id:pam-export-height";
+  await app.press("id:pam-export-scale");
+  await app.press("label:2x");
+  await app.waitUntil(() => app.value(width) === "1280" && app.value(height) === "960");
+  await app.clear(width);
+  await app.type(width, "700");
+  await app.keyboard.press("tab");
+  expect(app.value(width)).toBe("700");
+  expect(app.value(height)).toBe("960");
+  await app.press("id:tool-drawer-close");
+  await app.press("id:pam-new");
+  await app.press("id:tool-drawer-handle");
+  expect(app.value(width)).toBe("640");
+  expect(app.value(height)).toBe("480");
+});
+
 test("keeps the native RTON code editor and undo history on navigation", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);

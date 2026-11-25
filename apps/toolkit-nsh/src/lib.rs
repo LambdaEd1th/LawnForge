@@ -24,6 +24,8 @@ mod newton_inspector;
 mod newton_page;
 mod newton_workspace;
 mod open_in_tool;
+#[cfg(target_arch = "wasm32")]
+mod pam_export_web;
 mod pam_page;
 mod pam_stage;
 mod pam_workspace;

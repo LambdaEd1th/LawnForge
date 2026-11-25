@@ -204,7 +204,7 @@ mod tests {
             render_scale: 0,
             fps: 0,
         };
-        let result = pollster::block_on(super::super::export_document(
+        let result = pollster::block_on(super::super::export_registered_document(
             request,
             &AtomicBool::new(false),
         ));

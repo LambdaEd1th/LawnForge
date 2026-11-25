@@ -35,6 +35,10 @@ pub enum RendererError {
     BufferAccess(String),
     #[error("animation export was cancelled")]
     Cancelled,
+    #[error("invalid animation export target: {0}")]
+    ExportTarget(String),
+    #[error("GPU operation timed out: {0}")]
+    GpuTimeout(&'static str),
     #[error("animation frame consumer failed: {0}")]
     FrameConsumer(String),
     #[error("animation render failed: {0}")]

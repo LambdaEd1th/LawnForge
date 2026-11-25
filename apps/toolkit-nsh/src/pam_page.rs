@@ -13,6 +13,7 @@ use crate::{
     ui::{Palette, button, card, icon, label},
 };
 
+mod export;
 mod frame_source;
 mod instance;
 mod sprite;
@@ -604,10 +605,11 @@ fn status_bar(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
         .border_color(rgb(palette.border))
         .test_id("pam-status")
         .child(dynamic(move || {
-            let (message, error) = match state.status.get() {
+            let (message, error) = match (state.exporting(), state.status.get()) {
+                (Some(format), _) => (format!("{} · {format}", tr(locale, "exporting")), false),
                 _ if state.busy.get() => (tr(locale, "loading").to_owned(), false),
-                Some(status) => status,
-                None => (
+                (_, Some(status)) => status,
+                (_, None) => (
                     state.active.get().map_or_else(
                         || tr(locale, "status_hint").to_owned(),
                         |tab| {
@@ -630,6 +632,7 @@ fn status_bar(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
             )
             .number_of_lines(1)
         }))
+        .child(export::cancel(state, palette, locale, "pam-export-cancel"))
         .child(dynamic(move || {
             state.active.get().map(|tab| {
                 let zoom = tab.model.with(|tab| tab.zoom);
@@ -1092,6 +1095,7 @@ fn drawer_content(
             move || state.active.get().is_some(),
             move || pam_special_layer_controls(state, palette, locale),
         ))
+        .child(export::controls(state, palette, locale))
 }
 
 fn pam_animation_selects(state: PamWorkspace, palette: Palette, locale: Locale) -> View {

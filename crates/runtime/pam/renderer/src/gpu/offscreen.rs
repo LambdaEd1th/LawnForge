@@ -11,11 +11,46 @@ use super::geometry::{draw_commands_to_quads, export_camera};
 use super::{GpuRenderer, RenderTarget};
 
 const COPY_BYTES_PER_ROW_ALIGNMENT: u32 = 256;
+const EXPORT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+#[cfg(target_arch = "wasm32")]
+const MAX_EXPORT_PIXELS: u64 = 16_777_216;
+const MAX_STAGED_READBACK_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExportTarget {
     pub size: [u32; 2],
     pub scale: f32,
+}
+
+impl ExportTarget {
+    /// Reject sizes that cannot be rendered before opening a device or an
+    /// encoder. The selected device may have a lower per-axis limit.
+    pub fn validate(self) -> Result<()> {
+        let [width, height] = self.size;
+        if width == 0 || height == 0 || padded_row(width).is_none() {
+            return Err(RendererError::ExportTarget(format!(
+                "{width}×{height} is not a valid RGBA image size",
+            )));
+        }
+        #[cfg(target_arch = "wasm32")]
+        if u64::from(width) * u64::from(height) > MAX_EXPORT_PIXELS {
+            return Err(RendererError::ExportTarget(format!(
+                "{width}×{height} exceeds the Web export limit of {MAX_EXPORT_PIXELS} pixels per frame",
+            )));
+        }
+        if !self.scale.is_finite() || self.scale <= 0.0 {
+            return Err(RendererError::ExportTarget(
+                "render scale must be finite and positive".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn padded_row(width: u32) -> Option<u32> {
+    width
+        .checked_mul(4)?
+        .checked_next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT)
 }
 
 pub async fn render_offscreen_frames(
@@ -77,30 +112,34 @@ pub async fn render_offscreen_frames_into_with_cancel(
     cancelled: Option<&AtomicBool>,
     consume: &mut impl FnMut(Vec<u8>) -> std::result::Result<(), String>,
 ) -> Result<()> {
-    let instance = wgpu::Instance::default();
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        })
-        .await
-        .map_err(|_| RendererError::NoAdapter)?;
-    let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("pam-editor export device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_webgl2_defaults()
-                .using_resolution(adapter.limits()),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            trace: wgpu::Trace::Off,
-        })
-        .await?;
-    let width = target.size[0].max(1);
-    let height = target.size[1].max(1);
-    let mut renderer = GpuRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+    target.validate()?;
+    ensure_not_cancelled(cancelled)?;
+    if frames.is_empty() {
+        return Ok(());
+    }
+    let frame_count = document.compiled.timeline(sprite).map_or(0, Vec::len);
+    if let Some(&frame) = frames.iter().find(|&&frame| frame >= frame_count) {
+        return Err(RendererError::ExportTarget(format!(
+            "frame {} is outside the selected sprite's {frame_count} frames",
+            frame.saturating_add(1),
+        )));
+    }
+    let gpu = export_gpu().await?;
+    ensure_not_cancelled(cancelled)?;
+    let device = &gpu.device;
+    let queue = &gpu.queue;
+    let [width, height] = target.size;
+    let unpadded = width * 4;
+    let padded = padded_row(width).expect("export dimensions validated before GPU setup");
+    let slot_bytes = u64::from(padded) * u64::from(height);
+    let limits = device.limits();
+    if width.max(height) > limits.max_texture_dimension_2d || slot_bytes > limits.max_buffer_size {
+        return Err(RendererError::ExportTarget(format!(
+            "{width}×{height} exceeds this GPU's texture or buffer limit",
+        )));
+    }
+    validate_export_assets(&document, limits.max_texture_dimension_2d)?;
+    let mut renderer = GpuRenderer::new(device, queue, EXPORT_FORMAT);
     let scene = StageScene {
         document: Some(document.clone()),
         document_revision: 1,
@@ -125,11 +164,11 @@ pub async fn render_offscreen_frames_into_with_cancel(
         Ok(draw_commands_to_quads(&commands, &document.images, camera))
     };
 
-    let unpadded = width * 4;
-    let padded = unpadded.div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
-    let pipeline_depth = frames.len().clamp(1, 3);
+    let pipeline_depth = frames
+        .len()
+        .min((MAX_STAGED_READBACK_BYTES / slot_bytes).clamp(1, 3) as usize);
     let targets = (0..pipeline_depth)
-        .map(|index| ReadbackTarget::new(&device, width, height, padded, index))
+        .map(|index| ReadbackTarget::new(device, width, height, padded, index))
         .collect::<Vec<_>>();
     let mut pending = VecDeque::<PendingReadback>::with_capacity(pipeline_depth);
     for (index, frame) in frames.iter().enumerate() {
@@ -137,12 +176,13 @@ pub async fn render_offscreen_frames_into_with_cancel(
         if pending.len() == pipeline_depth {
             let readback = pending.pop_front().expect("full readback pipeline");
             let rgba = finish_readback(
-                &device,
+                device,
                 &targets[readback.slot],
                 readback,
                 unpadded,
                 padded,
                 height,
+                cancelled,
             )
             .await?;
             consume(rgba).map_err(RendererError::FrameConsumer)?;
@@ -164,23 +204,142 @@ pub async fn render_offscreen_frames_into_with_cancel(
             &quads,
         )?;
         pending.push_back(begin_readback(
-            &device, &queue, target, width, height, padded, slot,
+            device, queue, target, width, height, padded, slot,
         ));
     }
     while let Some(readback) = pending.pop_front() {
         let rgba = finish_readback(
-            &device,
+            device,
             &targets[readback.slot],
             readback,
             unpadded,
             padded,
             height,
+            cancelled,
         )
         .await?;
         consume(rgba).map_err(RendererError::FrameConsumer)?;
     }
     ensure_not_cancelled(cancelled)?;
     Ok(())
+}
+
+fn validate_export_assets(document: &PamDocument, max_dimension: u32) -> Result<()> {
+    for asset in document.images.iter().flatten() {
+        if asset.width == 0
+            || asset.height == 0
+            || asset.width.max(asset.height) > max_dimension
+            || u64::from(asset.width) * u64::from(asset.height) * 4 != asset.rgba.len() as u64
+        {
+            return Err(RendererError::ExportTarget(format!(
+                "image {:?} ({}×{}) cannot be uploaded to this GPU",
+                asset.name, asset.width, asset.height,
+            )));
+        }
+    }
+    Ok(())
+}
+
+struct ExportGpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    // WebGL2 creates its device from this context even when all drawing is
+    // to textures. Keep the canvas alive until rendering has finished.
+    _surface: Option<wgpu::Surface<'static>>,
+    _instance: wgpu::Instance,
+}
+
+async fn request_export_gpu(
+    instance: wgpu::Instance,
+    surface: Option<wgpu::Surface<'static>>,
+) -> Result<ExportGpu> {
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: surface.as_ref(),
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        })
+        .await
+        .map_err(|_| RendererError::NoAdapter)?;
+    let render_usages = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+    if !adapter
+        .get_texture_format_features(EXPORT_FORMAT)
+        .allowed_usages
+        .contains(render_usages)
+    {
+        return Err(RendererError::ExportTarget(
+            "this GPU cannot render to and copy from the sRGB export texture".into(),
+        ));
+    }
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("pam-editor export device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                .using_resolution(adapter.limits()),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            trace: wgpu::Trace::Off,
+        })
+        .await?;
+    Ok(ExportGpu {
+        device,
+        queue,
+        _surface: surface,
+        _instance: instance,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn export_gpu() -> Result<ExportGpu> {
+    request_export_gpu(wgpu::Instance::default(), None).await
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn export_gpu() -> Result<ExportGpu> {
+    use futures_util::future::{Either, select};
+    use gloo_timers::future::TimeoutFuture;
+    use std::pin::pin;
+
+    async fn request(backend: wgpu::Backends, with_canvas: bool) -> Result<ExportGpu> {
+        if !wgpu::Instance::enabled_backend_features().contains(backend) {
+            return Err(RendererError::NoAdapter);
+        }
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = backend;
+        let instance = wgpu::Instance::new(descriptor);
+        let surface = if with_canvas {
+            // A WebGL2 adapter cannot be requested without a compatible
+            // surface. A 1×1 worker-owned canvas supplies the context; frame
+            // dimensions are set independently on the readback textures.
+            let canvas = web_sys::OffscreenCanvas::new(1, 1)
+                .map_err(|error| RendererError::WebCanvas(format!("{error:?}")))?;
+            Some(
+                instance
+                    .create_surface(wgpu::SurfaceTarget::OffscreenCanvas(canvas))
+                    .map_err(|error| RendererError::WebCanvas(error.to_string()))?,
+            )
+        } else {
+            None
+        };
+        match select(
+            pin!(request_export_gpu(instance, surface)),
+            pin!(TimeoutFuture::new(8_000)),
+        )
+        .await
+        {
+            Either::Left((result, _)) => result,
+            Either::Right(_) => Err(RendererError::GpuTimeout("requesting a browser GPU device")),
+        }
+    }
+
+    match request(wgpu::Backends::BROWSER_WEBGPU, false).await {
+        Ok(gpu) => Ok(gpu),
+        Err(webgpu) => request(wgpu::Backends::GL, true).await.map_err(|webgl| {
+            RendererError::WebCanvas(format!("WebGPU: {webgpu}; WebGL2: {webgl}"))
+        }),
+    }
 }
 
 struct ReadbackTarget {
@@ -201,7 +360,7 @@ impl ReadbackTarget {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: EXPORT_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
@@ -223,6 +382,8 @@ impl ReadbackTarget {
 struct PendingReadback {
     slot: usize,
     receiver: oneshot::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    submission: wgpu::SubmissionIndex,
 }
 
 fn begin_readback(
@@ -258,31 +419,92 @@ fn begin_readback(
             depth_or_array_layers: 1,
         },
     );
-    queue.submit(Some(encoder.finish()));
+    let _submission = queue.submit(Some(encoder.finish()));
 
     let slice = target.buffer.slice(..);
     let (sender, receiver) = oneshot::channel();
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    PendingReadback { slot, receiver }
+    PendingReadback {
+        slot,
+        receiver,
+        #[cfg(not(target_arch = "wasm32"))]
+        submission: _submission,
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finish_readback(
-    _device: &wgpu::Device,
+    device: &wgpu::Device,
     target: &ReadbackTarget,
-    readback: PendingReadback,
+    mut readback: PendingReadback,
     unpadded: u32,
     padded: u32,
     height: u32,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<Vec<u8>> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = _device.poll(wgpu::PollType::wait_indefinitely());
-    readback
-        .receiver
-        .await
-        .map_err(|_| RendererError::CallbackDropped)??;
+    wait_readback(device, &mut readback, cancelled).await?;
     collect_rgba(target, unpadded, padded, height)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn wait_readback(
+    device: &wgpu::Device,
+    readback: &mut PendingReadback,
+    cancelled: Option<&AtomicBool>,
+) -> Result<()> {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        ensure_not_cancelled(cancelled)?;
+        if let Some(result) = readback
+            .receiver
+            .try_recv()
+            .map_err(|_| RendererError::CallbackDropped)?
+        {
+            return result.map_err(RendererError::from);
+        }
+        if Instant::now() >= deadline {
+            return Err(RendererError::GpuTimeout("reading an animation frame"));
+        }
+        match device.poll(wgpu::PollType::Wait {
+            submission_index: Some(readback.submission.clone()),
+            timeout: Some(Duration::from_millis(50)),
+        }) {
+            Ok(_) | Err(wgpu::PollError::Timeout) => {}
+            Err(error) => return Err(RendererError::BufferAccess(error.to_string())),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn wait_readback(
+    device: &wgpu::Device,
+    readback: &mut PendingReadback,
+    cancelled: Option<&AtomicBool>,
+) -> Result<()> {
+    let deadline = js_sys::Date::now() + 15_000.0;
+    loop {
+        ensure_not_cancelled(cancelled)?;
+        // Browser WebGPU dispatches callbacks on the Worker event loop;
+        // wgpu-core's WebGL2 needs an explicit poll. Service both paths.
+        device
+            .poll(wgpu::PollType::Poll)
+            .map_err(|error| RendererError::BufferAccess(error.to_string()))?;
+        if let Some(result) = readback
+            .receiver
+            .try_recv()
+            .map_err(|_| RendererError::CallbackDropped)?
+        {
+            return result.map_err(RendererError::from);
+        }
+        if js_sys::Date::now() >= deadline {
+            return Err(RendererError::GpuTimeout("reading an animation frame"));
+        }
+        gloo_timers::future::TimeoutFuture::new(4).await;
+    }
 }
 
 fn collect_rgba(

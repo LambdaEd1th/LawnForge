@@ -110,6 +110,14 @@ components in `apps/toolkit-nsh/src/`. Both desktop and Web use these Rust
 views; the legacy interface and its CSS remain available in Git history for
 comparisons.
 
+The PAM toolbar exports a transparent **PNG** of the selected frame or an
+**APNG / WebP** of the playback range at the current playback FPS. Use a
+1×–4× preset to scale both the canvas and its content, or enter custom canvas
+dimensions to keep the content at 1×. Settings are separate for each tab.
+Image rendering reuses the stage's WGPU renderer; Web exports run in a
+cancellable Worker. **JSON / YAML / TOML** export the animation data instead
+of rendered pixels. Neither operation marks the PAM as saved.
+
 The PAM editor's **Export all Sprites** button (left of **Save PAM**) exports the
 document's loaded image assets as `<name>_sprites.zip`. PNGs retain their original
 pixel dimensions and alpha, independently of timeline transforms, display scale,

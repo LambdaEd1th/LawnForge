@@ -5,12 +5,14 @@ use std::{
 };
 
 use nsh_core::{element::create_root, prelude::*};
-use pam_editor_core::{PamInfo, SpecialLayerIndices, SpriteKey};
+use pam_editor_core::{ExportKind, PamInfo, SpecialLayerIndices, SpriteKey};
 use pam_editor_formats::{InputFile, LoadedPam, load_pam_document};
 use pam_editor_renderer::StageScene;
 use pam_tool::model::{EditorTab, FrameRange, Locale};
 
 use crate::{i18n::pam as tr, tool_drawer::ToolDrawer};
+
+mod export;
 
 const PAM_EXTENSIONS: &[&str] = &["pam", "json", "yaml", "yml", "toml", "png"];
 const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
@@ -36,7 +38,9 @@ pub(crate) struct PamWorkspace {
     pub active: Signal<Option<PamTab>>,
     pub pending_close: Signal<Option<PamTab>>,
     next_id: Signal<u64>,
-    pub busy: Signal<bool>,
+    pub busy: Memo<bool>,
+    file_busy: Signal<bool>,
+    export: Signal<Option<export::Job>>,
     pub status: Signal<Option<(String, bool)>>,
     pub drag_over: Signal<bool>,
     pub drawer: ToolDrawer,
@@ -59,13 +63,24 @@ impl PamWorkspace {
                 tab.owner.dispose();
             }
         });
+        let file_busy = signal(false);
+        let export = signal_with(None::<export::Job>, SignalEquals::Never);
+        cleanup(move || {
+            export.with_untracked(|job| {
+                if let Some(job) = job {
+                    job.cancel();
+                }
+            });
+        });
         Self {
             owner: Owner::current(),
             tabs,
             active: signal(None),
             pending_close: signal(None),
             next_id: signal(1),
-            busy: signal(false),
+            busy: computed(move || file_busy.get() || export.with(Option::is_some)),
+            file_busy,
+            export,
             status: signal(None),
             drag_over: signal(false),
             drawer: ToolDrawer::new(),
@@ -125,7 +140,7 @@ impl PamWorkspace {
 
     fn loaded(self, result: Result<Option<LoadedPam>, String>) {
         batch(|| {
-            self.busy.set(false);
+            self.file_busy.set(false);
             match result {
                 Ok(Some(loaded)) => {
                     self.append(EditorTab::from_document(
@@ -144,7 +159,7 @@ impl PamWorkspace {
     }
 
     pub(crate) fn open_extracted(self, files: Vec<toolkit_ui::ToolFile>) {
-        self.busy.set(true);
+        self.file_busy.set(true);
         self.task(async move {
             #[cfg(target_arch = "wasm32")]
             let result = read_extracted(files);
@@ -202,7 +217,7 @@ impl PamWorkspace {
         if self.busy.get() {
             return;
         }
-        self.busy.set(true);
+        self.file_busy.set(true);
         #[cfg(target_arch = "wasm32")]
         match crate::browser_files::pick_filtered(".pam,.json,.yaml,.yml,.toml,.png", directory) {
             Ok(pick) => self.task(async move {
@@ -241,7 +256,7 @@ impl PamWorkspace {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn drop_browser(self, files: crate::browser_files::DroppedFiles) {
         if !self.busy.get() {
-            self.busy.set(true);
+            self.file_busy.set(true);
             self.task(async move {
                 let result = match files.named().await {
                     Ok(files) => read_browser(files).await,
@@ -264,7 +279,7 @@ impl PamWorkspace {
             .filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
             .collect::<Vec<_>>();
         if !paths.is_empty() {
-            self.busy.set(true);
+            self.file_busy.set(true);
             self.task(async move {
                 self.loaded(read_native(paths).await);
             });
@@ -278,22 +293,21 @@ impl PamWorkspace {
         let Some(tab) = self.active.get() else {
             return;
         };
-        let (document, base, unchanged, loaded_images) = tab.model.with(|tab| {
-            let name = tab.display_name();
-            let base = name.split('.').next().unwrap_or(&name).to_owned();
+        let (document, name, unchanged, loaded_images) = tab.model.with(|tab| {
+            let kind = if images {
+                ExportKind::ImagesZip
+            } else {
+                ExportKind::Pam
+            };
+            let name = export::file_name(tab, kind);
             let saved = tab.unchanged_pam_bytes();
-            (tab.document.clone(), base, saved, tab.loaded_images)
+            (tab.document.clone(), name, saved, tab.loaded_images)
         });
         if images && loaded_images == 0 {
             self.error(tr(locale, "export_images_empty"));
             return;
         }
-        let name = if images {
-            format!("{base}_sprites.zip")
-        } else {
-            format!("{base}.pam")
-        };
-        self.busy.set(true);
+        self.file_busy.set(true);
         self.task(async move {
             let pam = document.clone();
             let encode = async move {
@@ -323,7 +337,7 @@ impl PamWorkspace {
                 Err(error) => Err(error),
             };
             batch(|| {
-                self.busy.set(false);
+                self.file_busy.set(false);
                 match result {
                     Ok((true, bytes)) => {
                         if !images && tab.owner.is_live() {

@@ -22,9 +22,9 @@ if [[ $# == 1 ]]; then
 fi
 bundle="$out/$name"
 
-# Build the Workers used by NSH. PAM already ships in the NSH Web
-# runtime. Stage the Worker loaders next to their rebuilt wasm-bindgen modules
-# so that relative URLs work when the site is deployed below a Pages path.
+# Build the Workers used by NSH. PAM's live stage already ships in the NSH Web
+# runtime, but renders its exports in a separate Worker. Stage the loaders
+# next to the wasm-bindgen modules so URLs work below a Pages path.
 build_worker() {
   local tool="$1" entry="$2" module="$3"
   local crate="${4:-$tool/worker}"
@@ -38,6 +38,7 @@ build_worker() {
 }
 
 build_worker rton rton-worker-runtime rton_editor_worker
+build_worker pam pam-worker pam_editor_worker
 build_worker rsb rsb-worker rsb_preview_worker
 build_worker rsb rsb-catalog-worker rsb_catalog_worker rsb/catalog-worker
 install -m 644 "$repo_root/crates/tools/rsb-tool/assets/rsb/worker/rsb-zip-worker.js" "$work/assets/rsb/worker/"
