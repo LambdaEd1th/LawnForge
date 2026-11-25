@@ -311,6 +311,12 @@ viewport, theme, and app. Each group's `capture.json` records geometry and
 page or asset errors. This is for visual review and does not replace the
 interaction tests.
 
+After running `build-nsh-fixtures.sh`, set `NSH_PARITY_FIXTURES=target` (or
+the `NSH_FIXTURE_ROOT` you used) to also capture all 14 workspaces with the
+same sample payloads open in both apps. These comparisons use fresh browser
+contexts and never modify the input files. `NSH_PARITY_LAYOUT=wide-dark`,
+`wide-light`, `narrow-dark` or `narrow-light` optionally selects one layout.
+
 For the optional real-archive test, pass two existing RSB files with different
 names. It drops the second file on the Resource Manager, checks that both tabs
 stay browsable, and measures frame gaps and bounded reads. The test does not

@@ -386,6 +386,9 @@ fn write_animation_fixtures_when_requested() {
             reanim_codec::encode(&reanim, ReanimVersion::Phone64).unwrap(),
         ),
     ];
+    for (name, data) in &files {
+        fs::write(dir.join(name), data).unwrap();
+    }
     let pak = PakArchive::new(
         EncodeOptions::default(),
         files

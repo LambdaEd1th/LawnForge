@@ -2,6 +2,8 @@
 // (migration start commit 7eafbb4) at LEGACY_UI_TEST_URL, and an NSH Web
 // package at UI_TEST_URL. Set NSH_SCREENSHOT_DIR to a new output directory.
 // NSH_TEST_BROWSER can limit a run to chromium or webkit.
+// NSH_PARITY_FIXTURES adds loaded views from build-nsh-fixtures.sh.
+// NSH_PARITY_LAYOUT can limit captures to a single theme/viewport pair.
 // From scripts/ui-tests with Playwright and its browsers installed:
 // LEGACY_UI_TEST_URL=http://127.0.0.1:8181/ \
 // UI_TEST_URL=http://127.0.0.1:8182/ed1ths-pvz-toolkit/ \
@@ -10,6 +12,7 @@ const assert = require('node:assert/strict');
 const { mkdir, writeFile } = require('node:fs/promises');
 const { dirname, join, resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
 
 const tools = [
   ['rsb', 'RSB Archive'],
@@ -40,12 +43,13 @@ function required(name) {
   return process.env[name];
 }
 
-async function record(browser, url, app, { name, viewport, colorScheme }, output) {
+async function record(browser, url, app, { name, viewport, colorScheme }, output, fixtures) {
   const context = await browser.newContext({
     viewport, colorScheme, locale: 'en-US', deviceScaleFactor: 1, reducedMotion: 'reduce',
   });
   const errors = [];
   const failedAssets = [];
+  const directory = join(output, browser.browserType().name(), name, app);
   let activeState = 'startup';
   try {
     // Keep captures local and deterministic: no background update checks,
@@ -78,10 +82,9 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
       ? slug ? sidebar.locator('button[data-tool="' + slug + '"]')
         : sidebar.locator('button').filter({ has: page.getByText(label, { exact: true }) })
       : sidebar.getByRole('button', { name: label, exact: true });
-    const directory = join(output, browser.browserType().name(), name, app);
     await mkdir(directory, { recursive: true });
     const records = [];
-    const shot = async state => {
+    const shot = async (state, document) => {
       activeState = state;
       // Dioxus can expose a mounted workspace before its Stylesheet component
       // has applied the linked CSS. Wait for local styles before sampling.
@@ -98,7 +101,7 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
         : page.locator('[data-testid="tool-drawer-handle"]:visible')).first();
       const drawerHandle = await handle.isVisible();
       records.push({
-        state, filename,
+        state, filename, document,
         topbar: await topbar.boundingBox(),
         drawerHandle,
         drawerHandleBox: drawerHandle ? await handle.boundingBox() : null,
@@ -140,6 +143,11 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
         });
       }
       await shot(slug);
+      if (fixtures) {
+        activeState = slug + '-loaded';
+        const document = await openLoadedFixture(page, legacy, slug, fixtures.get(slug));
+        await shot(activeState, document);
+      }
     }
     await navigate(null, 'Libraries');
     await shot('libraries');
@@ -163,6 +171,11 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
     console.log(browser.browserType().name(), name, app, records.length + ' captures');
   } catch (error) {
     console.error(app, name, activeState, { pageErrors: errors, failedAssets });
+    const page = context.pages().at(-1);
+    if (page) {
+      await page.screenshot({ path: join(directory, activeState + '-failed.png') }).catch(() => {});
+      console.error((await page.locator('body').innerText({ timeout: 1000 }).catch(() => '')).slice(0, 1500));
+    }
     throw error;
   } finally {
     await context.close();
@@ -177,17 +190,25 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
   const engines = [chromium, webkit].filter(engine =>
     !process.env.NSH_TEST_BROWSER || engine.name() === process.env.NSH_TEST_BROWSER);
   assert.ok(engines.length, 'NSH_TEST_BROWSER must be chromium or webkit');
+  const selectedLayouts = layouts.filter(layout =>
+    !process.env.NSH_PARITY_LAYOUT || layout.name === process.env.NSH_PARITY_LAYOUT);
+  assert.ok(selectedLayouts.length, 'Unknown NSH_PARITY_LAYOUT');
+  const fixtures = process.env.NSH_PARITY_FIXTURES && await loadedFixtures(process.env.NSH_PARITY_FIXTURES);
+  if (fixtures) {
+    assert.deepEqual([...fixtures.keys()].sort(), tools.map(([slug]) => slug).sort(),
+      'loaded comparisons must cover the same tools as the shell review');
+  }
   await mkdir(dirname(output), { recursive: true });
   await mkdir(output); // Never mix evidence from different builds.
   for (const engine of engines) {
     const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
       ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
     try {
-      for (const layout of layouts) {
+      for (const layout of selectedLayouts) {
         // Each app gets a clean context. Running sequentially avoids capture
         // races and GPU contention between the baseline and port.
-        await record(browser, legacy, 'legacy', layout, output);
-        await record(browser, nsh, 'nsh', layout, output);
+        await record(browser, legacy, 'legacy', layout, output, fixtures);
+        await record(browser, nsh, 'nsh', layout, output, fixtures);
       }
     } finally {
       await browser.close();
