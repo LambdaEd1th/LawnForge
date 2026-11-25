@@ -132,6 +132,10 @@ function controls(page) {
     assert.equal(file.suggestedFilename(), name);
     return file;
   };
+  const extractPhysical = async (entry, name) => {
+    await entry.click({ button: 'right' });
+    return download(page.getByRole('menuitem', { name: '提取', exact: true }), name);
+  };
   const select = async name => {
     await search.fill(name);
     await row(name).click();
@@ -149,7 +153,7 @@ function controls(page) {
     await drawer.click();
     return download(id(saveAs ? 'rsb-save-as' : 'rsb-save'), name);
   };
-  return { id, button, tab, dialog, search, ready, row, pick, select, rename, save, download };
+  return { id, button, tab, dialog, search, ready, row, pick, select, rename, save, download, extractPhysical };
 }
 
 async function png(page, width, rgba) {
@@ -633,7 +637,7 @@ async function manifestImport(page, engine) {
 
 async function physicalFiles(page, engine) {
   await setup(page);
-  const { id, button, tab, pick, download, save, ready, select } = controls(page);
+  const { id, button, tab, pick, download, save, ready, select, extractPhysical } = controls(page);
   const status = id('rsb-status');
   const dialog = id('rsb-packet-file-dialog');
   const importer = id('rsb-packet-import-dialog');
@@ -676,7 +680,7 @@ async function physicalFiles(page, engine) {
   await config().click();
   await pickTool(replace, file('unrelated-name.txt', 'changed config'));
   await status.getByText(/已替换 .*config\.txt/i).waitFor();
-  const replaced = await download(config().getByRole('button', { name: '导出文件' }), 'config.txt');
+  const replaced = await extractPhysical(config(), 'config.txt');
   assert.equal(fs.readFileSync(await replaced.path()).toString(), 'changed config');
 
   await bonus.click();
@@ -724,7 +728,7 @@ async function physicalFiles(page, engine) {
   await tab('physical-roundtrip.rsb').waitFor();
   await enterData();
   const reviewed = row(/^reviewed\.dat$/i);
-  const exported = await download(reviewed.getByRole('button', { name: '导出文件' }), 'reviewed.dat');
+  const exported = await extractPhysical(reviewed, 'reviewed.dat');
   assert.equal(fs.readFileSync(await exported.path()).toString(), 'new binary contents');
   assert.equal(await keep.count(), 0);
 
@@ -741,6 +745,45 @@ async function physicalFiles(page, engine) {
   console.log(engine, 'physical RSG add, replace, rename, delete, collision protection, PTX validation and reopen: OK');
 }
 
+async function compactFileSearch(page) {
+  const id = name => page.getByTestId(name);
+  const field = id('rsb-file-search').locator('input');
+  const activeSearch = id('rsb-file-search-open');
+  const items = id('rsb-packet-row');
+  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await field.waitFor({ state: 'hidden' });
+  await activeSearch.waitFor({ state: 'hidden' });
+  await drawer.press('Enter');
+  const focused = name => page.evaluate(name => {
+    return !!document.activeElement?.closest(`[data-testid="${name}"]`);
+  }, name);
+  // Wait for the drawer's own autofocus before the keyboard traverses it.
+  await page.waitForFunction(() => document.activeElement?.closest('[data-testid="tool-drawer-close"]'));
+  const trigger = 'rsb-file-search-in-drawer';
+  for (let i = 0; i < 8 && !await focused(trigger); i++) await page.keyboard.press('Tab');
+  assert.ok(await focused(trigger), 'the compact file search is reachable with Tab');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.closest('[data-testid="rsb-file-search"]'));
+  await page.keyboard.insertText('Textures_768');
+  await items.filter({ hasText: 'Textures_768' }).waitFor();
+  await items.filter({ hasText: 'Data_Common' }).waitFor({ state: 'hidden' });
+  assert.equal(await items.count(), 1);
+  await field.press('Escape');
+  await field.waitFor({ state: 'hidden' });
+  await id('tool-drawer-close').click();
+  await id('tool-drawer-panel').waitFor({ state: 'hidden' });
+  await activeSearch.press('Enter');
+  await field.waitFor();
+  assert.equal(await field.inputValue(), 'Textures_768');
+  await page.getByRole('button', { name: '清除搜索', exact: true }).click();
+  await activeSearch.waitFor({ state: 'hidden' });
+  await items.filter({ hasText: 'Data_Common' }).waitFor();
+  assert.equal(await items.count(), 3);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await id('rsb-file-tree').waitFor();
+}
+
 async function fileNavigation(page, engine) {
   await setup(page);
   const { id, button, tab, pick, download } = controls(page);
@@ -754,6 +797,25 @@ async function fileNavigation(page, engine) {
   const tree = (testId, name) => id('rsb-file-tree').getByRole('treeitem', { name }).getByTestId(testId);
   const thumb = where => where.getByTestId('rsb-physical-ptx-thumbnail');
   const before = () => page.evaluate(() => window.rsbReads.calls);
+  const checkGrid = async (row, narrow) => {
+    const header = id('rsb-file-table-header');
+    await row.waitFor();
+    const [heading, entry, badge] = await Promise.all([
+      header.boundingBox(), row.boundingBox(), row.getByTestId('rsb-file-badge').boundingBox(),
+    ]);
+    assert.equal(heading.height, 38, 'legacy field header height');
+    assert.equal(entry.height, 50, 'legacy virtual row height');
+    assert.equal(badge.width, 30, 'legacy file-type badge');
+    assert.equal(badge.height, 30, 'legacy file-type badge');
+    for (const name of ['名称', '类型', '压缩率']) {
+      await header.getByText(name, { exact: true }).waitFor();
+    }
+    for (const name of ['原始大小', '压缩后']) {
+      assert.equal(await header.getByText(name, { exact: true }).count(), narrow ? 0 : 1);
+    }
+    assert.equal(await row.getByRole('button', { name: /导出|打开/ }).count(), 0,
+      'row actions live in the shared toolbar and context menu');
+  };
   assert.ok(fs.existsSync(widePtxFixture), 'Generate the wide PTX fixture with scripts/ui-tests/build-nsh-fixtures.sh');
   const waitPixel = async (where, colors, rootId = 'rsb-file-browser') => {
     await thumb(where).waitFor();
@@ -773,6 +835,8 @@ async function fileNavigation(page, engine) {
   await physical.waitFor();
   await id('rsb-file-tree').waitFor();
   await details.getByText('RSB 归档', { exact: true }).waitFor();
+  await checkGrid(packets(/^Data_Common$/i), false);
+  await compactFileSearch(page);
   await search.fill('Data');
   const opens = await before();
   const data = packets(/^Data_Common$/i);
@@ -853,6 +917,7 @@ async function fileNavigation(page, engine) {
   await page.setViewportSize({ width: 390, height: 844 });
   await id('rsb-file-tree').waitFor({ state: 'hidden' });
   await details.waitFor({ state: 'hidden' });
+  await checkGrid(atlas, true);
   await id('rsb-show-file-properties').click();
   const modal = id('rsb-file-properties');
   await modal.waitFor();
@@ -876,7 +941,7 @@ async function fileNavigation(page, engine) {
 
 async function packetOperations(page, engine) {
   await setup(page);
-  const { id, pick, download, save } = controls(page);
+  const { id, pick, download, save, extractPhysical } = controls(page);
   const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
   const edit = id('rsb-packet-edit-dialog');
   const extract = id('rsb-extract-selected');
@@ -980,14 +1045,14 @@ async function packetOperations(page, engine) {
   assert.deepEqual(fs.readFileSync(await verifiedWide.path()), originalWide);
   await packet('Review_Packet').dblclick();
   await id('rsb-packet-directory-row').filter({ hasText: /^packet/i }).dblclick();
-  const extracted = await download(id('rsb-packet-file-row').filter({ hasText: /new\.txt/i }).getByRole('button', { name: '导出文件' }), 'new.txt');
+  const extracted = await extractPhysical(id('rsb-packet-file-row').filter({ hasText: /new\.txt/i }), 'new.txt');
   assert.equal(fs.readFileSync(await extracted.path()).toString(), 'imported packet content');
   console.log(engine, 'RSG add/rename/replace/properties/delete, filtering, directory ZIP, reindexed PTX and unchanged payload after reopen: OK');
 }
 
 async function packetContents(page, engine) {
   await setup(page);
-  const { id, pick, download, save, tab } = controls(page);
+  const { id, pick, download, save, tab, extractPhysical } = controls(page);
   const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
   const dialog = id('rsb-packet-file-dialog');
   const importer = id('rsb-packet-import-dialog');
@@ -1105,7 +1170,7 @@ async function packetContents(page, engine) {
   await tab('contents-copy.rsb').waitFor();
   await packet('Data_Common').dblclick();
   await folder(/^reviewed$/i).dblclick();
-  const note = await download(button(row(/^memo\.txt$/i), '导出文件'), 'memo.txt');
+  const note = await extractPhysical(row(/^memo\.txt$/i), 'memo.txt');
   assert.equal(fs.readFileSync(await note.path()).toString(), 'saved in a folder');
   await id('rsb-file-up').click();
   await folder(/^reviewed$/i).waitFor();
@@ -1117,7 +1182,7 @@ async function packetContents(page, engine) {
   await row(/^flat\.ptx$/i).click();
   await details.getByText('#0', { exact: true }).waitFor();
   assert.deepEqual(await exportPng('flat.png'), { size: [2, 8], pixel: rawPixel });
-  const raw = await download(button(row(/^flat\.ptx$/i), '导出文件'), 'flat.ptx');
+  const raw = await extractPhysical(row(/^flat\.ptx$/i), 'flat.ptx');
   assert.deepEqual(fs.readFileSync(await raw.path()), rawBytes, 'editing texture attributes did not modify raw texels');
   await row(/^paint\.ptx$/i).click();
   await details.getByText('#1', { exact: true }).waitFor();
@@ -1193,7 +1258,7 @@ async function menusAndScroll(page, engine) {
   await button('名称').click();
   const packets = id('rsb-packets');
   const packet = row('packet', 'Nav_Packet_038');
-  const archivePosition = await scroll(packets, 56 * 42 + 13, packet);
+  const archivePosition = await scroll(packets, 56 * 50 + 13, packet);
   await packet.focus();
   await page.keyboard.press('Shift+F10');
   await menu('打开').waitFor();
@@ -1216,7 +1281,7 @@ async function menusAndScroll(page, engine) {
   await page.getByRole('option', { name: '文件', exact: true }).click();
   await button('名称').click();
   const file = row('packet-file', /^item051\.txt$/i);
-  const insidePosition = await scroll(files, 50 * 40 + 17, file);
+  const insidePosition = await scroll(files, 50 * 50 + 17, file);
   await openMenu(file, '属性');
   assert.equal(await file.getAttribute('aria-selected'), 'true');
   assert.deepEqual(await allItems(), ['替换文件', '重命名', '删除', '属性', '提取']);

@@ -323,8 +323,7 @@ async function archives(page, h, engine) {
     await h.route('RSB Archive');
     await h.picker(h.id('rsb-open'), 'newton.rsb', rsb);
     await h.id('rsb-packet-row').filter({ hasText: /Manifest_Newton_Common/i }).dblclick();
-    await h.id('rsb-packet-file-row').filter({ hasText: /RSB_RESOURCES\.NEWTON/i })
-      .getByTestId('rsb-open-packet-file').click();
+    await h.id('rsb-packet-file-row').filter({ hasText: /RSB_RESOURCES\.NEWTON/i }).dblclick();
     await h.tab('RSB_RESOURCES.NEWTON').waitFor();
     await h.record('FIXTURE_FILE').waitFor();
     await h.route('RSB Archive');

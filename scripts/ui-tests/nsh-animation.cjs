@@ -252,8 +252,7 @@ async function archives(page, h) {
     await h.route('RSB Archive');
     await h.pick(h.id('rsb-open'), 'animation.rsb', rsb);
     await h.id('rsb-packet-row').filter({ hasText: /Animation_Fixtures_Common/i }).dblclick();
-    await h.id('rsb-packet-file-row').filter({ hasText: /Smoke\.trail\.compiled/i })
-      .getByTestId('rsb-open-packet-file').click();
+    await h.id('rsb-packet-file-row').filter({ hasText: /Smoke\.trail\.compiled/i }).dblclick();
     await h.tab(h.particle, 'Smoke.trail.compiled').waitFor();
     await h.active(h.particle, 'trail-properties').getByText('42', { exact: true }).waitFor();
     await h.route('RSB Archive');

@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use nsh_base::SelectItem;
 use nsh_core::{keymap::Keystroke, prelude::*};
 use rsb_tool::{
     domain::{BrowserItem, PacketDocument, RowSelection, file_kind, format_bytes},
+    editing::visible_packet_count,
     view_model::{
         ArchiveRowFilter, ArchiveRowSource, BrowserSort, BrowserSortKey, PacketItemSource,
     },
@@ -11,22 +11,19 @@ use rsb_tool::{
 
 use super::{
     context, file_panes, packet_ops, resources,
-    session::{
-        ArchiveSnapshot, FileDialogMode, PacketFileDialog, RsbTab, RsbWorkspace, RsgEditMode,
-        packet_file_tool,
-    },
+    session::{ArchiveSnapshot, FileDialogMode, PacketFileDialog, RsbTab, RsbWorkspace},
     texture_dialog,
 };
 use crate::{
     tool_drawer::DrawerSurface,
     ui::{
         Palette, button, card,
-        controls::{action, icon_action, primary},
+        controls::{action, primary},
         dialog::dialog_layer,
         document_tabs as tabs,
         form::input_field,
         icon, label,
-        list::{live_rows, row_layout},
+        list::live_rows,
     },
 };
 
@@ -36,11 +33,49 @@ pub(super) const FILE: &str = "M6 3h8l4 4v14H6V3Zm8 0v5h4";
 pub(super) const LEFT: &str = "m14 6-6 6 6 6";
 pub(super) const RIGHT: &str = "m10 6 6 6-6 6";
 pub(super) const PACKAGE: &str = "m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.5 8-4.5M12 12v9";
+const FOLDER_BADGE: &str = "M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2h6.5A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-10Z";
+const IMAGE_BADGE: &str = "M4 4h16v16H4V4Zm0 12 5-5 4 4 2-2 5 5M15.5 8.5h.01";
+const FILE_ROW_HEIGHT: f32 = 50.0;
+
+fn workspace_shadow(dark: bool) -> [BoxShadow; 3] {
+    let shadow = |offset_y, blur, spread, tint| BoxShadow {
+        offset_y: px(offset_y),
+        blur: px(blur),
+        spread: px(spread),
+        color: rgba(tint).into(),
+        ..Default::default()
+    };
+    let (edge, contact, ambient) = if dark {
+        (0xffffff14, 0x0000004d, 0x00000066)
+    } else {
+        (0x141a260f, 0x141a260f, 0x141a2629)
+    };
+    [
+        shadow(0.0, 0.0, 1.0, edge),
+        shadow(1.0, 2.0, 0.0, contact),
+        shadow(4.0, 12.0, -4.0, ambient),
+    ]
+}
 
 pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> View {
     #[cfg(target_arch = "wasm32")]
     watch_drops(state);
-    let narrow = width <= 700.0;
+    // This is the width of the legacy rsb-workspace container, before it
+    // reserves space for a docked drawer or the workspace frame insets.
+    let viewport = untracked(window).width.0;
+    let host_width = if viewport <= 1200.0 {
+        viewport
+    } else {
+        width + 12.0
+    };
+    let narrow = viewport <= 720.0;
+    let inset = if narrow {
+        6.0
+    } else if viewport <= 1200.0 {
+        10.0
+    } else {
+        22.0
+    };
     let page = view()
         .test_id("rsb-workspace")
         .element_ref(&state.drawer.content_ref())
@@ -48,14 +83,11 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
         .min_w(px(0.0))
         .min_h(px(0.0))
         .mx(px(if narrow { 0.0 } else { -12.0 }))
-        .pl(move || {
-            state
-                .drawer
-                .content_padding(width, if narrow { 8.0 } else { 22.0 }, 0.0)
-        })
-        .pr(px(if narrow { 8.0 } else { 22.0 }))
-        .pb(px(10.0))
-        .gap(px(7.0))
+        .pl(move || state.drawer.content_padding(width, inset, 0.0))
+        .pr(px(inset))
+        .pt(px(if narrow { 2.0 } else { 4.0 }))
+        .pb(px(if narrow { 1.0 } else { 10.0 }))
+        .gap(px(if narrow { 7.0 } else { 10.0 }))
         .capture_keys(KeyCapture::keys(
             [
                 "ctrl+s",
@@ -83,7 +115,9 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
         })
         .child(archive_tabs(state, palette, width))
         .child(
-            card(palette, 18.0)
+            card(palette, 16.0)
+                .test_id("rsb-workspace-card")
+                .shadow(workspace_shadow(palette.dark))
                 .flex_1()
                 .min_h(px(0.0))
                 .overflow_hidden()
@@ -91,7 +125,7 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
                     Some(tab) if state.explorer.get() => {
                         resources::explorer(state, tab, palette, width)
                     }
-                    Some(tab) => file_browser(state, tab, palette, width),
+                    Some(tab) => file_browser(state, tab, palette, host_width),
                     None => empty_stage(state, palette),
                 }))
                 .child(when(
@@ -128,7 +162,7 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
                     DrawerSurface::DenseGlass
                 }
             },
-            move || drawer_content(state, palette),
+            move || drawer_content(state, palette, host_width),
         ))
         .child(dynamic(move || {
             state
@@ -304,17 +338,44 @@ fn empty_stage(state: RsbWorkspace, palette: Palette) -> View {
 }
 
 fn status_bar(state: RsbWorkspace, palette: Palette) -> View {
+    let physical = computed(move || !state.explorer.get() && state.active.with(Option::is_some));
+    let count = computed(move || {
+        if !physical.get() {
+            return None;
+        }
+        let tab = state.active.get()?;
+        if let Some(packet) = tab.packet.get() {
+            Some(tab.packet_dir.with(|directory| {
+                packet
+                    .directory_index
+                    .item_count_with_virtual(directory, &tab.virtual_dirs(packet.record.index))
+            }))
+        } else {
+            Some(
+                tab.data
+                    .with(|data| visible_packet_count(&data.document, &data.edits, &data.removed)),
+            )
+        }
+    });
     view()
-        .h(px(30.0))
+        .h(move || px(if physical.get() { 36.0 } else { 30.0 }))
         .flex_shrink_0()
-        .px(px(12.0))
+        .px(move || px(if physical.get() { 16.0 } else { 12.0 }))
         .flex_row()
         .items_center()
+        .bg(move || {
+            rgba(if physical.get() {
+                palette.control << 8 | 0xff
+            } else {
+                0
+            })
+        })
         .border_t_1()
         .border_color(rgb(palette.border))
         .test_id("rsb-status")
         .child(dynamic(move || {
             let active = state.active.get();
+            let physical = physical.get();
             let (message, error) = state
                 .notice
                 .get()
@@ -332,14 +393,21 @@ fn status_bar(state: RsbWorkspace, palette: Palette) -> View {
                         || ("打开或拖入一个 RSB 归档".into(), false),
                         |tab| {
                             tab.data.with(|data| {
-                                (
+                                let document = &data.document;
+                                let message = if physical {
+                                    format!(
+                                        "已打开 {} · {} 个 RSG 包",
+                                        document.display_name,
+                                        visible_packet_count(document, &data.edits, &data.removed),
+                                    )
+                                } else {
                                     format!(
                                         "{} · {}",
-                                        data.document.display_name,
-                                        format_bytes(data.document.byte_len)
-                                    ),
-                                    false,
-                                )
+                                        document.display_name,
+                                        format_bytes(document.byte_len)
+                                    )
+                                };
+                                (message, false)
                             })
                         },
                     )
@@ -356,17 +424,32 @@ fn status_bar(state: RsbWorkspace, palette: Palette) -> View {
                         .h(px(6.0))
                         .rounded(px(3.0))
                         .flex_shrink_0()
-                        .bg(rgb(if error { palette.error } else { palette.accent })),
+                        .bg(rgb(if error {
+                            palette.error
+                        } else if physical {
+                            0x4caf7d
+                        } else {
+                            palette.accent
+                        }))
+                        .when(physical && !error, |dot| {
+                            dot.ring(px(4.0)).ring_color(rgba(0x4caf7d1a))
+                        }),
                 )
                 .child(
                     label(
                         message,
                         11.0,
-                        530,
+                        if physical { 400 } else { 530 },
                         if error { palette.error } else { palette.muted },
                     )
+                    .flex_1()
                     .number_of_lines(1),
                 )
+                .child(count.get().map(|count| {
+                    label(format!("{count} 个项目"), 11.0, 400, palette.muted)
+                        .flex_shrink_0()
+                        .number_of_lines(1)
+                }))
         }))
 }
 
@@ -403,95 +486,77 @@ pub(super) fn heading(
         .child(action)
 }
 
-fn file_browser(state: RsbWorkspace, tab: RsbTab, palette: Palette, width: f32) -> View {
-    let narrow = width <= 730.0;
-    let full = width > 1140.0;
-    let show_details = width > 940.0;
+fn file_browser_heading(
+    state: RsbWorkspace,
+    palette: Palette,
+    description: String,
+    host_width: f32,
+) -> View {
+    let stacked = host_width <= 460.0;
+    view()
+        .test_id("rsb-file-heading")
+        .h(px(if stacked { 89.0 } else { 61.0 }))
+        .flex_shrink_0()
+        .px(px(16.0))
+        .py(px(12.0))
+        .gap(px(if stacked { 8.0 } else { 12.0 }))
+        .border_b_1()
+        .border_color(rgb(palette.border))
+        .when(stacked, |s| s.items_start())
+        .when(!stacked, |s| s.flex_row().items_center().justify_between())
+        .child(
+            view()
+                .h(px(20.0))
+                .flex_row()
+                .min_w(px(0.0))
+                .items_center()
+                .gap(px(10.0))
+                .child(icon(ARCHIVE, palette.accent_text, 18.0))
+                .child(
+                    label("文件浏览", 14.0, 650, palette.ink)
+                        .letter_spacing(px(-0.14))
+                        .number_of_lines(1),
+                )
+                .child(
+                    (host_width > 1100.0)
+                        .then(|| label(description, 11.0, 400, palette.muted).number_of_lines(1)),
+                ),
+        )
+        .child(
+            file_panes::browser_action(
+                palette,
+                "资源管理器",
+                palette.accent_text,
+                600,
+                move || {
+                    state.show_resources(true);
+                },
+            )
+            .px(px(12.0))
+            .rounded(px(8.0))
+            .test_id("rsb-show-resources"),
+        )
+}
+
+fn file_browser(state: RsbWorkspace, tab: RsbTab, palette: Palette, host_width: f32) -> View {
+    let narrow = host_width <= 700.0;
+    let full = host_width > 1100.0;
+    let show_details = host_width > 900.0;
+    let columns = PhysicalColumns::for_width(host_width);
     let version = tab.data.with_untracked(|data| data.document.header.version);
     view()
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
         .test_id("rsb-file-browser")
-        .child(heading(
+        .child(file_browser_heading(
+            state,
             palette,
-            "文件浏览",
             format!("RSB v{version} · 物理文件结构"),
-            narrow,
-            action(palette, "资源管理器", move || {
-                state.show_resources(true)
-            })
-            .test_id("rsb-show-resources"),
+            host_width,
         ))
-        .child(file_panes::address(tab, palette, narrow))
-        .child(
-            view()
-                .h(px(38.0))
-                .flex_shrink_0()
-                .items_center()
-                .flex_row()
-                .px(px(10.0))
-                .gap(px(6.0))
-                .bg(rgb(palette.surface))
-                .border_t_1()
-                .border_color(rgb(palette.border))
-                .child(
-                    resources::resource_select(
-                        palette,
-                        "项目类型筛选",
-                        tab.file_kind,
-                        [
-                            ("all", "全部项目"),
-                            ("packet", "RSG 包"),
-                            ("directory", "文件夹"),
-                            ("file", "文件"),
-                        ]
-                        .into_iter()
-                        .map(|(value, title)| SelectItem::new(value, title))
-                        .collect(),
-                        move || tab.refilter_files(),
-                    )
-                    .searchable(false)
-                    .test_id("rsb-file-kind"),
-                )
-                .child(dynamic(move || {
-                    let text = match tab.file_selection.get() {
-                        Some(RowSelection::Packet(_)) => "已选择 RSG",
-                        Some(RowSelection::Directory(_)) => "已选择文件夹",
-                        Some(RowSelection::File(_)) => "已选择文件",
-                        None => "未选择项目",
-                    };
-                    label(text, 11.0, 540, palette.muted)
-                        .flex_1()
-                        .number_of_lines(1)
-                }))
-                .child(
-                    action(palette, "提取", move || tab.extract_physical_selection())
-                        .test_id("rsb-extract-selected")
-                        .disabled(move || tab.busy() || tab.file_selection.with(Option::is_none)),
-                )
-                .child(narrow.then(|| {
-                    action(palette, "打开", move || {
-                        if let Some(target) = tab.file_selection.get_untracked() {
-                            tab.activate_file_row(target);
-                        }
-                    })
-                    .test_id("rsb-activate-selected")
-                    .disabled(move || !tab.can_open_file_item())
-                }))
-                .child(
-                    action(palette, "属性", move || {
-                        if show_details && tab.selected_packet().is_some() {
-                            tab.open_rsg_dialog(RsgEditMode::Properties);
-                        } else if show_details && tab.can_edit_packet_file() {
-                            tab.open_file_attributes();
-                        } else {
-                            tab.show_file_properties.set(true);
-                        }
-                    })
-                    .test_id("rsb-show-file-properties"),
-                ),
-        )
+        .child(file_panes::address(tab, palette, host_width))
+        .child(file_panes::toolbar(tab, palette, host_width, show_details))
         .child(
             view()
                 .flex_1()
@@ -506,14 +571,16 @@ fn file_browser(state: RsbWorkspace, tab: RsbTab, palette: Palette, width: f32) 
                 )
                 .child(
                     view()
+                        .test_id("rsb-file-table")
                         .flex_1()
                         .min_h(px(0.0))
                         .min_w(px(0.0))
+                        .overflow_hidden()
                         .child(dynamic(move || {
                             tab.file_route_revision.get();
                             match tab.packet.get() {
-                                Some(packet) => packet_files(tab, palette, packet, narrow, full),
-                                None => archive_packets(tab, palette, narrow, full),
+                                Some(packet) => packet_files(tab, palette, packet, columns),
+                                None => archive_packets(tab, palette, columns),
                             }
                         })),
                 )
@@ -527,7 +594,131 @@ fn file_browser(state: RsbWorkspace, tab: RsbTab, palette: Palette, width: f32) 
         )
 }
 
-fn archive_packets(tab: RsbTab, palette: Palette, narrow: bool, full: bool) -> View {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PhysicalColumns {
+    Desktop,
+    Compact,
+    Phone,
+}
+
+impl PhysicalColumns {
+    fn for_width(host_width: f32) -> Self {
+        if host_width <= 460.0 {
+            Self::Phone
+        } else if host_width <= 720.0 {
+            Self::Compact
+        } else {
+            Self::Desktop
+        }
+    }
+
+    fn grid(self) -> View {
+        let (min, tracks) = match self {
+            Self::Desktop => (
+                650.0,
+                "minmax(235px, 1.8fr) minmax(110px, 0.9fr) 94px 94px 70px",
+            ),
+            Self::Compact => (480.0, "minmax(220px, 1fr) 108px 84px 62px"),
+            Self::Phone => (350.0, "minmax(205px, 1fr) 76px 58px"),
+        };
+        view()
+            .grid()
+            .grid_template_columns(SharedString::from(tracks))
+            .grid_template_rows(SharedString::from("minmax(0px, 1fr)"))
+            .min_w(px(min))
+            .w_full()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(14.0))
+    }
+
+    fn entry_cells(
+        self,
+        row: View,
+        palette: Palette,
+        kind: impl Into<SharedString>,
+        size: impl Into<SharedString>,
+        packed: impl Into<SharedString>,
+        ratio: impl Into<SharedString>,
+    ) -> View {
+        row.child(
+            label(kind, 11.0, 400, palette.muted)
+                .line_height(px(12.5))
+                .number_of_lines(2),
+        )
+        .child((self != Self::Phone).then(|| physical_number(palette.faint, size, 400)))
+        .child((self == Self::Desktop).then(|| physical_number(palette.faint, packed, 400)))
+        .child(physical_number(palette.faint, ratio, 400))
+    }
+}
+
+enum FileBadge {
+    Packet,
+    BrokenPacket,
+    Directory,
+    File,
+    Texture,
+}
+
+fn physical_entry(
+    palette: Palette,
+    name: impl Into<SharedString>,
+    details: impl Into<SharedString>,
+    badge: FileBadge,
+) -> View {
+    let (glyph, ink, tint) = match badge {
+        FileBadge::Packet => (
+            PACKAGE,
+            palette.accent_text,
+            (palette.accent_soft << 8) | 0xff,
+        ),
+        FileBadge::BrokenPacket => (PACKAGE, 0xba5c5c, 0xc9676721),
+        FileBadge::Directory => (FOLDER_BADGE, 0xb18436, 0xd6a64d26),
+        FileBadge::File => (FILE, 0x6682a4, 0x708eb31f),
+        FileBadge::Texture => (IMAGE_BADGE, 0x6682a4, 0x708eb31f),
+    };
+    view()
+        .flex_row()
+        .min_w(px(0.0))
+        .items_center()
+        .gap(px(9.0))
+        .child(
+            view()
+                .test_id("rsb-file-badge")
+                .size(px(30.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .bg(rgba(tint))
+                .child(icon(glyph, ink, 16.0)),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(
+                    label(name, 11.0, 600, palette.ink)
+                        .line_height(px(13.0))
+                        .number_of_lines(1),
+                )
+                .child(
+                    label(details, 10.0, 500, palette.faint)
+                        .line_height(px(12.0))
+                        .number_of_lines(1),
+                ),
+        )
+}
+
+fn physical_number(ink: u32, text: impl Into<SharedString>, weight: u16) -> Text {
+    label(text, 11.0, weight, ink)
+        .tabular_nums()
+        .text_right()
+        .number_of_lines(1)
+}
+
+fn archive_packets(tab: RsbTab, palette: Palette, columns: PhysicalColumns) -> View {
     let rows = computed(move || {
         tab.data.with(|data| {
             ArchiveRowSource::new(&data.document, data.edits.clone(), data.removed.clone())
@@ -564,70 +755,45 @@ fn archive_packets(tab: RsbTab, palette: Palette, narrow: bool, full: bool) -> V
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .child(file_table_header(tab, palette, narrow, full))
+        .child(file_table_header(tab, palette, columns))
         .child(
             restore_file_list(
                 tab,
                 live_rows(
                     move || indices.with(|indices| indices.len()),
-                    42.0,
+                    FILE_ROW_HEIGHT,
                     move |position| {
                         let index = indices.with(|indices| indices.get(position).copied());
                         let Some(row) = index.and_then(|i| rows.with(|rows| rows.get(i).cloned()))
                         else {
                             return view();
                         };
-                        let index = row.index;
-                        let name = row.name.clone();
-                        let target = RowSelection::Packet(index);
-                        let trigger = physical_row(tab, palette, target.clone(), 42.0)
+                        let target = RowSelection::Packet(row.index);
+                        let trigger = physical_row(tab, palette, target.clone(), columns)
                             .test_id("rsb-packet-row")
-                            .label(name.clone())
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .flex_1()
-                                    .items_center()
-                                    .gap(px(9.0))
-                                    .min_w(px(0.0))
-                                    .h_full()
-                                    .child(icon(
-                                        PACKAGE,
-                                        if row.error {
-                                            palette.error
-                                        } else {
-                                            palette.accent_text
-                                        },
-                                        18.0,
-                                    ))
-                                    .child(
-                                        view()
-                                            .min_w(px(0.0))
-                                            .child(
-                                                label(row.name, 12.0, 630, palette.ink)
-                                                    .number_of_lines(1),
-                                            )
-                                            .child(
-                                                label(row.subtitle, 10.0, 510, palette.muted)
-                                                    .number_of_lines(1),
-                                            ),
-                                    ),
-                            )
-                            .child((!narrow).then(|| column(palette, row.compression, 116.0)))
-                            .child((!narrow).then(|| column(palette, row.unpacked_size, 92.0)))
-                            .child(full.then(|| column(palette, row.stored_size, 74.0)))
-                            .child(full.then(|| column(palette, row.ratio, 58.0)))
-                            .child(
-                                action(palette, "导出 RSG", move || {
-                                    tab.export_packet(index, name.clone())
-                                })
-                                .w(px(77.0))
-                                .disabled(move || tab.busy()),
-                            );
+                            .label(row.name.clone())
+                            .child(physical_entry(
+                                palette,
+                                row.name,
+                                row.subtitle,
+                                if row.error {
+                                    FileBadge::BrokenPacket
+                                } else {
+                                    FileBadge::Packet
+                                },
+                            ));
+                        let trigger = columns.entry_cells(
+                            trigger,
+                            palette,
+                            row.compression,
+                            row.unpacked_size,
+                            row.stored_size,
+                            row.ratio,
+                        );
                         context::row(tab, palette, target, trigger)
                     },
                 ),
-                42.0,
+                FILE_ROW_HEIGHT,
                 located,
             )
             .test_id("rsb-packets"),
@@ -638,8 +804,7 @@ fn packet_files(
     tab: RsbTab,
     palette: Palette,
     packet: Arc<PacketDocument>,
-    narrow: bool,
-    full: bool,
+    columns: PhysicalColumns,
 ) -> View {
     let items = computed({
         let packet = packet.clone();
@@ -680,7 +845,7 @@ fn packet_files(
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .child(file_table_header(tab, palette, narrow, full))
+        .child(file_table_header(tab, palette, columns))
         .child(context::packet_list(
             tab,
             palette,
@@ -688,130 +853,130 @@ fn packet_files(
                 tab,
                 live_rows(
                     move || items.with(|items| items.len()),
-                    40.0,
+                    FILE_ROW_HEIGHT,
                     move |position| match items.with(|items| items.get(position).cloned()) {
                         Some(BrowserItem::Directory {
                             name,
                             path,
                             byte_len,
-                            ..
+                            file_count,
                         }) => {
                             let target = RowSelection::Directory(path);
-                            let row = physical_row(tab, palette, target.clone(), 40.0)
+                            let row = physical_row(tab, palette, target.clone(), columns)
                                 .label(name.clone())
                                 .test_id("rsb-packet-directory-row")
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(7.0))
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .h_full()
-                                        .child(icon(FOLDER, palette.accent_text, 17.0))
-                                        .child(
-                                            label(name, 12.0, 630, palette.ink).number_of_lines(1),
-                                        ),
-                                )
-                                .child((!narrow).then(|| column(palette, "文件夹", 116.0)))
-                                .child(
-                                    (!narrow)
-                                        .then(|| column(palette, format_bytes(byte_len), 92.0)),
-                                )
-                                .child(full.then(|| column(palette, "—", 74.0)))
-                                .child(full.then(|| column(palette, "—", 58.0)))
-                                .child(view().w(px(77.0)).flex_shrink_0());
+                                .child(physical_entry(
+                                    palette,
+                                    name,
+                                    format!("{file_count} 个文件"),
+                                    FileBadge::Directory,
+                                ));
+                            let row = columns.entry_cells(
+                                row,
+                                palette,
+                                "文件夹",
+                                format_bytes(byte_len),
+                                "—",
+                                "—",
+                            );
                             context::row(tab, palette, target, row)
                         }
                         Some(BrowserItem::File { name, file_index }) => {
                             let file = &packet.files[file_index];
-                            let tool_label = packet_file_tool(&file.path).map(|(_, title)| title);
                             let kind = file_kind(&file.path, file.is_part1);
                             let size = format_bytes(file.data.len() as u64);
                             let part = if file.is_part1 {
-                                "Part 1 resource"
+                                "Part 1 texture"
                             } else {
                                 "Part 0 resource"
                             };
-                            let open = tool_label.map(|title| {
-                                let packet = packet.clone();
-                                icon_action(palette, title, FOLDER, move || {
-                                    tab.open_packet_file(&packet, file_index)
-                                })
-                                .disabled(move || tab.busy())
-                                .test_id("rsb-open-packet-file")
-                            });
-                            let saved_name = name.clone();
-                            let packet = packet.clone();
                             let target = RowSelection::File(file_index);
-                            let row = physical_row(tab, palette, target.clone(), 40.0)
+                            let row = physical_row(tab, palette, target.clone(), columns)
                                 .label(name.clone())
                                 .test_id("rsb-packet-file-row")
-                                .child(
-                                    view()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .flex_row()
-                                        .gap(px(7.0))
-                                        .items_center()
-                                        .child(icon(FILE, palette.faint, 16.0))
-                                        .child(
-                                            view()
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .child(
-                                                    label(name, 12.0, 570, palette.ink)
-                                                        .number_of_lines(1),
-                                                )
-                                                .child(
-                                                    label(part, 10.0, 510, palette.muted)
-                                                        .number_of_lines(1),
-                                                ),
-                                        )
-                                        .child(open),
-                                )
-                                .child((!narrow).then(|| column(palette, kind, 116.0)))
-                                .child((!narrow).then(|| column(palette, size, 92.0)))
-                                .child(full.then(|| column(palette, "—", 74.0)))
-                                .child(full.then(|| column(palette, "—", 58.0)))
-                                .child(
-                                    action(palette, "导出文件", move || {
-                                        tab.export_file(
-                                            saved_name.clone(),
-                                            packet.clone(),
-                                            file_index,
-                                        )
-                                    })
-                                    .w(px(77.0))
-                                    .disabled(move || tab.busy()),
-                                );
+                                .child(physical_entry(
+                                    palette,
+                                    name,
+                                    part,
+                                    if file.is_part1 {
+                                        FileBadge::Texture
+                                    } else {
+                                        FileBadge::File
+                                    },
+                                ));
+                            let row = columns.entry_cells(row, palette, kind, size, "—", "—");
                             context::row(tab, palette, target, row)
                         }
                         None => view(),
                     },
                 ),
-                40.0,
+                FILE_ROW_HEIGHT,
                 located,
             )
             .test_id("rsb-packet-files"),
-            move || items.with(|items| items.len()) as f32 * 40.0,
+            move || items.with(|items| items.len()) as f32 * FILE_ROW_HEIGHT,
         ))
 }
 
-fn file_table_header(tab: RsbTab, palette: Palette, narrow: bool, full: bool) -> View {
-    table_header(
-        palette,
-        tab.packet_sort,
-        ["名称", "类型", "原始大小"],
-        narrow,
-        move || tab.reset_file_scroll(),
-    )
-    .child(full.then(|| column(palette, "压缩后", 74.0)))
-    .child(full.then(|| column(palette, "压缩率", 58.0)))
-    .child(view().w(px(77.0)).flex_shrink_0())
+fn file_table_header(tab: RsbTab, palette: Palette, columns: PhysicalColumns) -> View {
+    let sort_header = |title, key| {
+        let right = key == BrowserSortKey::Size;
+        button(title, move || {
+            tab.packet_sort.update(|sort| *sort = sort.toggled(key));
+            tab.reset_file_scroll();
+        })
+        .h_full()
+        .min_w(px(0.0))
+        .when(right, |v| v.justify_end())
+        .when(!right, |v| v.justify_start())
+        .gap(px(4.0))
+        .focusable(true)
+        .child(dynamic(move || {
+            let sort = tab.packet_sort.get();
+            let ink = if sort.key == key {
+                palette.accent_text
+            } else {
+                palette.muted
+            };
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child(label(title, 11.0, 600, ink))
+                .child(
+                    label(sort.indicator(key), 11.0, 600, ink)
+                        .w(px(10.0))
+                        .text_center(),
+                )
+        }))
+    };
+    columns
+        .grid()
+        .test_id("rsb-file-table-header")
+        .h(px(38.0))
+        .flex_shrink_0()
+        .bg(rgb(palette.control))
+        .border_b_1()
+        .border_color(rgb(palette.border))
+        .child(sort_header("名称", BrowserSortKey::Name))
+        .child(sort_header("类型", BrowserSortKey::Type))
+        .child(
+            (columns != PhysicalColumns::Phone)
+                .then(|| sort_header("原始大小", BrowserSortKey::Size)),
+        )
+        .child(
+            (columns == PhysicalColumns::Desktop)
+                .then(|| physical_number(palette.muted, "压缩后", 600)),
+        )
+        .child(physical_number(palette.muted, "压缩率", 600))
 }
 
-fn physical_row(tab: RsbTab, palette: Palette, target: RowSelection, height: f32) -> View {
+fn physical_row(
+    tab: RsbTab,
+    palette: Palette,
+    target: RowSelection,
+    columns: PhysicalColumns,
+) -> View {
     let down = target.clone();
     let press = target.clone();
     let select = target.clone();
@@ -820,28 +985,31 @@ fn physical_row(tab: RsbTab, palette: Palette, target: RowSelection, height: f32
             .with(|current| current.as_ref() == Some(&select))
     };
     let a11y = selected.clone();
-    let border = selected.clone();
-    row_layout(palette, height)
+    let hover = selected.clone();
+    columns
+        .grid()
+        .h(px(FILE_ROW_HEIGHT))
         .role(AccessibilityRole::Row)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .border_1()
-        .border_color(move || {
-            rgb(if border() {
-                palette.accent
-            } else {
-                palette.border
-            })
-        })
         .accessibility_state(move || AccessibilityState {
             selected: a11y(),
             ..Default::default()
         })
         .bg(move || {
-            rgb(if selected() {
-                palette.accent_soft
+            if selected() {
+                rgb(palette.accent_soft)
             } else {
-                palette.card
+                rgba(0)
+            }
+        })
+        .hover(move |style| {
+            style.bg(move || {
+                rgb(if hover() {
+                    palette.accent_soft
+                } else {
+                    palette.control
+                })
             })
         })
         .on_press_down(move |event: &PressEvent| tab.start_file_press(down.clone(), event))
@@ -952,7 +1120,7 @@ pub(super) fn column(palette: Palette, text: impl Into<SharedString>, width: f32
         .child(label(text, 11.0, 530, palette.muted).number_of_lines(1))
 }
 
-fn drawer_content(state: RsbWorkspace, palette: Palette) -> View {
+fn drawer_content(state: RsbWorkspace, palette: Palette, host_width: f32) -> View {
     view()
         .gap(px(8.0))
         .w_full()
@@ -964,6 +1132,10 @@ fn drawer_content(state: RsbWorkspace, palette: Palette) -> View {
             Some(
                 view()
                     .gap(px(6.0))
+                    .child(
+                        (!explorer && host_width <= 700.0)
+                            .then(|| file_panes::drawer_search(tab, palette, host_width)),
+                    )
                     .child(
                         action(palette, "保存 RSB", move || state.save(tab, false))
                             .test_id("rsb-save")
