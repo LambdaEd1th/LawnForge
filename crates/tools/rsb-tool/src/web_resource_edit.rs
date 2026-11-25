@@ -322,7 +322,7 @@ impl<'a> From<&'a UnpackedFile> for PackFileRef<'a> {
 }
 
 /// Worker entry for a batch of typed byte arrays, without copying each file
-/// into a serialized JSON or bincode buffer on the calling thread.
+/// into a serialized buffer on the calling thread.
 pub fn pack_wire_files(version: u32, flags: u32, files: JsValue) -> Result<Vec<u8>, String> {
     let files: Vec<PacketFile> =
         serde_wasm_bindgen::from_value(files).map_err(|error| error.to_string())?;

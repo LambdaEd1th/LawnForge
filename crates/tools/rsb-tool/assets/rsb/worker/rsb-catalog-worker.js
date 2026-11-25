@@ -1,7 +1,7 @@
 const scanner = (async () => {
-    const runtime = await import("./pkg/rsb_catalog_worker.js?v=6");
+    const runtime = await import("./pkg/rsb_catalog_worker.js?v=7");
     await runtime.default({
-        module_or_path: new URL("./pkg/rsb_catalog_worker_bg.wasm?v=6", import.meta.url),
+        module_or_path: new URL("./pkg/rsb_catalog_worker_bg.wasm?v=7", import.meta.url),
     });
     return new runtime.Scanner();
 })();
@@ -19,7 +19,12 @@ self.onmessage = async ({ data: { id, request } }) => {
                 break;
             case "packet": job.packet(...payload); break;
             case "warning": job.warning(payload); break;
-            case "finish": response = job.finish(payload); break;
+            case "finish":
+                if (!(payload instanceof Uint8Array)) {
+                    throw new Error("资源目录 Worker 未收到二进制数据");
+                }
+                response = job.finish(payload);
+                break;
             case "next": response = job.next_batch(); break;
             case "definition_add": job.definition_add(...payload); break;
             case "definition_apply": response = job.definition_apply(...payload); break;

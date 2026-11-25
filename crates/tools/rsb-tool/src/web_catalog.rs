@@ -2,7 +2,9 @@
 //! owns manifest decoding and the resource/directory index, not the UI thread.
 
 use crate::{
-    catalog::{self, BATCH_ROWS, CatalogBatch, CatalogData, CatalogHeader, CatalogInputs},
+    catalog::{
+        self, BATCH_ROWS, CatalogBatch, CatalogData, CatalogHeader, CatalogInputs, MAX_WIRE_BYTES,
+    },
     domain::ArchiveDocument,
     editing::{PacketEdits, RemovedPackets},
     loader::ArchiveSource,
@@ -16,7 +18,7 @@ use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue};
 
-pub(crate) const WORKER: &str = "./assets/rsb/worker/rsb-catalog-worker.js?v=6";
+pub(crate) const WORKER: &str = "./assets/rsb/worker/rsb-catalog-worker.js?v=7";
 
 /// Keep an immutable browser-owned copy of each selected manifest, not a
 /// potentially stale path and not another copy in the UI's Wasm heap.
@@ -215,5 +217,8 @@ async fn receive<T: DeserializeOwned>(
         .await?
         .dyn_into::<Uint8Array>()
         .map_err(|_| "资源目录 Worker 未返回二进制数据".to_string())?;
+    if bytes.length() as usize > MAX_WIRE_BYTES {
+        return Err("资源目录消息超过 128 MiB".into());
+    }
     catalog::decode(&bytes.to_vec())
 }

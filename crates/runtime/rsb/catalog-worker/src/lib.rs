@@ -88,8 +88,11 @@ impl Scanner {
         self.job.warning(message);
     }
 
-    pub fn finish(&mut self, bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
-        let inputs = catalog::decode(bytes)?;
+    pub fn finish(&mut self, bytes: Uint8Array) -> Result<Vec<u8>, JsValue> {
+        if bytes.length() as usize > catalog::MAX_WIRE_BYTES {
+            return Err("资源目录消息超过 128 MiB".into());
+        }
+        let inputs = catalog::decode(&bytes.to_vec())?;
         Ok(catalog::encode(&self.job.finish(inputs))?)
     }
 

@@ -476,6 +476,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3218,6 +3227,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "serde",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3666,7 +3685,6 @@ version = "0.2.0"
 dependencies = [
  "arboard",
  "base64 0.23.1",
- "bincode",
  "futures-channel",
  "gloo-timers",
  "image",
@@ -3675,6 +3693,7 @@ dependencies = [
  "pam_editor_core",
  "pam_editor_formats",
  "pollster",
+ "postcard",
  "rayon",
  "rfd",
  "rsb-archive",

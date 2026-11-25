@@ -6,12 +6,14 @@ use crate::{
         self, FileSizeMap, ManifestData, MappedResource, ResourceCatalog, ResourceLocation,
     },
 };
-use bincode::Options;
+use postcard::{Error, ser_flavors::Flavor};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeSet, io::Cursor, mem, vec::IntoIter};
 
 pub const BATCH_ROWS: usize = 2048;
-const MAX_WIRE_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_WIRE_BYTES: usize = 128 * 1024 * 1024;
+// This version belongs to the browser transport, not the RSB file format.
+const WIRE_HEADER: &[u8; 5] = b"RSBC\x01";
 
 #[derive(Serialize, Deserialize)]
 pub struct CatalogInputs {
@@ -124,26 +126,109 @@ impl CatalogJob {
     }
 }
 
+struct WireBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Flavor for WireBuffer {
+    type Output = Vec<u8>;
+
+    fn try_push(&mut self, byte: u8) -> postcard::Result<()> {
+        self.try_extend(&[byte])
+    }
+
+    fn try_extend(&mut self, chunk: &[u8]) -> postcard::Result<()> {
+        let len = self.bytes.len();
+        let needed = len
+            .checked_add(chunk.len())
+            .filter(|&size| size <= self.limit)
+            .ok_or(Error::SerializeBufferFull)?;
+        let capacity = self.bytes.capacity();
+        if needed > capacity {
+            // Grow amortized while writing, without requesting a buffer over
+            // the wire limit or doing a separate serialization size pass.
+            let next = capacity
+                .saturating_mul(2)
+                .max(256)
+                .max(needed)
+                .min(self.limit);
+            self.bytes
+                .try_reserve_exact(next - len)
+                .map_err(|_| Error::SerializeBufferFull)?;
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    fn finalize(self) -> postcard::Result<Self::Output> {
+        Ok(self.bytes)
+    }
+}
+
+fn encode_with_limit<T: Serialize>(value: &T, limit: usize) -> postcard::Result<Vec<u8>> {
+    let mut buffer = WireBuffer {
+        bytes: Vec::new(),
+        limit,
+    };
+    buffer.try_extend(WIRE_HEADER)?;
+    postcard::serialize_with_flavor(value, buffer)
+}
+
 pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
-    bincode::options()
-        .with_limit(MAX_WIRE_BYTES)
-        .serialize(value)
-        .map_err(|error| format!("资源目录编码失败：{error}"))
+    encode_with_limit(value, MAX_WIRE_BYTES).map_err(|error| match error {
+        Error::SerializeBufferFull => "资源目录消息超过 128 MiB 或内存不足".into(),
+        _ => format!("资源目录编码失败：{error}"),
+    })
 }
 
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
-    if bytes.len() as u64 > MAX_WIRE_BYTES {
+    decode_with_limit(bytes, MAX_WIRE_BYTES)
+}
+
+fn decode_with_limit<T: DeserializeOwned>(bytes: &[u8], limit: usize) -> Result<T, String> {
+    if bytes.len() > limit {
         return Err("资源目录消息超过 128 MiB".into());
     }
-    bincode::options()
-        .with_limit(MAX_WIRE_BYTES)
-        .deserialize(bytes)
-        .map_err(|error| format!("资源目录解码失败：{error}"))
+    let payload = bytes
+        .strip_prefix(WIRE_HEADER)
+        .ok_or("资源目录消息格式不匹配")?;
+    let (value, tail) =
+        postcard::take_from_bytes(payload).map_err(|error| format!("资源目录解码失败：{error}"))?;
+    if !tail.is_empty() {
+        return Err("资源目录消息含有多余数据".into());
+    }
+    Ok(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wire_size_limit_counts_the_header_and_rejects_oversize_frames() {
+        let value = "catalog row";
+        let limit = WIRE_HEADER.len() + 1 + value.len();
+        let bytes = encode_with_limit(&value, limit).unwrap();
+        assert_eq!(bytes.len(), limit);
+        assert_eq!(decode_with_limit::<String>(&bytes, limit).unwrap(), value);
+        assert_eq!(
+            encode_with_limit(&value, limit - 1),
+            Err(Error::SerializeBufferFull)
+        );
+        assert!(decode_with_limit::<String>(&bytes, limit - 1).is_err());
+    }
+
+    #[test]
+    fn wire_decode_rejects_other_versions_truncation_and_trailing_bytes() {
+        let mut frame = encode(&300_u16).unwrap();
+        let mut stale = frame.clone();
+        stale[WIRE_HEADER.len() - 1] ^= 1;
+        assert!(decode::<u16>(&stale).is_err());
+        assert!(decode::<u16>(&frame[..frame.len() - 1]).is_err());
+        frame.push(0);
+        assert!(decode::<u16>(&frame).is_err());
+    }
 
     #[test]
     fn external_manifests_add_mappings_without_overwriting_embedded_definitions() {
@@ -211,7 +296,8 @@ mod tests {
         );
         let mut job = CatalogJob::default();
         job.manifest("resources.json", manifest);
-        let mut header: CatalogHeader = decode(&encode(&job.finish(inputs())).unwrap()).unwrap();
+        let inputs: CatalogInputs = decode(&encode(&inputs()).unwrap()).unwrap();
+        let mut header: CatalogHeader = decode(&encode(&job.finish(inputs)).unwrap()).unwrap();
         assert!(header.data.catalog.rows.is_empty());
         assert!(header.data.tree.paths.is_empty());
         assert_eq!(header.row_count, expected.catalog.rows.len());

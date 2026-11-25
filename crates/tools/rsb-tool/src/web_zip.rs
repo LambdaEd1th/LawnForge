@@ -20,7 +20,7 @@ pub struct ZipClient {
 impl ZipClient {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
-            worker: WorkerClient::at("./assets/rsb/worker/rsb-zip-worker.js?v=6")?,
+            worker: WorkerClient::at("./assets/rsb/worker/rsb-zip-worker.js?v=7")?,
             scratch: Scratch::new(),
             opened: false,
         })
