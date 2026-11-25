@@ -447,7 +447,9 @@ impl Workspace {
 
     pub fn rename(self, tab: Tab, target: &Target, name: String) {
         let result = self.edit(tab, |doc| doc.rename(target, &name));
-        if result.is_ok() {
+        // Renaming one PAK entry keeps its index; preserve its inspector and
+        // don't let the next Extract silently fall back to the entire archive.
+        if result.is_ok() && !matches!((self.kind, target), (Kind::Pak, Target::Entry(_))) {
             self.adjust_dir(tab, target);
         }
         self.apply_dialog(result, "名称已更新 · 尚未保存");

@@ -158,8 +158,6 @@ async function pak(page, h) {
   await h.row('config.txt').click();
   await h.inspector.getByText('1970-01-01 00:00:00', { exact: true }).waitFor();
   await h.capture('pak-loaded');
-  await h.pick(h.button('替换', h.inspector), payload('replacement.txt', changed));
-  await h.id('archive-dirty-tab').waitFor();
 
   // The row menu must operate on the right-clicked file, not an old selection.
   await h.row('sample.rton').click();
@@ -171,6 +169,16 @@ async function pak(page, h) {
   await h.dialog.getByRole('textbox', { name: '新名称', exact: true }).fill('renamed.txt');
   await h.submit();
   await h.row('renamed.txt').waitFor();
+  // Without reselecting the renamed entry, toolbar Extract must not fall back
+  // to the whole archive, and the inspector must still target the same file.
+  await h.drawer(true);
+  const renamed = zipEntries(await h.download(h.button('提取', h.panel), 'sample-extracted.zip'));
+  assert.deepEqual([...renamed], [['assets/renamed.txt', Buffer.from('original config')]]);
+  await h.drawer(false);
+  await h.inspector.getByText('assets/renamed.txt', { exact: true }).waitFor();
+  await h.pick(h.button('替换', h.inspector), payload('replacement.txt', changed));
+  await h.status.getByText('已使用 replacement.txt 替换条目 · 尚未保存', { exact: true }).waitFor();
+  await h.id('archive-dirty-tab').waitFor();
 
   await h.row('sample.rton').dblclick();
   const rton = page.getByTestId('rton-workspace');
