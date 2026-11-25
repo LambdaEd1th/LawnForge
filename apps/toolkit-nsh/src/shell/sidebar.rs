@@ -1,10 +1,17 @@
 //! The docked navigation and compact overlay share a mounted, scrollable list.
-use nsh_core::{AccessibilityCurrent, keymap::Keystroke, prelude::*};
+use nsh_core::{
+    AccessibilityCurrent, LayoutCurve, LayoutTransition, animation::Easing, keymap::Keystroke,
+    prelude::*,
+};
 
 use super::{Shell, available, route_label};
 use crate::{i18n::I18n, navigation::AppRoute, settings, tool_registry::TOOLS, ui::Palette};
 
 pub(super) const DOCKED_WIDTH: f32 = 256.0;
+const SLIDE_MS: f32 = 420.0;
+const SLIDE_CURVE: [f32; 4] = [0.38, 1.21, 0.22, 1.0];
+const FADE_MS: f32 = 240.0;
+const BACKDROP_MS: f32 = 220.0;
 const LIBRARIES: usize = TOOLS.len() + 1;
 const ABOUT: usize = LIBRARIES + 1;
 const ENTRIES: usize = ABOUT + 1;
@@ -22,6 +29,7 @@ fn route_at(index: usize) -> AppRoute {
 pub(super) struct Focus {
     pub(super) trigger: ElementRef,
     pub(super) sidebar: ElementRef,
+    pub(super) content: ElementRef,
     rows: [ElementRef; ENTRIES],
     scroll: ElementRef,
     offset: Signal<f32>,
@@ -33,6 +41,7 @@ impl Focus {
         Self {
             trigger: element_ref(),
             sidebar: element_ref(),
+            content: element_ref(),
             rows: std::array::from_fn(|_| element_ref()),
             scroll: element_ref(),
             offset: signal(0.0),
@@ -66,6 +75,15 @@ impl Focus {
     pub(super) fn dismiss(self, shell: Shell) {
         shell.sidebar.set(Some(false));
         self.restore(shell);
+    }
+
+    pub(super) fn animate_content_inset(self) {
+        // Move the workspace frame with the dock without rebuilding the
+        // workspace at each intermediate width.
+        self.content.animate_layout(LayoutTransition::new(
+            LayoutCurve::Bezier(SLIDE_CURVE),
+            SLIDE_MS,
+        ));
     }
 
     fn restore(self, shell: Shell) {
@@ -113,16 +131,54 @@ pub(super) fn overlay_keys() -> KeyCapture {
     }))
 }
 
-pub(super) fn backdrop(shell: Shell, top: f32) -> View {
+pub(super) fn backdrop(
+    shell: Shell,
+    open: Memo<bool>,
+    compact: Memo<bool>,
+    narrow: Memo<bool>,
+) -> View {
     let focus = shell.nav_focus;
+    let active = computed(move || open.get() && compact.get());
+    let visible = signal(active.get_untracked());
+    let opacity = animated_value(if active.get_untracked() { 1.0 } else { 0.0 });
+    let previous = stored(active.get_untracked());
+    effect(move || {
+        let show = active.get();
+        let changed = previous.replace(show) != show;
+        if reduce_motion() {
+            opacity.set(if show { 1.0 } else { 0.0 });
+            visible.set(show);
+        } else if changed {
+            visible.set(true);
+            let end = opacity.timing(if show { 1.0 } else { 0.0 }, BACKDROP_MS, Easing::EASE);
+            if !show {
+                drop(spawn(async move {
+                    if end.await && !active.get_untracked() {
+                        visible.set(false);
+                    }
+                }));
+            }
+        }
+    });
+
     view()
         .test_id("toolkit-nav-backdrop")
         .absolute()
         .z_index(1)
-        .top(px(top))
+        .top(move || px(24.0 + super::topbar_height(narrow.get())))
         .bottom_0()
         .left_0()
         .right_0()
+        .bind_opacity(&opacity)
+        .style_with(move |style| {
+            if visible.get() {
+                style
+            } else {
+                style.invisible()
+            }
+        })
+        .pointer_events(move || pointer_events(active.get()))
+        .accessibility_elements_hidden(move || !active.get())
         .bg(rgba(0x0d161443))
         .backdrop_blur(px(3.0))
         .role(AccessibilityRole::Button)
@@ -130,31 +186,85 @@ pub(super) fn backdrop(shell: Shell, top: f32) -> View {
             SharedString::from(I18n::new(shell.locale.get()).t("sidebar-close-navigation"))
         })
         .focusable(false)
-        .on_press(move || focus.dismiss(shell))
+        .on_press(move || {
+            if active.get_untracked() {
+                focus.dismiss(shell);
+            }
+        })
+}
+
+fn pointer_events(enabled: bool) -> PointerEvents {
+    if enabled {
+        PointerEvents::Auto
+    } else {
+        PointerEvents::None
+    }
 }
 
 pub(super) fn panel(shell: Shell, open: Memo<bool>, compact: Memo<bool>, width: Memo<f32>) -> View {
     let focus = shell.nav_focus;
     let keys = overlay_keys();
+    let rail_width = computed(move || {
+        if compact.get() {
+            (width.get() - 34.0).clamp(0.0, 280.0)
+        } else {
+            DOCKED_WIDTH
+        }
+    });
+    let shown = open.get_untracked();
+    let visible = signal(shown);
+    let previous = stored(shown);
+    let slide = animated_value(if shown { 0.0 } else { 1.0 });
+    let opacity = animated_value(if shown { 1.0 } else { 0.0 });
+    let distance = animated_value(-rail_width.get_untracked() - 12.0);
+    // Let a breakpoint resize change the travel, not restart the animation.
+    effect(move || distance.set(-rail_width.get() - 12.0));
+    effect(move || {
+        let show = open.get();
+        let changed = previous.replace(show) != show;
+        let x = if show { 0.0 } else { 1.0 };
+        let alpha = if show { 1.0 } else { 0.0 };
+        if reduce_motion() {
+            slide.set(x);
+            opacity.set(alpha);
+            visible.set(show);
+        } else if changed {
+            visible.set(true);
+            let [x1, y1, x2, y2] = SLIDE_CURVE;
+            let end = slide.timing(x, SLIDE_MS, Easing::Bezier(x1, y1, x2, y2));
+            drop(opacity.timing(alpha, FADE_MS, Easing::EASE));
+            if !show {
+                drop(spawn(async move {
+                    if end.await && !open.get_untracked() {
+                        visible.set(false);
+                    }
+                }));
+            }
+        }
+    });
     view()
         .test_id("toolkit-sidebar")
         .element_ref(&focus.sidebar)
         .role(AccessibilityRole::Navigation)
         .label(move || SharedString::from(I18n::new(shell.locale.get()).t("sidebar-navigation")))
         .accessibility_elements_hidden(move || !open.get())
-        .style_with(move |style| if open.get() { style } else { style.invisible() })
+        // The closing rail may remain painted but never takes clicks or Tab.
+        .style_with(move |style| {
+            if visible.get() {
+                style
+            } else {
+                style.invisible()
+            }
+        })
+        .pointer_events(move || pointer_events(open.get()))
+        .bind_translate_x(&slide.mul(&distance))
+        .bind_opacity(&opacity)
         .absolute()
         .z_index(2)
         .top(px(88.0))
         .bottom(px(12.0))
         .left(px(12.0))
-        .w(move || {
-            px(if compact.get() {
-                (width.get() - 34.0).clamp(0.0, 280.0)
-            } else {
-                DOCKED_WIDTH
-            })
-        })
+        .w(move || px(rail_width.get()))
         .min_h(px(0.0))
         .overflow_hidden()
         .rounded(px(28.0))
@@ -192,17 +302,13 @@ pub(super) fn panel(shell: Shell, open: Memo<bool>, compact: Memo<bool>, width: 
                 .child(
                     view()
                         .gap(px(20.0))
-                        .child(group(shell, "nav-overview").child(row(shell, compact, 0)))
-                        .child(
-                            group(shell, "nav-workspaces").children(
-                                (1..=TOOLS.len()).map(|index| row(shell, compact, index)),
-                            ),
-                        )
-                        .child(
-                            group(shell, "nav-developer").children(
-                                [LIBRARIES, ABOUT].map(|index| row(shell, compact, index)),
-                            ),
-                        ),
+                        .child(group(shell, "nav-overview").child(row(shell, open, compact, 0)))
+                        .child(group(shell, "nav-workspaces").children(
+                            (1..=TOOLS.len()).map(|index| row(shell, open, compact, index)),
+                        ))
+                        .child(group(shell, "nav-developer").children(
+                            [LIBRARIES, ABOUT].map(|index| row(shell, open, compact, index)),
+                        )),
                 ),
         )
 }
@@ -222,7 +328,7 @@ fn group(shell: Shell, key: &'static str) -> View {
     )
 }
 
-fn row(shell: Shell, compact: Memo<bool>, index: usize) -> View {
+fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize) -> View {
     let route = route_at(index);
     let (slug, glyph, glyph_size, experimental) = match index {
         0 => ("home", "⌂", 13.0, false),
@@ -265,9 +371,12 @@ fn row(shell: Shell, compact: Memo<bool>, index: usize) -> View {
             current: active().then_some(AccessibilityCurrent::Page),
             ..Default::default()
         })
-        .focusable(true)
+        .focusable(move || open.get())
         .disabled(!available(route))
         .on_press(move || {
+            if !open.get_untracked() {
+                return;
+            }
             shell.open(route);
             if compact.get_untracked() {
                 focus.restore(shell);

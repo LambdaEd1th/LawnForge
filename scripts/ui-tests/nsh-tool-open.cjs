@@ -133,7 +133,8 @@ async function check(engine) {
     };
 
     async function route(name) {
-      if (!await id('toolkit-sidebar').isVisible()) await id('toolkit-nav-toggle').click();
+      const toggle = id('toolkit-nav-toggle');
+      if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
       await button(name, id('toolkit-sidebar')).click();
     }
     async function download(trigger, name) {
@@ -144,7 +145,6 @@ async function check(engine) {
       return readFile(await file.path());
     }
 
-    await id('toolkit-sidebar').waitFor();
     await route('RSB Archive');
     const pending = page.waitForEvent('filechooser');
     await id('rsb-open').click();

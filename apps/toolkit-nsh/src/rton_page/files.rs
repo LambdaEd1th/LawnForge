@@ -283,6 +283,11 @@ pub(super) fn panel(
 ) -> impl IntoElement {
     #[cfg(target_arch = "wasm32")]
     let _tab_scope = stored(web_tab_scope::TabScope::install());
+    let motion = crate::sheet_motion::SheetMotion::open(if width.get_untracked() <= 720.0 {
+        crate::sheet_motion::Edge::Bottom
+    } else {
+        crate::sheet_motion::Edge::Left
+    });
     let items = computed(move || state.file_list(I18n::new(locale.get())));
     let needle = computed(move || panel.query.with(|text| text.trim().to_lowercase()));
     let filtered = computed(move || {
@@ -335,6 +340,7 @@ pub(super) fn panel(
             }
         });
         let sheet = island(palette)
+            .bind_motion(&motion.panel)
             .test_id("rton-file-sheet")
             .absolute()
             .left_0()
@@ -513,6 +519,7 @@ pub(super) fn panel(
                     .bottom(px(12.0))
                     .child(
                         view()
+                            .bind_motion(&motion.backdrop)
                             .test_id("rton-file-sheet-backdrop")
                             .absolute()
                             .inset_0()

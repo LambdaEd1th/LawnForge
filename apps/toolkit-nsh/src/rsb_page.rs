@@ -34,6 +34,7 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
     let narrow = width <= 700.0;
     let page = view()
         .test_id("rsb-workspace")
+        .element_ref(&state.drawer.content_ref())
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))

@@ -123,6 +123,9 @@ async function checkPosition(browser) {
       await openTool(page, name);
       const handle = id(workspace).getByTestId('tool-drawer-handle');
       await handle.waitFor();
+      // Route selection closes the docked navigation and moves the workspace.
+      // A coordinate captured midway through that transition can miss the handle.
+      await id('toolkit-sidebar').waitFor({ state: 'hidden' });
       await settle();
       return handle;
     };
@@ -193,7 +196,8 @@ async function check(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
     ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'en-US' });
+    // Motion timing and intermediate poses are covered by nsh-motion.cjs.
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'en-US', reducedMotion: 'reduce' });
     page.setDefaultTimeout(12_000);
     const failures = [];
     page.on('pageerror', error => failures.push(error.message));

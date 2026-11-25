@@ -131,6 +131,17 @@ fn mode_select(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                     .border_color(rgb(palette.border))
                     .bg(rgb(palette.card))
                     .shadow_lg()
+                    .transition()
+                    .duration(160.0)
+                    .ease_bezier(0.38, 1.21, 0.22, 1.0)
+            })
+            .popup_starting_style(|style| style.opacity(0.0).translate_y(px(-5.0)).scale(0.98))
+            .popup_ending_style(|style| {
+                style
+                    .opacity(0.0)
+                    .transition_opacity()
+                    .duration(150.0)
+                    .ease_bezier(0.25, 0.1, 0.25, 1.0)
             })
             .trigger(
                 card(palette, 9.0)

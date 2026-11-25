@@ -516,6 +516,39 @@ test("keeps the native RTON code editor and undo history on navigation", async (
   await app.waitFor("text:abc中文");
 });
 
+test("cancels and discards a dirty RTON tab from the native unsaved dialog", async () => {
+  const app = await open(".", { locale: "en-US" });
+  const editor = "id:rton-code-editor-1";
+  const tab = "id:rton-tab-1";
+  const dialog = "id:rton-unsaved-dialog";
+  const content = "value: keep this until discarded";
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  await app.press("id:rton-new-menu");
+  await app.press("id:rton-new-yaml");
+  await app.type(editor, content);
+  await app.waitUntil(() => app.value(editor) === content);
+  const close = app.shows("label:Close tab untitled-1.yaml")
+    ? "label:Close tab untitled-1.yaml" : "label:关闭标签 untitled-1.yaml";
+
+  // Enter activates the initially focused Cancel button, then Escape cancels
+  // through the platform's modal dismissal path on the next opening.
+  for (const key of ["enter", "escape"]) {
+    await app.press(close);
+    await app.waitFor(dialog);
+    await app.keyboard.press(key);
+    await app.waitFor(dialog, { state: "gone" });
+    await app.waitFor(tab);
+    expect(app.value(editor)).toBe(content);
+  }
+
+  await app.press(close);
+  await app.waitFor(dialog);
+  await app.press(app.shows("label:Discard and close") ? "label:Discard and close" : "label:放弃并关闭");
+  await app.waitFor(dialog, { state: "gone" });
+  await app.waitFor(tab, { state: "gone" });
+});
+
 // NSH's native IME driver uses AppKit's NSTextInputClient; GTK does
 // not expose this operation to nsh/test.
 const appKitTest = platform === "macos" ? test : test.skip;

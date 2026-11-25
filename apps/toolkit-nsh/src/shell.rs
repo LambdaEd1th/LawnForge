@@ -278,16 +278,19 @@ pub(crate) fn shell() -> impl IntoElement {
         }
     });
     let open = computed(move || shell.sidebar.get().unwrap_or(!compact.get()));
+    let docked = computed(move || open.get() && !compact.get());
+    let previous_docked = stored(docked.get_untracked());
+    effect(move || {
+        let docked = docked.get();
+        if previous_docked.replace(docked) != docked && !reduce_motion() {
+            shell.nav_focus.animate_content_inset();
+        }
+    });
     let content_width = computed(move || {
         if narrow.get() {
             width.get()
         } else {
-            width.get()
-                - if open.get() && !compact.get() {
-                    292.0
-                } else {
-                    24.0
-                }
+            width.get() - if docked.get() { 292.0 } else { 24.0 }
         }
     });
     let rton_active = computed(move || shell.route.get() == AppRoute::Rton);
@@ -335,10 +338,7 @@ pub(crate) fn shell() -> impl IntoElement {
                 narrow.get(),
             )
         }))
-        .child(dynamic(move || {
-            (open.get() && compact.get())
-                .then(|| sidebar::backdrop(shell, 24.0 + topbar_height(narrow.get())))
-        }))
+        .child(sidebar::backdrop(shell, open, compact, narrow))
         // Keep the sidebar before workspaces in the desktop's reading and Tab
         // order, but above them in the compact overlay's visual order.
         .child(sidebar::panel(shell, open, compact, width))
@@ -347,15 +347,23 @@ pub(crate) fn shell() -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.0))
                 .flex_row()
-                .gap(px(12.0))
                 .z_index(0)
                 .mx(move || px(if narrow.get() { -12.0 } else { 0.0 }))
-                .child(dynamic(move || {
-                    (open.get() && !compact.get())
-                        .then(|| view().w(px(sidebar::DOCKED_WIDTH)).flex_shrink_0())
-                }))
                 .child(
                     view()
+                        .w(move || {
+                            px(if docked.get() {
+                                sidebar::DOCKED_WIDTH + 12.0
+                            } else {
+                                0.0
+                            })
+                        })
+                        .flex_shrink_0(),
+                )
+                .child(
+                    view()
+                        .element_ref(&shell.nav_focus.content)
+                        .test_id("toolkit-content")
                         .flex_1()
                         .min_w(px(0.0))
                         .min_h(px(0.0))

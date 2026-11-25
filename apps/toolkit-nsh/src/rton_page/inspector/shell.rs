@@ -1,10 +1,13 @@
 use nsh_core::{keymap::Keystroke, prelude::*};
 
-use crate::ui::{Palette, island};
+use crate::{
+    sheet_motion::SheetMotion,
+    ui::{Palette, island},
+};
 
 pub(super) fn overlay(
     palette: Palette,
-    width: f32,
+    (width, motion): (f32, SheetMotion),
     title: String,
     open: Signal<bool>,
     first_tab: ElementRef,
@@ -15,6 +18,7 @@ pub(super) fn overlay(
     let [left, top] = crate::shell::drawer_workspace_origin(untracked(window).width.0, width);
     let dismiss = move || open.set(false);
     let sheet = island(palette)
+        .bind_motion(&motion.panel)
         .test_id("rton-inspector-sheet")
         .absolute()
         .right_0()
@@ -70,6 +74,7 @@ pub(super) fn overlay(
                 .bottom(px(12.0))
                 .child(
                     view()
+                        .bind_motion(&motion.backdrop)
                         .test_id("rton-inspector-backdrop")
                         .absolute()
                         .inset_0()

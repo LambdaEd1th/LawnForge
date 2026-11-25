@@ -13,6 +13,7 @@ use rton_editor_core::{TextFormat, WorkerEditorMode};
 use crate::{
     i18n::RtonI18n as I18n,
     rton_workspace::{RtonTab, RtonWorkspace, Surface, mode_name, text_mode},
+    sheet_motion::LEGACY_SPRING,
     ui::{Palette, button, card, icon, label},
 };
 
@@ -67,6 +68,7 @@ pub(crate) fn rton_page(
     watch_drops(state, locale);
     let page = view()
         .test_id("rton-workspace")
+        .element_ref(&state.drawer.content_ref())
         .style_with(move |style| {
             if shown.get() {
                 style.flex().flex_col()
@@ -93,6 +95,11 @@ pub(crate) fn rton_page(
                 .filter_map(|key| Keystroke::parse_with(key, false).ok()),
         ))
         .on_key_down(move |event: &KeyEvent| {
+            // Escape on the unsaved-changes Modal goes through its cancel
+            // event. Clearing here would cut the modal's exit short.
+            if state.pending_close.get_untracked().is_some() {
+                return;
+            }
             if state.pending_file_removal.get_untracked().is_some() {
                 if event.key.as_str() == "Escape" {
                     state.pending_file_removal.set(None);
@@ -104,14 +111,12 @@ pub(crate) fn rton_page(
                 "s" | "S" if command => state.save(None, localize()),
                 "f" | "F" if command => state.search_open.set(true),
                 "Escape" => {
-                    if state.pending_close.get().is_some() {
-                        state.pending_close.set(None);
-                    } else if state.files_open.get() {
+                    if state.files_open.get() {
                         state.files_open.set(false);
                     } else if state.index_open.get() {
                         state.index_open.set(false);
                     } else if state.drawer.open.get() {
-                        state.drawer.open.set(false);
+                        state.drawer.dismiss();
                     } else if state.new_open.get() {
                         state.new_open.set(false);
                     } else {
@@ -950,48 +955,111 @@ fn discard_dialog(
     palette: Palette,
     i18n: I18n,
 ) -> impl IntoElement {
+    let title = i18n.t("unsaved-changes-title");
+    let cancel_button = element_ref();
+    let closing = signal(false);
+    let fade = animated_value(1.0);
+    let entrance = motion().entering(
+        MotionSpec::new(KeyframeTiming::new(220.0).easing(LEGACY_SPRING))
+            .values(MotionChannel::Opacity, [0.0, 1.0])
+            .values(MotionChannel::TranslateY, [14.0, 0.0])
+            .values(MotionChannel::Scale, [0.975, 1.0]),
+    );
+    let close = move |discard: bool| {
+        if closing.get_untracked() || state.pending_close.get_untracked() != Some(tab) {
+            return;
+        }
+        closing.set(true);
+        let finish = move || {
+            if state.pending_close.get_untracked() != Some(tab) {
+                return;
+            }
+            if discard {
+                state.close(tab);
+            } else {
+                state.pending_close.set(None);
+            }
+        };
+        if reduce_motion() {
+            finish();
+        } else {
+            let end = fade.timing(0.0, 150.0, Easing::EASE);
+            // The task belongs to this modal's lifetime. Replacing its pending
+            // tab cancels this exit instead of applying a stale discard.
+            drop(spawn(async move {
+                end.await;
+                finish();
+            }));
+        }
+    };
     nsh_core::element::modal()
         .animation(ModalAnimation::None)
-        .close_on_escape(true)
-        .on_cancel(move || state.pending_close.set(None))
-        .bg(rgba(0x00000066))
-        .items_center()
-        .justify_center()
-        .px(px(12.0))
+        .pointer_events(PointerEvents::Auto)
+        .role(AccessibilityRole::AlertDialog)
+        .label(title.clone())
+        // Let the platform report the Escape, but leave the modal mounted
+        // while its own opacity is animated.
+        .close_on_escape(false)
+        .close_on_backdrop_press(false)
+        .on_cancel(move || close(false))
+        .on_open(move || cancel_button.focus())
         .child(
-            card(palette, 20.0)
-                .max_w(px(420.0))
-                .p(px(20.0))
-                .gap(px(10.0))
-                .child(label(
-                    i18n.t("unsaved-changes-title"),
-                    16.0,
-                    720,
-                    palette.ink,
-                ))
-                .child(label(
-                    i18n.t_args("unsaved-changes-description", &[("name", tab.name.get())]),
-                    13.0,
-                    550,
-                    palette.muted,
-                ))
+            view()
+                .test_id("rton-unsaved-layer")
+                .absolute()
+                .inset_0()
+                .bind_opacity(&fade)
+                .items_center()
+                .justify_center()
+                .px(px(12.0))
                 .child(
                     view()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .justify_end()
-                        .child(control(
-                            palette,
-                            i18n.t("unsaved-changes-cancel"),
-                            false,
-                            move || state.pending_close.set(None),
+                        .test_id("rton-unsaved-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(0x00000066))
+                        .focusable(false)
+                        .on_press(move || close(false)),
+                )
+                .child(
+                    card(palette, 20.0)
+                        .test_id("rton-unsaved-dialog")
+                        .bind_motion(&entrance)
+                        .max_w(px(420.0))
+                        .p(px(20.0))
+                        .gap(px(10.0))
+                        .child(label(title, 16.0, 720, palette.ink))
+                        .child(label(
+                            i18n.t_args("unsaved-changes-description", &[("name", tab.name.get())]),
+                            13.0,
+                            550,
+                            palette.muted,
                         ))
-                        .child(control(
-                            palette,
-                            i18n.t("unsaved-changes-discard"),
-                            true,
-                            move || state.close(tab),
-                        )),
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .justify_end()
+                                .child(
+                                    control(
+                                        palette,
+                                        i18n.t("unsaved-changes-cancel"),
+                                        false,
+                                        move || close(false),
+                                    )
+                                    .element_ref(&cancel_button)
+                                    .disabled(move || closing.get()),
+                                )
+                                .child(
+                                    control(
+                                        palette,
+                                        i18n.t("unsaved-changes-discard"),
+                                        true,
+                                        move || close(true),
+                                    )
+                                    .disabled(move || closing.get()),
+                                ),
+                        ),
                 ),
         )
 }

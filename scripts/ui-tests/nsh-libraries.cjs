@@ -27,7 +27,8 @@ async function test(browser) {
     const toolbar = id('toolkit-topbar');
     await toolbar.waitFor();
     const sidebar = id('toolkit-sidebar');
-    if (!(await sidebar.isVisible())) await id('toolkit-nav-toggle').click();
+    const toggle = id('toolkit-nav-toggle');
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
     const translated = locale === 'zh-CN';
     await sidebar.getByRole('button', { name: translated ? '格式库' : 'Libraries', exact: true }).click();
     const libraries = id('toolkit-libraries');

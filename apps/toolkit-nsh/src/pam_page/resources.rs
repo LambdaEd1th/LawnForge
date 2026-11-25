@@ -1,6 +1,9 @@
 use nsh_core::{element::modal, keymap::Keystroke, prelude::*};
 
-use crate::pam_workspace::ResourceSheet;
+use crate::{
+    pam_workspace::ResourceSheet,
+    sheet_motion::{Edge, SheetMotion},
+};
 
 use super::{Locale, Palette, PamWorkspace, X, action, button, icon, label, tr};
 
@@ -88,7 +91,16 @@ pub(super) fn layer(
     let loaded = computed(move || state.active.get().is_some());
     dynamic(move || {
         let kind = state.resource_sheet.get()?;
-        Some(sheet(state, palette, width, locale, kind, loaded.get()))
+        let motion = SheetMotion::open(if untracked(window).width.0 <= 720.0 {
+            Edge::Bottom
+        } else if kind == ResourceSheet::Images {
+            Edge::Left
+        } else {
+            Edge::Right
+        });
+        Some(dynamic(move || {
+            sheet(state, palette, width, locale, kind, loaded.get(), motion)
+        }))
     })
 }
 
@@ -99,6 +111,7 @@ fn sheet(
     locale: Locale,
     kind: ResourceSheet,
     loaded: bool,
+    motion: SheetMotion,
 ) -> Modal {
     #[cfg(target_arch = "wasm32")]
     let _focus_scope = {
@@ -143,6 +156,7 @@ fn sheet(
         },
     };
     let pane = view()
+        .bind_motion(&motion.panel)
         .absolute()
         .bottom_0()
         .min_w(px(0.0))
@@ -245,6 +259,7 @@ fn sheet(
                 .bottom(px(if compact { 7.0 } else { 12.0 }))
                 .child(
                     view()
+                        .bind_motion(&motion.backdrop)
                         .absolute()
                         .inset_0()
                         .test_id("pam-resource-backdrop")

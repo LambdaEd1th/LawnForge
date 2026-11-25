@@ -56,11 +56,12 @@ async function check(engine) {
     const search = id('rsb-patch-search').locator('input');
 
     const route = async name => {
-      if (!await id('toolkit-sidebar').isVisible()) await id('toolkit-nav-toggle').click();
+      const toggle = id('toolkit-nav-toggle');
+      if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
       await button(name, id('toolkit-sidebar')).click();
     };
     const drawer = async name => {
-      if (!await panel.isVisible()) await handle.click();
+      if (await handle.getAttribute('aria-expanded') !== 'true') await handle.click();
       await button(name, panel).click();
     };
     const pick = async (trigger, file) => {

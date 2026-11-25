@@ -6,8 +6,9 @@ use std::{
     time::Duration,
 };
 
-use nsh_base::{SelectItem, SelectValue, editor, select, tab, tabs, toggle};
+use nsh_base::{SelectEvent, SelectItem, SelectValue, editor, select, tab, tabs, toggle};
 use nsh_core::{
+    animation::Easing,
     element::{ElementRef, Style, StyleRefinement, after_answer, element_ref, modal},
     keymap::Keystroke,
     platform::HttpRequest,
@@ -65,6 +66,8 @@ pub(crate) struct Settings {
     update: Signal<Update>,
     close_button: ElementRef,
     tail_buttons: [ElementRef; 4],
+    panel_progress: AnimatedValue,
+    backdrop_opacity: AnimatedValue,
     owner: Owner,
 }
 
@@ -79,6 +82,8 @@ impl Settings {
             update: signal(Update::Idle),
             close_button: element_ref(),
             tail_buttons: std::array::from_fn(|_| element_ref()),
+            panel_progress: animated_value(1.0),
+            backdrop_opacity: animated_value(1.0),
             owner: Owner::current(),
         }
     }
@@ -91,11 +96,27 @@ impl Settings {
         if self.page.get_untracked() == Page::Logs {
             self.refresh_logs();
         }
+        if reduce_motion() {
+            self.panel_progress.set(1.0);
+            self.backdrop_opacity.set(1.0);
+        } else {
+            // These values belong to Settings rather than its view. A
+            // language or palette change while open must not replay entry.
+            self.panel_progress.set(0.0);
+            self.backdrop_opacity.set(0.0);
+            drop(
+                self.panel_progress
+                    .timing(1.0, 200.0, Easing::Bezier(0.16, 1.0, 0.3, 1.0)),
+            );
+            drop(self.backdrop_opacity.timing(1.0, 150.0, Easing::EASE));
+        }
         self.visible.set(true);
         self.focus_after_commit(true, self.close_button);
     }
 
     fn dismiss(self) {
+        self.panel_progress.stop();
+        self.backdrop_opacity.stop();
         self.visible.set(false);
         self.focus_after_commit(false, self.trigger);
     }
@@ -229,12 +250,25 @@ pub(crate) fn panel(
         .close_on_escape(true)
         .close_on_backdrop_press(true)
         .on_cancel(move || state.dismiss())
-        .bg(rgba(0x00000059))
         .items_center()
         .justify_center()
         .p(px(if narrow { 12.0 } else { 16.0 }))
         .child(
+            view()
+                .test_id("toolkit-settings-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x00000059))
+                .bind_opacity(&state.backdrop_opacity)
+                .focusable(false)
+                .accessibility_elements_hidden(true)
+                .on_press(move || state.dismiss()),
+        )
+        .child(
             card(palette, if narrow { 24.0 } else { 28.0 })
+                .bind_opacity(&state.panel_progress)
+                .bind_translate_y(&state.panel_progress.mul(-10.0).add(10.0))
+                .bind_scale(&state.panel_progress.mul(0.05).add(0.95))
                 .w_full()
                 .max_w(px(448.0))
                 .h(move || {
@@ -567,17 +601,38 @@ fn update_badge(state: Settings, palette: Palette, update: &Update, name: String
         .disabled_style(|s| s.opacity(0.72))
         .when(available, |v| v.role(AccessibilityRole::Link))
         .when(!checking, |v| state.last_tab_stop(v, FocusTail::Update))
-        .child(checking.then(|| icon("M12 2a10 10 0 1 1-10 10", color, 9.0)))
+        .child(checking.then(|| {
+            let ring = view()
+                .w(px(9.0))
+                .h(px(9.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .border(px(1.5))
+                .border_color(rgba((color << 8) | 0x40))
+                .border_t_color(rgb(color));
+            if reduce_motion() {
+                ring
+            } else {
+                ring.animation(KeyframeAnimation::new(Keyframes::Spin).duration(700.0))
+            }
+        }))
         .child(label(name, 10.5, 750, color))
         .child(available.then(|| icon("M6 18 18 6M10 6h8v8", color, 11.0)))
 }
 
 fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -> View {
+    let menu_open = signal(false);
     view().test_id("toolkit-settings-language").child(
         select()
             .accessibility_label(i18n.t("settings-language"))
             .cover(false)
             .offset(Points(7.0))
+            .open(move || Some(menu_open.get()))
+            .on_open_change(move |event: &SelectEvent| {
+                if let SelectEvent::OpenChange(open, _) = event {
+                    menu_open.set(*open);
+                }
+            })
             .popup_style(|style| {
                 style
                     .max_h(px(210.0))
@@ -586,7 +641,16 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
                     .border_color(rgb(palette.border))
                     .bg(rgb(palette.card))
                     .shadow_lg()
+                    .opacity(1.0)
+                    .translate_y(px(0.0))
+                    .scale(1.0)
+                    .origin_top()
+                    .transition()
+                    .duration(140.0)
+                    .ease_bezier(0.25, 0.1, 0.25, 1.0)
             })
+            .popup_starting_style(|s| s.opacity(0.0).translate_y(px(-5.0)).scale(0.985))
+            .popup_ending_style(|s| s.opacity(0.0).translate_y(px(-5.0)).scale(0.985))
             .items(
                 LANGUAGES
                     .map(|(code, title)| SelectItem::new(code, title))
@@ -610,7 +674,12 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
                             .map_or(code, |(_, title)| *title);
                         label(title, 12.0, 700, palette.ink)
                     }))
-                    .child(label("⌄", 15.0, 500, palette.faint)),
+                    .child(
+                        label("⌄", 15.0, 500, palette.faint)
+                            .rotate(move || deg(if menu_open.get() { 180.0 } else { 0.0 }))
+                            .transition_transform()
+                            .duration(160.0),
+                    ),
             )
             .on_change(move |value: &Option<SharedString>| {
                 let Some(value) = value.as_deref() else {

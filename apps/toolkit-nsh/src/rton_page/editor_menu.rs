@@ -106,7 +106,11 @@ impl EditMenu {
                         .border_color(rgb(palette.border))
                         .bg(rgb(palette.card))
                         .shadow_md()
+                        .transition_opacity()
+                        .duration(120.0)
+                        .ease_in()
                 })
+                .popup_ending_style(|style| style.opacity(0.0))
                 .child(item(
                     "rton-text-copy",
                     "editor-context-copy",

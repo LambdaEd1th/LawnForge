@@ -1,0 +1,150 @@
+// Observe both compositor movement and the lifetime of the document below it.
+const assert = require('node:assert/strict');
+const { chromium, webkit } = require('playwright');
+
+const url = process.env.UI_TEST_URL;
+assert.ok(url, 'Set UI_TEST_URL to the served NSH Web package');
+
+const intermediate = pose => pose && pose.opacity > .005 && pose.opacity < .98;
+
+async function watch(page, ids, action, gone = false) {
+  await page.evaluate(ids => {
+    function pose(id) {
+      const element = document.querySelector(`[data-testid="${id}"]`);
+      if (!element) return null;
+      const css = getComputedStyle(element);
+      const transform = new DOMMatrixReadOnly(css.transform === 'none' ? undefined : css.transform);
+      return { opacity: Number(css.opacity), x: transform.m41, y: transform.m42, scale: transform.m11 };
+    }
+    const frames = [];
+    let raf;
+    function record() {
+      frames.push(Object.fromEntries(Object.entries(ids).map(([key, id]) => [key, pose(id)])));
+      raf = requestAnimationFrame(record);
+    }
+    window.__workspaceMotion = { frames, stop: () => cancelAnimationFrame(raf) };
+    record();
+  }, ids);
+  try {
+    await action();
+    await page.waitForFunction(gone => {
+      const recent = window.__workspaceMotion.frames.slice(-4);
+      return recent.length === 4 && recent.every(({ panel, scrim, layer }) => gone
+        ? !panel && !scrim && !layer
+        : panel?.opacity > .995 && (!scrim || scrim.opacity > .995) && (!layer || layer.opacity > .995)
+          && Math.abs(panel.x) < .1 && Math.abs(panel.y) < .1 && Math.abs(panel.scale - 1) < .001);
+    }, gone);
+    return await page.evaluate(() => window.__workspaceMotion.frames);
+  } catch (error) {
+    const frames = await page.evaluate(() => window.__workspaceMotion.frames.slice(-4));
+    throw new Error(`${ids.panel} did not ${gone ? 'close' : 'settle'}: ${JSON.stringify(frames)}`, { cause: error });
+  } finally {
+    await page.evaluate(() => window.__workspaceMotion.stop());
+  }
+}
+
+function entrance(frames, axis, direction, reduced, name) {
+  const fades = frames.some(({ panel }) => intermediate(panel));
+  const moves = frames.map(frame => frame.panel).filter(panel => panel?.opacity > .005
+    && panel[axis] * direction > 2 && panel.scale < .998);
+  assert.equal(fades, !reduced, `${name}: intermediate panel opacity`);
+  assert.equal(moves.length > 0, !reduced, `${name}: visible ${axis} movement and scale ${JSON.stringify(moves.slice(0, 3))}`);
+}
+
+async function exercise(page, compact, reduced) {
+  const id = name => page.getByTestId(name);
+  const drawer = id('tool-drawer-panel').filter({ visible: true });
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const openTool = async title => {
+    const toggle = id('toolkit-nav-toggle');
+    await toggle.waitFor();
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    await button(id('toolkit-sidebar'), title).click();
+  };
+  const openDrawer = async tool => {
+    if (!await drawer.isVisible()) await id(`${tool}-workspace`).getByTestId('tool-drawer-handle').click();
+    await drawer.waitFor();
+  };
+  const closeDrawer = async () => {
+    if (await drawer.isVisible()) await drawer.getByTestId('tool-drawer-close').click();
+    await drawer.waitFor({ state: 'hidden' });
+  };
+  const sheet = async (tool, trigger, panel, scrim, dismiss, desktopDirection) => {
+    await openDrawer(tool);
+    const entering = await watch(page, { panel, scrim }, () => trigger.click());
+    entrance(entering, compact ? 'y' : 'x', compact ? 1 : desktopDirection, reduced, panel);
+    assert.equal(entering.some(frame => intermediate(frame.scrim)), !reduced, `${panel}: scrim entrance fade`);
+    const exiting = await watch(page, { panel, scrim }, () => id(dismiss).click(), true);
+    assert.ok(!exiting.some(frame => intermediate(frame.panel) || intermediate(frame.scrim)),
+      `${panel}: legacy context sheets dismiss without a fade-out`);
+    await closeDrawer();
+  };
+
+  await page.goto(url);
+  await openTool('PAM Editor');
+  for (const [kind, direction] of [['images', -1], ['sprites', 1]]) {
+    await sheet('pam', id(`pam-${kind}-open`), `pam-${kind}-sheet`, 'pam-resource-backdrop',
+      `pam-${kind}-close`, direction);
+  }
+
+  await openTool('RTON Editor');
+  await sheet('rton', button(drawer, 'File List'), 'rton-file-sheet', 'rton-file-sheet-backdrop', 'rton-close-files', -1);
+  await id('rton-new-menu').click();
+  await id('rton-new-json').click();
+  await id('rton-new-json').waitFor({ state: 'detached' });
+  const tab = id('rton-tab-1');
+  const editor = id('rton-code-editor-1');
+  await editor.click({ position: { x: 48, y: 13 } });
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' ');
+  await sheet('rton', id('rton-inspector'), 'rton-inspector-sheet', 'rton-inspector-backdrop', 'rton-close-index', 1);
+
+  const dialog = { panel: 'rton-unsaved-dialog', layer: 'rton-unsaved-layer', tab: 'rton-tab-1' };
+  const closeTab = button(id('rton-workspace'), 'Close tab untitled-1.json');
+  const openConfirm = () => watch(page, dialog, () => closeTab.click());
+  entrance(await openConfirm(), 'y', 1, reduced, 'RTON unsaved dialog');
+  const cancel = await watch(page, dialog, async () => {
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+  }, true);
+  assert.equal(cancel.some(frame => intermediate(frame.layer) && frame.tab), !reduced,
+    'Escape fades out without closing the active document');
+  await tab.waitFor();
+
+  await openConfirm();
+  const discard = await watch(page, dialog, () => button(id(dialog.panel), 'Discard and close').click(), true);
+  assert.equal(discard.some(frame => intermediate(frame.layer) && frame.tab), !reduced,
+    'Discard retains the pending document throughout the fade');
+  await tab.waitFor({ state: 'detached' });
+}
+
+async function check(engine) {
+  const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
+    ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
+  try {
+    for (const [compact, reduced] of [[false, false], [true, false], [true, true]]) {
+      const page = await browser.newPage({
+        viewport: compact ? { width: 390, height: 844 } : { width: 1440, height: 960 },
+        locale: 'en-US', reducedMotion: reduced ? 'reduce' : 'no-preference',
+      });
+      const errors = [];
+      page.on('pageerror', error => errors.push(String(error)));
+      try {
+        page.setDefaultTimeout(12_000);
+        await exercise(page, compact, reduced);
+        assert.deepEqual(errors, []);
+        console.log(`${engine.name()}: ${compact ? 'narrow' : 'wide'} PAM/RTON sheets and unsaved dialog (${reduced ? 'reduced' : 'normal'} motion) passed`);
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+(async () => {
+  const engines = [chromium, webkit].filter(engine => !process.env.NSH_TEST_BROWSER || process.env.NSH_TEST_BROWSER === engine.name());
+  assert.ok(engines.length, 'NSH_TEST_BROWSER must be chromium or webkit');
+  for (const engine of engines) await check(engine);
+})().catch(error => { console.error(error); process.exitCode = 1; });

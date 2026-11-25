@@ -8,10 +8,6 @@ pub(crate) struct TabScope {
     keydown: Closure<dyn FnMut(KeyboardEvent)>,
 }
 
-pub(crate) fn install(selector: &'static str) -> Option<TabScope> {
-    install_impl(selector, None)
-}
-
 pub(crate) fn install_with_dismiss(
     selector: &'static str,
     dismiss: impl Fn() + 'static,

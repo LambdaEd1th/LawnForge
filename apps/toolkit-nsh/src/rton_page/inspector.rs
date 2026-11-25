@@ -41,6 +41,11 @@ pub(super) fn panel(
     let panel_owner = Owner::current();
     #[cfg(target_arch = "wasm32")]
     shell::keep_web_focus_inside();
+    let motion = crate::sheet_motion::SheetMotion::open(if width.get_untracked() <= 720.0 {
+        crate::sheet_motion::Edge::Bottom
+    } else {
+        crate::sheet_motion::Edge::Right
+    });
     let section = signal(Section::Properties);
     effect(move || {
         let _active = state.active.get();
@@ -134,7 +139,7 @@ pub(super) fn panel(
             }));
         shell::overlay(
             palette,
-            width.get(),
+            (width.get(), motion),
             i18n.t("panel-inspector-tabs"),
             state.index_open,
             properties_ref,

@@ -1,5 +1,5 @@
 //! The floating tool panel shared by tool workspaces.
-use nsh_core::{keymap::Keystroke, prelude::*};
+use nsh_core::{LayoutCurve, LayoutTransition, animation::Easing, keymap::Keystroke, prelude::*};
 
 use crate::{
     preferences,
@@ -17,6 +17,12 @@ const NEXT: &str = "m9 5 7 7-7 7";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
 const DOCK_BREAKPOINT: f32 = 1024.0;
 const DOCK_INSET: f32 = 346.0;
+const DOCK_WIDTH: f32 = 320.0;
+const GUTTER: f32 = 12.0;
+const SLIDE_PAST_EDGE: f32 = 18.0;
+const SLIDE_MS: f32 = 420.0;
+const FADE_MS: f32 = 240.0;
+const DRAWER_CURVE: Easing = Easing::Bezier(0.38, 1.21, 0.22, 1.0);
 const HANDLE_TOP: f32 = 76.0;
 const HANDLE_MIN_HEIGHT: f32 = 120.0;
 const HANDLE_PADDING: f32 = 13.0;
@@ -193,11 +199,90 @@ struct HandleDrag {
 }
 
 #[derive(Clone, Copy)]
+struct DrawerMotion {
+    present: Signal<bool>,
+    slide: AnimatedValue,
+    opacity: AnimatedValue,
+}
+
+impl DrawerMotion {
+    fn new(drawer: ToolDrawer, docked: bool) -> Self {
+        let opened = drawer.open.get_untracked();
+        let value = if opened { 1.0 } else { 0.0 };
+        let motion = Self {
+            present: signal(opened),
+            slide: animated_value(value),
+            opacity: animated_value(value),
+        };
+        let previous = stored((opened, untracked(reduce_motion)));
+        let sequence = stored(0_u64);
+        effect(move || {
+            let opened = drawer.open.get();
+            let reduced = reduce_motion();
+            let (was_open, was_reduced) = previous.replace((opened, reduced));
+            if (opened, reduced) == (was_open, was_reduced) {
+                return;
+            }
+            let turn = sequence.with(|sequence| {
+                *sequence = sequence.wrapping_add(1);
+                *sequence
+            });
+            // File pickers and workspace actions close the drawer by changing
+            // `open` directly. Don't leave a retiring modal over their new UI.
+            let exiting = !opened && drawer.dismiss_requested.get_untracked();
+            if docked && opened != was_open && !reduced && (opened || exiting) {
+                drawer.content.animate_layout(LayoutTransition::new(
+                    LayoutCurve::bezier(0.38, 1.21, 0.22, 1.0),
+                    SLIDE_MS,
+                ));
+            }
+            let target = if opened { 1.0 } else { 0.0 };
+            if opened {
+                drawer.dismiss_requested.set(false);
+                motion.present.set(true);
+            }
+            if reduced || (!opened && !exiting) {
+                motion.slide.set(target);
+                motion.opacity.set(target);
+                motion.present.set(opened);
+                if exiting {
+                    drawer.finish_dismiss();
+                }
+                return;
+            }
+            let finished = Animation::parallel([
+                Animation::timing(&motion.slide, target, Timing::new(SLIDE_MS, DRAWER_CURVE)),
+                Animation::timing(&motion.opacity, target, Timing::new(FADE_MS, Easing::EASE)),
+            ])
+            .start();
+            if exiting {
+                drop(spawn(async move {
+                    if finished.await && sequence.get() == turn && !drawer.open.get_untracked() {
+                        motion.present.set(false);
+                        drawer.finish_dismiss();
+                    }
+                }));
+            }
+        });
+        motion
+    }
+
+    fn panel(self, panel: View, width: f32) -> View {
+        let distance = width + SLIDE_PAST_EDGE;
+        panel
+            .bind_translate_x(&self.slide.mul(distance).sub(distance))
+            .bind_opacity(&self.opacity)
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct ToolDrawer {
     pub open: Signal<bool>,
+    dismiss_requested: Signal<bool>,
     position: HandlePosition,
     handle: ElementRef,
     close_button: ElementRef,
+    content: ElementRef,
     owner: Owner,
 }
 
@@ -205,10 +290,12 @@ impl ToolDrawer {
     pub(crate) fn new() -> Self {
         Self {
             open: signal(false),
+            dismiss_requested: signal(false),
             position: use_context::<HandlePosition>()
                 .unwrap_or_else(|| HandlePosition(signal(None))),
             handle: element_ref(),
             close_button: element_ref(),
+            content: element_ref(),
             owner: Owner::current(),
         }
     }
@@ -221,6 +308,10 @@ impl ToolDrawer {
         })
     }
 
+    pub(crate) fn content_ref(self) -> ElementRef {
+        self.content
+    }
+
     fn toggle(self) {
         if self.open.get_untracked() {
             self.dismiss();
@@ -230,11 +321,18 @@ impl ToolDrawer {
         }
     }
 
-    fn dismiss(self) {
+    pub(crate) fn dismiss(self) {
         if !self.open.get_untracked() {
             return;
         }
-        self.open.set(false);
+        batch(|| {
+            self.dismiss_requested.set(true);
+            self.open.set(false);
+        });
+    }
+
+    fn finish_dismiss(self) {
+        self.dismiss_requested.set(false);
         self.owner.run(|| {
             after_answer(move || {
                 if !self.open.get_untracked() {
@@ -248,6 +346,22 @@ impl ToolDrawer {
         island(palette)
             .test_id("tool-drawer-panel")
             .min_h(px(0.0))
+            .accessibility_elements_hidden(move || !self.open.get())
+            .pointer_events(move || {
+                if self.open.get() {
+                    PointerEvents::Auto
+                } else {
+                    PointerEvents::None
+                }
+            })
+            .capture_keys(KeyCapture::keys(
+                Keystroke::parse_with("escape", false).ok(),
+            ))
+            .on_key_down(move |event: &KeyEvent| {
+                if event.key.as_str() == "Escape" {
+                    self.dismiss();
+                }
+            })
             .child(
                 view()
                     .flex_row()
@@ -289,11 +403,32 @@ impl ToolDrawer {
             )
     }
 
-    fn modal(self, palette: Palette, width: f32, actions: impl IntoElement) -> Modal {
+    fn modal(
+        self,
+        palette: Palette,
+        width: f32,
+        motion: DrawerMotion,
+        actions: impl IntoElement,
+    ) -> Modal {
         #[cfg(target_arch = "wasm32")]
-        let _tab_scope = stored(crate::web_modal_focus::install(
-            "[data-testid='tool-drawer-panel']",
-        ));
+        let _tab_scope = {
+            let (notify, escape) = futures_channel::oneshot::channel();
+            // A raw DOM callback runs outside NSH's reactive runtime.
+            drop(spawn(async move {
+                if escape.await.is_ok() {
+                    self.dismiss();
+                }
+            }));
+            let notify = std::cell::RefCell::new(Some(notify));
+            stored(crate::web_modal_focus::install_with_dismiss(
+                "[data-testid='tool-drawer-panel']",
+                move || {
+                    if let Some(notify) = notify.borrow_mut().take() {
+                        let _ = notify.send(());
+                    }
+                },
+            ))
+        };
         let narrow = width <= 720.0;
         let [left, top] = crate::shell::drawer_workspace_origin(untracked(window).width.0, width);
         let pane_width = if narrow {
@@ -307,29 +442,47 @@ impl ToolDrawer {
             // behavior from the source, whose inline overlay passes clicks through.
             .pointer_events(PointerEvents::Auto)
             .label(move || SharedString::from(nsh_core::t!("toolbar-label")))
-            .close_on_escape(true)
+            // Keep the stock modal and its focus scope until its surface has
+            // finished sliding out. Its panel handles Escape during that time.
+            .close_on_escape(false)
             .on_cancel(move || self.dismiss())
             .on_open(move || self.close_button.focus())
+            .child(when(
+                move || self.open.get(),
+                move || {
+                    view()
+                        .absolute()
+                        .left(px(left))
+                        .right_0()
+                        .top(px(top))
+                        .bottom(px(12.0))
+                        .bg(rgba(0x00000059))
+                        .backdrop_blur(px(8.0))
+                        .focusable(false)
+                        .test_id("tool-drawer-backdrop")
+                        .on_press(move || self.dismiss())
+                },
+            ))
             .child(
                 view()
                     .absolute()
                     .left(px(left))
                     .right_0()
                     .top(px(top))
-                    .bottom(px(12.0))
-                    .bg(rgba(0x00000059))
-                    .backdrop_blur(px(8.0))
-                    .focusable(false)
-                    .test_id("tool-drawer-backdrop")
-                    .on_press(move || self.dismiss()),
-            )
-            .child(
-                self.panel(palette, actions)
-                    .absolute()
-                    .left(px(left + 12.0))
-                    .top(px(top + 48.0))
-                    .bottom(px(if narrow { 17.0 } else { 24.0 }))
-                    .w(px(pane_width)),
+                    .bottom_0()
+                    .overflow_hidden()
+                    .pointer_events(PointerEvents::None)
+                    .child(
+                        motion.panel(
+                            self.panel(palette, actions)
+                                .absolute()
+                                .left(px(GUTTER))
+                                .top(px(48.0))
+                                .bottom(px(if narrow { 17.0 } else { 24.0 }))
+                                .w(px(pane_width)),
+                            pane_width,
+                        ),
+                    ),
             )
     }
 
@@ -340,6 +493,10 @@ impl ToolDrawer {
         actions: impl Fn() -> E + 'static,
     ) -> impl IntoElement {
         let docked = width >= DOCK_BREAKPOINT;
+        let motion = DrawerMotion::new(self, docked);
+        let handle_x = motion
+            .slide
+            .mul(if docked { GUTTER + DOCK_WIDTH } else { 0.0 });
         // `width` comes from the shell's frame-deferred browser viewport. An
         // additional immediate window subscription here would rebuild the
         // workspace during WebKit's own ResizeObserver delivery.
@@ -400,24 +557,28 @@ impl ToolDrawer {
                 }
             })
             .child(when(
-                move || self.open.get(),
+                move || motion.present.get(),
                 move || {
                     if docked {
-                        self.panel(palette, actions())
+                        view()
                             .absolute()
-                            .left(px(12.0))
-                            .top_0()
-                            .bottom(px(12.0))
-                            .w(px(320.0))
-                            .pointer_events(PointerEvents::Auto)
-                            .on_key_down(move |event: &KeyEvent| {
-                                if event.key.as_str() == "Escape" {
-                                    self.dismiss();
-                                }
-                            })
+                            .inset_0()
+                            .pointer_events(PointerEvents::None)
+                            .overflow_hidden()
+                            .child(
+                                motion.panel(
+                                    self.panel(palette, actions())
+                                        .absolute()
+                                        .left(px(GUTTER))
+                                        .top_0()
+                                        .bottom(px(12.0))
+                                        .w(px(DOCK_WIDTH)),
+                                    DOCK_WIDTH,
+                                ),
+                            )
                             .into_element()
                     } else {
-                        self.modal(palette, width, actions()).into_element()
+                        self.modal(palette, width, motion, actions()).into_element()
                     }
                 },
             ))
@@ -438,14 +599,15 @@ impl ToolDrawer {
                         ..Default::default()
                     })
                     .style_with(move |style| {
-                        if !docked && self.open.get() {
+                        if !docked && motion.present.get() {
                             style.hidden()
                         } else {
                             style
                         }
                     })
                     .absolute()
-                    .left(move || px(if self.open.get() { 332.0 } else { 0.0 }))
+                    .left_0()
+                    .bind_translate_x(&handle_x)
                     .top(move || px(rail(height.get()).top(self.position.0.get())))
                     .w(px(44.0))
                     .h(move || px(handle_height.get()))

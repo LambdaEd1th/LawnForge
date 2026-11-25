@@ -302,7 +302,9 @@ pub fn frame(width: f32, inset: f32) -> View {
 pub fn drawer_frame(width: f32, inset: f32, drawer: ToolDrawer) -> View {
     let resting = if width < 720.0 { 8.0 } else { inset };
     // These pages mount the drawer 12 points left of the padded frame.
-    frame(width, inset).pl(move || drawer.content_padding(width, resting, -12.0))
+    frame(width, inset)
+        .element_ref(&drawer.content_ref())
+        .pl(move || drawer.content_padding(width, resting, -12.0))
 }
 
 pub fn workspace_card(palette: Palette, io: FileIo, prompt: &'static str) -> View {

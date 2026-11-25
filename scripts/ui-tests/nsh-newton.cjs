@@ -33,8 +33,7 @@ function controls(page, engine) {
   const route = async name => {
     const sidebar = id('toolkit-sidebar');
     const toggle = id('toolkit-nav-toggle');
-    await toggle.waitFor();
-    if (!await sidebar.isVisible()) await toggle.click();
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
     await button(sidebar, name).click();
   };
   const picker = async (trigger, name, buffer) => {

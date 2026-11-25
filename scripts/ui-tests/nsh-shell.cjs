@@ -64,7 +64,11 @@ async function check(engine) {
       const toggle = id('toolkit-nav-toggle');
       const sidebar = id('toolkit-sidebar');
       await toggle.waitFor();
-      if (!(await sidebar.isVisible())) await toggle.click();
+      // A retiring rail can still be visible while excluded from navigation.
+      await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')?.offsetWidth
+        === (innerWidth <= 1200 ? Math.min(280, innerWidth - 34) : 256));
+      if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      await toggle.and(page.locator('[aria-expanded="true"]')).waitFor();
       await sidebar.getByRole('button', { name, exact: true }).click();
     };
     const popup = async (trigger, target) => {
@@ -83,28 +87,30 @@ async function check(engine) {
     const near = (actual, expected, description) =>
       assert.ok(Math.abs(actual - expected) <= 1, `${description}: expected ${expected}, got ${actual}`);
     const settingsLayout = async (viewport, expectedWidth) => {
+      const expected = { x: (viewport.width - expectedWidth) / 2, y: (viewport.height - 520) / 2,
+        width: expectedWidth, height: 520 };
       const groups = [
         ['toolkit-settings-tabs', ['general', 'logs'].map(name => `toolkit-settings-${name}`)],
         ['toolkit-settings-appearance', ['system', 'light', 'dark'].map(name => `toolkit-appearance-${name}`)],
       ];
-      // The renderer may replace some child nodes while changing the viewport.
-      // Read one fully laid-out panel in a single browser callback.
-      const measured = await page.waitForFunction(({ width, groups }) => {
+      // Near the end of the entrance the panel width already rounds to its
+      // destination, but its translated y or scaled height may still differ.
+      const measured = await page.waitForFunction(({ expected, groups }) => {
         const root = document.querySelector('[data-testid="toolkit-settings"]');
         const rect = el => el && el.getBoundingClientRect().toJSON();
         const find = name => rect(root?.querySelector(`[data-testid="${name}"]`));
         const panel = rect(root);
         const boxes = groups.map(([wrapper, names]) => [wrapper, find(wrapper), names.map(find)]);
-        return panel && Math.abs(panel.width - width) <= 1 &&
+        return panel && Object.entries(expected).every(([field, value]) => Math.abs(panel[field] - value) <= 1) &&
           boxes.every(([, group, items]) => group?.width && items.every(item => item?.width)) &&
           { panel, boxes };
-      }, { width: expectedWidth, groups });
+      }, { expected, groups });
       const { panel, boxes: capturedGroups } = await measured.jsonValue();
       await measured.dispose();
-      near(panel.width, expectedWidth, 'settings width');
-      near(panel.height, 520, 'settings height');
-      near(panel.x, (viewport.width - panel.width) / 2, 'horizontal center');
-      near(panel.y, (viewport.height - panel.height) / 2, 'vertical center');
+      near(panel.width, expected.width, 'settings width');
+      near(panel.height, expected.height, 'settings height');
+      near(panel.x, expected.x, 'horizontal center');
+      near(panel.y, expected.y, 'vertical center');
       for (const [wrapper, group, boxes] of capturedGroups) {
         near(group.x, panel.x + 21, `${wrapper} left gutter`);
         near(group.width, panel.width - 42, `${wrapper} available width`);

@@ -53,6 +53,7 @@ mod rton_page;
 mod rton_processing;
 mod rton_workspace;
 mod settings;
+mod sheet_motion;
 mod shell;
 mod smf_page;
 mod tab_order;

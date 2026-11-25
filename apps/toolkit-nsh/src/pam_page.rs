@@ -84,6 +84,7 @@ pub(crate) fn pam_page(state: PamWorkspace, palette: Palette, width: f32, langua
     let page =
         view()
             .test_id("pam-workspace")
+            .element_ref(&state.drawer.content_ref())
             .flex_1()
             .min_h(px(0.0))
             .min_w(px(0.0))
@@ -100,7 +101,7 @@ pub(crate) fn pam_page(state: PamWorkspace, palette: Palette, width: f32, langua
                     } else if state.resource_sheet.get().is_some() {
                         state.close_resource_sheet();
                     } else if state.drawer.open.get() {
-                        state.drawer.open.set(false);
+                        state.drawer.dismiss();
                     } else {
                         state.properties.set(false);
                     }
