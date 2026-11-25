@@ -416,7 +416,7 @@ fn text_editor(
                 .auto_indent(false)
                 .folding(false)
                 .indent_guides(false)
-                .highlighting(false)
+                .highlighting(true)
                 .font_size(Points(13.0))
                 .line_height(Points(21.0))
                 .styles(move || editor_styles(Palette::current()))

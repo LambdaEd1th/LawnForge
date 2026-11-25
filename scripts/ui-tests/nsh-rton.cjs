@@ -528,6 +528,33 @@ async function run(engine, launchOptions) {
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-long-dark-390.png`) });
     assert.deepEqual(errors, []);
     console.log(`${engine.name()}: NSH Editor input/drag/history, Text and Hex+ASCII edit menus, binary search/replace/undo, exact save and ${Buffer.byteLength(long)} B soft-wrapped document in ${Date.now() - openAt} ms`);
+
+    // Inspect what NSH paints, not its language setting or a theme's exact RGB.
+    for (const [format, source] of [
+      ['json', '{"string": "SYNTAXJSONPROBE", "number": 317159}'],
+      ['yaml', 'string: "SYNTAXYAMLPROBE"\nnumber: 317159'],
+      ['toml', 'string = "SYNTAXTOMLPROBE"\nnumber = 317159'],
+    ]) {
+      await id('rton-new-menu').click();
+      await page.getByTestId(`rton-new-${format}`).click();
+      await mode.getByText(format.toUpperCase(), { exact: true }).waitFor();
+      await editor().click({ position: { x: 220, y: 13 } });
+      await page.keyboard.insertText(source);
+      const editorId = await editor().getAttribute('data-testid');
+      const marker = `SYNTAX${format.toUpperCase()}PROBE`;
+      await page.waitForFunction(({ editorId, marker }) => {
+        const element = document.querySelector(`[data-testid="${editorId}"]`);
+        if (!element) return false;
+        const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        let quoted, number;
+        for (let token = text.nextNode(); token; token = text.nextNode()) {
+          if (token.data.includes(marker)) quoted = getComputedStyle(token.parentElement).color;
+          if (token.data.includes('317159')) number = getComputedStyle(token.parentElement).color;
+        }
+        return quoted && number && quoted !== number;
+      }, { editorId, marker });
+    }
+    console.log(`${engine.name()}: RTON JSON, YAML and TOML syntax colors passed`);
   } catch (error) {
     console.error('RTON PAGE:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1600));
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-failure.png`) }).catch(() => {});
