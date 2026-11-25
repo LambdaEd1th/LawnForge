@@ -181,7 +181,9 @@ impl ToolDrawer {
 
     fn modal(self, palette: Palette, width: f32, actions: impl IntoElement) -> Modal {
         #[cfg(target_arch = "wasm32")]
-        let _tab_scope = stored(web_tab_scope::install());
+        let _tab_scope = stored(crate::web_modal_focus::install(
+            "[data-testid='tool-drawer-panel']",
+        ));
         let narrow = width <= 720.0;
         let [left, top] = crate::shell::drawer_workspace_origin(untracked(window).width.0, width);
         let pane_width = if narrow {
@@ -462,104 +464,5 @@ mod tests {
         assert!(short.top(None) + HANDLE_HEIGHT <= 145.0);
         let shorter = HandleRail::new(90.0, false, true);
         assert_eq!(shorter.top(None), 0.0);
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod web_tab_scope {
-    use wasm_bindgen::{JsCast, closure::Closure};
-    use web_sys::{Document, HtmlElement, KeyboardEvent};
-
-    // The NSH modal makes the underlying surface inert. On the Web,
-    // native Tab traversal can still leave the app (or skip its buttons
-    // in WebKit). Keep the legacy focus cycle inside this drawer only.
-    pub(super) struct TabScope {
-        document: Document,
-        keydown: Closure<dyn FnMut(KeyboardEvent)>,
-    }
-
-    pub(super) fn install() -> Option<TabScope> {
-        let document = web_sys::window()?.document()?;
-        let target = document.clone();
-        let keydown = Closure::new(move |event: KeyboardEvent| {
-            if event.key() != "Tab"
-                || event.default_prevented()
-                || event.is_composing()
-                || event.alt_key()
-                || event.ctrl_key()
-                || event.meta_key()
-            {
-                return;
-            }
-            let Some(active) = target.active_element() else {
-                return;
-            };
-            let Some(panel) = active
-                .closest("[data-testid='tool-drawer-panel']")
-                .ok()
-                .flatten()
-            else {
-                return;
-            };
-            if panel
-                .closest("[aria-modal='true']")
-                .ok()
-                .flatten()
-                .is_none()
-                || panel.closest("[inert]").ok().flatten().is_some()
-            {
-                return;
-            }
-            let Ok(nodes) =
-                panel.query_selector_all("[tabindex], a[href], button, input, select, textarea")
-            else {
-                return;
-            };
-            let stops: Vec<_> = (0..nodes.length())
-                .filter_map(|index| nodes.item(index)?.dyn_into::<HtmlElement>().ok())
-                .filter(|el| {
-                    el.tab_index() >= 0
-                        && el.get_client_rects().length() != 0
-                        && el
-                            .closest(
-                                ":disabled, [aria-disabled='true'], [inert], [aria-hidden='true']",
-                            )
-                            .ok()
-                            .flatten()
-                            .is_none()
-                })
-                .collect();
-            if stops.is_empty() {
-                return;
-            }
-            let index = stops.iter().position(|el| el.is_same_node(Some(&active)));
-            let next = match (index, event.shift_key()) {
-                (Some(index), true) => (index + stops.len() - 1) % stops.len(),
-                (Some(index), false) => (index + 1) % stops.len(),
-                (None, true) => stops.len() - 1,
-                (None, false) => 0,
-            };
-            event.prevent_default();
-            event.stop_propagation();
-            let _ = stops[next].focus();
-        });
-        document
-            .add_event_listener_with_callback_and_bool(
-                "keydown",
-                keydown.as_ref().unchecked_ref(),
-                true,
-            )
-            .ok()?;
-        Some(TabScope { document, keydown })
-    }
-
-    impl Drop for TabScope {
-        fn drop(&mut self) {
-            let _ = self.document.remove_event_listener_with_callback_and_bool(
-                "keydown",
-                self.keydown.as_ref().unchecked_ref(),
-                true,
-            );
-        }
     }
 }

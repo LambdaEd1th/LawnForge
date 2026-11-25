@@ -58,6 +58,8 @@ mod smf_page;
 mod tool_drawer;
 mod tool_registry;
 mod ui;
+#[cfg(target_arch = "wasm32")]
+mod web_modal_focus;
 mod wem_page;
 mod wem_playback;
 mod wem_workspace;

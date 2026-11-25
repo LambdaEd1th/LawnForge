@@ -20,6 +20,10 @@ precision. JSON/YAML/TOML and PNG/APNG/WebP exports remain available; PAM's form
 FLA/XFL import/export is removed. This is a frame-based editor; curve-based tween
 authoring and drawing new artwork are not implemented.
 
+With Boundary enabled, drag a stage edge or corner to resize the PAM canvas
+without moving the artwork on screen. A drag is one undoable edit; preset
+export sizes follow the canvas, and custom export sizes remain independent.
+
 ## Project layout
 
 ```text
@@ -109,6 +113,11 @@ The shell and workspaces share the color, typography, button and drawer
 components in `apps/toolkit-nsh/src/`. Both desktop and Web use these Rust
 views; the legacy interface and its CSS remain available in Git history for
 comparisons.
+
+The PAM **Images** and **Sprites** panels keep each tab's resource visibility
+and regex queries separate from the document. A query only narrows the list;
+the checkboxes and bulk buttons change what the stage and rendered exports show.
+Use **Activate** in Sprites to open that sprite's timeline.
 
 The PAM toolbar exports a transparent **PNG** of the selected frame or an
 **APNG / WebP** of the playback range at the current playback FPS. Use a

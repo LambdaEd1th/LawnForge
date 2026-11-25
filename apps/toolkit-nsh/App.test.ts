@@ -329,6 +329,79 @@ test("keeps PAM export dimensions and presets separate from native document edit
   expect(app.value(height)).toBe("480");
 });
 
+test("opens PAM resource sheets and activates the main timeline on the native desktop", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("PAM Editor");
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:pam-images-open");
+  await app.waitFor("id:pam-images-sheet");
+  expect(app.shows("id:pam-images-filter")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:pam-images-sheet", { state: "gone" });
+  await app.keyboard.press("enter"); // Returns to the Images opener.
+  await app.waitFor("id:pam-images-sheet");
+  await app.press("id:pam-images-close");
+  await app.press("id:tool-drawer-close");
+
+  await app.press("id:pam-new");
+  await app.press("id:pam-insert-frame");
+  await app.press("id:pam-add-sprite");
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:pam-sprites-open");
+  await app.waitFor("id:pam-sprite-row-0");
+  expect(app.shows("id:pam-image-row-0")).toBe(false);
+  await app.type("id:pam-sprites-regex", "^MAIN");
+  await app.waitFor("id:pam-sprite-row-0", { state: "gone" });
+  await app.keyboard.press("escape");
+  await app.waitFor("id:pam-sprites-sheet", { state: "gone" });
+  await app.keyboard.press("enter");
+  await app.waitFor("id:pam-sprites-sheet");
+  await app.press("id:pam-sprite-activate-main");
+  await app.waitFor("text:1/2");
+  expect(app.shows("id:pam-sprites-sheet")).toBe(true);
+  await app.press("id:pam-sprites-close");
+  await app.press("id:pam-sprites-open");
+  expect(app.value("id:pam-sprites-regex")).toBe("^MAIN");
+});
+
+test("resizes the PAM boundary with the native pointer and undoes it in one step", async () => {
+  const app = await open(".", { locale: "en-US" });
+  const stage = "id:pam-stage-input";
+  const undo = "id:pam-undo";
+  await app.setViewport(1440, 960);
+  await app.press("PAM Editor");
+  await app.press("id:pam-new");
+  await app.waitFor("id:pam-gpu-ready");
+  await app.waitFor("text:640 x 480");
+  // The pinned driver's drag starts at the locator center. A shallow
+  // canvas puts its north handle within range without guessing DPI/layout.
+  const height = app.shows("label:Height") ? "label:Height" : "label:高度";
+  await app.clear(height);
+  await app.type(height, "2");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:640 x 2");
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:pam-reset-view");
+  await app.press("id:tool-drawer-close");
+  await app.drag(stage, { x: 0, y: -24 });
+  await app.waitUntil(() => app.texts().some(text => {
+    const dimensions = /^(\d+) x (\d+)$/.exec(text);
+    return dimensions && Number(dimensions[1]) === 640 && Number(dimensions[2]) > 5;
+  }));
+  expect(app.enabled(undo)).toBe(true);
+  await app.press(undo);
+  await app.waitFor("text:640 x 2");
+  await app.press(undo);
+  await app.waitFor("text:640 x 480");
+  expect(app.enabled(undo)).toBe(false);
+
+  await app.setViewport(620, 844);
+  await app.waitFor("id:pam-export-dimensions", { state: "gone" });
+  await app.press("id:tool-drawer-handle");
+  await app.waitFor("id:tool-drawer-panel");
+});
+
 test("keeps the native RTON code editor and undo history on navigation", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);

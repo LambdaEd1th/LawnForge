@@ -266,6 +266,12 @@ fn push_history(stack: &mut Vec<PamInfo>, value: PamInfo) {
 }
 
 pub(crate) fn refresh_tab_after_edit(tab: &mut EditorTab) {
+    if let Some(scale) = tab.export_scale {
+        tab.export_size =
+            tab.document.pam.size.map(|dimension| {
+                (dimension * f64::from(scale)).round().clamp(1.0, 99_999.0) as u32
+            });
+    }
     if matches!(tab.active_sprite, SpriteKey::Main) && tab.document.pam.main_sprite.is_none() {
         tab.active_sprite = SpriteKey::Sprite(0);
     }
@@ -363,5 +369,36 @@ mod tests {
         assert!(Arc::ptr_eq(&tab.document, &document));
         assert_eq!(tab.document_revision, 0);
         assert!(tab.undo_stack.is_empty());
+    }
+
+    #[test]
+    fn boundary_gesture_has_one_history_step_and_preserves_export_scale() {
+        let mut tab = EditorTab::new_document(1, &Preferences::default()).unwrap();
+        let original_size = tab.document.pam.size;
+        tab.export_scale = Some(2);
+        for width in [660.0, 670.0, 680.0] {
+            assert!(
+                tab.edit(true, |pam, _, _| {
+                    pam.position[0] = width - original_size[0];
+                    pam.size[0] = width;
+                })
+                .unwrap()
+            );
+        }
+        assert!(tab.undo_stack.is_empty());
+        tab.finish_edit_gesture();
+        assert_eq!(tab.undo_stack.len(), 1);
+        assert_eq!(tab.export_size, [1360, 960]);
+        assert!(tab.undo().unwrap());
+        assert_eq!(tab.document.pam.position, [0.0, 0.0]);
+        assert_eq!(tab.document.pam.size, original_size);
+        assert_eq!(tab.export_size, [1280, 960]);
+        assert!(tab.redo().unwrap());
+        assert_eq!(tab.export_size, [1360, 960]);
+
+        tab.export_scale = None;
+        tab.export_size = [101, 202];
+        assert!(tab.undo().unwrap());
+        assert_eq!(tab.export_size, [101, 202]);
     }
 }

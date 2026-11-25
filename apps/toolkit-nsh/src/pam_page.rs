@@ -16,7 +16,10 @@ use crate::{
 mod export;
 mod frame_source;
 mod instance;
+mod resources;
 mod sprite;
+mod stage_gesture;
+mod stage_interaction;
 
 const PLUS: &str = "M12 5v14m-7-7h14";
 const MINUS: &str = "M5 12h14";
@@ -81,6 +84,8 @@ pub(crate) fn pam_page(state: PamWorkspace, palette: Palette, width: f32, langua
             if event.key.as_str() == "Escape" {
                 if state.pending_close.get().is_some() {
                     state.pending_close.set(None);
+                } else if state.resource_sheet.get().is_some() {
+                    state.close_resource_sheet();
                 } else if state.drawer.open.get() {
                     state.drawer.open.set(false);
                 } else {
@@ -120,7 +125,7 @@ pub(crate) fn pam_page(state: PamWorkspace, palette: Palette, width: f32, langua
                                     move || stage_heading(state, palette, locale),
                                 ))
                                 .child(stage(state, palette, locale, size, loaded))
-                                .child(status_bar(state, palette, locale)),
+                                .child(status_bar(state, palette, locale, width)),
                         )
                         .child(when(
                             move || loaded.get(),
@@ -153,6 +158,7 @@ pub(crate) fn pam_page(state: PamWorkspace, palette: Palette, width: f32, langua
         .child(state.drawer.overlay(palette, width, move || {
             drawer_content(state, palette, locale, size)
         }))
+        .child(resources::layer(state, palette, width, locale))
         .child(dynamic(move || {
             state
                 .pending_close
@@ -431,7 +437,9 @@ fn stage(
     loaded: Memo<bool>,
 ) -> View {
     let gpu_status = signal(pam_stage::Status::Starting);
-    let drag_origin = signal(None::<[f32; 2]>);
+    // List regexes, export settings and saved status live on the same tab
+    // as the animation. Only changes that affect the stage reach WGPU.
+    let scene = computed(move || state.scene(palette.dark));
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -506,31 +514,12 @@ fn stage(
         ))
         .child(when(
             move || loaded.get(),
-            move || pam_stage::surface(move |_| state.scene(palette.dark), size, gpu_status),
+            move || pam_stage::surface(move |_| scene.get(), size, gpu_status),
         ))
         .child(when(
             move || loaded.get(),
             move || {
-                view()
-                    .absolute()
-                    .inset_0()
-                    .on_wheel(move |event: &WheelEvent| {
-                        let delta = event.delta.points(Points(16.0)).y.0;
-                        let point = [event.position.x.0, event.position.y.0];
-                        state.zoom(size.get(), point, (-delta * 0.0015).exp().clamp(0.8, 1.25));
-                    })
-                    .on_press_down(move |event: &PressEvent| {
-                        drag_origin.set(Some([event.position.x.0, event.position.y.0]))
-                    })
-                    .on_press_up(move || drag_origin.set(None))
-                    .on_mouse_leave(move |_: &MouseEvent| drag_origin.set(None))
-                    .on_mouse_move(move |event: &MouseEvent| {
-                        if let Some(last) = drag_origin.get() {
-                            let next = [event.position.x.0, event.position.y.0];
-                            state.pan(size.get(), [next[0] - last[0], next[1] - last[1]]);
-                            drag_origin.set(Some(next));
-                        }
-                    })
+                stage_interaction::input(state, size)
                     .child(dynamic(move || match gpu_status.get() {
                         pam_stage::Status::Starting => {
                             Some(label("WGPU…", 12.0, 600, palette.muted))
@@ -593,14 +582,15 @@ fn checkerboard(palette: Palette, [width, height]: [f32; 2]) -> Painter {
     painter
 }
 
-fn status_bar(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
+fn status_bar(state: PamWorkspace, palette: Palette, locale: Locale, width: f32) -> View {
     view()
         .h(px(29.0))
         .flex_shrink_0()
         .px(px(10.0))
         .flex_row()
         .items_center()
-        .justify_between()
+        .gap(px(8.0))
+        .overflow_hidden()
         .border_t_1()
         .border_color(rgb(palette.border))
         .test_id("pam-status")
@@ -633,14 +623,57 @@ fn status_bar(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
             .number_of_lines(1)
         }))
         .child(export::cancel(state, palette, locale, "pam-export-cancel"))
-        .child(dynamic(move || {
-            state.active.get().map(|tab| {
-                let zoom = tab.model.with(|tab| tab.zoom);
-                label(format!("{:.0}%", zoom * 100.0), 11.0, 500, palette.muted)
-                    .flex_shrink_0()
-                    .test_id("pam-zoom-percentage")
+        .child((width > 640.0).then(|| {
+            dynamic(move || {
+                let tab = state.active.get()?;
+                Some(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .flex_shrink_0()
+                        .child(dynamic(move || {
+                            state.cursor_world.get().map(|[x, y]| {
+                                status_chip(
+                                    palette,
+                                    format!("x {x:.1}  y {y:.1}"),
+                                    "pam-stage-coordinate",
+                                )
+                            })
+                        }))
+                        .child(dynamic(move || {
+                            let [width, height] = tab.model.with(|tab| tab.export_size);
+                            status_chip(
+                                palette,
+                                format!("{width} x {height}"),
+                                "pam-export-dimensions",
+                            )
+                        }))
+                        .child(dynamic(move || {
+                            let zoom = tab.model.with(|tab| tab.zoom);
+                            status_chip(
+                                palette,
+                                format!("{:.0}%", zoom * 100.0),
+                                "pam-zoom-percentage",
+                            )
+                        })),
+                )
             })
         }))
+}
+
+fn status_chip(palette: Palette, value: String, id: &'static str) -> Text {
+    label(value, 9.0, 400, palette.accent_text)
+        .font_family("monospace")
+        .number_of_lines(1)
+        .flex_shrink_0()
+        .px(px(7.0))
+        .py(px(4.0))
+        .rounded(px(999.0))
+        .bg(rgb(palette.accent_soft))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .test_id(id)
 }
 
 fn playback(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool) -> View {
@@ -805,7 +838,12 @@ fn playback(state: PamWorkspace, palette: Palette, locale: Locale, narrow: bool)
                     .child(toggle(palette, tr(locale, "reverse"), state.reverse))
                     .child(toggle(palette, tr(locale, "autoplay"), state.autoplay))
                     .child(toggle(palette, tr(locale, "keep_speed"), state.keep_speed))
-                    .child(toggle(palette, tr(locale, "boundary"), state.boundary)),
+                    .child(
+                        styled_switch(palette, tr(locale, "boundary"))
+                            .checked(state.boundary)
+                            .on_change(move |&checked: &bool| state.boundary.set(checked))
+                            .test_id("pam-stage-boundary-toggle"),
+                    ),
             ),
         )
 }
@@ -1022,6 +1060,7 @@ fn drawer_content(
     view()
         .gap(px(8.0))
         .child(label(tr(locale, "animations"), 13.0, 700, palette.ink))
+        .child(resources::triggers(state, palette, locale))
         .child(
             view()
                 .flex_row()

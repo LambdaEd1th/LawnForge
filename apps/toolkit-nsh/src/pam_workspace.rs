@@ -31,6 +31,21 @@ impl PartialEq for PamTab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResourceSheet {
+    Images,
+    Sprites,
+}
+
+impl ResourceSheet {
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Self::Images => 0,
+            Self::Sprites => 1,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct PamWorkspace {
     owner: Owner,
@@ -42,9 +57,12 @@ pub(crate) struct PamWorkspace {
     file_busy: Signal<bool>,
     export: Signal<Option<export::Job>>,
     pub status: Signal<Option<(String, bool)>>,
+    pub(crate) cursor_world: Signal<Option<[f64; 2]>>,
     pub drag_over: Signal<bool>,
     pub drawer: ToolDrawer,
     pub properties: Signal<bool>,
+    pub resource_sheet: Signal<Option<ResourceSheet>>,
+    pub resource_triggers: [ElementRef; 2],
     pub playing: Signal<bool>,
     play_generation: Signal<u64>,
     pub loop_playback: Signal<bool>,
@@ -82,9 +100,12 @@ impl PamWorkspace {
             file_busy,
             export,
             status: signal(None),
+            cursor_world: signal(None),
             drag_over: signal(false),
             drawer: ToolDrawer::new(),
             properties: signal(false),
+            resource_sheet: signal(None),
+            resource_triggers: [element_ref(), element_ref()],
             playing: signal(false),
             play_generation: signal(0),
             loop_playback: signal(true),
@@ -110,6 +131,25 @@ impl PamWorkspace {
 
     fn task(self, task: impl Future<Output = ()> + 'static) {
         self.owner.run(move || drop(spawn(task)));
+    }
+
+    pub(crate) fn open_resource_sheet(self, kind: ResourceSheet) {
+        self.resource_sheet.set(Some(kind));
+    }
+
+    pub(crate) fn close_resource_sheet(self) {
+        let Some(kind) = self.resource_sheet.get_untracked() else {
+            return;
+        };
+        self.resource_sheet.set(None);
+        let trigger = self.resource_triggers[kind.index()];
+        self.owner.run(move || {
+            after_answer(move || {
+                if self.resource_sheet.get_untracked().is_none() {
+                    trigger.focus();
+                }
+            });
+        });
     }
 
     fn append(self, tab: EditorTab) {
@@ -174,6 +214,7 @@ impl PamWorkspace {
 
     pub(crate) fn activate(self, tab: PamTab) {
         self.stop();
+        self.cursor_world.set(None);
         self.active.set(Some(tab));
         self.status.set(None);
         if self.autoplay.get() {
@@ -200,6 +241,7 @@ impl PamWorkspace {
         batch(|| {
             if self.active.get() == Some(tab) {
                 self.stop();
+                self.cursor_world.set(None);
                 self.active.set(next);
             }
             self.tabs
@@ -576,6 +618,46 @@ impl PamWorkspace {
         self.edit(|tab| tab.edit(false, edit));
     }
 
+    pub(crate) fn resize_stage(
+        self,
+        target: PamTab,
+        position: [f64; 2],
+        dimensions: [f64; 2],
+        viewport: [f32; 2],
+        locked_scale: f32,
+    ) {
+        if self.active.get_untracked() != Some(target)
+            || target.model.with_untracked(|model| {
+                model.document.pam.position == position && model.document.pam.size == dimensions
+            })
+        {
+            return;
+        }
+        self.edit(|model| {
+            let changed = model.edit(true, |pam, _, _| {
+                pam.position = position;
+                pam.size = dimensions;
+            })?;
+            if changed {
+                // Fit changes with the document bounds. Keep the opposite
+                // edge and content stationary while dragging the handle.
+                model.zoom = (locked_scale / camera_fit(model, viewport)).clamp(0.0001, 10_000.0);
+            }
+            Ok(changed)
+        });
+    }
+
+    pub(crate) fn finish_stage_edit(self, target: PamTab) {
+        if target.owner.is_live()
+            && untracked(|| self.tabs.try_get()).is_some_and(|tabs| tabs.contains(&target))
+            && target
+                .model
+                .with_untracked(|model| model.pending_edit.is_some())
+        {
+            target.model.update(EditorTab::finish_edit_gesture);
+        }
+    }
+
     pub(crate) fn add_sprite(self) {
         self.edit(|tab| {
             let changed = tab.add_sprite()?;
@@ -615,13 +697,11 @@ impl PamWorkspace {
         }
     }
 
-    pub(crate) fn pan(self, size: [f32; 2], delta: [f32; 2]) {
-        if let Some(tab) = self.active.get() {
-            tab.model.update(|tab| {
+    pub(crate) fn pan_stage(self, target: PamTab, size: [f32; 2], pan: [f32; 2], delta: [f32; 2]) {
+        if self.active.get_untracked() == Some(target) {
+            target.model.update(|tab| {
                 let scale = camera_scale(tab, size);
-                for (i, delta) in delta.into_iter().enumerate() {
-                    tab.pan[i] += delta / scale;
-                }
+                tab.pan = std::array::from_fn(|i| pan[i] + delta[i] / scale);
             });
         }
     }
@@ -641,12 +721,15 @@ impl PamWorkspace {
     }
 }
 
-fn camera_scale(tab: &EditorTab, size: [f32; 2]) -> f32 {
+pub(crate) fn camera_scale(tab: &EditorTab, size: [f32; 2]) -> f32 {
+    camera_fit(tab, size) * tab.zoom
+}
+
+fn camera_fit(tab: &EditorTab, size: [f32; 2]) -> f32 {
     let bounds = tab.document.stage_bounds();
     ((size[0] - 72.0).max(1.0) / bounds.width.max(1.0))
         .min((size[1] - 72.0).max(1.0) / bounds.height.max(1.0))
         .max(0.0001)
-        * tab.zoom
 }
 
 fn supported(name: &str) -> bool {

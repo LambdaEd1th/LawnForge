@@ -17,6 +17,29 @@ pub struct StageScene {
     pub dark_background: bool,
 }
 
+impl PartialEq for StageScene {
+    fn eq(&self, other: &Self) -> bool {
+        same_document(&self.document, &other.document)
+            && self.document_revision == other.document_revision
+            && self.sprite == other.sprite
+            && self.frame == other.frame
+            && self.image_filter == other.image_filter
+            && self.sprite_filter == other.sprite_filter
+            && self.zoom == other.zoom
+            && self.pan == other.pan
+            && self.boundary == other.boundary
+            && self.dark_background == other.dark_background
+    }
+}
+
+fn same_document(left: &Option<Arc<PamDocument>>, right: &Option<Arc<PamDocument>>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl Default for StageScene {
     fn default() -> Self {
         Self {
@@ -52,11 +75,7 @@ impl StageScene {
     }
 
     pub fn replace(&mut self, mut next: Self) {
-        let same_document = match (&self.document, &next.document) {
-            (Some(current), Some(next)) => Arc::ptr_eq(current, next),
-            (None, None) => true,
-            _ => false,
-        };
+        let same_document = same_document(&self.document, &next.document);
         next.document_revision = if same_document {
             self.document_revision
         } else {
@@ -182,6 +201,44 @@ mod tests {
             ..StageScene::default()
         });
         assert_eq!(scene.document_revision, empty_revision.wrapping_add(1));
+    }
+
+    #[test]
+    fn stage_equality_tracks_frame_visibility_camera_and_document_identity() {
+        let scene = StageScene {
+            document: Some(document("sample.pam")),
+            image_filter: vec![true],
+            sprite_filter: vec![true],
+            ..Default::default()
+        };
+        assert_eq!(scene, scene.clone());
+        let mut next = scene.clone();
+        next.image_filter[0] = false;
+        assert_ne!(scene, next);
+        let mut next = scene.clone();
+        next.sprite_filter[0] = false;
+        assert_ne!(scene, next);
+        assert_ne!(
+            scene,
+            StageScene {
+                frame: 1,
+                ..scene.clone()
+            }
+        );
+        assert_ne!(
+            scene,
+            StageScene {
+                zoom: 1.5,
+                ..scene.clone()
+            }
+        );
+        assert_ne!(
+            scene,
+            StageScene {
+                document: Some(document("sample.pam")),
+                ..scene.clone()
+            }
+        );
     }
 
     #[test]
