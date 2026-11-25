@@ -23,6 +23,13 @@ function helpers(page, label) {
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await id('toolkit-sidebar').getByRole('button', { name, exact: true }).click();
   };
+  const navSettled = (width, open) => page.waitForFunction(({ width, open }) => {
+    const rail = document.querySelector('[data-testid="toolkit-sidebar"]');
+    const toggle = document.querySelector('[data-testid="toolkit-nav-toggle"]');
+    return rail?.getBoundingClientRect().width === width
+      && (rail.getAttribute('aria-hidden') !== 'true') === open
+      && toggle?.getAttribute('aria-expanded') === String(open);
+  }, { width, open });
   const pick = async (trigger, ...files) => {
     const pending = page.waitForEvent('filechooser');
     await id(trigger).click();
@@ -49,7 +56,7 @@ function helpers(page, label) {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await page.screenshot({ path: path.join(screenshotDir, `${label}-${name}.png`) });
   };
-  return { id, tab, button, route, pick, drop, download, capture };
+  return { id, tab, button, route, navSettled, pick, drop, download, capture };
 }
 
 const file = (name, buffer) => ({ name, buffer, mimeType: 'application/octet-stream' });
@@ -104,14 +111,16 @@ async function smf(page, h) {
   await h.tab('sample.txt.smf').waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.querySelector('[data-testid="smf-workspace"]').getBoundingClientRect().width <= 390);
+  await h.navSettled(280, false);
   await page.getByText('64-bit / 16-byte', { exact: true }).first().waitFor();
   await h.capture('smf-narrow');
 }
 
 async function compiled(page, h) {
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')
-    ?.getBoundingClientRect().width === 256);
+  // A width sampled alone can be the previous desktop rail, before the
+  // resize reaches NSH and reopens the dock. Do not toggle a dock in flight.
+  await h.navSettled(256, true);
   await h.route('Compiled Text');
   await h.id('compiled-open').waitFor();
   await h.capture('compiled-empty');
