@@ -1,5 +1,5 @@
 //! RTON tab gestures act on stable document IDs, not editor instances.
-use nsh_base::{OpenChangeReason, SelectEvent, SelectItem, SelectValue, select};
+use nsh_base::{OpenChangeReason, SelectEvent, SelectItem, SelectValue};
 use nsh_core::prelude::*;
 use rton_editor_core::WorkerEditorMode;
 use rton_tool::file_paths;
@@ -8,7 +8,10 @@ use super::EDITOR_MODES;
 use crate::{
     i18n::RtonI18n as I18n,
     tab_order::{self, Insertion, TabOrder},
-    ui::{Palette, card, document_tabs, icon, label},
+    ui::{
+        Palette, document_tabs,
+        select::{SelectAppearance, select_control, select_trigger},
+    },
     workspaces::rton::workspace::{RtonTab, RtonWorkspace, mode_name},
 };
 
@@ -75,7 +78,7 @@ fn mode_select(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
     let default_title = mode_name(WorkerEditorMode::RtonHex);
     let changed = stored(false);
     view().flex_shrink_0().child(
-        select()
+        select_control(palette)
             .accessibility_label(i18n.t("toolbar-group-format"))
             .items(
                 EDITOR_MODES
@@ -92,17 +95,11 @@ fn mode_select(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
             })
             .placeholder(default_title)
             .disabled(move || state.busy.get())
-            .cover(false)
             .align(Align::End)
             .offset(px(5.0))
-            .popup_style(move |style| {
+            .popup_style(|style| {
                 style
                     .min_w(px(108.0))
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.card))
-                    .shadow_lg()
                     .transition()
                     .duration(160.0)
                     .ease_bezier(0.38, 1.21, 0.22, 1.0)
@@ -116,27 +113,15 @@ fn mode_select(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
                     .ease_bezier(0.25, 0.1, 0.25, 1.0)
             })
             .trigger(
-                card(palette, 9.0)
-                    .test_id("rton-mode-select")
-                    .w(px(86.0))
-                    .h(px(32.0))
-                    .px(px(9.0))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(5.0))
-                    .bg(rgb(palette.control))
-                    .hover(move |style| style.bg(rgb(palette.control_hover)))
-                    .disabled_style(|style| style.opacity(0.55))
-                    .child(dynamic(move || {
-                        label(
-                            state.indicated_mode().map_or(default_title, mode_name),
-                            11.5,
-                            700,
-                            palette.ink,
-                        )
-                    }))
-                    .child(icon(CHEVRON, palette.muted, 12.0)),
+                select_trigger(palette, SelectAppearance::Compact, move || {
+                    state
+                        .indicated_mode()
+                        .map_or(default_title, mode_name)
+                        .into()
+                })
+                .test_id("rton-mode-select")
+                .w(px(86.0))
+                .h(px(32.0)),
             )
             .on_change(move |selection: &Option<SharedString>| {
                 if let Some(mode) = EDITOR_MODES

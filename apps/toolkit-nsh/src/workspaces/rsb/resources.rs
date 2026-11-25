@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use nsh_base::{
-    SelectElement, SelectItem, SelectValue, TreeEntry, checkbox as nsh_checkbox, input, select,
-    tree,
+    SelectElement, SelectItem, SelectValue, TreeEntry, checkbox as nsh_checkbox, input, tree,
 };
 use nsh_core::{keymap::Keystroke, prelude::*};
 use rsb_tool::{
@@ -28,6 +27,7 @@ use crate::{
         form::input_field,
         icon, label,
         list::{live_rows, row_layout},
+        select::{SelectAppearance, select_control, select_trigger},
         tree::{FOCUS_CLASS, bounded_items},
     },
 };
@@ -425,34 +425,23 @@ fn select_with_items(
     options: Prop<Vec<SelectItem>>,
     changed: impl Fn() + 'static,
 ) -> SelectElement {
-    select()
+    select_control(palette)
         .accessibility_label(Some(SharedString::from(title)))
         .items(options)
         .value(move || SelectValue::from(value.get()))
         .searchable(true)
         .search_placeholder(Some(SharedString::from("查找选项")))
         .trigger(
-            card(palette, 6.0)
-                .h(px(30.0))
-                .px(px(8.0))
-                .min_w(px(90.0))
-                .bg(rgb(palette.surface))
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .cursor(Cursor::Pointer)
-                .disabled_style(|style| style.opacity(0.5))
-                .child(dynamic(move || {
-                    let active = value.get();
-                    let caption = options.with(|items| {
-                        items
-                            .iter()
-                            .find(|item| item.value.as_ref() == active)
-                            .map_or_else(|| SharedString::from(title), |item| item.title.clone())
-                    });
-                    label(caption, 11.0, 590, palette.ink).number_of_lines(1)
-                }))
-                .child(icon(COLLAPSE, palette.muted, 12.0)),
+            select_trigger(palette, SelectAppearance::Compact, move || {
+                let active = value.get();
+                options.with(|items| {
+                    items
+                        .iter()
+                        .find(|item| item.value.as_ref() == active)
+                        .map_or_else(|| SharedString::from(title), |item| item.title.clone())
+                })
+            })
+            .min_w(px(90.0)),
         )
         .on_change(move |next: &Option<SharedString>| {
             batch(|| {

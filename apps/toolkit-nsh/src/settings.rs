@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use nsh_base::{SelectEvent, SelectItem, SelectValue, editor, select, tab, tabs, toggle};
+use nsh_base::{SelectEvent, SelectItem, SelectValue, editor, tab, tabs, toggle};
 use nsh_core::{
     animation::Easing,
     element::{ElementRef, Style, StyleRefinement, after_answer, element_ref, modal},
@@ -20,6 +20,7 @@ use crate::{
     i18n::{self, I18n, LANGUAGES},
     preferences::{self, Preference},
     ui::editor::editor_styles,
+    ui::select::{SelectAppearance, select_caret, select_control, select_trigger_frame},
     ui::{Palette, button, card, icon, label},
 };
 
@@ -623,9 +624,8 @@ fn update_badge(state: Settings, palette: Palette, update: &Update, name: String
 fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -> View {
     let menu_open = signal(false);
     view().test_id("toolkit-settings-language").child(
-        select()
+        select_control(palette)
             .accessibility_label(i18n.t("settings-language"))
-            .cover(false)
             .offset(Points(7.0))
             .open(move || Some(menu_open.get()))
             .on_open_change(move |event: &SelectEvent| {
@@ -636,11 +636,6 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
             .popup_style(|style| {
                 style
                     .max_h(px(210.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.card))
-                    .shadow_lg()
                     .opacity(1.0)
                     .translate_y(px(0.0))
                     .scale(1.0)
@@ -658,24 +653,21 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
             )
             .value(move || SelectValue::from(locale.get()))
             .trigger(
-                card(palette, 12.0)
+                select_trigger_frame(palette, SelectAppearance::Form)
+                    .rounded(px(12.0))
                     .h(px(42.0))
                     .px(px(13.0))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
                     .bg(rgb(palette.background))
-                    .hover(move |style| style.bg(rgb(palette.control)))
                     .child(dynamic(move || {
                         let code = locale.get();
                         let title = LANGUAGES
                             .iter()
                             .find(|(value, _)| *value == code)
                             .map_or(code, |(_, title)| *title);
-                        label(title, 12.0, 700, palette.ink)
+                        label(title, 12.0, 700, palette.ink).flex_1().truncate()
                     }))
                     .child(
-                        label("⌄", 15.0, 500, palette.faint)
+                        select_caret(palette)
                             .rotate(move || deg(if menu_open.get() { 180.0 } else { 0.0 }))
                             .transition_transform()
                             .duration(160.0),

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use nsh_base::{SelectItem, SelectValue, select};
+use nsh_base::SelectItem;
 use nsh_core::{element::create_root, prelude::*};
 use smf_tool::{model::SmfTab, processing};
 use smf_worker::{HeaderVariant, PrepareRequest, RebuildRequest, SourceKind};
@@ -11,7 +11,7 @@ use crate::{
     file_io::{ExportOutcome, FileIo, Tone, log_file_name, with_drop},
     platform::files::{Input, SelectedFile},
     ui::workspace::{self as ui, ARCHIVE, CODE, DOWNLOAD, FILE, FOLDER, SETTINGS, SHIELD},
-    ui::{Palette, card, icon, label},
+    ui::{Palette, card, form::select_field_with_disabled, icon, label},
 };
 
 const LOG: &str = "SMF";
@@ -558,53 +558,31 @@ fn settings(state: SmfWorkspace, tab: Tab, palette: Palette) -> View {
         .p(px(12.0))
         .gap(px(9.0))
         .child(ui::panel_heading(palette, "ENCODING", "压缩设置", SETTINGS))
-        .child(label("头部布局", 10.0, 550, palette.muted))
-        .child(
-            select()
-                .items(vec![
-                    SelectItem::new("compact", variant_text(HeaderVariant::Compact32)),
-                    SelectItem::new("extended", variant_text(HeaderVariant::Extended64)),
-                ])
-                .value(move || {
-                    SelectValue::from(tab.model.with(|model| {
-                        if model.variant == HeaderVariant::Extended64 {
-                            "extended"
-                        } else {
-                            "compact"
-                        }
-                    }))
-                })
-                .disabled(busy)
-                .accessibility_label("头部布局")
-                .trigger(
-                    card(palette, 8.0)
-                        .h(px(35.0))
-                        .px(px(10.0))
-                        .bg(rgb(palette.card))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(dynamic(move || {
-                            label(
-                                tab.model.with(|model| variant_text(model.variant)),
-                                11.0,
-                                650,
-                                palette.ink,
-                            )
-                        }))
-                        .child(label("⌄", 13.0, 650, palette.faint)),
-                )
-                .on_change(move |value: &Option<SharedString>| {
-                    if let Some(value) = value {
-                        let variant = if value.as_ref() == "extended" {
-                            HeaderVariant::Extended64
-                        } else {
-                            HeaderVariant::Compact32
-                        };
-                        tab.model.update(|model| model.variant = variant);
-                    }
-                }),
-        )
+        .child(select_field_with_disabled(
+            palette,
+            "头部布局",
+            move || {
+                tab.model
+                    .with(|model| match model.variant {
+                        HeaderVariant::Compact32 => "compact",
+                        HeaderVariant::Extended64 => "extended",
+                    })
+                    .to_owned()
+            },
+            vec![
+                SelectItem::new("compact", variant_text(HeaderVariant::Compact32)),
+                SelectItem::new("extended", variant_text(HeaderVariant::Extended64)),
+            ],
+            busy,
+            move |value| {
+                let variant = if value == "extended" {
+                    HeaderVariant::Extended64
+                } else {
+                    HeaderVariant::Compact32
+                };
+                tab.model.update(|model| model.variant = variant);
+            },
+        ))
         .child(ui::level(
             palette,
             "zlib 级别",

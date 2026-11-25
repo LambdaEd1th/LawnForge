@@ -7,6 +7,7 @@ pub(crate) mod document_tabs;
 pub(crate) mod editor;
 pub(crate) mod form;
 pub(crate) mod list;
+pub(crate) mod select;
 pub(crate) mod tree;
 pub(crate) mod workspace;
 

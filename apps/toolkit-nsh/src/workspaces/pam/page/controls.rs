@@ -1,9 +1,10 @@
-use nsh_base::{SelectItem, SelectValue, SwitchElement, input, select, switch};
+use nsh_base::{SelectItem, SelectValue, SwitchElement, input, switch};
 use nsh_core::prelude::*;
 
-use crate::ui::{Palette, card, icon, label};
-
-use super::CHEVRON_DOWN;
+use crate::ui::{
+    Palette, label,
+    select::{SelectAppearance, select_control, select_trigger},
+};
 
 pub(super) fn styled_switch(palette: Palette, title: String) -> SwitchElement {
     switch()
@@ -83,64 +84,26 @@ pub(super) fn pam_select(
     disabled: impl Fn() -> bool + 'static,
     change: impl Fn(&str) + 'static,
 ) -> impl IntoElement {
-    select()
+    select_control(palette)
         .accessibility_label(title)
         .items(move || items.get())
         .value(move || SelectValue::from(selected.get()))
         .disabled(disabled)
-        .cover(false)
-        .offset(Points(4.0))
-        .popup_style(move |style| {
-            style
-                .min_w(px(180.0))
-                .max_h(px(280.0))
-                .rounded(px(13.0))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.card))
-                .shadow_lg()
-        })
-        .list_style(|style| style.p(px(5.0)))
-        .item_class(format!(
-            "focus:bg-[#{:06x}] selected:bg-[#{:06x}] disabled:opacity-[0.45]",
-            palette.control_hover, palette.accent_soft,
-        ))
-        .item_style(move |style| {
-            style
-                .min_h(px(34.0))
-                .justify_center()
-                .px(px(9.0))
-                .rounded(px(9.0))
-                .text_color(rgb(palette.ink))
-                .text_size(px(11.0))
-        })
+        .popup_style(|style| style.min_w(px(180.0)))
         .trigger(
-            card(palette, 8.0)
-                .test_id(id)
-                .h(px(32.0))
-                .min_w(px(0.0))
-                .px(px(8.0))
-                .gap(px(4.0))
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .cursor(Cursor::Pointer)
-                .bg(rgb(palette.control))
-                .hover(move |style| style.bg(rgb(palette.control_hover)))
-                .disabled_style(|style| style.opacity(0.45))
-                .child(dynamic(move || {
-                    let value = selected.get();
-                    let title = items.with(|items| {
-                        items
-                            .iter()
-                            .find(|item| value.as_ref() == Some(&item.value))
-                            .map_or_else(|| SharedString::from("—"), |item| item.title.clone())
-                    });
-                    label(title, 11.0, 600, palette.ink)
-                        .min_w(px(0.0))
-                        .number_of_lines(1)
-                }))
-                .child(icon(CHEVRON_DOWN, palette.muted, 12.0)),
+            select_trigger(palette, SelectAppearance::Compact, move || {
+                let value = selected.get();
+                items.with(|items| {
+                    items
+                        .iter()
+                        .find(|item| value.as_ref() == Some(&item.value))
+                        .map_or_else(|| SharedString::from("—"), |item| item.title.clone())
+                })
+            })
+            .test_id(id)
+            .h(px(32.0))
+            // Leave room for values such as 0.25x in the 65px speed control.
+            .gap(px(4.0)),
         )
         .on_change(move |value: &Option<SharedString>| {
             if let Some(value) = value.as_deref() {

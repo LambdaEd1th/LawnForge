@@ -1,7 +1,10 @@
-use nsh_base::{SelectItem, SelectValue, input, select};
+use nsh_base::{SelectItem, SelectValue, input};
 use nsh_core::prelude::*;
 
-use super::{Palette, card, label};
+use super::{
+    Palette, label,
+    select::{SelectAppearance, select_control, select_trigger},
+};
 
 pub(crate) fn input_field(
     palette: Palette,
@@ -58,35 +61,18 @@ pub(crate) fn select_field_with_disabled(
         .gap(px(4.0))
         .child(label(title, 11.0, 620, palette.muted))
         .child(
-            select()
+            select_control(palette)
                 .accessibility_label(title)
                 .items(items)
                 .value(move || SelectValue::from(value()))
                 .disabled(disabled)
-                .trigger(
-                    card(palette, 8.0)
-                        .min_w(px(0.0))
-                        .h(px(33.0))
-                        .px(px(8.0))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
-                        .bg(rgb(palette.surface))
-                        .disabled_style(|style| style.opacity(0.50))
-                        .child(dynamic(move || {
-                            let current = caption();
-                            let title = titles
-                                .iter()
-                                .find(|(value, _)| value.as_ref() == current)
-                                .map_or_else(
-                                    || SharedString::from(current),
-                                    |(_, label)| label.clone(),
-                                );
-                            label(title, 11.0, 590, palette.ink).number_of_lines(1)
-                        }))
-                        .child(label("⌄", 13.0, 630, palette.muted)),
-                )
+                .trigger(select_trigger(palette, SelectAppearance::Form, move || {
+                    let current = caption();
+                    titles
+                        .iter()
+                        .find(|(value, _)| value.as_ref() == current)
+                        .map_or_else(|| SharedString::from(current), |(_, label)| label.clone())
+                }))
                 .on_change(move |selected: &Option<SharedString>| {
                     if let Some(selected) = selected {
                         change(selected.to_string());

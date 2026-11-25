@@ -198,8 +198,16 @@ async function check(engine) {
 
     await search.fill('CONFIG');
     await row('CONFIG').click();
-    await rsb.getByRole('combobox', { name: '打开方式', exact: true }).click();
-    await page.getByRole('option', { name: 'Compiled Text', exact: true }).click();
+    const openAs = rsb.getByRole('combobox', { name: '打开方式', exact: true });
+    assert.equal(await openAs.evaluate(el => el.offsetHeight), 30, 'the compact toolbar trigger is 30px high');
+    await openAs.click();
+    const options = page.getByRole('listbox');
+    const otherDestination = options.getByRole('option', { name: 'RSB', exact: true });
+    await otherDestination.waitFor();
+    await page.getByPlaceholder('查找选项', { exact: true }).fill('compiled');
+    await otherDestination.waitFor({ state: 'hidden' });
+    await options.getByRole('option', { name: 'Compiled Text', exact: true }).click();
+    await options.waitFor({ state: 'hidden' });
     await id('rsb-open-resource').click();
     const text = compiled.locator('[data-testid^="compiled-editor-"]:visible');
     await text.waitFor();
@@ -209,8 +217,7 @@ async function check(engine) {
       'original config',
     );
     await restoredRsb('CONFIG');
-    await rsb.getByRole('combobox', { name: '打开方式', exact: true })
-      .getByText('Compiled Text', { exact: true }).waitFor();
+    await openAs.getByText('Compiled Text', { exact: true }).waitFor();
     const expanded = await additionalDestinations(page, {
       id, button, tab, rsb, search, route, download, downloadCount: () => downloads,
     });

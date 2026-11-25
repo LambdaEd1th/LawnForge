@@ -1,5 +1,5 @@
 //! Shared frame and NSH editor mount for the two animation tools.
-use nsh_base::{SelectItem, SelectValue, editor, select};
+use nsh_base::{SelectItem, editor};
 use nsh_core::{keymap::Keystroke, prelude::*};
 
 use crate::{
@@ -7,7 +7,9 @@ use crate::{
     file_io::with_drop,
     ui::editor::editor_styles,
     ui::workspace as ui,
-    ui::{Palette, button, card, dialog::dialog_layer, icon, label},
+    ui::{
+        Palette, button, card, dialog::dialog_layer, form::select_field_with_disabled, icon, label,
+    },
 };
 
 pub(super) const PLUS: &str = "M12 5v14M5 12h14";
@@ -447,46 +449,17 @@ pub(super) fn select_field(
     disabled: impl Fn() -> bool + Copy + 'static,
     change: impl Fn(&str) + 'static,
 ) -> View {
-    view()
-        .min_w(px(0.0))
-        .gap(px(4.0))
-        .child(label(name, 10.0, 620, palette.muted))
-        .child(
-            select()
-                .accessibility_label(name)
-                .disabled(disabled)
-                .items(
-                    options
-                        .iter()
-                        .map(|(key, title)| SelectItem::new(*key, *title))
-                        .collect::<Vec<_>>(),
-                )
-                .value(move || SelectValue::from(value()))
-                .trigger(
-                    card(palette, 8.0)
-                        .h(px(33.0))
-                        .px(px(8.0))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .min_w(px(0.0))
-                        .bg(rgb(palette.card))
-                        .child(dynamic(move || {
-                            let key = value();
-                            let title = options
-                                .iter()
-                                .find(|(value, _)| *value == key)
-                                .map_or(key, |(_, title)| *title);
-                            label(title, 11.0, 630, palette.ink).number_of_lines(1)
-                        }))
-                        .child(label("⌄", 12.0, 650, palette.muted)),
-                )
-                .on_change(move |value: &Option<SharedString>| {
-                    if let Some(value) = value {
-                        change(value.as_ref());
-                    }
-                }),
-        )
+    select_field_with_disabled(
+        palette,
+        name,
+        move || value().to_owned(),
+        options
+            .iter()
+            .map(|(key, title)| SelectItem::new(*key, *title))
+            .collect(),
+        disabled,
+        move |value| change(&value),
+    )
 }
 
 pub(super) fn empty_mark(palette: Palette, glyph: &'static str) -> View {

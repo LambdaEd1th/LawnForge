@@ -20,13 +20,15 @@ async function check(engine) {
     const id = name => page.getByTestId(name);
     const text = name => page.getByText(name, { exact: true });
     const editor = id('rton-code-editor-1');
+    const settings = id('toolkit-settings');
+    const languageSelect = id('toolkit-settings-language').getByRole('combobox');
     const choose = async (language, title) => {
       await id('toolkit-settings-open').click();
-      await id('toolkit-settings-language').getByRole('combobox').click();
+      await languageSelect.click();
       await page.getByRole('option', { name: language, exact: true }).click();
-      await id('toolkit-settings').getByText(title, { exact: true }).waitFor();
+      await settings.getByText(title, { exact: true }).waitFor();
       await id('toolkit-settings-close').click();
-      await id('toolkit-settings').waitFor({ state: 'hidden' });
+      await settings.waitFor({ state: 'hidden' });
     };
 
     // System French region fallback without an app preference.
@@ -42,6 +44,28 @@ async function check(engine) {
     const hero = id('toolkit-topbar');
     await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-testid="toolkit-topbar"]')).backgroundColor.startsWith('rgba(255, 255, 255'));
     const lightBackground = await hero.evaluate(el => getComputedStyle(el).backgroundColor);
+
+    await id('toolkit-settings-open').click();
+    await languageSelect.press('ArrowDown');
+    const list = page.getByRole('listbox');
+    const selected = list.getByRole('option', { name: 'Español', exact: true, selected: true });
+    await selected.waitFor();
+    assert.ok(await selected.evaluate(el => el.offsetHeight >= 34), 'shared menu row is at least 34px high');
+    const markOpacity = option => option.getByTestId('toolkit-select-check')
+      .evaluate(el => Number(getComputedStyle(el).opacity));
+    assert.equal(await markOpacity(selected), 1, 'the selected row shows the shared check');
+    assert.equal(await markOpacity(list.getByRole('option', { name: 'English', exact: true })), 0,
+      'an unselected row reserves the check space without showing it');
+    await page.keyboard.press('Escape');
+    await list.waitFor({ state: 'hidden' });
+    assert.ok(await settings.isVisible(), 'Escape dismisses the Select without closing Settings');
+    await page.waitForFunction(() => {
+      const trigger = document.querySelector('[data-testid="toolkit-settings-language"] [role="combobox"]');
+      return trigger?.contains(document.activeElement) && trigger.getAttribute('aria-expanded') === 'false';
+    });
+    await languageSelect.getByText('Español', { exact: true }).waitFor();
+    await id('toolkit-settings-close').click();
+    await settings.waitFor({ state: 'hidden' });
 
     await choose('中文', '设置');
     await text('让 PvZ 资源处理回到一个工作区。').waitFor();
