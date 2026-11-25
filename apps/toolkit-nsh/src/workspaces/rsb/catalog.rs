@@ -102,7 +102,7 @@ pub(super) async fn scan(
         ..
     } = snapshot;
     #[cfg(target_arch = "wasm32")]
-    let data = {
+    let (data, file_count) = {
         let job = match prepared {
             Some(job) => job,
             None => PreparedScan::new(&imports).await?,
@@ -110,7 +110,7 @@ pub(super) async fn scan(
         job.finish(document, edits, removed).await?
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let data = {
+    let (data, file_count) = {
         use rsb_tool::{
             catalog::{CatalogData, CatalogInputs},
             resource_sizes, resources,
@@ -123,9 +123,13 @@ pub(super) async fn scan(
                 manifest.merge(imports.as_ref().clone());
             }
             let files = resources::physical_files(&document, &edits, &removed);
+            let file_count = files.len();
             let sizes =
                 pollster::block_on(resource_sizes::load_file_sizes(document, edits, removed));
-            CatalogData::build(manifest, CatalogInputs { files, sizes })
+            (
+                CatalogData::build(manifest, CatalogInputs { files, sizes }),
+                file_count,
+            )
         })
         .await
         .map_err(|error| error.to_string())?
@@ -135,5 +139,6 @@ pub(super) async fn scan(
         tree: data.tree,
         sources: data.sources,
         warnings: data.warnings,
+        file_count,
     })
 }

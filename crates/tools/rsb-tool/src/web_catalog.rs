@@ -71,7 +71,7 @@ impl PreparedScan {
         archive: Arc<ArchiveDocument>,
         edits: PacketEdits,
         removed: RemovedPackets,
-    ) -> Result<CatalogData, String> {
+    ) -> Result<(CatalogData, usize), String> {
         scan(self.0, archive, edits, removed).await
     }
 }
@@ -81,7 +81,7 @@ async fn scan(
     archive: Arc<ArchiveDocument>,
     edits: PacketEdits,
     removed: RemovedPackets,
-) -> Result<CatalogData, String> {
+) -> Result<(CatalogData, usize), String> {
     if archive.metadata_override.is_some()
         || archive.header.part1_begin_offset != 0
         || archive.header.part2_begin_offset != 0
@@ -115,6 +115,7 @@ async fn scan(
         }
     }
     let files = resources::physical_files(&archive, &edits, &removed);
+    let file_count = files.len();
     let candidates = resources::manifest_candidates(&archive, &files, &removed);
     for (index, selected) in candidates {
         if let Some(edit) = edits.get(&index) {
@@ -183,7 +184,7 @@ async fn scan(
         header.data.catalog.rows.append(&mut next.rows);
         header.data.tree.paths.append(&mut next.paths);
     }
-    Ok(header.data)
+    Ok((header.data, file_count))
 }
 
 async fn read_packet(archive: &ArchiveDocument, index: usize) -> Result<Uint8Array, String> {

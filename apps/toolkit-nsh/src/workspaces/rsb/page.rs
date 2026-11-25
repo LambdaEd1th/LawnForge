@@ -4,9 +4,7 @@ use nsh_core::{keymap::Keystroke, prelude::*};
 use rsb_tool::{
     domain::{BrowserItem, PacketDocument, RowSelection, file_kind, format_bytes},
     editing::visible_packet_count,
-    view_model::{
-        ArchiveRowFilter, ArchiveRowSource, BrowserSort, BrowserSortKey, PacketItemSource,
-    },
+    view_model::{ArchiveRowFilter, ArchiveRowSource, BrowserSortKey, PacketItemSource},
 };
 
 use super::{
@@ -123,14 +121,23 @@ pub(crate) fn rsb_page(state: RsbWorkspace, palette: Palette, width: f32) -> Vie
                 .overflow_hidden()
                 .child(dynamic(move || match state.active.get() {
                     Some(tab) if state.explorer.get() => {
-                        resources::explorer(state, tab, palette, width)
+                        resources::explorer(state, tab, palette, host_width)
                     }
                     Some(tab) => file_browser(state, tab, palette, host_width),
                     None => empty_stage(state, palette),
                 }))
                 .child(when(
                     move || {
-                        state.active.get().is_some()
+                        let active = state.active.get();
+                        if state.explorer.get()
+                            && active.is_some_and(|tab| {
+                                tab.scan
+                                    .with(|scan| matches!(scan, super::session::Scan::Ready(_)))
+                            })
+                        {
+                            return false;
+                        }
+                        active.is_some()
                             || state.opening.get() > 0
                             || state.notice.with(Option::is_some)
                     },
@@ -337,6 +344,24 @@ fn empty_stage(state: RsbWorkspace, palette: Palette) -> View {
         ))
 }
 
+pub(super) fn workspace_notice(
+    state: RsbWorkspace,
+    active: Option<RsbTab>,
+) -> Option<(String, bool)> {
+    state
+        .notice
+        .get()
+        .or_else(|| (state.opening.get() > 0).then(|| ("正在读取归档索引…".into(), false)))
+        .or_else(|| {
+            active.and_then(|tab| {
+                tab.operation
+                    .get()
+                    .map(|work| (work.to_string(), false))
+                    .or_else(|| tab.notice.get())
+            })
+        })
+}
+
 fn status_bar(state: RsbWorkspace, palette: Palette) -> View {
     let physical = computed(move || !state.explorer.get() && state.active.with(Option::is_some));
     let count = computed(move || {
@@ -376,42 +401,30 @@ fn status_bar(state: RsbWorkspace, palette: Palette) -> View {
         .child(dynamic(move || {
             let active = state.active.get();
             let physical = physical.get();
-            let (message, error) = state
-                .notice
-                .get()
-                .or_else(|| (state.opening.get() > 0).then(|| ("正在读取归档索引…".into(), false)))
-                .or_else(|| {
-                    active.and_then(|tab| {
-                        tab.operation
-                            .get()
-                            .map(|work| (work.to_string(), false))
-                            .or_else(|| tab.notice.get())
-                    })
-                })
-                .unwrap_or_else(|| {
-                    active.map_or_else(
-                        || ("打开或拖入一个 RSB 归档".into(), false),
-                        |tab| {
-                            tab.data.with(|data| {
-                                let document = &data.document;
-                                let message = if physical {
-                                    format!(
-                                        "已打开 {} · {} 个 RSG 包",
-                                        document.display_name,
-                                        visible_packet_count(document, &data.edits, &data.removed),
-                                    )
-                                } else {
-                                    format!(
-                                        "{} · {}",
-                                        document.display_name,
-                                        format_bytes(document.byte_len)
-                                    )
-                                };
-                                (message, false)
-                            })
-                        },
-                    )
-                });
+            let (message, error) = workspace_notice(state, active).unwrap_or_else(|| {
+                active.map_or_else(
+                    || ("打开或拖入一个 RSB 归档".into(), false),
+                    |tab| {
+                        tab.data.with(|data| {
+                            let document = &data.document;
+                            let message = if physical {
+                                format!(
+                                    "已打开 {} · {} 个 RSG 包",
+                                    document.display_name,
+                                    visible_packet_count(document, &data.edits, &data.removed),
+                                )
+                            } else {
+                                format!(
+                                    "{} · {}",
+                                    document.display_name,
+                                    format_bytes(document.byte_len)
+                                )
+                            };
+                            (message, false)
+                        })
+                    },
+                )
+            });
             view()
                 .w_full()
                 .flex_row()
@@ -451,39 +464,6 @@ fn status_bar(state: RsbWorkspace, palette: Palette) -> View {
                         .number_of_lines(1)
                 }))
         }))
-}
-
-pub(super) fn heading(
-    palette: Palette,
-    title: &'static str,
-    description: String,
-    narrow: bool,
-    action: View,
-) -> View {
-    view()
-        .h(px(56.0))
-        .flex_shrink_0()
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .px(px(if narrow { 9.0 } else { 16.0 }))
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(
-            view()
-                .flex_row()
-                .min_w(px(0.0))
-                .items_center()
-                .gap(px(9.0))
-                .child(icon(ARCHIVE, palette.accent_text, 18.0))
-                .child(label(title, 13.0, 720, palette.ink).number_of_lines(1))
-                .child(
-                    (!narrow)
-                        .then(|| label(description, 11.0, 530, palette.muted).number_of_lines(1)),
-                ),
-        )
-        .child(action)
 }
 
 fn file_browser_heading(
@@ -1057,69 +1037,6 @@ fn restore_file_list(
         })
 }
 
-pub(super) fn table_header(
-    palette: Palette,
-    sort: Signal<BrowserSort>,
-    titles: [&'static str; 3],
-    narrow: bool,
-    after_sort: impl Fn() + Clone + 'static,
-) -> View {
-    let keys = [
-        BrowserSortKey::Name,
-        BrowserSortKey::Type,
-        BrowserSortKey::Size,
-    ];
-    view()
-        .h(px(32.0))
-        .flex_shrink_0()
-        .bg(rgb(palette.surface))
-        .border_t_1()
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .flex_row()
-        .items_center()
-        .px(px(12.0))
-        .gap(px(8.0))
-        .children(
-            titles
-                .into_iter()
-                .zip(keys)
-                .take(if narrow { 1 } else { 3 })
-                .enumerate()
-                .map(|(i, (title, key))| {
-                    let after_sort = after_sort.clone();
-                    let cell = button(title, move || {
-                        sort.update(|sort| *sort = sort.toggled(key));
-                        after_sort();
-                    })
-                    .h_full()
-                    .px(px(3.0))
-                    .justify_start()
-                    .focusable(true)
-                    .child(dynamic(move || {
-                        label(
-                            format!("{title}  {}", sort.get().indicator(key)),
-                            11.0,
-                            620,
-                            palette.muted,
-                        )
-                    }));
-                    match i {
-                        0 => cell.flex_1().min_w(px(0.0)),
-                        1 => cell.w(px(116.0)).flex_shrink_0(),
-                        _ => cell.w(px(92.0)).flex_shrink_0(),
-                    }
-                }),
-        )
-}
-
-pub(super) fn column(palette: Palette, text: impl Into<SharedString>, width: f32) -> View {
-    view()
-        .w(px(width))
-        .flex_shrink_0()
-        .child(label(text, 11.0, 530, palette.muted).number_of_lines(1))
-}
-
 fn drawer_content(state: RsbWorkspace, palette: Palette, host_width: f32) -> View {
     view()
         .gap(px(8.0))
@@ -1163,10 +1080,20 @@ fn drawer_content(state: RsbWorkspace, palette: Palette, host_width: f32) -> Vie
                         .justify_start(),
                     )
                     .child(explorer.then(|| {
+                        action(palette, "导入清单", move || {
+                            state.drawer.open.set(false);
+                            tab.import_manifest();
+                        })
+                        .test_id("rsb-import-manifest")
+                        .justify_start()
+                        .disabled(move || !tab.can_import())
+                    }))
+                    .child(explorer.then(|| {
                         action(palette, "重新扫描", move || {
                             state.drawer.open.set(false);
                             tab.rescan();
                         })
+                        .test_id("rsb-rescan-catalog")
                         .justify_start()
                     }))
                     .child(

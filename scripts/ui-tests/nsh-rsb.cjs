@@ -310,6 +310,15 @@ async function interactions(page, engine) {
   await ready();
   await id('rsb-resource-table').waitFor();
   assert.ok(await openAs.isDisabled(), 'open-with is unavailable without an extractable resource');
+  await id('rsb-resource-status').getByText('4 个文件夹 · 0 个资源', { exact: true }).waitFor();
+  await id('rsb-resource-status').getByText('3 已映射 · 0 未找到 · 4 个包内文件', { exact: true }).waitFor();
+  const manifestSummary = id('rsb-status').getByRole('button', { name: /已合并 2 份清单/ });
+  await manifestSummary.press('Enter');
+  assert.equal(await manifestSummary.getAttribute('aria-expanded'), 'true');
+  await id('rsb-status').getByText(/properties\/resources\.newton/i).waitFor();
+  await manifestSummary.press('Enter');
+  assert.equal(await manifestSummary.getAttribute('aria-expanded'), 'false');
+  await id('rsb-status').getByText(/properties\/resources\.newton/i).waitFor({ state: 'hidden' });
 
   const tree = id('rsb-resource-native-tree').and(page.getByRole('tree', { name: '资源目录树', exact: true }));
   const treeRoot = tree.getByRole('treeitem', { name: '逻辑资源', exact: true });
@@ -368,7 +377,8 @@ async function interactions(page, engine) {
     const tiles = Array.from(document.querySelectorAll('[data-testid="rsb-resource-grid"] [data-testid="rsb-resource-folder"]'));
     if (tiles.length < 2) return false;
     const [a, b] = tiles.map(tile => tile.getBoundingClientRect());
-    return Math.abs(a.top - b.top) < 1 && b.left > a.right;
+    return Math.abs(a.top - b.top) < 1 && Math.abs(b.left - a.right) <= 1
+      && Math.abs(a.width - b.width) <= 1;
   });
   await batchButton(2).waitFor();
   if (screenshots) {
@@ -457,6 +467,30 @@ async function interactions(page, engine) {
   await row('LEAF').waitFor();
   await id('rsb-view-list').click();
   await id('rsb-resource-table').waitFor();
+  const [toolbar, operations] = await Promise.all([
+    id('rsb-resource-toolbar').boundingBox(),
+    id('rsb-resource-operations').boundingBox(),
+  ]);
+  assert.ok(operations.x + operations.width <= toolbar.x + toolbar.width - 13,
+    'narrow resource actions wrap within the toolbar padding');
+  for (const action of ['新增定义', '删除定义']) {
+    const bounds = await id('rsb-resource-operations').getByRole('button', { name: action, exact: true }).boundingBox();
+    assert.ok(bounds.x + bounds.width <= toolbar.x + toolbar.width,
+      `${action} stays inside the narrow toolbar`);
+  }
+  const headers = id('rsb-resource-table-header');
+  for (const title of ['名称', '类型 / 子组', '文件大小', '映射状态']) {
+    await headers.getByText(title, { exact: true }).waitFor();
+  }
+  const [head, body, detailsBox] = await Promise.all([
+    headers.boundingBox(),
+    row('LEAF').boundingBox(),
+    id('rsb-resource-details').boundingBox(),
+  ]);
+  assert.equal(head.height, 38);
+  assert.equal(body.height, 50);
+  assert.ok(detailsBox.y > head.y + head.height, 'narrow resource details follow the list');
+  await row('LEAF').getByTestId('rsb-resource-size').waitFor();
   await row('LEAF').click();
   await batchButton(1).waitFor();
   assert.equal(await preview.count(), 0, 'changing views does not carry a press into the new layout');
@@ -585,17 +619,23 @@ async function manifestImport(page, engine) {
   await ready();
   await select('CONFIG');
   const importer = id('rsb-import-manifest');
+  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
+  const importManifest = async file => {
+    await drawer.click();
+    await pick(importer, file);
+    await id('tool-drawer-panel').waitFor({ state: 'hidden' });
+  };
   const status = id('rsb-status');
   const json = (name, data) => ({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
 
-  await pick(importer, json('not-a-manifest.json', {}));
+  await importManifest(json('not-a-manifest.json', {}));
   await status.getByText(/导入失败：.*缺少 groups/).waitFor();
   await ready();
   await row('CONFIG').waitFor();
   await id('rsb-resource-details').getByText('CONFIG', { exact: true }).waitFor();
 
   const external = 'EXTERNAL_CONFIG';
-  await pick(importer, json('extra.json', { slot_count: 1, groups: [{
+  await importManifest(json('extra.json', { slot_count: 1, groups: [{
     type: 'simple', id: 'Data_Common', resources: [
       { type: 'File', slot: 0, id: external, path: 'data/config.txt' },
     ],
@@ -616,7 +656,8 @@ async function manifestImport(page, engine) {
 
   const imports = () => page.evaluate(() => window.rsbWorkerOperations.external_manifest);
   const beforeRescan = await imports();
-  await button('重新扫描').click();
+  await drawer.click();
+  await id('rsb-rescan-catalog').click();
   await page.waitForFunction(count => window.rsbWorkerOperations.external_manifest > count, beforeRescan);
   await ready();
   await row(external).waitFor();

@@ -132,6 +132,7 @@ pub(crate) struct CatalogView {
     pub tree: DirectoryIndex,
     pub sources: Vec<String>,
     pub warnings: Vec<String>,
+    pub file_count: usize,
 }
 
 #[derive(Clone)]
