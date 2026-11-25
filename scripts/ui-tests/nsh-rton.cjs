@@ -158,11 +158,38 @@ async function run(engine, launchOptions) {
     await clickLineEnd();
     await shortcut('a');
     await page.keyboard.insertText('abcdef');
+    // Replacing the long scrolled line paints the short text immediately.
+    // In WebKit the paint layer can still have the old scroll offset for a
+    // frame even after the input row and native scrollLeft are back at zero.
+    await page.waitForFunction(() => {
+      const frame = [...document.querySelectorAll('[data-testid^="rton-code-editor-"]')]
+        .find(el => el.getBoundingClientRect().width > 0);
+      const scroller = frame?.querySelector('.nsh-scroll.nsh-ox');
+      if (!scroller || scroller.scrollLeft !== 0) return false;
+      const walker = document.createTreeWalker(frame, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.textContent !== 'abcdef') continue;
+        const range = document.createRange();
+        range.setStart(node, 0);
+        range.setEnd(node, 1);
+        const glyph = range.getBoundingClientRect();
+        if (glyph.width === 0) continue;
+        const row = document.elementFromPoint(glyph.right + glyph.width / 3, glyph.y + glyph.height / 2)
+          ?.closest('.nsh-press');
+        if (row && Math.abs(row.getBoundingClientRect().x - glyph.x) <= 1) return true;
+      }
+      return false;
+    });
     const start = await pointIn('abcdef', 1);
     const end = await pointIn('abcdef', 4);
     await page.mouse.click(start.x, start.y);
     await drawer(true);
-    assert.match((await id('rton-caret').innerText()).replace(/[\u2066-\u2069]/g, ''), /第 1 行，第 2 列/);
+    // The native selection event and the newly mounted drawer's status can
+    // commit on separate frames, especially in WebKit.
+    await page.waitForFunction(() => {
+      const caret = document.querySelector('[data-testid="rton-caret"]');
+      return /第 1 行，第 2 列/.test(caret?.textContent.replace(/[\u2066-\u2069]/g, '') ?? '');
+    });
     await drawer(false);
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
