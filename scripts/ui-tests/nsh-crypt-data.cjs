@@ -49,6 +49,7 @@ async function roundTrip(engine, options) {
     await open('选择文件', 'synthetic.bin', raw);
     const exportButton = page.getByRole('button', { name: '导出结果', exact: true });
     assert.ok(await exportButton.isDisabled());
+    await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('[data-testid="crypt-export"]')).opacity) < 0.5);
     await page.getByRole('button', { name: '128', exact: true }).click();
     await page.getByRole('button', { name: '开始加密', exact: true }).click();
     const encrypted = await exportFile('synthetic.bin.cdat');
@@ -93,6 +94,17 @@ async function roundTrip(engine, options) {
     await sidebar.waitFor({ state: 'hidden' });
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     assert.ok(await sidebar.evaluate((node, previous) => node === previous, mounted));
+    const stats = await page.getByTestId('crypt-summary-card').evaluateAll(cards =>
+      cards.map(card => card.getBoundingClientRect().toJSON()));
+    assert.equal(stats.length, 4);
+    assert.ok(Math.abs(stats[0].y - stats[1].y) <= 1 && stats[1].x > stats[0].x);
+    assert.ok(Math.abs(stats[2].y - stats[3].y) <= 1 && stats[2].y > stats[0].y);
+    const flow = await page.getByTestId('crypt-flow-step').evaluateAll(cards =>
+      cards.map(card => card.getBoundingClientRect().toJSON()));
+    assert.equal(flow.length, 3);
+    assert.ok(flow[0].bottom < flow[1].top && flow[1].bottom < flow[2].top, 'the compact file flow stacks its stages');
+    assert.equal((await exportButton.textContent()).trim(), '', 'the compact export is visually icon-only');
+    assert.ok(await exportButton.isEnabled(), 'the icon control retains its accessible label and saved result');
     if (screenshots && engine === chromium) {
       await page.screenshot({ path: join(screenshots, 'crypt-data-dark-390.png') });
     }

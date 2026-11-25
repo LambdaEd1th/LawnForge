@@ -467,12 +467,14 @@ fn document_view(state: CryptWorkspace, palette: Palette, width: f32, id: u64) -
     };
     let document = tab.document;
     let operation = operation_label(document.source_kind);
-    let compact = width < 760.0;
+    let compact = width <= 720.0;
+    let stacked = width <= 920.0;
+    let icon_only = width <= 520.0;
     scroll()
         .flex_1()
         .min_h(px(0.0))
-        .p(px(if compact { 14.0 } else { 24.0 }))
-        .gap(px(16.0))
+        .p(px(if icon_only { 7.0 } else { 14.0 }))
+        .gap(px(9.0))
         .child(
             view()
                 .when(!compact, |s| s.flex_row().items_center().justify_between())
@@ -491,32 +493,48 @@ fn document_view(state: CryptWorkspace, palette: Palette, width: f32, id: u64) -
                         )),
                 )
                 .child(
-                    primary(palette, "导出结果", "download", move || {
-                        state.export(id)
-                    })
-                    .disabled(move || {
-                        state.busy.get() || state.tab(id).is_none_or(|tab| tab.dirty())
-                    }),
+                    button("导出结果", move || state.export(id))
+                        .h(px(34.0))
+                        .flex_shrink_0()
+                        .when(compact, |v| v.w_full())
+                        .rounded(px(12.0))
+                        .px(px(11.0))
+                        .border_1()
+                        .border_color(rgb(palette.accent))
+                        .bg(rgb(palette.accent_soft))
+                        .child(glyph("download", palette.accent_text, 16.0))
+                        .child(
+                            (!icon_only).then(|| label("导出结果", 10.0, 750, palette.accent_text)),
+                        )
+                        .disabled_style(|style| style.opacity(0.38))
+                        .test_id("crypt-export")
+                        .disabled(move || {
+                            state.busy.get() || state.tab(id).is_none_or(|tab| tab.dirty())
+                        }),
                 ),
         )
         .child(dynamic(move || {
-            state.tab(id).map(|tab| summary(palette, &tab, compact))
+            state
+                .tab(id)
+                .map(|tab| summary(palette, &tab, compact, icon_only))
         }))
         .child(
             view()
-                .when(!compact, |s| s.flex_row())
-                .gap(px(14.0))
+                .when(!stacked, |s| s.flex_row())
+                .gap(px(9.0))
                 .child(dynamic(move || {
-                    state.tab(id).map(|tab| flow(palette, &tab))
+                    state.tab(id).map(|tab| flow(palette, &tab, icon_only))
                 }))
-                .child(settings(state, palette, id, operation)),
+                .child(
+                    settings(state, palette, id, operation).when(!stacked, |v| v.min_w(px(280.0))),
+                ),
         )
         .child(dynamic(move || {
-            state.tab(id).map(|tab| previews(palette, &tab, compact))
+            state.tab(id).map(|tab| previews(palette, &tab, stacked))
         }))
 }
 
-fn summary(palette: Palette, tab: &CryptTab, compact: bool) -> View {
+fn summary(palette: Palette, tab: &CryptTab, compact: bool, dense: bool) -> View {
     let values = [
         ("file", "输入大小", format_bytes(tab.document.source.len())),
         (
@@ -533,57 +551,91 @@ fn summary(palette: Palette, tab: &CryptTab, compact: bool) -> View {
         ),
         ("limit", "加密范围", format!("{} bytes", tab.limit)),
     ];
-    view()
-        .when(!compact, |s| s.flex_row())
-        .gap(px(10.0))
-        .children(values.into_iter().map(|(glyph_name, name, value)| {
-            card(palette, 12.0)
-                .flex_1()
-                .bg(rgb(palette.surface))
-                .p(px(12.0))
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .child(glyph(glyph_name, palette.accent_text, 19.0))
-                .child(
-                    view()
+    view().gap(px(8.0)).test_id("crypt-summary").children(
+        values.chunks(if compact { 2 } else { 4 }).map(|items| {
+            view().flex_row().gap(px(8.0)).children(items.iter().map(
+                |(glyph_name, name, value)| {
+                    card(palette, 15.0)
+                        .flex_1()
                         .min_w(px(0.0))
-                        .child(label(name, 11.0, 550, palette.muted))
-                        .child(label(value, 15.0, 750, palette.ink)),
-                )
-        }))
+                        .bg(rgb(palette.surface))
+                        .px(px(if dense { 8.0 } else { 12.0 }))
+                        .py(px(if dense { 8.0 } else { 10.0 }))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .test_id("crypt-summary-card")
+                        .child(
+                            view()
+                                .w(px(31.0))
+                                .h(px(31.0))
+                                .flex_shrink_0()
+                                .rounded(px(10.0))
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(palette.accent_soft))
+                                .child(glyph(glyph_name, palette.accent_text, 16.0)),
+                        )
+                        .child(
+                            view()
+                                .min_w(px(0.0))
+                                .gap(px(3.0))
+                                .child(label(*name, 9.0, 550, palette.muted).number_of_lines(1))
+                                .child(
+                                    label(value.clone(), 12.0, 750, palette.ink).number_of_lines(1),
+                                ),
+                        )
+                },
+            ))
+        }),
+    )
 }
 
-fn flow(palette: Palette, tab: &CryptTab) -> View {
+fn flow(palette: Palette, tab: &CryptTab, vertical: bool) -> View {
     let document = &tab.document;
     let is_wrapped = document.source_kind == SourceKind::Wrapped;
+    let step = |glyph_name, title: &'static str, summary: String, codec| {
+        card(palette, 14.0)
+            .when(vertical, |v| v.w_full())
+            .when(!vertical, |v| v.flex_1())
+            .min_w(px(0.0))
+            .min_h(px(82.0))
+            .p(px(8.0))
+            .gap(px(4.0))
+            .items_center()
+            .justify_center()
+            .bg(rgb(if codec {
+                palette.accent_soft
+            } else {
+                palette.surface
+            }))
+            .test_id("crypt-flow-step")
+            .child(glyph(glyph_name, palette.accent_text, 16.0))
+            .child(label(title, 11.0, 700, palette.ink).number_of_lines(1))
+            .child(label(summary, 9.0, 500, palette.muted).number_of_lines(1))
+    };
+    let arrow = || label(if vertical { "↓" } else { "→" }, 14.0, 500, palette.faint);
     card(palette, 16.0)
-        .flex_1()
-        .p(px(16.0))
-        .gap(px(12.0))
+        .flex_grow(1.18)
+        .min_w(px(0.0))
+        .p(px(13.0))
+        .gap(px(10.0))
         .child(panel_heading(palette, "TRANSFORM", "文件流", "swap"))
         .child(
             view()
-                .flex_row()
-                .flex_wrap()
+                .when(!vertical, |v| v.flex_row())
                 .items_center()
-                .justify_between()
                 .gap(px(8.0))
-                .child(label(
+                .child(step(
+                    "file",
                     document.source_kind.label(),
-                    12.0,
-                    700,
-                    palette.muted,
+                    format_bytes(document.source.len()),
+                    false,
                 ))
-                .child(label("→", 14.0, 500, palette.faint))
-                .child(label(
-                    format!("XOR · 前 {} bytes", tab.limit),
-                    12.0,
-                    750,
-                    palette.accent_text,
-                ))
-                .child(label("→", 14.0, 500, palette.faint))
-                .child(label(output_kind(tab), 12.0, 700, palette.muted)),
+                .child(arrow())
+                .child(step("key", "XOR", format!("前 {} bytes", tab.limit), true))
+                .child(arrow())
+                .child(step("output", output_kind(tab), tab.output_name(), false)),
         )
         .children(
             [
@@ -615,8 +667,8 @@ fn flow(palette: Palette, tab: &CryptTab) -> View {
 
 fn settings(state: CryptWorkspace, palette: Palette, id: u64, operation: &'static str) -> View {
     card(palette, 16.0)
-        .flex_1()
-        .p(px(16.0))
+        .flex_grow(0.82)
+        .p(px(13.0))
         .gap(px(10.0))
         .child(panel_heading(palette, "PARAMETERS", "转换设置", "settings"))
         .child(label("密钥 · UTF-8", 12.0, 650, palette.muted))

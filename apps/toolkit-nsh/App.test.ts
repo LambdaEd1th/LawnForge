@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { platform } from "process";
 
 test("opens the About and settings pages on the native desktop", async () => {
   const app = await open(".");
@@ -214,6 +215,27 @@ test("mounts the PAM WGPU stage and edits frames", async () => {
   await app.press("PAM Editor");
   expect(app.texts()).toContain("1/2");
   await app.waitFor("id:pam-gpu-ready", { timeout: 20_000 });
+
+  // Play at a deliberately observable cadence on the mounted WGPU stage.
+  await app.press("id:pam-insert-frame");
+  await app.waitFor("text:2/3");
+  await app.clear("id:pam-playback-fps");
+  await app.type("id:pam-playback-fps", "4");
+  await app.keyboard.press("enter");
+  expect(app.value("id:pam-playback-fps")).toBe("4");
+  await app.press(app.shows("label:Previous frame") ? "label:Previous frame" : "label:上一帧");
+  await app.waitFor("text:1/3");
+  await app.press("id:pam-play");
+  await app.waitFor("text:2/3");
+  await app.waitFor("text:3/3");
+  await app.press("id:pam-play");
+  const frame = () => app.texts().find(text => /^[123]\/3$/.test(text));
+  const paused = frame();
+  expect(["1/3", "2/3", "3/3"]).toContain(paused);
+  for (const elapsed of [300, 350]) {
+    await app.wait(elapsed);
+    expect(frame()).toBe(paused);
+  }
 });
 
 test("keeps the native RTON code editor and undo history on navigation", async () => {
@@ -234,6 +256,62 @@ test("keeps the native RTON code editor and undo history on navigation", async (
   await app.waitFor("text:abc中文", { state: "gone" });
   await app.press("id:rton-redo");
   await app.waitFor("text:abc中文");
+});
+
+// NSH 0.6's native IME driver uses AppKit's NSTextInputClient; GTK does
+// not expose this operation to nsh/test.
+const appKitTest = platform === "macos" ? test : test.skip;
+appKitTest("preserves the RTON caret through AppKit marked text and cancellation", async () => {
+  const app = await open(".", { locale: "en-US" });
+  const editor = "id:rton-code-editor-1";
+  const left = "key: α🌻";
+  const right = "尾";
+  const original = left + right;
+  const inserted = left + "中" + right;
+  const column = left.length + 1; // UTF-16 column immediately after the emoji.
+  const caret = col => app.waitUntil(() => app.texts().some(text => {
+    const value = text.replace(/[\u2066-\u2069]/g, "");
+    return value === `Ln 1, Col ${col}` || value === `第 1 行，第 ${col} 列`;
+  }));
+
+  await app.setViewport(1440, 960);
+  await app.press("RTON Editor");
+  await app.press("id:rton-new-menu");
+  await app.press("id:rton-new-yaml");
+  await app.press("id:tool-drawer-handle");
+  await app.type(editor, original);
+  await app.waitFor("text:" + original);
+  await app.keyboard.press("left");
+  await caret(column);
+
+  await app.compose(editor, "ni");
+  await app.waitFor("text:ni");
+  await caret(column);
+  expect(app.value(editor)).toBe(original);
+  await app.compose(editor, "你好");
+  await app.waitFor("text:你好");
+  await app.waitFor("text:ni", { state: "gone" });
+  await caret(column);
+  expect(app.value(editor)).toBe(original);
+
+  await app.compose(editor, "");
+  await app.waitFor("text:你好", { state: "gone" });
+  await caret(column);
+  expect(app.value(editor)).toBe(original);
+  // The driver ends marked text by cancellation. Type committed text at
+  // the existing caret, without clicking or resetting the selection.
+  await app.type(editor, "中");
+  await app.waitFor("text:" + inserted);
+  await caret(column + 1);
+  expect(app.value(editor)).toBe(inserted);
+  await app.press("id:rton-undo");
+  await app.waitFor("text:" + original);
+  await caret(column);
+  expect(app.value(editor)).toBe(original);
+  await app.press("id:rton-redo");
+  await app.waitFor("text:" + inserted);
+  await caret(column + 1);
+  expect(app.value(editor)).toBe(inserted);
 });
 
 test("creates a default RTON tab using the preferred mode and then the active mode", async () => {

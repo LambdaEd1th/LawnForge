@@ -72,8 +72,24 @@ async function check(engine, options) {
     await tab.waitFor();
     await id('pam-gpu-ready').waitFor({ timeout: 45_000 });
     const stage = id('pam-stage');
+    const properties = id('pam-properties-panel');
+    const propertiesToggle = id('pam-properties-toggle');
     const canvas = stage.locator('canvas[data-renderer="pam-wgpu"]');
     assert.equal(await canvas.count(), 1);
+    await properties.waitFor();
+    assert.equal(await propertiesToggle.count(), 0, 'desktop Properties is docked without a toggle');
+    const [stageRect, panelRect] = await Promise.all([stage.boundingBox(), properties.boundingBox()]);
+    assert.ok(stageRect && panelRect);
+    assert.equal(Math.round(panelRect.width), 292);
+    assert.ok(Math.abs(panelRect.x - stageRect.x - stageRect.width - 11) <= 1,
+      'desktop Properties leaves the original gap beside the WGPU stage');
+    const documentFps = properties.getByTestId('pam-document-fps').getByRole('textbox');
+    assert.equal(await documentFps.inputValue(), '30');
+    await documentFps.fill('27');
+    await documentFps.press('Enter');
+    await id('pam-workspace').getByText('390 × 390 · 27 FPS', { exact: true }).waitFor();
+    await button('撤销').click();
+    await id('pam-workspace').getByText('390 × 390 · 30 FPS', { exact: true }).waitFor();
     const frame = id('pam-frame-number');
     const initial = await frame.innerText();
     const total = Number(initial.split('/')[1]);
@@ -183,6 +199,15 @@ async function check(engine, options) {
     await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
     await reopened.waitFor();
     await id('pam-gpu-ready').waitFor({ timeout: 45_000 });
+    assert.ok(!await properties.isVisible(), 'compact Properties starts closed');
+    const compactStage = await stage.boundingBox();
+    await propertiesToggle.click();
+    await properties.waitFor();
+    assert.equal(await propertiesToggle.getAttribute('aria-pressed'), 'true');
+    assert.equal(Math.round((await properties.boundingBox()).width), 300);
+    assert.deepEqual(await stage.boundingBox(), compactStage, 'compact Properties overlays the stage without resizing it');
+    await id('pam-close-properties').click();
+    await properties.waitFor({ state: 'hidden' });
     assert.ok(await zipButton.isVisible());
     assert.ok(await saveButton.isVisible());
     if (screenshots) {
