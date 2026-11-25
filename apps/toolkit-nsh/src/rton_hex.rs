@@ -607,44 +607,6 @@ fn ascii(byte: u8) -> char {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_hex_and_latin1_without_lossy_conversion() {
-        assert_eq!(
-            parse_bytes(Lane::Hex, "00 4f\nff"),
-            Some(vec![0, 0x4f, 0xff])
-        );
-        assert_eq!(parse_bytes(Lane::Hex, "f"), None);
-        assert_eq!(parse_bytes(Lane::Hex, "GG"), None);
-        assert_eq!(parse_bytes(Lane::Ascii, "aé"), Some(vec![b'a', 0xe9]));
-        assert_eq!(parse_bytes(Lane::Ascii, "中文"), None);
-        assert_eq!(parse_bytes(Lane::Hex, ""), Some(vec![]));
-    }
-
-    #[test]
-    fn selection_survives_undo_to_a_smaller_document() {
-        let selection = Selection {
-            anchor: 99,
-            head: 101,
-            lane: Lane::Hex,
-        };
-        assert_eq!(selection.range(0), 0..0);
-        assert_eq!(selection.range(5), 4..5);
-        assert_eq!(
-            Selection {
-                anchor: 4,
-                head: 2,
-                lane: Lane::Ascii
-            }
-            .range(5),
-            2..5
-        );
-    }
-}
-
 fn inspect_byte(grid: Grid, palette: Palette, i18n: I18n) -> View {
     let information = selected(grid).map(|(document, offset, byte)| {
         let mut rows = vec![
@@ -722,4 +684,42 @@ fn inspect_byte(grid: Grid, palette: Palette, i18n: I18n) -> View {
                 ),
             ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hex_and_latin1_without_lossy_conversion() {
+        assert_eq!(
+            parse_bytes(Lane::Hex, "00 4f\nff"),
+            Some(vec![0, 0x4f, 0xff])
+        );
+        assert_eq!(parse_bytes(Lane::Hex, "f"), None);
+        assert_eq!(parse_bytes(Lane::Hex, "GG"), None);
+        assert_eq!(parse_bytes(Lane::Ascii, "aé"), Some(vec![b'a', 0xe9]));
+        assert_eq!(parse_bytes(Lane::Ascii, "中文"), None);
+        assert_eq!(parse_bytes(Lane::Hex, ""), Some(vec![]));
+    }
+
+    #[test]
+    fn selection_survives_undo_to_a_smaller_document() {
+        let selection = Selection {
+            anchor: 99,
+            head: 101,
+            lane: Lane::Hex,
+        };
+        assert_eq!(selection.range(0), 0..0);
+        assert_eq!(selection.range(5), 4..5);
+        assert_eq!(
+            Selection {
+                anchor: 4,
+                head: 2,
+                lane: Lane::Ascii
+            }
+            .range(5),
+            2..5
+        );
+    }
 }
