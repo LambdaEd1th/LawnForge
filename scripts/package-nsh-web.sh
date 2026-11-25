@@ -54,7 +54,7 @@ if [[ -n ${NSH_WEB_VERSION:-} ]]; then args+=(--app-version "$NSH_WEB_VERSION");
 install -d "$app/.nsh/rust"
 install -m 644 "$repo_root/Cargo.lock" "$app/.nsh/rust/Cargo.lock"
 (cd "$app" && "${NSH_CLI:-nsh}" "${args[@]}")
-test -f "$bundle/index.html"
+python3 "$repo_root/scripts/patch-nsh-web-loader.py" "$bundle"
 install -d "$bundle/assets"
 cp -R "$work/assets/." "$bundle/assets/"
 touch "$bundle/.nojekyll"
