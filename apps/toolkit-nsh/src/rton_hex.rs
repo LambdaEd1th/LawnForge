@@ -53,6 +53,17 @@ impl Selection {
             ..self.head.max(self.anchor).saturating_add(1).min(len)
     }
 
+    fn highlight(self, offset: usize, len: usize) -> Highlight {
+        let range = self.range(len);
+        if !range.contains(&offset) {
+            Highlight::None
+        } else if self.caret == offset && range.len() > 1 {
+            Highlight::RangeCaret
+        } else {
+            Highlight::Selected
+        }
+    }
+
     fn context_target(self, offset: usize, lane: Lane, len: usize) -> Self {
         if self.range(len).contains(&offset) {
             // The clicked byte supplies the caret and pane, not a new range end.
@@ -65,6 +76,13 @@ impl Selection {
             Self::new(offset, offset, lane)
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Highlight {
+    None,
+    Selected,
+    RangeCaret,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -616,7 +634,22 @@ fn line(grid: Grid, row: usize, palette: Palette) -> View {
 }
 
 fn cell(grid: Grid, offset: usize, len: usize, byte: u8, lane: Lane, palette: Palette) -> View {
-    let selection = move || grid.cursor.get().range(len).contains(&offset);
+    let highlight = move || grid.cursor.get().highlight(offset, len);
+    let hovered = signal(false);
+    // Legacy uses a stronger sRGB mint mix at the caret in both panes, and
+    // an accent edge around the Hex cell. ASCII keeps its full glyph width.
+    let caret_fill = rgb(if palette.dark {
+        palette.control
+    } else {
+        palette.card
+    })
+    .blend(rgb(palette.accent).alpha(if lane == Lane::Hex { 0.30 } else { 0.34 }));
+    let selection_ink = if palette.dark {
+        palette.accent_text
+    } else {
+        // Darken the original light-theme teal for small byte glyphs on mint.
+        u32::from(rgb(palette.accent_text).blend(rgb(palette.ink).alpha(0.25))) >> 8
+    };
     let title = match lane {
         Lane::Hex => format!("{byte:02X}"),
         Lane::Ascii => ascii(byte).to_string(),
@@ -635,16 +668,27 @@ fn cell(grid: Grid, offset: usize, len: usize, byte: u8, lane: Lane, palette: Pa
         .h(px(20.0))
         .rounded(px(3.0))
         .flex_shrink_0()
-        .bg(move || {
-            if selection() {
-                rgb(palette.accent_soft)
-            } else if grid.find.contains(offset) {
-                rgba((palette.warning << 8) | 0x30)
-            } else {
-                rgba(0)
-            }
+        .bg(move || match highlight() {
+            Highlight::RangeCaret => caret_fill,
+            Highlight::Selected => rgb(palette.accent_soft),
+            _ if hovered.get() => rgb(palette.control_hover),
+            _ if grid.find.contains(offset) => rgba((palette.warning << 8) | 0x30),
+            _ => rgba(0),
         })
-        .hover(move |style| style.bg(rgb(palette.control_hover)))
+        .when(lane == Lane::Hex, |cell| {
+            cell.inset_ring(move || {
+                px(if highlight() == Highlight::RangeCaret {
+                    1.0
+                } else {
+                    0.0
+                })
+            })
+            .inset_ring_color(rgb(if palette.dark {
+                palette.accent
+            } else {
+                palette.accent_text
+            }))
+        })
         .on_press_down(move |event: &PressEvent| {
             grid.go(offset, lane, event.modifiers.shift, false);
             grid.focus.focus();
@@ -658,23 +702,26 @@ fn cell(grid: Grid, offset: usize, len: usize, byte: u8, lane: Lane, palette: Pa
             }
         })
         .on_mouse_enter(move |event: &MouseEvent| {
+            hovered.set(true);
             if event.pressed_button == Some(MouseButton::Left) {
                 grid.go(offset, lane, true, false);
             }
         })
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
         .on_context_menu(move |event: &ContextMenuEvent| {
             grid.menu.show(grid, offset, lane, event.page_position);
         })
         .child(dynamic(move || {
-            let next = if lane == Lane::Hex && grid.cursor.get().caret == offset {
+            let cursor = grid.cursor.get();
+            let next = if lane == Lane::Hex && cursor.caret == offset {
                 grid.pending.get().map(|digit| format!("{digit:X}_"))
             } else {
                 None
             };
             mono(
                 next.unwrap_or_else(|| title.clone()),
-                if selection() {
-                    palette.accent_text
+                if cursor.highlight(offset, len) != Highlight::None {
+                    selection_ink
                 } else if lane == Lane::Hex {
                     palette.ink
                 } else {
@@ -816,5 +863,22 @@ mod tests {
         assert_eq!(outside.range(20), 0..1);
         assert_eq!(outside.caret, 0);
         assert!(outside.lane == Lane::Hex);
+    }
+
+    #[test]
+    fn highlight_follows_the_current_byte_not_the_range_bounds_or_active_pane() {
+        let range = Selection::new(5, 2, Lane::Hex);
+        assert_eq!(range.highlight(2, 8), Highlight::RangeCaret);
+        let moved = range.context_target(4, Lane::Ascii, 8);
+        assert_eq!(moved.highlight(4, 8), Highlight::RangeCaret);
+        for offset in [2, 3, 5] {
+            assert_eq!(moved.highlight(offset, 8), Highlight::Selected);
+        }
+        assert_eq!(moved.highlight(6, 8), Highlight::None);
+        assert_eq!(moved.highlight(4, 3), Highlight::None);
+        assert_eq!(
+            Selection::new(2, 2, Lane::Ascii).highlight(2, 8),
+            Highlight::Selected
+        );
     }
 }

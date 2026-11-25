@@ -277,6 +277,53 @@ async function run(engine, launchOptions) {
         await byte(address).click();
         for (let i = 1; i < n; ++i) await page.keyboard.press('Shift+ArrowRight');
       };
+      const paint = async (offset, pane) => byte(offset, pane).evaluate(node => ({
+        background: getComputedStyle(node).backgroundColor,
+        ring: getComputedStyle(node).boxShadow,
+        ink: getComputedStyle(node.firstElementChild || node).color,
+      }));
+      const luminance = color => color.match(/[\d.]+/g).slice(0, 3).map(Number)
+        .map(byte => byte / 255)
+        .map(s => s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4)
+        .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+      const proveCaretPaint = async (theme, hover) => {
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const paints = {};
+        for (const pane of ['hex', 'ascii']) {
+          const [prev, caret, next] = await Promise.all([0, 1, 2].map(i => paint(address + i, pane)));
+          assert.equal(prev.background, next.background, `${theme}: ${pane} stays selected on both sides`);
+          assert.notEqual(caret.background, prev.background, `${theme}: ${pane} highlights the interior caret`);
+          if (pane === 'hex') assert.notEqual(caret.ring, prev.ring, `${theme}: Hex caret has its own inset edge`);
+          for (const { ink, background } of [prev, caret]) {
+            const ratios = [luminance(ink), luminance(background)].sort((a, b) => a - b);
+            assert.ok((ratios[1] + 0.05) / (ratios[0] + 0.05) >= 4.5, `${theme}: ${pane} selection glyphs are legible`);
+          }
+          paints[pane] = caret;
+        }
+        if (hover) {
+          for (const pane of ['hex', 'ascii']) {
+            await byte(address + 1, pane).hover();
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            assert.deepEqual(await paint(address + 1, pane), paints[pane], `${theme}: ${pane} hover keeps caret emphasis`);
+          }
+        }
+        return paints;
+      };
+      const appearance = async (name, theme) => {
+        await page.getByTestId('toolkit-settings-open').click();
+        const settings = page.getByTestId('toolkit-settings');
+        await settings.getByTestId(`toolkit-appearance-${name}`).click();
+        await settings.getByTestId('toolkit-settings-close').click();
+        if (name === 'system') {
+          // NSH emits the scheme classes only for an explicit override. In
+          // system mode they disappear and the app follows prefers-color-scheme.
+          await page.waitForFunction(theme =>
+            !!document.querySelector('.nsh-root:not(.nsh-scheme-light):not(.nsh-scheme-dark)')
+            && matchMedia(`(prefers-color-scheme: ${theme})`).matches, theme);
+        } else {
+          await page.locator(`.nsh-root.nsh-scheme-${theme}`).waitFor();
+        }
+      };
       const restored = async label => {
         await shortcut('z');
         assert.deepEqual(await save('roundtrip.rton'), binary, label);
@@ -294,7 +341,17 @@ async function run(engine, launchOptions) {
       await chooseRange(3);
       await rightClick(address + 1, 'ascii');
       await caret(address + 1);
+      const darkCaret = await proveCaretPaint('dark', false);
       await copyAs('raw'); // The clicked interior byte changes pane/caret, not the endpoints.
+      await proveCaretPaint('dark', true);
+      if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-hex-caret-dark.png`) });
+      await appearance('light', 'light');
+      const lightCaret = await proveCaretPaint('light', true);
+      assert.notEqual(lightCaret.hex.background, darkCaret.hex.background, 'Hex caret follows the selected theme');
+      assert.notEqual(lightCaret.ascii.background, darkCaret.ascii.background, 'ASCII caret follows the selected theme');
+      if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-hex-caret-light.png`) });
+      await appearance('system', 'dark');
+      assert.deepEqual(await proveCaretPaint('system-dark', false), darkCaret, 'following a dark system restores the caret colors');
       await rightClick(address + 3);
       await copyAs('2D'); // Outside the range, operate on the newly clicked byte only.
 
