@@ -166,7 +166,7 @@ pub(super) fn backdrop(
     });
 
     view()
-        .test_id("toolkit-nav-backdrop")
+        .test_id("lawnforge-nav-backdrop")
         .absolute()
         .z_index(1)
         .top(move || px(24.0 + super::topbar_height(narrow.get())))
@@ -251,7 +251,7 @@ pub(super) fn panel(
         }
     });
     let panel = island()
-        .test_id("toolkit-sidebar")
+        .test_id("lawnforge-sidebar")
         .element_ref(&focus.sidebar)
         .role(AccessibilityRole::Navigation)
         .label(move || SharedString::from(I18n::new(shell.locale.get()).t("sidebar-navigation")))
@@ -287,7 +287,7 @@ pub(super) fn panel(
         })
         .child(
             scroll()
-                .test_id("toolkit-sidebar-scroll")
+                .test_id("lawnforge-sidebar-scroll")
                 .element_ref(&focus.scroll)
                 .flex_1()
                 .min_h(px(0.0))
@@ -365,7 +365,7 @@ fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize) -> Vie
     };
     let title = move || SharedString::from(route_label(route, &I18n::new(shell.locale.get())));
     view()
-        .test_id(&format!("toolkit-nav-{slug}"))
+        .test_id(&format!("lawnforge-nav-{slug}"))
         .group_named("nav-row")
         .element_ref(&focus.rows[index])
         .role(AccessibilityRole::Button)
@@ -463,7 +463,7 @@ where
 
 fn exp_badge() -> View {
     view()
-        .test_id("toolkit-nav-experimental")
+        .test_id("lawnforge-nav-experimental")
         .rounded_full()
         .border_1()
         .border_color(|| rgb(if dark() { 0x6d5c30 } else { 0xc1b69e }))

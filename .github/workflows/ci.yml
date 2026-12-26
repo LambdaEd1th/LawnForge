@@ -55,7 +55,7 @@ jobs:
         run: cargo +stable check --locked --workspace --all-targets
 
       - name: Check wasm app
-        run: cargo +stable check --locked --package toolkit-nsh --target wasm32-unknown-unknown
+        run: cargo +stable check --locked --package lawnforge --target wasm32-unknown-unknown
 
       - name: Check production dependency tree
         run: |
@@ -65,7 +65,7 @@ jobs:
           for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
             x86_64-pc-windows-msvc aarch64-pc-windows-msvc wasm32-unknown-unknown; do
             cargo +stable tree --locked --target "$target" --edges normal,build --prefix none --format '{p}' > "tree-$target.txt"
-            grep -q '^toolkit-nsh ' "tree-$target.txt"
+            grep -q '^lawnforge ' "tree-$target.txt"
             if grep -Ei '^(bincode|dioxus|tao|wry|webkit2gtk)([-[:space:]]|$)' "tree-$target.txt"; then
               exit 1
             fi
@@ -74,7 +74,7 @@ jobs:
       - name: Test
         run: cargo +stable test --locked --workspace --all-targets
 
-      - name: Lint Toolkit crates
+      - name: Lint LawnForge crates
         shell: bash
         run: |
           # The versioned format repositories have their own lint policy.

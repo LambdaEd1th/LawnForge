@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use lawnforge_handoff::{ToolFile, ToolKind};
 use nsh_core::prelude::*;
 use rsb_tool::{
     resource_actions,
@@ -9,7 +10,6 @@ use rsb_tool::{
     resource_edit::{self, ResourceDraft, ResourceEditMode},
     resources::{MappedResource, MappingState, ResourceCatalog, ResourceEntry},
 };
-use toolkit_handoff::{ToolFile, ToolKind};
 
 use super::super::catalog;
 use super::{

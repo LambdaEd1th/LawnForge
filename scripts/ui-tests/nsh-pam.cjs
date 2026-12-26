@@ -81,10 +81,10 @@ async function checkCloseConfirmation(page, trigger, engineName, sizeName) {
   const cancel = modal.getByTestId('pam-close-cancel');
   const discard = modal.getByTestId('pam-close-discard');
   const waitFocus = locator => locator.and(page.locator(':focus')).waitFor();
-  const navigation = page.getByTestId('toolkit-nav-toggle');
+  const navigation = page.getByTestId('lawnforge-nav-toggle');
   const [navBounds, navExpanded, bar] = await Promise.all([
     navigation.boundingBox(), navigation.getAttribute('aria-expanded'),
-    page.getByTestId('toolkit-topbar').boundingBox(),
+    page.getByTestId('lawnforge-topbar').boundingBox(),
   ]);
   await trigger.focus();
   const paintBefore = await topbarPaint(page, navBounds);
@@ -215,8 +215,8 @@ async function lightToolbar(browser) {
   try {
     await page.goto(url);
     const id = name => page.getByTestId(name);
-    await id('toolkit-nav-toggle').click();
-    await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+    await id('lawnforge-nav-toggle').click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
     await id('pam-load-folder').waitFor();
     await toolbarChrome(page, { compact: true, dark: false });
     await id('pam-stage').evaluate((target, bytes) => {
@@ -247,7 +247,7 @@ async function check(engine, options) {
     await page.goto(url);
     const button = name => page.getByRole('button', { name, exact: true });
     const id = name => page.getByTestId(name);
-    await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
     await id('pam-load-folder').waitFor();
     await toolbarChrome(page);
     if (screenshots) {
@@ -413,14 +413,14 @@ async function check(engine, options) {
       throw new Error(`Saved PAM failed to reopen by drop: ${status}`, { cause: error });
     });
     assert.equal(Number((await frame.innerText()).split('/')[1]), total + 1);
-    await button("Ed1th's PvZ Toolkit").click();
+    await button("LawnForge").click();
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')
+    await page.waitForFunction(() => document.querySelector('[data-testid="lawnforge-sidebar"]')
       ?.getBoundingClientRect().width === 280);
-    const toggle = id('toolkit-nav-toggle');
+    const toggle = id('lawnforge-nav-toggle');
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     await toggle.click();
-    await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
     await reopened.waitFor();
     await id('pam-gpu-ready').waitFor({ timeout: 45_000 });
     await toolbarChrome(page, { compact: true, dirty: false });

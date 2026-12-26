@@ -32,7 +32,7 @@ pub(crate) fn animated_presence(
     })
 }
 
-/// Semantic colors matched to the legacy toolkit palette on each platform.
+/// Semantic colors matched to the legacy palette on each platform.
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
     pub dark: bool,

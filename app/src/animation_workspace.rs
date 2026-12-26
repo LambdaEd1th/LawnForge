@@ -1,12 +1,12 @@
 //! State and file I/O shared by the XML and JSON animation workspaces.
 use std::sync::Arc;
 
+use lawnforge_handoff::ToolFile;
 use nsh_base::{Editor, EditorApi};
 use nsh_core::{
     element::{SignalEquals, Stored, create_root, signal_with, stored},
     prelude::*,
 };
-use toolkit_handoff::ToolFile;
 
 use crate::{
     app_logs::push_application_log,

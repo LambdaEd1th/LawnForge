@@ -1,5 +1,5 @@
 {
-  "name": "toolkit-ui-regressions",
+  "name": "lawnforge-ui-regressions",
   "private": true,
   "scripts": {
     "test": "node run-nsh-web.cjs",

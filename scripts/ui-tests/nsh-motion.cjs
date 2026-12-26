@@ -37,7 +37,7 @@ async function watch(page, selectors, action, target, name) {
       frames.push(Object.fromEntries(Object.entries(selectors).map(([key, selector]) => [key, sample(selector)])));
       frame = requestAnimationFrame(record);
     };
-    window.__toolkitMotionProbe = { frames, stop: () => cancelAnimationFrame(frame) };
+    window.__lawnforgeMotionProbe = { frames, stop: () => cancelAnimationFrame(frame) };
     record();
   }, selectors);
 
@@ -45,7 +45,7 @@ async function watch(page, selectors, action, target, name) {
     await action();
     await page.waitForFunction(target => {
       const close = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
-      const frames = window.__toolkitMotionProbe.frames.slice(-4);
+      const frames = window.__lawnforgeMotionProbe.frames.slice(-4);
       if (frames.length !== 4) return false;
       return Object.entries(target).every(([key, expected]) => frames.every(frame => {
         const pose = frame[key];
@@ -59,12 +59,12 @@ async function watch(page, selectors, action, target, name) {
       }));
     }, target);
   } catch (error) {
-    const recent = await page.evaluate(() => window.__toolkitMotionProbe.frames.slice(-2));
+    const recent = await page.evaluate(() => window.__lawnforgeMotionProbe.frames.slice(-2));
     throw new Error(`${name} did not reach its expected visual state: ${JSON.stringify(recent)}`, { cause: error });
   } finally {
-    await page.evaluate(() => window.__toolkitMotionProbe.stop());
+    await page.evaluate(() => window.__lawnforgeMotionProbe.stop());
   }
-  return page.evaluate(() => window.__toolkitMotionProbe.frames);
+  return page.evaluate(() => window.__lawnforgeMotionProbe.frames);
 }
 
 function sliding(frames, open, name, reduced) {
@@ -88,10 +88,10 @@ async function focus(page, id) {
 }
 
 async function sidebar(page, compact, reduced) {
-  const toggle = page.getByTestId('toolkit-nav-toggle');
-  const panels = { panel: testId('toolkit-sidebar') };
-  if (compact) panels.scrim = testId('toolkit-nav-backdrop');
-  else panels.content = testId('toolkit-content');
+  const toggle = page.getByTestId('lawnforge-nav-toggle');
+  const panels = { panel: testId('lawnforge-sidebar') };
+  if (compact) panels.scrim = testId('lawnforge-nav-backdrop');
+  else panels.content = testId('lawnforge-content');
   const closed = { panel: 'gone', ...(compact ? { scrim: 'gone' } : { content: { x: 12 } }) };
   const opened = {
     panel: { x: 12, width: compact ? 280 : 256 },
@@ -101,7 +101,7 @@ async function sidebar(page, compact, reduced) {
   // Desktop opens the dock initially, whereas compact navigation is a modal.
   await page.waitForFunction(({ selector, compact }) =>
     document.querySelector(selector)?.getAttribute('aria-expanded') === String(!compact),
-  { selector: testId('toolkit-nav-toggle'), compact });
+  { selector: testId('lawnforge-nav-toggle'), compact });
   if (!compact) {
     await watch(page, panels, () => toggle.click(), closed, 'initial desktop sidebar close');
   }
@@ -109,7 +109,7 @@ async function sidebar(page, compact, reduced) {
   sliding(opening, opening.at(-1).panel, 'sidebar open', reduced);
   if (compact) {
     fading(opening, 'scrim', 'narrow sidebar scrim open', reduced);
-    await focus(page, 'toolkit-nav-home');
+    await focus(page, 'lawnforge-nav-home');
   } else {
     assert.equal(opening.some(f => painted(f.content) && between(f.content.x, 12, 280)), !reduced,
       'desktop content makes room for the sidebar only with intermediate poses when motion is enabled');
@@ -121,16 +121,16 @@ async function sidebar(page, compact, reduced) {
     // completion must not hide the new panel or its compact backdrop.
     await watch(page, panels, async () => {
       await close();
-      await page.locator(`${testId('toolkit-nav-toggle')}[aria-expanded="false"]`).waitFor();
+      await page.locator(`${testId('lawnforge-nav-toggle')}[aria-expanded="false"]`).waitFor();
       await toggle.click();
     }, opened, 'sidebar reopened during exit');
-    if (compact) await focus(page, 'toolkit-nav-home');
+    if (compact) await focus(page, 'lawnforge-nav-home');
   }
   const closing = await watch(page, panels, close, closed, 'sidebar close');
   sliding(closing, closing[0].panel, 'sidebar close', reduced);
   if (compact) {
     fading(closing, 'scrim', 'narrow sidebar scrim close', reduced);
-    await focus(page, 'toolkit-nav-toggle');
+    await focus(page, 'lawnforge-nav-toggle');
   }
 }
 
@@ -143,8 +143,8 @@ async function toolDrawer(page, compact, reduced) {
     ? { panel: { x: 12, width: 366 }, scrim: {} }
     : { panel: { x: 12, width: 320 }, handle: { x: 332 } };
 
-  await page.getByTestId('toolkit-nav-toggle').click();
-  await page.getByTestId('toolkit-sidebar').getByRole('button', { name: 'RSB Archive', exact: true }).click();
+  await page.getByTestId('lawnforge-nav-toggle').click();
+  await page.getByTestId('lawnforge-sidebar').getByRole('button', { name: 'RSB Archive', exact: true }).click();
   await watch(page, panels, async () => {}, closed, 'RSB starts with a closed tool drawer');
 
   const opening = await watch(page, panels, () => page.locator(handleSelector).click(), opened, 'tool drawer open');
@@ -165,21 +165,21 @@ async function toolDrawer(page, compact, reduced) {
 }
 
 async function settings(page, reduced) {
-  const panels = { panel: testId('toolkit-settings'), scrim: testId('toolkit-settings-backdrop') };
-  const opening = await watch(page, panels, () => page.getByTestId('toolkit-settings-open').click(),
+  const panels = { panel: testId('lawnforge-settings'), scrim: testId('lawnforge-settings-backdrop') };
+  const opening = await watch(page, panels, () => page.getByTestId('lawnforge-settings-open').click(),
     { panel: { x: 496, width: 448 }, scrim: {} }, 'settings open');
   const end = opening.at(-1).panel;
   fading(opening, 'panel', 'settings panel entry', reduced);
   fading(opening, 'scrim', 'settings scrim entry', reduced);
   assert.equal(opening.some(({ panel }) => painted(panel) && panel.y > end.y + 2
     && panel.width < end.width - 2), !reduced, 'settings enters with upward movement and scale');
-  await focus(page, 'toolkit-settings-close');
+  await focus(page, 'lawnforge-settings-close');
   const closing = await watch(page, panels, () => page.keyboard.press('Escape'),
     { panel: 'gone', scrim: 'gone' }, 'settings close');
   // The old Settings dialog only animates its entrance; it never fades out.
   fading(closing, 'panel', 'settings close', true);
   fading(closing, 'scrim', 'settings scrim close', true);
-  await focus(page, 'toolkit-settings-open');
+  await focus(page, 'lawnforge-settings-open');
 }
 
 async function check(engine) {

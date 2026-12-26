@@ -359,7 +359,7 @@ fn playback_options(
 ) -> View {
     let compact_empty = !stacked && width <= 720.0;
     let stacked_empty = !stacked && !compact_empty && width <= 1050.0;
-    // Round the legacy translated controls to the toolkit's pixel grid.
+    // Round the legacy translated controls to LawnForge's pixel grid.
     // They must keep their own width so the empty dock can wrap only the
     // trailing switches when the workspace or a docked drawer gets narrow.
     let (speed_width, switch_widths) = if locale == Locale::ZhCn {

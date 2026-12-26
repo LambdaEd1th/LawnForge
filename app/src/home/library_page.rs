@@ -10,8 +10,6 @@ use crate::{
     ui::{Palette, PortalText, button, card, label},
 };
 
-const REPOSITORY: &str = "https://github.com/LambdaEd1th/ed1ths-pvz-toolkit";
-
 #[derive(Clone, Copy)]
 struct Layout {
     narrow: bool,
@@ -52,7 +50,7 @@ impl Layout {
 pub(crate) fn page(palette: Palette, i18n: I18n, content_width: f32, window_width: f32) -> Scroll {
     let layout = Layout::new(content_width, window_width);
     scroll()
-        .test_id("toolkit-libraries")
+        .test_id("lawnforge-libraries")
         .flex_1()
         .min_h(px(0.0))
         .child(
@@ -134,7 +132,7 @@ fn hero(palette: Palette, i18n: I18n, layout: Layout) -> View {
         layout.hero_padding
     };
     let sky = if palette.dark { 0x6dbeff } else { 0x0075b1 };
-    let link = i18n.t("libraries-toolkit-github");
+    let link = i18n.t("libraries-project-github");
     let link_ink = if palette.dark { 0x17181a } else { 0xffffff };
     let flare = rgb(palette.accent_soft);
     let gradient = Gradient {
@@ -161,7 +159,7 @@ fn hero(palette: Palette, i18n: I18n, layout: Layout) -> View {
         PropertyValue::Gradients(vec![gradient].into()),
     );
     card(palette, if layout.narrow { 24.0 } else { 30.0 })
-        .test_id("toolkit-libraries-hero")
+        .test_id("lawnforge-libraries-hero")
         .bg(strong_surface(palette, 235))
         .inline_style(background)
         .shadow(library_shadow(palette, true))
@@ -172,7 +170,7 @@ fn hero(palette: Palette, i18n: I18n, layout: Layout) -> View {
         .when(!layout.stacked_hero, |v| v.flex_row().items_center())
         .child(
             view()
-                .test_id("toolkit-libraries-hero-glow")
+                .test_id("lawnforge-libraries-hero-glow")
                 .absolute()
                 .right(px(-90.0))
                 .bottom(px(-150.0))
@@ -209,8 +207,8 @@ fn hero(palette: Palette, i18n: I18n, layout: Layout) -> View {
                         .mt(px(16.0)),
                 )
                 .child(
-                    external(link.clone(), REPOSITORY)
-                        .test_id("toolkit-libraries-repository")
+                    external(link.clone(), crate::REPOSITORY)
+                        .test_id("lawnforge-libraries-repository")
                         .self_start()
                         .mt(px(24.0))
                         .px(px(17.0))
@@ -237,7 +235,7 @@ fn hero(palette: Palette, i18n: I18n, layout: Layout) -> View {
 fn summary(palette: Palette, i18n: I18n, layout: Layout) -> View {
     let row = layout.stacked_hero && !layout.narrow;
     view()
-        .test_id("toolkit-libraries-summary")
+        .test_id("lawnforge-libraries-summary")
         .role(AccessibilityRole::Group)
         .label(i18n.t("libraries-summary-label"))
         .gap(px(9.0))
@@ -257,7 +255,7 @@ fn summary(palette: Palette, i18n: I18n, layout: Layout) -> View {
             ]
             .map(|(value, key)| {
                 card(palette, 18.0)
-                    .test_id("toolkit-libraries-stat")
+                    .test_id("lawnforge-libraries-stat")
                     .min_h(px(68.0))
                     .px(px(15.0))
                     .py(px(10.0))
@@ -286,7 +284,7 @@ fn format_section(palette: Palette, i18n: I18n, layout: Layout) -> View {
         &[("count", LIBRARIES.len().to_string())],
     );
     view()
-        .test_id("toolkit-libraries-catalog")
+        .test_id("lawnforge-libraries-catalog")
         .mt(px(34.0))
         .child(
             view()
@@ -332,7 +330,7 @@ fn format_section(palette: Palette, i18n: I18n, layout: Layout) -> View {
         )
         .child(
             view()
-                .test_id("toolkit-libraries-grid")
+                .test_id("lawnforge-libraries-grid")
                 .gap(px(13.0))
                 .children(LIBRARIES.chunks(columns).map(|row| {
                     view().flex_row().items_stretch().gap(px(13.0)).children(
@@ -366,7 +364,7 @@ fn library_card(palette: Palette, i18n: I18n, library: LibraryDescriptor, narrow
     let highlight = mix(accent, palette.border, 40);
     let name = i18n.t_args("github-open-library", &[("name", library.name.to_string())]);
     external(name, library.repository)
-        .test_id("toolkit-library-card")
+        .test_id("lawnforge-library-card")
         .flex_col()
         .items_stretch()
         .justify_start()
@@ -470,7 +468,7 @@ fn library_card(palette: Palette, i18n: I18n, library: LibraryDescriptor, narrow
                 .gap(px(6.0))
                 .children(library.tags.iter().map(|&tag| {
                     view()
-                        .test_id("toolkit-library-tag")
+                        .test_id("lawnforge-library-tag")
                         .px(px(8.0))
                         .py(px(5.0))
                         .rounded_full()
@@ -497,7 +495,7 @@ fn mark(size: f32, radius: f32, font: f32, surface: u32, ink: u32) -> View {
 
 fn principles(palette: Palette, i18n: I18n, narrow: bool) -> View {
     card(palette, 24.0)
-        .test_id("toolkit-libraries-principles")
+        .test_id("lawnforge-libraries-principles")
         .shadow(library_shadow(palette, true))
         .mt(px(22.0))
         .p(px(24.0))
@@ -555,7 +553,7 @@ fn principles(palette: Palette, i18n: I18n, narrow: bool) -> View {
 
 fn footer(palette: Palette, i18n: I18n, narrow: bool) -> View {
     view()
-        .test_id("toolkit-libraries-footer")
+        .test_id("lawnforge-libraries-footer")
         .flex_row()
         .flex_wrap()
         .items_center()

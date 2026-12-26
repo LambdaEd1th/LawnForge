@@ -24,9 +24,9 @@ async function check(engine) {
       if (syntaxAsset.test(new URL(response.url()).pathname.split('/').pop())) grammar.push(response);
     });
     await page.goto(url);
-    const nav = page.getByTestId('toolkit-nav-toggle');
+    const nav = page.getByTestId('lawnforge-nav-toggle');
     if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
-    await page.getByTestId('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+    await page.getByTestId('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     const workspace = page.getByTestId('rton-workspace');
     const editor = workspace.locator('[data-testid^="rton-code-editor-"]:visible');
     for (const [format, marker, source] of cases) {

@@ -103,10 +103,10 @@ async function controls(page) {
   };
   const selectCount = count => id('rton-files-selection').filter({ hasText: new RegExp(`selected ${count}\\b`, 'i') }).waitFor();
   await page.goto(url);
-  const toggle = id('toolkit-nav-toggle');
+  const toggle = id('lawnforge-nav-toggle');
   await toggle.waitFor();
   if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-  await button(id('toolkit-sidebar'), 'RTON Editor').click();
+  await button(id('lawnforge-sidebar'), 'RTON Editor').click();
   return { id, app, list, editor, toolbar, file, folder, tab, editing, status, openToolbar, pick, reopen, close, selectCount, button };
 }
 

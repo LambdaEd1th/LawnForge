@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+use lawnforge_handoff::{ToolFile, ToolKind};
 use nsh_core::{
     element::{SignalEquals, create_root, signal_with},
     prelude::*,
@@ -24,7 +25,6 @@ use rsb_tool::{
     resources::{ResourceCatalog, ResourceLocation, normalize_path},
     view_model::BrowserSort,
 };
-use toolkit_handoff::{ToolFile, ToolKind};
 
 use super::{
     catalog,

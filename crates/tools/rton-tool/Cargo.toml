@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 authors = ["LambdaEd1th"]
-description = "Internal RTON workspace for Ed1th's PvZ Toolkit"
+description = "Internal RTON workspace for LawnForge"
 
 [lib]
 path = "src/lib.rs"

@@ -24,7 +24,7 @@ async function exercise(engine, options) {
         });
 
         await page.goto(url);
-        const started = page.getByTestId('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true });
+        const started = page.getByTestId('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true });
         try {
           await started.waitFor({ timeout: 25_000 });
         } catch (error) {

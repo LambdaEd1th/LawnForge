@@ -20,20 +20,22 @@ async function check(engine) {
     const id = name => page.getByTestId(name);
     const text = name => page.getByText(name, { exact: true });
     const editor = id('rton-code-editor-1');
-    const settings = id('toolkit-settings');
-    const languageSelect = id('toolkit-settings-language').getByRole('combobox');
+    const settings = id('lawnforge-settings');
+    const languageSelect = id('lawnforge-settings-language').getByRole('combobox');
     const choose = async (language, title) => {
-      await id('toolkit-settings-open').click();
+      await id('lawnforge-settings-open').click();
       await languageSelect.click();
       await page.getByRole('option', { name: language, exact: true }).click();
       await settings.getByText(title, { exact: true }).waitFor();
-      await id('toolkit-settings-close').click();
+      await id('lawnforge-settings-close').click();
       await settings.waitFor({ state: 'hidden' });
     };
 
     // System French region fallback without an app preference.
     await page.goto(url);
     await text('Réunissez le traitement des ressources PvZ dans un seul espace.').waitFor();
+    assert.equal(await page.title(), 'LawnForge');
+    await page.getByRole('button', { name: 'LawnForge', exact: true }).waitFor();
     // Preserve the original Web app's localStorage values on upgrade.
     await page.evaluate(() => {
       localStorage.setItem('ed1ths-pvz-toolkit-locale', 'es-ES');
@@ -41,17 +43,17 @@ async function check(engine) {
     });
     await page.reload();
     await text('Reúne el trabajo con recursos de PvZ en un solo espacio.').waitFor();
-    const hero = id('toolkit-topbar');
-    await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-testid="toolkit-topbar"]')).backgroundColor.startsWith('rgba(255, 255, 255'));
+    const hero = id('lawnforge-topbar');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-testid="lawnforge-topbar"]')).backgroundColor.startsWith('rgba(255, 255, 255'));
     const lightBackground = await hero.evaluate(el => getComputedStyle(el).backgroundColor);
 
-    await id('toolkit-settings-open').click();
+    await id('lawnforge-settings-open').click();
     await languageSelect.press('ArrowDown');
     const list = page.getByRole('listbox');
     const selected = list.getByRole('option', { name: 'Español', exact: true, selected: true });
     await selected.waitFor();
     assert.ok(await selected.evaluate(el => el.offsetHeight >= 34), 'shared menu row is at least 34px high');
-    const markOpacity = option => option.getByTestId('toolkit-select-check')
+    const markOpacity = option => option.getByTestId('lawnforge-select-check')
       .evaluate(el => Number(getComputedStyle(el).opacity));
     assert.equal(await markOpacity(selected), 1, 'the selected row shows the shared check');
     assert.equal(await markOpacity(list.getByRole('option', { name: 'English', exact: true })), 0,
@@ -60,16 +62,16 @@ async function check(engine) {
     await list.waitFor({ state: 'hidden' });
     assert.ok(await settings.isVisible(), 'Escape dismisses the Select without closing Settings');
     await page.waitForFunction(() => {
-      const trigger = document.querySelector('[data-testid="toolkit-settings-language"] [role="combobox"]');
+      const trigger = document.querySelector('[data-testid="lawnforge-settings-language"] [role="combobox"]');
       return trigger?.contains(document.activeElement) && trigger.getAttribute('aria-expanded') === 'false';
     });
     await languageSelect.getByText('Español', { exact: true }).waitFor();
-    await id('toolkit-settings-close').click();
+    await id('lawnforge-settings-close').click();
     await settings.waitFor({ state: 'hidden' });
 
     await choose('中文', '设置');
     await text('让 PvZ 资源处理回到一个工作区。').waitFor();
-    await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     await id('rton-new-menu').click();
     await page.getByRole('menuitem', { name: '新建空白 YAML 文件', exact: true }).click();
     await editor.waitFor();
@@ -87,23 +89,25 @@ async function check(engine) {
     const drawer = id('rton-workspace').getByTestId('tool-drawer-handle');
     await drawer.waitFor();
     assert.equal(await drawer.getAttribute('aria-label'), 'Développer la barre d’outils');
-    await id('toolkit-settings-open').click();
-    await id('toolkit-appearance-dark').click();
-    await id('toolkit-settings-close').click();
+    await id('lawnforge-settings-open').click();
+    await id('lawnforge-appearance-dark').click();
+    await id('lawnforge-settings-close').click();
     // The NSH settings overlay traps navigation until its exit finishes.
-    await id('toolkit-settings').waitFor({ state: 'hidden' });
+    await id('lawnforge-settings').waitFor({ state: 'hidden' });
     await page.waitForFunction(light => {
-      const node = document.querySelector('[data-testid="toolkit-topbar"]');
+      const node = document.querySelector('[data-testid="lawnforge-topbar"]');
       return getComputedStyle(node).backgroundColor !== light;
     }, lightBackground);
     assert.deepEqual(await page.evaluate(() => [
+      localStorage.getItem('lawnforge-locale'),
+      localStorage.getItem('lawnforge-appearance'),
       localStorage.getItem('ed1ths-pvz-toolkit-locale'),
       localStorage.getItem('ed1ths-pvz-toolkit-appearance'),
-    ]), ['fr-FR', 'dark']);
+    ]), ['fr-FR', 'dark', 'es-ES', 'light'], 'new settings leave the previous profile untouched');
     await page.reload();
     await text('Réunissez le traitement des ressources PvZ dans un seul espace.').waitFor();
     await page.waitForFunction(light => {
-      const node = document.querySelector('[data-testid="toolkit-topbar"]');
+      const node = document.querySelector('[data-testid="lawnforge-topbar"]');
       return getComputedStyle(node).backgroundColor !== light;
     }, lightBackground);
     assert.deepEqual(errors, []);

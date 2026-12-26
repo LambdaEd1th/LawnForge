@@ -4,7 +4,8 @@ const { chromium, webkit } = require('playwright');
 const { chromiumGpuOptions } = require('./web-test-config.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
-const currentKey = 'ed1ths-pvz-toolkit.pam-playback.v1';
+const currentKey = 'lawnforge.pam-playback.v1';
+const previousKey = 'ed1ths-pvz-toolkit.pam-playback.v1';
 const legacyKey = 'pam-editor-settings-v2';
 const legacy = {
   locale: 'ZhCn', theme: 'light', loop_playback: false, reverse: true,
@@ -82,16 +83,16 @@ async function checkTransportChrome(browser, width, theme) {
 
   try {
     await page.addInitScript(theme => {
-      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
-      localStorage.setItem('ed1ths-pvz-toolkit-appearance', theme);
+      localStorage.setItem('lawnforge-locale', 'en-US');
+      localStorage.setItem('lawnforge-appearance', theme);
     }, theme);
     await page.goto(url);
-    const nav = id('toolkit-nav-toggle');
+    const nav = id('lawnforge-nav-toggle');
     await nav.waitFor();
     if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
-    await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
     if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
-    await id('toolkit-sidebar').waitFor({ state: 'hidden' });
+    await id('lawnforge-sidebar').waitFor({ state: 'hidden' });
     await play.waitFor();
     const empty = await expectIdle(true);
     await page.mouse.move(empty[0].x + empty[0].width / 2, empty[0].y + empty[0].height / 2);
@@ -184,17 +185,17 @@ async function checkTransportChrome(browser, width, theme) {
 
 async function emptyLayout(page) {
   const id = name => page.getByTestId(name);
-  await page.addInitScript(() => localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US'));
+  await page.addInitScript(() => localStorage.setItem('lawnforge-locale', 'en-US'));
   await page.goto(url);
-  const entry = id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true });
-  await id('toolkit-nav-toggle').waitFor();
-  if (!await entry.isVisible()) await id('toolkit-nav-toggle').click();
+  const entry = id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true });
+  await id('lawnforge-nav-toggle').waitFor();
+  if (!await entry.isVisible()) await id('lawnforge-nav-toggle').click();
   await entry.click();
   await id('pam-load-folder').waitFor();
   assert.ok(await id('pam-play').isDisabled(), 'empty transport cannot start playback');
-  const nav = id('toolkit-nav-toggle');
+  const nav = id('lawnforge-nav-toggle');
   if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
-  await id('toolkit-sidebar').waitFor({ state: 'hidden' });
+  await id('lawnforge-sidebar').waitFor({ state: 'hidden' });
   for (const [width, inset, height, rows] of [
     [1440, 22, 56, 1], [1201, 22, 56, 1], [1200, 10, 56, 1],
     [1051, 10, 56, 1], [1050, 10, 111, 1], [900, 10, 111, 1],
@@ -305,7 +306,7 @@ async function exercise(page) {
   const playing = on => id('pam-play').and(page.locator(`[aria-pressed="${on}"]`));
   const fps = input('pam-playback-fps');
   const ready = async () => {
-    await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
     await id('pam-workspace').waitFor();
   };
   const openOptions = async () => {
@@ -351,13 +352,13 @@ async function exercise(page) {
   }, expected);
   const stored = () => page.evaluate(([key, oldKey]) => [
     JSON.parse(localStorage.getItem(key)), JSON.parse(localStorage.getItem(oldKey)),
-    localStorage.getItem('ed1ths-pvz-toolkit-locale'),
+    localStorage.getItem('lawnforge-locale'),
   ], [currentKey, legacyKey]);
 
   await page.addInitScript(([key, source]) => {
     if (!sessionStorage.getItem('pam-legacy-fixture')) {
       localStorage.setItem(key, JSON.stringify(source));
-      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
+      localStorage.setItem('lawnforge-locale', 'en-US');
       sessionStorage.setItem('pam-legacy-fixture', '1');
     }
   }, [legacyKey, legacy]);
@@ -495,6 +496,23 @@ async function exercise(page) {
   await checked('pam-keep-speed-toggle', false);
   assert.deepEqual(await stored(), [{ ...edited, keep_speed: false, speed_fps: null }, legacy, 'en-US']);
   await closeOptions();
+
+  // The previous app takes priority over the standalone editor's 7 fps.
+  const previous = { ...edited, speed_fps: 24 };
+  await page.evaluate(([current, old, value]) => {
+    localStorage.removeItem(current);
+    localStorage.setItem(old, JSON.stringify(value));
+  }, [currentKey, previousKey, previous]);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.reload();
+  await ready();
+  await id('pam-new').click();
+  await openOptions();
+  assert.equal(await fps.inputValue(), '24');
+  assert.deepEqual(await stored(), [null, legacy, 'en-US']);
+  await setNumber(fps, 15);
+  await page.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.speed_fps === 15, currentKey);
+  assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), previousKey), previous);
 }
 
 (async () => {

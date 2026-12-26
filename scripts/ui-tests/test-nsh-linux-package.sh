@@ -8,19 +8,19 @@ if [[ $# != 1 || -z ${DISPLAY:-} ]]; then
 fi
 
 archive="$1"
-app_name="Ed1th's PvZ Toolkit"
-app_id=io.github.lambdaed1th.pvz-toolkit
-launcher=/usr/bin/pvz-toolkit
-binary=/opt/pvz-toolkit/Ed1thsPvZToolkit
+app_name="LawnForge"
+app_id=io.github.lambdaed1th.lawnforge
+launcher=/usr/bin/lawnforge
+binary=/opt/lawnforge/LawnForge
 version="$(dpkg-deb -f "$archive" Version)"
 arch="$(dpkg-deb -f "$archive" Architecture)"
 [[ "$arch" == amd64 || "$arch" == arm64 ]]
 [[ "$(dpkg --print-architecture)" == "$arch" ]]
-[[ "$(dpkg-deb -f "$archive" Package)" == pvz-toolkit ]]
-[[ "$(dpkg-query -W -f='${Status} ${Architecture} ${Version}' pvz-toolkit)" == "install ok installed $arch $version" ]]
+[[ "$(dpkg-deb -f "$archive" Package)" == lawnforge ]]
+[[ "$(dpkg-query -W -f='${Status} ${Architecture} ${Version}' lawnforge)" == "install ok installed $arch $version" ]]
 [[ "$(readlink "$launcher")" == "$binary" ]]
 grep -Fxq "Exec=$launcher" "/usr/share/applications/$app_id.desktop"
-grep -Fq "\"id\":\"$app_id\"" /opt/pvz-toolkit/nsh/app.json
+grep -Fq "\"id\":\"$app_id\"" /opt/lawnforge/nsh/app.json
 links="$(ldd "$binary")"
 if ! grep -Fq 'libgtk-4.so' <<< "$links" || grep -Ei 'not found|webkit|javascriptcore' <<< "$links"; then
   echo "Unexpected runtime libraries for $binary:" >&2
@@ -29,7 +29,7 @@ if ! grep -Fq 'libgtk-4.so' <<< "$links" || grep -Ei 'not found|webkit|javascrip
 fi
 
 runtime="$(mktemp -d "${TMPDIR:-/tmp}/pvz-nsh-gtk-smoke.XXXXXX")"
-export PVZ_TOOLKIT_CONFIG_DIR="$runtime/toolkit"
+export LAWNFORGE_CONFIG_DIR="$runtime/lawnforge"
 export XDG_CONFIG_HOME="$runtime/config" XDG_CACHE_HOME="$runtime/cache" XDG_DATA_HOME="$runtime/data"
 export GDK_BACKEND=x11 GSK_RENDERER=cairo
 # Start outside the installed directory so resource lookup cannot accidentally

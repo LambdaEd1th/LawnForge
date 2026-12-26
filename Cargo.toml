@@ -31,11 +31,11 @@ members = [
     "crates/runtime/rton/core",
     "crates/runtime/rton/worker",
     "crates/runtime/smf/worker",
-    "crates/runtime/toolkit-handoff",
+    "crates/runtime/lawnforge-handoff",
     "crates/runtime/web-worker-client",
     "crates/runtime/wem/worker",
 
-    # Toolkit tool crates.
+    # LawnForge tool crates.
     "crates/tools/bnk-tool",
     "crates/tools/compiled-text-tool",
     "crates/tools/crypt-data-tool",
@@ -59,7 +59,7 @@ resolver = "3"
 version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
-repository = "https://github.com/LambdaEd1th/ed1ths-pvz-toolkit"
+repository = "https://github.com/LambdaEd1th/LawnForge"
 publish = false
 
 [workspace.dependencies]
@@ -79,7 +79,7 @@ serde-rton = { path = "crates/formats/serde-rton", version = "0.4.0", default-fe
 smf-container = { path = "crates/formats/smf-container", version = "0.1.1" }
 wem-audio = { path = "crates/formats/wem-audio", version = "0.1.0" }
 
-# Toolkit tool crates.
+# LawnForge tool crates.
 bnk-tool = { path = "crates/tools/bnk-tool" }
 compiled-text-tool = { path = "crates/tools/compiled-text-tool" }
 crypt-data-tool = { path = "crates/tools/crypt-data-tool" }
@@ -105,7 +105,7 @@ rsb_patch_worker = { path = "crates/runtime/rsb-patch/worker" }
 rsb_preview_worker = { path = "crates/runtime/rsb/worker" }
 rton_editor_core = { path = "crates/runtime/rton/core" }
 smf_worker = { path = "crates/runtime/smf/worker" }
-toolkit-handoff = { path = "crates/runtime/toolkit-handoff" }
+lawnforge-handoff = { path = "crates/runtime/lawnforge-handoff" }
 web-worker-client = { path = "crates/runtime/web-worker-client" }
 wem_audio_worker = { path = "crates/runtime/wem/worker" }
 

@@ -1,6 +1,6 @@
 {
-  "name": "Ed1th's PvZ Toolkit",
-  "id": "io.github.lambdaed1th.pvz-toolkit",
+  "name": "LawnForge",
+  "id": "io.github.lambdaed1th.lawnforge",
   "version": "0.2.0",
   "build": 1,
   "nsh": "=0.11.0",
@@ -15,7 +15,7 @@
     "openUrl": { "schemes": ["https"] },
     "network": {
       "http": [
-        { "host": "api.github.com", "methods": ["GET"], "schemes": ["https"], "paths": ["/repos/LambdaEd1th/ed1ths-pvz-toolkit/releases/latest"] },
+        { "host": "api.github.com", "methods": ["GET"], "schemes": ["https"], "paths": ["/repos/LambdaEd1th/LawnForge/releases/latest"] },
         { "host": "github.com", "methods": ["GET"], "schemes": ["https"], "paths": ["/LambdaEd1th.png"] },
         { "host": "avatars.githubusercontent.com", "methods": ["GET"], "schemes": ["https"] }
       ]

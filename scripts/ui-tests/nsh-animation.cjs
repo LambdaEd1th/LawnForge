@@ -6,7 +6,7 @@ const { chromium, webkit } = require('playwright');
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 // NSH_ANIMATION_FIXTURE_DIR="$PWD/target/nsh-animation-fixtures" \
 // NSH_ARCHIVE_RSB_BASE="$PWD/target/resource-edit.rsb" \
-// cargo test --locked -p toolkit-nsh --lib write_animation_fixtures_when_requested
+// cargo test --locked -p lawnforge --lib write_animation_fixtures_when_requested
 const fixtures = process.env.NSH_ANIMATION_FIXTURE_DIR || resolve(__dirname, '../../target/nsh-animation-fixtures');
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
 const PARTICLE = 'Particle Editor';
@@ -25,10 +25,10 @@ async function controls(page, engine) {
   const combo = (app, name) => role(app, 'combobox', name);
   const status = (app, name, value) => active(app, `${name}-status`).filter({ hasText: value }).waitFor();
   const route = async name => {
-    const sidebar = id('toolkit-sidebar');
-    const toggle = id('toolkit-nav-toggle');
+    const sidebar = id('lawnforge-sidebar');
+    const toggle = id('lawnforge-nav-toggle');
     await toggle.waitFor();
-    await page.waitForFunction(() => Math.round(document.querySelector('[data-testid="toolkit-sidebar"]')
+    await page.waitForFunction(() => Math.round(document.querySelector('[data-testid="lawnforge-sidebar"]')
       ?.getBoundingClientRect().width) === (innerWidth <= 1200 ? Math.min(280, innerWidth - 34) : 256));
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await button(sidebar, name).click();
@@ -95,7 +95,7 @@ async function particleGeometry(page, h, app) {
       const [frame, doc, header, actions, summary, grid, list, inspector, source, apply, code] =
         elements.map(e => e.getBoundingClientRect().toJSON());
       const host = app.getBoundingClientRect();
-      const toolbar = document.querySelector('[data-testid="toolkit-topbar"]').getBoundingClientRect();
+      const toolbar = document.querySelector('[data-testid="lawnforge-topbar"]').getBoundingClientRect();
       const headerStacked = actions.y >= header.y + 44;
       const panesStacked = inspector.y > list.y;
       if ((width <= 1200 && Math.abs(host.width - width) > 2) ||

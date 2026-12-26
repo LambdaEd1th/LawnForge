@@ -10,8 +10,8 @@ test("keeps the RTON scrollbars at the native editor edges", async () => {
   const wide = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".repeat(8);
   const rows = ["scroll-anchor", wide, ...Array.from({ length: 79 }, (_, i) => `r${i}`)];
   await app.setViewport(900, 680);
-  const route = "id:toolkit-nav-rton";
-  if (!app.shows(route)) await app.press("id:toolkit-nav-toggle");
+  const route = "id:lawnforge-nav-rton";
+  if (!app.shows(route)) await app.press("id:lawnforge-nav-toggle");
   await app.press(route);
   await app.press("id:rton-new-menu");
   await app.press("id:rton-new-yaml");

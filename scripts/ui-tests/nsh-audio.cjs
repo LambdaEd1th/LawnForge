@@ -34,8 +34,8 @@ function controls(page, engine) {
   const id = name => page.getByTestId(name);
   const button = (scope, name) => scope.getByRole('button', { name, exact: true });
   const route = async name => {
-    const sidebar = id('toolkit-sidebar');
-    const toggle = id('toolkit-nav-toggle');
+    const sidebar = id('lawnforge-sidebar');
+    const toggle = id('lawnforge-nav-toggle');
     // Wait for the Web shell before testing whether the sidebar opened
     // automatically at the current width.
     await toggle.waitFor();
@@ -382,7 +382,7 @@ async function bnkLayout(page, h) {
       // publishes its responsive measurements on the next animation frame.
       // At 720px the pane arrangement is still tablet, but the outer shell
       // already uses its compact toolbar and top padding.
-      const workspace = get('bnk-workspace'), toolbar = get('toolkit-topbar');
+      const workspace = get('bnk-workspace'), toolbar = get('lawnforge-topbar');
       if (!(workspace && toolbar) ||
           (width <= 1200 && Math.abs(workspace.width - width) >= 2) ||
           Math.abs(toolbar.height - (width <= 720 ? 58 : 64)) >= 1 ||
@@ -449,7 +449,7 @@ async function bnkHircLayout(page, h) {
       const rect = el => el.getBoundingClientRect();
       const equal = (a, b) => Math.abs(a - b) < 1;
       const panelBox = rect(panel), listBox = rect(list), propertyBox = rect(properties), sectionBox = rect(section);
-      // Measure after the toolkit has actually adopted the new layout, not
+      // Measure after the app has actually adopted the new layout, not
       // just after the browser has changed innerWidth.
       const ready = width === 1440
         ? panelBox.x > listBox.x && equal(panelBox.y, listBox.y) && sectionBox.y > propertyBox.y
@@ -484,7 +484,7 @@ async function bnkHircLayout(page, h) {
   }
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.waitForFunction(() => {
-    const sidebar = document.querySelector('[data-testid="toolkit-sidebar"]');
+    const sidebar = document.querySelector('[data-testid="lawnforge-sidebar"]');
     const browser = document.querySelector('[data-testid="bnk-browser"]');
     return sidebar?.getBoundingClientRect().width === 256 && browser?.getBoundingClientRect().height > 550;
   });
@@ -583,7 +583,7 @@ async function bnkMediaLayout(page, h) {
   }
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.waitForFunction(() => {
-    const sidebar = document.querySelector('[data-testid="toolkit-sidebar"]');
+    const sidebar = document.querySelector('[data-testid="lawnforge-sidebar"]');
     const browser = document.querySelector('[data-testid="bnk-browser"]');
     return sidebar?.getBoundingClientRect().width === 256 && browser?.getBoundingClientRect().height > 550;
   });
@@ -803,7 +803,7 @@ async function bnk(page, h, { wire, alternate }) {
   // WebKit's own ResizeObserver delivery (and reported a page error).
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.waitForFunction(() => {
-    const sidebar = document.querySelector('[data-testid="toolkit-sidebar"]');
+    const sidebar = document.querySelector('[data-testid="lawnforge-sidebar"]');
     const browser = document.querySelector('[data-testid="bnk-browser"]');
     return sidebar?.getBoundingClientRect().width === 256 && browser?.getBoundingClientRect().height > 550;
   });
@@ -820,7 +820,7 @@ async function bnk(page, h, { wire, alternate }) {
 // Optional archive fixtures:
 // NSH_AUDIO_FIXTURE_DIR="$PWD/target/nsh-audio-fixtures" \
 // NSH_ARCHIVE_RSB_BASE="$PWD/target/resource-edit.rsb" \
-// cargo test -p toolkit-nsh --lib write_audio_fixtures_when_requested
+// cargo test -p lawnforge --lib write_audio_fixtures_when_requested
 async function archiveHandoffs(page, h, engine) {
   const dir = fixtureDir;
   const pakBytes = await readFile(resolve(dir, 'audio.pak')).catch(() => null);
@@ -828,7 +828,7 @@ async function archiveHandoffs(page, h, engine) {
   let downloads = 0;
   page.on('download', () => downloads++);
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')
+  await page.waitForFunction(() => document.querySelector('[data-testid="lawnforge-sidebar"]')
     ?.getBoundingClientRect().width === 256);
   await h.route('PAK Archive');
   await h.pick(h.id('archive-open'), 'audio.pak', pakBytes);

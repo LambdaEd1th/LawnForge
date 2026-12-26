@@ -1696,7 +1696,7 @@ fn wem_target_option(
         )
         .child(
             view()
-                .test_id("toolkit-select-check")
+                .test_id("lawnforge-select-check")
                 .w(px(17.0))
                 .h(px(17.0))
                 .flex_shrink_0()

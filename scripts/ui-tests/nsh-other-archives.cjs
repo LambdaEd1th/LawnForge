@@ -1,7 +1,7 @@
 // Generate fixtures:
 // NSH_ARCHIVE_FIXTURE_DIR="$PWD/target/nsh-archive-fixtures" \
 // NSH_ARCHIVE_RSB_BASE="$PWD/target/resource-edit.rsb" \
-// cargo test -p toolkit-nsh --lib write_archive_fixtures_when_requested
+// cargo test -p lawnforge --lib write_archive_fixtures_when_requested
 const assert = require('node:assert/strict');
 const { access, readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
@@ -55,8 +55,8 @@ function controls(page, engine, workspace) {
   const row = (name, directory = false) => id(directory ? 'archive-directory-row' : 'archive-file-row').and(button(name));
   const enter = name => row(name, true).dblclick();
   const route = async name => {
-    const sidebar = page.getByTestId('toolkit-sidebar');
-    const toggle = page.getByTestId('toolkit-nav-toggle');
+    const sidebar = page.getByTestId('lawnforge-sidebar');
+    const toggle = page.getByTestId('lawnforge-nav-toggle');
     await toggle.waitFor();
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await button(name, sidebar).click();
@@ -494,7 +494,7 @@ async function archiveLogs(page) {
 async function nested(page, h) {
   if (!await access(path('nested.rsb')).then(() => true, () => false)) return;
   await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')
+  await page.waitForFunction(() => document.querySelector('[data-testid="lawnforge-sidebar"]')
     ?.getBoundingClientRect().width === 256);
   await h.route('RSB Archive');
   await h.pick(page.getByTestId('rsb-open'), [path('nested.rsb')]);
@@ -527,7 +527,7 @@ async function check(engine) {
     const errors = [];
     page.on('pageerror', error => { errors.push(error.message); console.error(error); });
     await page.goto(url);
-    await page.getByTestId('toolkit-sidebar').waitFor();
+    await page.getByTestId('lawnforge-sidebar').waitFor();
     const helpers = workspace => controls(page, engine.name(), workspace);
     await pak(page, helpers('pak-workspace'));
     console.log(engine.name(), 'PAK responsive drawer, edits, ZIP metadata, validated save/reopen, RTON handoff: OK');

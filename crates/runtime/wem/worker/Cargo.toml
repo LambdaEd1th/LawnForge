@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Private WEM conversion worker for Ed1th's PvZ Toolkit"
+description = "Private WEM conversion worker for LawnForge"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

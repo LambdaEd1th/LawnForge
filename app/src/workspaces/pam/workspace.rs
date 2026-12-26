@@ -4,12 +4,12 @@ use std::{
     time::Duration,
 };
 
+use lawnforge_handoff::ToolFile;
 use nsh_core::{element::create_root, prelude::*};
 use pam_editor_core::{ExportKind, PamInfo, SpecialLayerIndices, SpriteKey};
 use pam_editor_formats::{InputFile, LoadedPam, load_pam_document};
 use pam_editor_renderer::StageScene;
 use pam_tool::model::{EditorTab, FrameRange, Locale};
-use toolkit_handoff::ToolFile;
 
 use crate::{app_logs::push_application_log, i18n::pam as tr, tool_drawer::ToolDrawer};
 

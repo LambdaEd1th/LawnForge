@@ -1,4 +1,4 @@
-//! PAM workspace state used by the Toolkit editor.
+//! PAM workspace state used by the LawnForge editor.
 mod editing;
 mod preferences;
 mod resource_filter;

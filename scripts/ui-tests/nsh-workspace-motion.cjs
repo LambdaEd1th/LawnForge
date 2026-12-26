@@ -57,10 +57,10 @@ async function exercise(page, compact, reduced) {
   const drawer = id('tool-drawer-panel').filter({ visible: true });
   const button = (scope, name) => scope.getByRole('button', { name, exact: true });
   const openTool = async title => {
-    const toggle = id('toolkit-nav-toggle');
+    const toggle = id('lawnforge-nav-toggle');
     await toggle.waitFor();
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-    await button(id('toolkit-sidebar'), title).click();
+    await button(id('lawnforge-sidebar'), title).click();
   };
   const openDrawer = async tool => {
     if (!await drawer.isVisible()) await id(`${tool}-workspace`).getByTestId('tool-drawer-handle').click();

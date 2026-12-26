@@ -107,8 +107,8 @@ async function check(engine, fixtures) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(url);
-    const sidebar = page.getByTestId('toolkit-sidebar');
-    const toggle = page.getByTestId('toolkit-nav-toggle');
+    const sidebar = page.getByTestId('lawnforge-sidebar');
+    const toggle = page.getByTestId('lawnforge-nav-toggle');
     for (const [slug, tool, create, newName] of tools) {
       const fixture = fixtures.get(slug);
       const workspace = page.getByTestId(fixture.testId);

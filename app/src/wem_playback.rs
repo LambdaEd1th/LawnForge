@@ -76,7 +76,7 @@ impl Source {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let base = nsh_core::element::data_dir()
-                .unwrap_or_else(|| std::env::temp_dir().join("io.github.lambdaed1th.pvz-toolkit"));
+                .unwrap_or_else(|| std::env::temp_dir().join(crate::APP_ID));
             blocking(move || local_source(audio, base.join("wem-preview")))
                 .await
                 .map_err(|error| error.to_string())?

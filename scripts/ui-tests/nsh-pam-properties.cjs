@@ -60,10 +60,10 @@ function controls(page) {
   const caption = name => instance.getByText(name, { exact: true });
 
   const route = async () => {
-    const toggle = id('toolkit-nav-toggle');
+    const toggle = id('lawnforge-nav-toggle');
     await toggle.waitFor();
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-    await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
     await id('pam-workspace').waitFor();
   };
   const load = async (filename, bytes) => {
@@ -189,8 +189,8 @@ async function sameStageCanvas(ui, initial, action) {
 }
 
 async function workspaceGeometry(page, ui, initial) {
-  const nav = ui.id('toolkit-nav-toggle');
-  const sidebar = ui.id('toolkit-sidebar');
+  const nav = ui.id('lawnforge-nav-toggle');
+  const sidebar = ui.id('lawnforge-sidebar');
   const initialNav = await nav.getAttribute('aria-expanded');
   const handle = ui.id('pam-workspace').getByTestId('tool-drawer-handle');
   const drawer = ui.id('tool-drawer-panel').filter({ visible: true });
@@ -254,16 +254,16 @@ async function stageSettings(page, ui, engine) {
   const inspectorColor = () => ui.properties.evaluate(node => getComputedStyle(node).backgroundColor);
   const systemDark = await inspectorColor();
   const settings = async change => {
-    await ui.id('toolkit-settings-open').click();
+    await ui.id('lawnforge-settings-open').click();
     await change();
-    await ui.id('toolkit-settings-close').click();
-    await ui.id('toolkit-settings').waitFor({ state: 'hidden' });
+    await ui.id('lawnforge-settings-close').click();
+    await ui.id('lawnforge-settings').waitFor({ state: 'hidden' });
   };
   const choose = language => settings(async () => {
-    await ui.id('toolkit-settings-language').getByRole('combobox').click();
+    await ui.id('lawnforge-settings-language').getByRole('combobox').click();
     await ui.option(language).click();
   });
-  const appearance = name => settings(() => ui.id(`toolkit-appearance-${name}`).click());
+  const appearance = name => settings(() => ui.id(`lawnforge-appearance-${name}`).click());
   const en = 'properties.pam.json: 0/2 images, 1 sprites';
   await ui.status.getByText(en, { exact: true }).waitFor();
 
@@ -487,10 +487,10 @@ async function v6(page, engine) {
   assert.ok(reopened.append.some(append => append.index === 10 && append.resource === 0 && append.sprite));
   assert.deepEqual(await ui.save('properties-reopened.pam'), bytes, 'untouched reopened binary is byte-exact');
 
-  const navigation = id('toolkit-nav-toggle');
+  const navigation = id('lawnforge-nav-toggle');
   if (await navigation.getAttribute('aria-expanded') === 'false') await navigation.click();
-  await id('toolkit-nav-home').click();
-  await id('toolkit-welcome').waitFor();
+  await id('lawnforge-nav-home').click();
+  await id('lawnforge-welcome').waitFor();
   await page.waitForFunction(canvas => !canvas.isConnected && canvas.width === 1 && canvas.height === 1, initialCanvas);
   await ui.route();
   await sameStageCanvas(ui, initialCanvas, 'returning to PAM from Home');

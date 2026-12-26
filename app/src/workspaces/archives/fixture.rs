@@ -495,7 +495,7 @@ fn lossless_pak_model_protects_zip_specific_metadata() {
 #[test]
 fn dzip_session_is_released_after_the_last_document_is_dropped() {
     use dzip_tool::processing;
-    use toolkit_handoff::ToolFile;
+    use lawnforge_handoff::ToolFile;
 
     let input = crate::platform::files::Input::Extracted(ToolFile::new(
         "test.dz",

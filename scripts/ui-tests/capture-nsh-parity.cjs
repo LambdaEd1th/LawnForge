@@ -8,7 +8,7 @@
 // NSH_PARITY_DRAWER_RATIO seeds the same saved handle position in both apps.
 // From scripts/ui-tests with Playwright and its browsers installed:
 // LEGACY_UI_TEST_URL=http://127.0.0.1:8181/ \
-// UI_TEST_URL=http://127.0.0.1:8182/ed1ths-pvz-toolkit/ \
+// UI_TEST_URL=http://127.0.0.1:8182/LawnForge/ \
 // NSH_SCREENSHOT_DIR=../../target/nsh-paired-review node capture-nsh-parity.cjs
 const assert = require('node:assert/strict');
 const { mkdir, writeFile } = require('node:fs/promises');
@@ -88,9 +88,9 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
     page.setDefaultTimeout(20_000);
     const legacy = app === 'legacy';
     const id = value => page.getByTestId(value);
-    const topbar = legacy ? page.locator('.tk-appbar') : id('toolkit-topbar');
-    const toggle = legacy ? topbar.locator('.tk-icon-button').first() : id('toolkit-nav-toggle');
-    const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('toolkit-sidebar');
+    const topbar = legacy ? page.locator('.tk-appbar') : id('lawnforge-topbar');
+    const toggle = legacy ? topbar.locator('.tk-icon-button').first() : id('lawnforge-nav-toggle');
+    const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('lawnforge-sidebar');
     const sideButton = (slug, label) => legacy
       ? slug ? sidebar.locator('button[data-tool="' + slug + '"]')
         : sidebar.locator('button').filter({ has: page.getByText(label, { exact: true }) })
@@ -142,7 +142,7 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
         const bar = document.querySelector('.tk-appbar');
         return bar && getComputedStyle(bar).position === 'fixed';
       });
-    } else await id('toolkit-welcome').waitFor();
+    } else await id('lawnforge-welcome').waitFor();
     await shot('home');
     if (!(await sidebar.isVisible())) await toggle.click();
     await sidebar.waitFor();
@@ -154,12 +154,12 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
     await navigate(null, labels.about);
     await shot('about');
 
-    await (legacy ? page.locator('.tk-settings-button') : id('toolkit-settings-open')).click();
-    const settings = legacy ? page.locator('.tk-settings-panel') : id('toolkit-settings');
+    await (legacy ? page.locator('.tk-settings-button') : id('lawnforge-settings-open')).click();
+    const settings = legacy ? page.locator('.tk-settings-panel') : id('lawnforge-settings');
     await settings.waitFor();
     await shot('settings');
     await settings.getByRole('tab', { name: labels.logs, exact: true }).click();
-    await (legacy ? page.locator('.tk-settings-log-viewer') : id('toolkit-log-viewer')).waitFor();
+    await (legacy ? page.locator('.tk-settings-log-viewer') : id('lawnforge-log-viewer')).waitFor();
     await shot('logs');
     await page.keyboard.press('Escape');
     await settings.waitFor({ state: 'hidden' });

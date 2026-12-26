@@ -364,15 +364,15 @@ async function check(engine) {
       try {
         page.setDefaultTimeout(15_000);
         await page.addInitScript(theme => {
-          localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
-          localStorage.setItem('ed1ths-pvz-toolkit-appearance', theme);
-          localStorage.setItem('ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1', '0.35');
+          localStorage.setItem('lawnforge-locale', 'en-US');
+          localStorage.setItem('lawnforge-appearance', theme);
+          localStorage.setItem('lawnforge.tool-drawer-handle-ratio.v1', '0.35');
         }, spec.theme);
         await page.goto(url);
-        const nav = page.getByTestId('toolkit-nav-toggle');
+        const nav = page.getByTestId('lawnforge-nav-toggle');
         await nav.waitFor();
         if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
-        await page.getByTestId('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+        await page.getByTestId('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
         const choosing = page.waitForEvent('filechooser');
         await page.getByTestId('rton-workspace').getByTestId('rton-open-empty').click();
         await (await choosing).setFiles({ name: filename, mimeType: 'application/octet-stream', buffer: binary });

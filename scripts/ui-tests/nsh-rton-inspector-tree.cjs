@@ -105,10 +105,10 @@ async function controls(page) {
   };
 
   await page.goto(url);
-  const nav = id('toolkit-nav-toggle');
+  const nav = id('lawnforge-nav-toggle');
   await nav.waitFor();
   if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
-  await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+  await id('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
   return {
     sheet, index, list, properties, row, preview, tab, editor, query, load, open, showIndex, close, toggle, save, replace,
     caret, jump, focusEditor: () => sink.focus(),
@@ -285,7 +285,7 @@ async function testTree(page) {
   await h.tab(first).click();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')?.getBoundingClientRect().width === 280);
+  await page.waitForFunction(() => document.querySelector('[data-testid="lawnforge-sidebar"]')?.getBoundingClientRect().width === 280);
   await h.open();
   await h.sheet.getByTestId('rton-inspector-grabber').waitFor();
   assert.ok(await h.sheet.evaluate(el => el.closest('[aria-modal="true"]') !== null), 'compact Inspector is an accessible modal');

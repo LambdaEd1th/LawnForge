@@ -16,8 +16,8 @@ tag="$3"
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.+-]+)?$ ]]
 version="${tag#v}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-name="Ed1th's PvZ Toolkit"
-id=io.github.lambdaed1th.pvz-toolkit
+name="LawnForge"
+id=io.github.lambdaed1th.lawnforge
 mkdir -p "$4"
 out="$(cd "$4" && pwd -P)"
 mkdir -p "$repo/target"
@@ -93,18 +93,18 @@ case "$platform" in
     ;;
   linux)
     app="$bundle/$name"
-    test -x "$app/Ed1thsPvZToolkit"
+    test -x "$app/LawnForge"
     check_metadata "$(<"$app/nsh/app.json")"
     arch="$(dpkg --print-architecture)"
     [[ $arch == amd64 || $arch == arm64 ]]
     # Debian orders ~prerelease before the corresponding stable version.
     deb_version="${version/-/~}"
     root="$(mktemp -d "$repo/target/nsh-debian.XXXXXX")"
-    install -d "$root/DEBIAN" "$root/opt/pvz-toolkit" "$root/usr/bin" "$root/usr/share/applications"
-    cp -R "$app/." "$root/opt/pvz-toolkit/"
-    install -m 644 "$repo/LICENSE" "$root/opt/pvz-toolkit/LICENSE"
-    ln -s /opt/pvz-toolkit/Ed1thsPvZToolkit "$root/usr/bin/pvz-toolkit"
-    sed -e 's|^Exec=.*$|Exec=/usr/bin/pvz-toolkit|' "$app/$id.desktop" > "$root/usr/share/applications/$id.desktop"
+    install -d "$root/DEBIAN" "$root/opt/lawnforge" "$root/usr/bin" "$root/usr/share/applications"
+    cp -R "$app/." "$root/opt/lawnforge/"
+    install -m 644 "$repo/LICENSE" "$root/opt/lawnforge/LICENSE"
+    ln -s /opt/lawnforge/LawnForge "$root/usr/bin/lawnforge"
+    sed -e 's|^Exec=.*$|Exec=/usr/bin/lawnforge|' "$app/$id.desktop" > "$root/usr/share/applications/$id.desktop"
     sed -e "s/@VERSION@/$deb_version/" -e "s/@ARCH@/$arch/" "$repo/scripts/debian/control.in" > "$root/DEBIAN/control"
     path="$out/$artifact-$tag.deb"
     dpkg-deb --build --root-owner-group "$root" "$path"

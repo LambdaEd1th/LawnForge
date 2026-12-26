@@ -6,11 +6,11 @@ const url = process.env.UI_TEST_URL;
 assert.ok(url, 'Set UI_TEST_URL to the packaged NSH Web app');
 
 const surfaces = [
-  { id: 'toolkit-shell', light: [244, 245, 246], dark: [18, 19, 20], duration: 280 },
-  { id: 'toolkit-topbar', light: [255, 255, 255], dark: [21, 22, 24], duration: 240 },
-  { id: 'toolkit-sidebar', light: [255, 255, 255], dark: [21, 22, 24], duration: 240 },
+  { id: 'lawnforge-shell', light: [244, 245, 246], dark: [18, 19, 20], duration: 280 },
+  { id: 'lawnforge-topbar', light: [255, 255, 255], dark: [21, 22, 24], duration: 240 },
+  { id: 'lawnforge-sidebar', light: [255, 255, 255], dark: [21, 22, 24], duration: 240 },
 ];
-const preferenceKey = 'ed1ths-pvz-toolkit-appearance';
+const preferenceKey = 'lawnforge-appearance';
 const matches = (rgb, target) => rgb?.every((channel, i) => Math.abs(channel - target[i]) <= 2);
 
 function record(surfaces) {
@@ -87,9 +87,9 @@ async function exercise(browser, reducedMotion) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   try {
-    const mode = name => page.getByTestId(`toolkit-appearance-${name}`);
+    const mode = name => page.getByTestId(`lawnforge-appearance-${name}`);
     await page.goto(url);
-    await page.getByTestId('toolkit-settings-open').click();
+    await page.getByTestId('lawnforge-settings-open').click();
     assert.equal(await mode('system').getAttribute('aria-pressed'), 'true');
     if (process.platform === 'linux' && browser.browserType() === webkit && reducedMotion === 'no-preference') {
       // The software compositor can miss a whole 240 ms CSS transition.
@@ -108,7 +108,7 @@ async function exercise(browser, reducedMotion) {
     for (const [name, target] of [['dark', 'dark'], ['light', 'light'], ['system', 'light']]) {
       await page.evaluate(record, surfaces);
       await mode(name).click();
-      await page.waitForFunction(name => document.querySelector(`[data-testid="toolkit-appearance-${name}"]`)
+      await page.waitForFunction(name => document.querySelector(`[data-testid="lawnforge-appearance-${name}"]`)
         ?.getAttribute('aria-pressed') === 'true', name);
       const frames = await finish(page, target);
       verify(frames, {

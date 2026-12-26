@@ -1,8 +1,8 @@
+use lawnforge_handoff::{ToolFile, ToolKind};
 use nsh_core::{
     element::{LinkedSignal, StyleRefinement, linked_signal},
     prelude::*,
 };
-use toolkit_handoff::{ToolFile, ToolKind};
 
 use crate::{
     bnk_page,
@@ -297,7 +297,7 @@ pub(crate) fn shell() -> impl IntoElement {
     let reanim_active = computed(move || shell.route.get() == AppRoute::Reanim);
     let root = appearance_motion::colors(
         view()
-            .test_id("toolkit-shell")
+            .test_id("lawnforge-shell")
             // Match the original shell's grayscale text, including macOS,
             // without changing font weights or native text measurements.
             .font_smoothing(nsh_core::FontSmoothing::Antialiased)
@@ -340,7 +340,7 @@ pub(crate) fn shell() -> impl IntoElement {
                 .child(
                     view()
                         .element_ref(&shell.nav_focus.content)
-                        .test_id("toolkit-content")
+                        .test_id("lawnforge-content")
                         .flex_1()
                         .min_w(px(0.0))
                         .min_h(px(0.0))
@@ -493,7 +493,7 @@ fn tool_backdrop(
             .blur(px(70.0))
     };
     view()
-        .test_id("toolkit-tool-backdrop")
+        .test_id("lawnforge-tool-backdrop")
         .absolute()
         .inset_0()
         .left(move || {
@@ -555,7 +555,7 @@ fn shell_backdrop(theme_ready: Memo<bool>) -> View {
             .blur(px(4.0))
     };
     view()
-        .test_id("toolkit-backdrop")
+        .test_id("lawnforge-backdrop")
         .absolute()
         .inset_0()
         .pointer_events(PointerEvents::None)
@@ -623,7 +623,7 @@ fn topbar(
     let keys = sidebar::overlay_keys();
     let i18n = move || I18n::new(shell.locale.get());
     appearance_motion::colors(island(), appearance_motion::CHROME_MS, theme_ready)
-        .test_id("toolkit-topbar")
+        .test_id("lawnforge-topbar")
         .rounded(move || px(topbar_radius(narrow.get())))
         .capture_keys(move || {
             if open.get() && compact.get() && !shell.settings.visible.get() {
@@ -650,7 +650,7 @@ fn topbar(
                         focus.toggle(shell, open.get_untracked(), compact.get_untracked());
                     })
                     .label(move || SharedString::from(i18n().t("topbar-toggle-navigation")))
-                    .test_id("toolkit-nav-toggle")
+                    .test_id("lawnforge-nav-toggle")
                     .group_named("nav-toggle")
                     .element_ref(&focus.trigger)
                     .focusable(true)
@@ -691,7 +691,7 @@ fn topbar(
                 .child(
                     button("", move || shell.open(AppRoute::Home))
                         .label(move || SharedString::from(i18n().t("app-name")))
-                        .test_id("toolkit-home")
+                        .test_id("lawnforge-home")
                         // On narrow screens the legacy breadcrumb lives one
                         // more appbar gap past the hidden brand.
                         .ml(move || px(if narrow.get() { 10.0 } else { 0.0 }))
@@ -740,8 +740,17 @@ fn topbar(
                             .gap(px(8.0))
                             .min_w(px(0.0))
                             .child(appearance_motion::colors(
-                                label("Toolkit", 12.0, 400, 0)
-                                    .text_color(|| rgb(Palette::current().muted)),
+                                text(move || {
+                                    let section = match shell.route.get() {
+                                        AppRoute::Home => "nav-overview",
+                                        AppRoute::Libraries | AppRoute::About => "nav-developer",
+                                        _ => "nav-workspaces",
+                                    };
+                                    SharedString::from(i18n().t(section))
+                                })
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight(400))
+                                .text_color(|| rgb(Palette::current().muted)),
                                 appearance_motion::CHROME_MS,
                                 theme_ready,
                             ))
@@ -770,7 +779,7 @@ fn topbar(
         .child(
             button("", move || shell.settings.toggle())
                 .label(move || SharedString::from(i18n().t("topbar-open-settings")))
-                .test_id("toolkit-settings-open")
+                .test_id("lawnforge-settings-open")
                 .group_named("settings-trigger")
                 .element_ref(&shell.settings.trigger)
                 .focusable(true)

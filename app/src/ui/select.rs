@@ -1,4 +1,4 @@
-//! Toolkit styling for NSH's Select. NSH owns the list, keys, and focus.
+//! LawnForge styling for NSH's Select. NSH owns the list, keys, and focus.
 
 use nsh_base::{SelectElement, SelectEntry, select};
 use nsh_core::prelude::*;
@@ -62,7 +62,7 @@ pub(crate) fn select_control(palette: Palette) -> SelectElement {
                 )
                 .child(
                     view()
-                        .test_id("toolkit-select-check")
+                        .test_id("lawnforge-select-check")
                         .flex_shrink_0()
                         .app_class("opacity-0 group-selected:opacity-100")
                         .child(icon_with_stroke("m5 12 4 4L19 6", palette.accent, 13.0, 2.2)),

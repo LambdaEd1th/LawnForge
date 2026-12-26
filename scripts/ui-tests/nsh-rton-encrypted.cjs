@@ -149,10 +149,10 @@ async function controls(page) {
   };
 
   const route = async name => {
-    const navToggle = id('toolkit-nav-toggle');
+    const navToggle = id('lawnforge-nav-toggle');
     await navToggle.waitFor();
     if (await navToggle.getAttribute('aria-expanded') === 'false') await navToggle.click();
-    await id('toolkit-sidebar').getByRole('button', { name, exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name, exact: true }).click();
   };
   await page.goto(url);
   await route('RTON Editor');

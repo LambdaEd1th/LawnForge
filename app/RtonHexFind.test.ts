@@ -13,7 +13,7 @@ appKitTest("RTON Hex Find keeps AppKit query focus and replaces selected bytes",
   const original = '{"marker":"xyz-xyz"}';
   const screenText = () => app.texts().map(text => text.replace(/[\u2066-\u2069]/g, "").trim());
   const waitText = (pattern: RegExp) => app.waitUntil(() => screenText().some(text => pattern.test(text)));
-  // Native Toolkit locale can follow the OS rather than the test host's locale.
+  // Native LawnForge locale can follow the OS rather than the test host's locale.
   const selectedRange = /([0-9A-F]{8}) - [0-9A-F]{8} · 3\b/;
   const selectMode = async (mode: "hex" | "json") => {
     await app.press("id:tool-drawer-handle");

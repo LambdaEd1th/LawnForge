@@ -14,8 +14,8 @@ async function test(browser) {
   const pageFor = async (viewport, locale, appearance) => {
     const context = await browser.newContext({ viewport, locale, colorScheme: appearance });
     await context.addInitScript(({ locale, appearance }) => {
-      localStorage.setItem('ed1ths-pvz-toolkit-locale', locale);
-      localStorage.setItem('ed1ths-pvz-toolkit-appearance', appearance);
+      localStorage.setItem('lawnforge-locale', locale);
+      localStorage.setItem('lawnforge-appearance', appearance);
     }, { locale, appearance });
     await context.route('https://github.com/**', route => route.fulfill({ status: 200, body: 'Local link fixture' }));
     const page = await context.newPage();
@@ -24,14 +24,14 @@ async function test(browser) {
     page.setDefaultTimeout(15_000);
     await page.goto(url);
     const id = name => page.getByTestId(name);
-    const toolbar = id('toolkit-topbar');
+    const toolbar = id('lawnforge-topbar');
     await toolbar.waitFor();
-    const sidebar = id('toolkit-sidebar');
-    const toggle = id('toolkit-nav-toggle');
+    const sidebar = id('lawnforge-sidebar');
+    const toggle = id('lawnforge-nav-toggle');
     if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
     const translated = locale === 'zh-CN';
     await sidebar.getByRole('button', { name: translated ? '格式库' : 'Libraries', exact: true }).click();
-    const libraries = id('toolkit-libraries');
+    const libraries = id('lawnforge-libraries');
     await libraries.getByRole('heading', {
       level: 1, exact: true, name: translated ? '为格式本身而设计的独立 Rust 库' : catalogTitle,
     }).waitFor();
@@ -42,10 +42,10 @@ async function test(browser) {
     await page.waitForFunction(({ cardsBeside, statsBeside, columnsBeside }) => {
       const rects = name => [...document.querySelectorAll(`[data-testid="${name}"]`)]
         .map(node => node.getBoundingClientRect());
-      const cards = rects('toolkit-library-card');
-      const stats = rects('toolkit-libraries-stat');
-      const hero = rects('toolkit-libraries-hero')[0];
-      const title = document.querySelector('[data-testid="toolkit-libraries-hero"] [aria-level="1"]')
+      const cards = rects('lawnforge-library-card');
+      const stats = rects('lawnforge-libraries-stat');
+      const hero = rects('lawnforge-libraries-hero')[0];
+      const title = document.querySelector('[data-testid="lawnforge-libraries-hero"] [aria-level="1"]')
         ?.getBoundingClientRect();
       const beside = ([first, second]) => Math.abs(first.top - second.top) < 3 && second.left > first.left;
       return cards.length === 14 && stats.length === 3 && title && hero && hero.width > 0
@@ -53,19 +53,19 @@ async function test(browser) {
         && columnsBeside === (stats[0].left > title.left + title.width - 3)
         && cards.every(card => card.width > 0 && card.left >= hero.left - 1 && card.right <= hero.right + 1);
     }, { cardsBeside, statsBeside, columnsBeside });
-    return (await id('toolkit-libraries-hero').boundingBox()).width;
+    return (await id('lawnforge-libraries-hero').boundingBox()).width;
   }
 
   async function screenshot({ page, id }, state) {
     if (!screenshots) return;
     await mkdir(screenshots, { recursive: true });
-    await id('toolkit-libraries-hero').scrollIntoViewIfNeeded();
+    await id('lawnforge-libraries-hero').scrollIntoViewIfNeeded();
     await page.mouse.move(page.viewportSize().width - 1, 1);
     const path = resolve(screenshots, `nsh-${engine}-libraries-${state}`);
     await page.screenshot({ path: path + '.png', animations: 'disabled' });
     const entries = await Promise.all(['hero', 'hero-glow', 'summary', 'stat', 'catalog', 'grid', 'principles', 'footer'].map(async key =>
-      [key, await id(`toolkit-libraries-${key}`).first().boundingBox()]));
-    entries.push(['firstCard', await id('toolkit-library-card').first().boundingBox()]);
+      [key, await id(`lawnforge-libraries-${key}`).first().boundingBox()]));
+    entries.push(['firstCard', await id('lawnforge-library-card').first().boundingBox()]);
     await writeFile(path + '.json', JSON.stringify(Object.fromEntries(entries), null, 2) + '\n');
   }
 
@@ -81,16 +81,16 @@ async function test(browser) {
     const near = (actual, expected, tolerance, name) => {
       assert.ok(Math.abs(actual - expected) <= tolerance, `${name}: ${actual}, expected ${expected}±${tolerance}`);
     };
-    const hero = id('toolkit-libraries-hero');
-    const glow = id('toolkit-libraries-hero-glow');
-    const summary = id('toolkit-libraries-stat').first();
-    const card = id('toolkit-library-card').first();
+    const hero = id('lawnforge-libraries-hero');
+    const glow = id('lawnforge-libraries-hero-glow');
+    const summary = id('lawnforge-libraries-stat').first();
+    const card = id('lawnforge-library-card').first();
     const [frame, glowBox, title, firstStat, catalog, grid, firstCard, principles, footer] = await page.evaluate(async () => {
       const id = key => document.querySelector(`[data-testid="${key}"]`);
-      const hero = id('toolkit-libraries-hero');
-      const nodes = [hero, id('toolkit-libraries-hero-glow'), hero.querySelector('[aria-level="1"]'),
-        id('toolkit-libraries-stat'), id('toolkit-libraries-catalog'), id('toolkit-libraries-grid'),
-        id('toolkit-library-card'), id('toolkit-libraries-principles'), id('toolkit-libraries-footer')];
+      const hero = id('lawnforge-libraries-hero');
+      const nodes = [hero, id('lawnforge-libraries-hero-glow'), hero.querySelector('[aria-level="1"]'),
+        id('lawnforge-libraries-stat'), id('lawnforge-libraries-catalog'), id('lawnforge-libraries-grid'),
+        id('lawnforge-library-card'), id('lawnforge-libraries-principles'), id('lawnforge-libraries-footer')];
       await document.fonts.ready;
       // Resizing also animates the shell's rail. Sample one frame at a time
       // so intermediate parent/child positions cannot be mixed together.
@@ -107,7 +107,7 @@ async function test(browser) {
     });
     const [heroPaint, glowPaint, summaryPaint, cardPaint, tag] = await Promise.all([
       hero.evaluate(paint), glow.evaluate(paint), summary.evaluate(paint), card.evaluate(paint),
-      card.getByTestId('toolkit-library-tag').first().evaluate(paint),
+      card.getByTestId('lawnforge-library-tag').first().evaluate(paint),
     ]);
     assert.equal(heroPaint.radius, narrow ? '24px' : '30px');
     assert.match(heroPaint.gradient, /^radial-gradient\(circle[^,]+82% 18%,/);
@@ -133,7 +133,7 @@ async function test(browser) {
     near(catalog.y - frame.y - frame.height, 34, 1, 'hero-to-catalog gap');
     // The legacy intro wraps to two lines on Linux and three on macOS at 390px.
     // Measure its CSS with the host font, keeping the surrounding gaps fixed.
-    const [intro, legacyHeight] = await id('toolkit-libraries-grid').evaluate(grid => {
+    const [intro, legacyHeight] = await id('lawnforge-libraries-grid').evaluate(grid => {
       const paragraph = grid.previousElementSibling;
       const font = getComputedStyle(paragraph.firstElementChild ?? paragraph).fontFamily;
       const probe = document.createElement('p');
@@ -158,14 +158,14 @@ async function test(browser) {
   try {
     assert.ok(await layout(en, true, false, true) >= 1070, 'wide hero uses the available content');
     assert.equal(await en.libraries.getByRole('link').count(), 15);
-    assert.equal(await en.id('toolkit-libraries-stat').count(), 3);
+    assert.equal(await en.id('lawnforge-libraries-stat').count(), 3);
     await en.libraries.getByText('14 REPOSITORIES', { exact: true }).waitFor();
     await en.libraries.getByText('Read, validate and rebuild RSB/RSG archives with zlib streams and PTX texture codecs.', { exact: true }).waitFor();
     await checkLegacyAppearance(en, false, true);
     await screenshot(en, 'desktop-dark');
     const color = node => getComputedStyle(node).backgroundColor;
-    const dark = await en.id('toolkit-libraries-hero').evaluate(color);
-    const repository = en.libraries.getByRole('link', { name: 'Toolkit on GitHub', exact: true });
+    const dark = await en.id('lawnforge-libraries-hero').evaluate(color);
+    const repository = en.libraries.getByRole('link', { name: 'LawnForge on GitHub', exact: true });
     const rsb = en.libraries.getByRole('link', { name: 'Open rsb-archive on GitHub', exact: true });
     const popup = async (trigger, target) => {
       const opening = en.context.waitForEvent('page', { timeout: 8_000 });
@@ -175,7 +175,7 @@ async function test(browser) {
       assert.equal(await tab.evaluate(() => window.opener === null), true, 'external tab has no opener');
       await tab.close();
     };
-    await popup(() => repository.click(), github + 'ed1ths-pvz-toolkit');
+    await popup(() => repository.click(), github + 'LawnForge');
     await repository.focus();
     await en.page.keyboard.press('Tab');
     assert.equal(await rsb.evaluate(node => node === document.activeElement), true, 'first card follows hero in tab order');
@@ -189,9 +189,9 @@ async function test(browser) {
     assert.ok(await layout(en, false, false, false) <= 390, 'narrow cards fit the page');
     await checkLegacyAppearance(en, true, true);
     await screenshot(en, 'mobile-dark');
-    const principles = en.id('toolkit-libraries-principles');
+    const principles = en.id('lawnforge-libraries-principles');
     assert.equal(await principles.getByRole('heading', { level: 2 }).count(), 3);
-    const footer = en.id('toolkit-libraries-footer');
+    const footer = en.id('lawnforge-libraries-footer');
     await footer.scrollIntoViewIfNeeded();
     await footer.getByText('AGPL-3.0-or-later', { exact: true }).waitFor();
     const footerBox = await footer.boundingBox();
@@ -203,7 +203,7 @@ async function test(browser) {
     try {
       await layout(light, true, false, true);
       await checkLegacyAppearance(light, false, false);
-      assert.notEqual(await light.id('toolkit-libraries-hero').evaluate(color), dark, 'light and dark hero backgrounds differ');
+      assert.notEqual(await light.id('lawnforge-libraries-hero').evaluate(color), dark, 'light and dark hero backgrounds differ');
       await screenshot(light, 'desktop-light');
       await light.page.setViewportSize({ width: 390, height: 844 });
       await layout(light, false, false, false);

@@ -184,11 +184,11 @@ mod tests {
 
     #[test]
     fn extracted_name_keeps_the_path_and_exposes_a_download_basename() {
-        let file = ToolFile::new("data\\strings\\config.txt", b"toolkit".to_vec());
+        let file = ToolFile::new("data\\strings\\config.txt", b"lawnforge".to_vec());
         assert_eq!(file.leaf_name(), "config.txt");
         assert_eq!(
             file.into_bytes(),
-            ("data\\strings\\config.txt".into(), b"toolkit".to_vec())
+            ("data\\strings\\config.txt".into(), b"lawnforge".to_vec())
         );
     }
 }

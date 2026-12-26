@@ -25,7 +25,7 @@ async function run(engine, launchOptions) {
   try {
     await page.goto(base);
     const app = page.getByTestId('rton-workspace');
-    const tool = () => page.getByTestId('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true });
+    const tool = () => page.getByTestId('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true });
     const button = name => app.getByRole('button', { name, exact: true });
     const id = name => app.getByTestId(name);
     // The compact toolbar is a modal portalled outside the workspace.
@@ -245,8 +245,8 @@ async function run(engine, launchOptions) {
     await app.getByRole('tab', { name: 'untitled-2.json', exact: true }).waitFor();
     await app.getByRole('tab', { name: 'typing.yaml', exact: true }).click();
     assert.equal(await firstEditor.evaluate(el => el.isConnected), true);
-    await page.getByTestId('toolkit-home').click();
-    await page.getByTestId('toolkit-nav-toggle').click();
+    await page.getByTestId('lawnforge-home').click();
+    await page.getByTestId('lawnforge-nav-toggle').click();
     await tool().click();
     assert.equal(await firstEditor.evaluate(el => el.isConnected), true);
     await clickLineEnd();
@@ -418,10 +418,10 @@ async function run(engine, launchOptions) {
         return paints;
       };
       const appearance = async (name, theme) => {
-        await page.getByTestId('toolkit-settings-open').click();
-        const settings = page.getByTestId('toolkit-settings');
-        await settings.getByTestId(`toolkit-appearance-${name}`).click();
-        await settings.getByTestId('toolkit-settings-close').click();
+        await page.getByTestId('lawnforge-settings-open').click();
+        const settings = page.getByTestId('lawnforge-settings');
+        await settings.getByTestId(`lawnforge-appearance-${name}`).click();
+        await settings.getByTestId('lawnforge-settings-close').click();
         if (name === 'system') {
           // NSH emits the scheme classes only for an explicit override. In
           // system mode they disappear and the app follows prefers-color-scheme.

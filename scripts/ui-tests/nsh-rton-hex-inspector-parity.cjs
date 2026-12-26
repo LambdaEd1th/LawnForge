@@ -57,13 +57,13 @@ async function openBinary(page, legacy) {
     localStorage.setItem('ed1ths-pvz-toolkit-appearance', 'dark');
   });
   await page.goto(legacy ? legacyUrl : url);
-  const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : page.getByTestId('toolkit-sidebar');
+  const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : page.getByTestId('lawnforge-sidebar');
   if (legacy) {
     await page.locator('#toolkit-startup').waitFor({ state: 'hidden' });
     await page.waitForFunction(() => getComputedStyle(document.querySelector('.tk-appbar')).position === 'fixed');
-  } else await page.getByTestId('toolkit-welcome').waitFor();
+  } else await page.getByTestId('lawnforge-welcome').waitFor();
   if (!await sidebar.isVisible()) {
-    await (legacy ? page.locator('.tk-appbar .tk-icon-button').first() : page.getByTestId('toolkit-nav-toggle')).click();
+    await (legacy ? page.locator('.tk-appbar .tk-icon-button').first() : page.getByTestId('lawnforge-nav-toggle')).click();
   }
   await (legacy ? sidebar.locator('button[data-tool="rton"]') : sidebar.getByRole('button', { name: 'RTON Editor', exact: true })).click();
   if (legacy) {

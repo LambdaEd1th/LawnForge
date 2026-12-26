@@ -7,14 +7,14 @@ use crate::resources::{
     normalize_path,
 };
 use image::RgbaImage;
+pub use lawnforge_handoff::ToolFile as ResourceFile;
+use lawnforge_handoff::ToolKind;
 pub use rsb_preview_worker::ResourcePng;
 use std::collections::BTreeSet;
 #[cfg(test)]
 use std::io::Cursor;
 use std::io::{Seek, Write};
 use std::sync::Arc;
-pub use toolkit_handoff::ToolFile as ResourceFile;
-use toolkit_handoff::ToolKind;
 
 /// Per-ZIP cap for browser downloads and PAM companion images. Native desktop
 /// exports stream to disk and are not limited by this value.

@@ -153,7 +153,7 @@ async function exercise(page, engine) {
   const drawer = id('tool-drawer-panel').and(page.locator(':visible'));
 
   await page.goto(url);
-  await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+  await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
   const openDrawer = async () => {
     if (!await drawer.isVisible()) await id('pam-workspace').getByTestId('tool-drawer-handle').click();
     await drawer.waitFor();
@@ -275,11 +275,11 @@ async function exercise(page, engine) {
   const original = await download(id('pam-save'), 'resource-probe.pam');
   const renderer = stage.locator('canvas[data-renderer="pam-wgpu"]');
   const originalCanvas = await renderer.elementHandle();
-  const nav = id('toolkit-nav-toggle');
+  const nav = id('lawnforge-nav-toggle');
   if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
-  await id('toolkit-nav-home').click();
+  await id('lawnforge-nav-home').click();
   await id('pam-workspace').waitFor({ state: 'hidden' });
-  await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+  await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
   await id('pam-gpu-ready').waitFor();
   assert.ok(await renderer.evaluate((node, previous) => node === previous, originalCanvas),
     'reopening the workspace reuses the parked renderer canvas');

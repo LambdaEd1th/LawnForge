@@ -22,12 +22,12 @@ async function check(engine) {
       locale: 'en-US', colorScheme: 'dark', reducedMotion: 'reduce' });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.addInitScript(() => localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US'));
+    await page.addInitScript(() => localStorage.setItem('lawnforge-locale', 'en-US'));
     await page.goto(process.env.UI_TEST_URL);
     const id = name => page.getByTestId(name);
-    const nav = id('toolkit-nav-toggle');
+    const nav = id('lawnforge-nav-toggle');
     await nav.waitFor();
-    const sidebar = id('toolkit-sidebar');
+    const sidebar = id('lawnforge-sidebar');
     if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
     await sidebar.getByRole('button', { name: 'PAM Editor', exact: true }).click();
     await sidebar.waitFor({ state: 'hidden' });

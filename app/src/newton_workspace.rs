@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+use lawnforge_handoff::ToolFile;
 use newton_manifest::{
     Resource, ResourceGroup, ResourceManifest, ResourceType, Subgroup, ValidationProfile,
     ValidationReport,
@@ -16,7 +17,6 @@ use nsh_core::{
     element::{LinkedSignal, Stored, create_root, linked_signal, stored},
     prelude::*,
 };
-use toolkit_handoff::ToolFile;
 
 use crate::{
     app_logs::push_application_log,

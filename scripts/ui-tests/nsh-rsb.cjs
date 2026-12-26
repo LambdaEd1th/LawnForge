@@ -107,7 +107,7 @@ async function setup(page) {
     };
   });
   await page.goto(url);
-  await page.getByTestId('toolkit-sidebar').getByRole('button', { name: 'RSB Archive', exact: true }).click();
+  await page.getByTestId('lawnforge-sidebar').getByRole('button', { name: 'RSB Archive', exact: true }).click();
   await page.getByTestId('rsb-workspace').waitFor();
 }
 
@@ -194,7 +194,7 @@ async function emptyAndArchiveDrawer(page, engine) {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await setup(page);
   const { id, pick, tab } = controls(page);
-  const nav = id('toolkit-nav-toggle');
+  const nav = id('lawnforge-nav-toggle');
   if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
   // Compact drawers are portaled to screen level; the handle stays in RSB.
   const panel = id('tool-drawer-panel');
@@ -1215,12 +1215,12 @@ async function fileNavigation(page, engine) {
     fs.mkdirSync(screenshots, { recursive: true });
     await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-physical-panes-dark.png`) });
   }
-  await id('toolkit-settings-open').click();
-  await id('toolkit-appearance-light').click();
-  await id('toolkit-settings-close').click();
-  await id('toolkit-settings').waitFor({ state: 'hidden' });
+  await id('lawnforge-settings-open').click();
+  await id('lawnforge-appearance-light').click();
+  await id('lawnforge-settings-close').click();
+  await id('lawnforge-settings').waitFor({ state: 'hidden' });
   await page.waitForFunction(() => {
-    const topbar = document.querySelector('[data-testid="toolkit-topbar"]');
+    const topbar = document.querySelector('[data-testid="lawnforge-topbar"]');
     return topbar && getComputedStyle(topbar).backgroundColor.startsWith('rgba(255, 255, 255');
   });
   await details.getByText(/^data\/config\.txt$/i).waitFor();
@@ -1811,7 +1811,7 @@ async function textureViewer(page, engine) {
   const zoom = id('rsb-preview-zoom');
   const header = id('rsb-preview-header');
   const footer = id('rsb-preview-footer');
-  const topbar = id('toolkit-topbar');
+  const topbar = id('lawnforge-topbar');
   const scrim = id('rsb-preview-scrim');
   const spinner = id('rsb-preview-spinner');
   const promote = id('rsb-preview-loading-badge');
@@ -1879,7 +1879,7 @@ async function textureViewer(page, engine) {
   // Viewer fit reacts immediately, but the shell's toolbar animates to its
   // new height. Let it settle before testing the aligned scrim boundary.
   await page.waitForFunction(() => {
-    const bar = document.querySelector('[data-testid="toolkit-topbar"]')?.getBoundingClientRect();
+    const bar = document.querySelector('[data-testid="lawnforge-topbar"]')?.getBoundingClientRect();
     const shade = document.querySelector('[data-testid="rsb-preview-scrim"]')?.getBoundingClientRect();
     return bar && shade && Math.abs(bar.bottom - shade.y) <= 1;
   });
@@ -1982,7 +1982,7 @@ async function textureViewer(page, engine) {
   await page.waitForFunction(() => {
     const find = name => document.querySelector(`[data-testid="${name}"]`);
     const panel = find('rsb-preview-dialog')?.getBoundingClientRect();
-    const bar = find('toolkit-topbar')?.getBoundingClientRect();
+    const bar = find('lawnforge-topbar')?.getBoundingClientRect();
     const shade = find('rsb-preview-scrim')?.getBoundingClientRect();
     if (!panel || !bar || !shade || panel.width !== 370 || panel.height !== 440) return false;
     const x = panel.x + panel.width / 2;
@@ -1997,7 +1997,7 @@ async function textureViewer(page, engine) {
   near(compactPanel.y, 10);
   near(compactPanel.height, 440);
   near((await image.boundingBox()).width, (await stage.boundingBox()).width - 48);
-  const gear = await id('toolkit-settings-open').boundingBox();
+  const gear = await id('lawnforge-settings-open').boundingBox();
   const gearX = gear.x + gear.width / 2, gearY = gear.y + gear.height / 2;
   assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)
     ?.closest('[data-testid="rsb-preview-backdrop"]')?.dataset.testid, { x: gearX, y: gearY }),
@@ -2005,7 +2005,7 @@ async function textureViewer(page, engine) {
   if (screenshots) await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-preview-short-overlap.png`) });
   await page.mouse.click(gearX, gearY);
   await dialog.waitFor({ state: 'hidden' });
-  assert.equal(await id('toolkit-settings').isVisible(), false, 'backdrop dismisses only the viewer, not the underlying Settings button');
+  assert.equal(await id('lawnforge-settings').isVisible(), false, 'backdrop dismisses only the viewer, not the underlying Settings button');
 
   // Detach the panel with a task in flight; its result must not open it again.
   await page.setViewportSize({ width: 1440, height: 960 });

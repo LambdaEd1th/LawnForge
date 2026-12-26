@@ -181,8 +181,8 @@ async function run(browser, rawUrl, legacy, spec) {
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(13000);
     const id = key => page.getByTestId(key);
-    const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('toolkit-sidebar');
-    const toggle = legacy ? page.locator('.tk-appbar .tk-icon-button').first() : id('toolkit-nav-toggle');
+    const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('lawnforge-sidebar');
+    const toggle = legacy ? page.locator('.tk-appbar .tk-icon-button').first() : id('lawnforge-nav-toggle');
     await page.goto(url.href);
     await toggle.waitFor();
     if (legacy) await page.locator('#toolkit-startup').waitFor({ state: 'hidden' });
@@ -203,7 +203,7 @@ async function run(browser, rawUrl, legacy, spec) {
     const titleRun = panel.getByText(title, { exact: true });
     const ui = { panel, backdrop,
       scrim: legacy ? layer : layer.getByTestId('rton-unsaved-scrim'),
-      topbar: legacy ? page.locator('.tk-appbar') : id('toolkit-topbar'),
+      topbar: legacy ? page.locator('.tk-appbar') : id('lawnforge-topbar'),
       header: part('.rton-unsaved-header', 'header'), body: part('.rton-unsaved-content', 'content'),
       footer: part('.rton-unsaved-actions', 'actions'), warning: part('.rton-unsaved-icon', 'icon'),
       close: part('.rton-unsaved-close', 'close'), description: part('#rton-unsaved-description', 'description'),

@@ -75,8 +75,8 @@ async function settle(page) {
 
 async function mount(page, url, legacy) {
   await page.goto(url);
-  const nav = legacy ? page.locator('.tk-appbar-start button') : page.getByTestId('toolkit-nav-toggle');
-  const sidebar = legacy ? page.locator('#tk-sidebar') : page.getByTestId('toolkit-sidebar');
+  const nav = legacy ? page.locator('.tk-appbar-start button') : page.getByTestId('lawnforge-nav-toggle');
+  const sidebar = legacy ? page.locator('#tk-sidebar') : page.getByTestId('lawnforge-sidebar');
   const selectTool = async () => {
     await nav.waitFor();
     if (await nav.getAttribute('aria-expanded') !== 'true') await nav.click();

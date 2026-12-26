@@ -131,9 +131,9 @@ async function check(engine) {
     };
 
     async function route(name) {
-      const toggle = id('toolkit-nav-toggle');
+      const toggle = id('lawnforge-nav-toggle');
       if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-      await button(name, id('toolkit-sidebar')).click();
+      await button(name, id('lawnforge-sidebar')).click();
     }
     async function download(trigger, name) {
       const pending = page.waitForEvent('download');

@@ -1,8 +1,8 @@
 [package]
-name = "toolkit-handoff"
+name = "lawnforge-handoff"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Shared in-memory file handoff and tool routing for Ed1th's PvZ Toolkit"
+description = "Shared in-memory file handoff and tool routing for LawnForge"

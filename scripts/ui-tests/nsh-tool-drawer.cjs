@@ -5,16 +5,16 @@ const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
-const positionKey = 'ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1';
+const positionKey = 'lawnforge.tool-drawer-handle-ratio.v1';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
 
 async function openTool(page, name) {
-  const sidebar = page.getByTestId('toolkit-sidebar');
-  const toggle = page.getByTestId('toolkit-nav-toggle');
+  const sidebar = page.getByTestId('lawnforge-sidebar');
+  const toggle = page.getByTestId('lawnforge-nav-toggle');
   await toggle.waitFor();
   // The node stays mounted while closed. After a breakpoint crossing, wait
   // for the deferred shell layout before deciding whether it needs opening.
-  await page.waitForFunction(() => Math.round(document.querySelector('[data-testid="toolkit-sidebar"]')
+  await page.waitForFunction(() => Math.round(document.querySelector('[data-testid="lawnforge-sidebar"]')
     ?.getBoundingClientRect().width) === (innerWidth <= 1200 ? Math.min(280, innerWidth - 34) : 256));
   if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
   await sidebar.getByRole('button', { name, exact: true }).click();
@@ -34,8 +34,8 @@ async function checkAppearance(browser) {
     try {
       page.setDefaultTimeout(12_000);
       await page.addInitScript(({ locale, colorScheme }) => {
-        localStorage.setItem('ed1ths-pvz-toolkit-locale', locale);
-        localStorage.setItem('ed1ths-pvz-toolkit-appearance', colorScheme);
+        localStorage.setItem('lawnforge-locale', locale);
+        localStorage.setItem('lawnforge-appearance', colorScheme);
       }, { locale, colorScheme });
       await page.goto(url);
       await openTool(page, 'RSB Archive');
@@ -141,7 +141,7 @@ async function checkPosition(browser) {
       await handle.waitFor();
       // Route selection closes the docked navigation and moves the workspace.
       // A coordinate captured midway through that transition can miss the handle.
-      await id('toolkit-sidebar').waitFor({ state: 'hidden' });
+      await id('lawnforge-sidebar').waitFor({ state: 'hidden' });
       await settle();
       return handle;
     };
@@ -192,16 +192,26 @@ async function checkPosition(browser) {
     assert.equal(await stored(), keyboardRatio, 'resize does not rewrite the position');
     await page.reload();
     const reloaded = await go('RTON Editor', 'rton-workspace');
-    equalY(await currentY(reloaded), narrow, 'reload restores the existing legacy storage key');
+    equalY(await currentY(reloaded), narrow, 'reload restores the LawnForge handle position');
 
-    await reloaded.focus();
+    const previousKey = 'ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1';
+    await page.evaluate(([current, previous, ratio]) => {
+      localStorage.setItem(previous, ratio);
+      localStorage.removeItem(current);
+    }, [positionKey, previousKey, keyboardRatio]);
+    await page.reload();
+    const upgraded = await go('RTON Editor', 'rton-workspace');
+    equalY(await currentY(upgraded), narrow, 'the previous profile restores the same position');
+    assert.equal(await stored(), null, 'restoring the old profile does not write a new position');
+    await upgraded.focus();
     await page.keyboard.press('Home');
     await settle();
     assert.equal(await stored(), '0');
     await page.keyboard.press('End');
     await settle();
     assert.equal(await stored(), '1');
-    assert.ok(await currentY(reloaded) + box.height < 844, 'End does not clip the handle at the bottom');
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), previousKey), keyboardRatio);
+    assert.ok(await currentY(upgraded) + box.height < 844, 'End does not clip the handle at the bottom');
     console.log(browser.browserType().name(), 'shared handle default, live drag, ratio restore and keyboard stepping: OK');
   } finally {
     await page.close();
@@ -299,7 +309,7 @@ async function check(engine) {
 
     for (const [width, docked, panelTop] of [[721, false, 136], [1023, false, 136], [1024, true, 88]]) {
       await page.setViewportSize({ width, height: 960 });
-      await page.waitForFunction(expected => document.querySelector('[data-testid="toolkit-content"]')
+      await page.waitForFunction(expected => document.querySelector('[data-testid="lawnforge-content"]')
         ?.getBoundingClientRect().width === expected, width);
       await pak.click();
       await panel.waitFor();

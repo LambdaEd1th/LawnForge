@@ -269,7 +269,7 @@ async function exercise(page) {
     };
   });
   await page.goto(url);
-  await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+  await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
   await load(filename, Buffer.from(JSON.stringify(fixture)));
   assert.ok(await work.getByText('Saved', { exact: true }).isVisible());
   await open();
@@ -339,7 +339,7 @@ async function exercise(page) {
   page.on('download', observeDownload);
   const cancelHeldExport = async compact => {
     await open();
-    const navigation = id('toolkit-nav-toggle');
+    const navigation = id('lawnforge-nav-toggle');
     const navBox = await navigation.boundingBox();
     const navExpanded = await navigation.getAttribute('aria-expanded');
     const requestStart = await page.evaluate(() => {

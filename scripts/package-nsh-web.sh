@@ -3,7 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app="$repo_root/app"
-name="Ed1th's PvZ Toolkit"
+name="LawnForge"
 if [[ $# -gt 1 ]]; then
   echo "usage: $0 [new-site-directory]" >&2
   exit 2

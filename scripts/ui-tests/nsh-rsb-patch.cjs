@@ -182,7 +182,7 @@ async function workspaceNotice(browser, engine, width, height, colorScheme) {
     const header = id('rsb-patch-record-header');
     const table = id('rsb-patch-records-table');
     const status = id('rsb-patch-status');
-    const toggle = id('toolkit-nav-toggle');
+    const toggle = id('lawnforge-nav-toggle');
     const getError = () => status.getByRole('alert').filter({ hasText: /invalid RSBPatch magic/i });
     const edges = rect => [rect.x, rect.width, rect.y + rect.height];
     const phoneShell = [2, width - 4, height - 9];
@@ -200,7 +200,7 @@ async function workspaceNotice(browser, engine, width, height, colorScheme) {
       }
     }, { name, bytes: [...bytes] });
     if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-    await id('toolkit-sidebar').getByRole('button', { name: 'RSB Patch', exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'RSB Patch', exact: true }).click();
     await board.getByText('创建、检查或应用 RSB 补丁', { exact: true }).waitFor();
     const empty = await board.boundingBox();
     assert.deepEqual(edges(empty), phoneShell, 'empty board has the legacy compact gutters');
@@ -301,7 +301,7 @@ async function middleWorkspace(browser, engine) {
   const board = id('rsb-patch-board');
   const table = id('rsb-patch-records-table');
   const details = id('rsb-patch-details');
-  const nav = id('toolkit-nav-toggle');
+  const nav = id('lawnforge-nav-toggle');
   const handle = id('tool-drawer-handle');
   const settle = () => page.evaluate(() => new Promise(done => {
     requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -320,7 +320,7 @@ async function middleWorkspace(browser, engine) {
     await page.waitForFunction(async ({ x, right, y, shellX, shellWidth }) => {
       const matches = () => {
         const r = document.querySelector('[data-testid="rsb-patch-board"]')?.getBoundingClientRect();
-        const shell = document.querySelector('[data-testid="toolkit-content"]')?.getBoundingClientRect();
+        const shell = document.querySelector('[data-testid="lawnforge-content"]')?.getBoundingClientRect();
         return r && shell && Math.abs(r.x - x) < 0.5 && Math.abs(r.right - right) < 0.5 && Math.abs(r.y - y) < 0.5
           && Math.abs(shell.x - shellX) < 0.5 && Math.abs(shell.width - shellWidth) < 0.5;
       };
@@ -332,7 +332,7 @@ async function middleWorkspace(browser, engine) {
     }, { x, right, y, shellX, shellWidth });
     const outer = await board.boundingBox();
     near(outer.y + outer.height, bottom, `workspace bottom at ${width}`);
-    const shell = await id('toolkit-content').boundingBox();
+    const shell = await id('lawnforge-content').boundingBox();
     near(shell.x, shellX, `shell left at ${width}`);
     near(shell.width, shellWidth, `shell width at ${width}`);
     if (empty) return;
@@ -351,7 +351,7 @@ async function middleWorkspace(browser, engine) {
   try {
     await page.goto(base);
     if (await nav.getAttribute('aria-expanded') !== 'true') await nav.click();
-    await id('toolkit-sidebar').getByRole('button', { name: 'RSB Patch', exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'RSB Patch', exact: true }).click();
     await board.getByText('创建、检查或应用 RSB 补丁', { exact: true }).waitFor();
     await verify(850, { empty: true });
     await host.evaluate((node, bytes) => {
@@ -430,9 +430,9 @@ async function check(engine) {
     const search = id('rsb-patch-search').locator('input');
 
     const route = async name => {
-      const toggle = id('toolkit-nav-toggle');
+      const toggle = id('lawnforge-nav-toggle');
       if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-      await button(name, id('toolkit-sidebar')).click();
+      await button(name, id('lawnforge-sidebar')).click();
     };
     const drawer = async name => {
       if (await handle.getAttribute('aria-expanded') !== 'true') await handle.click();
@@ -459,7 +459,7 @@ async function check(engine) {
       }, { name, bytes: [...bytes] });
     };
 
-    await id('toolkit-sidebar').waitFor();
+    await id('lawnforge-sidebar').waitFor();
     await route('RSB Patch');
     await button('创建补丁').click();
     await dialog.waitFor();

@@ -38,8 +38,8 @@ test("lays out the home sunflower at its display size on the native desktop", as
   for (const [width, height, side] of [[1440, 960, 403.2], [1100, 960, 362.88], [900, 960, 403.2], [390, 844, 334.656]]) {
     await app.setViewport(width, height);
     await app.waitUntil(() => {
-      const image = app.layout("id:toolkit-home-sunflower");
-      const stage = app.layout("id:toolkit-home-preview-stage");
+      const image = app.layout("id:lawnforge-home-sunflower");
+      const stage = app.layout("id:lawnforge-home-preview-stage");
       if (!image || !stage) return false;
       const near = (a, b) => Math.abs(a - b) <= 1;
       return near(image.width, side) && near(image.height, side)
@@ -52,42 +52,42 @@ test("lays out the home sunflower at its display size on the native desktop", as
 test("opens the About and settings pages on the native desktop", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);
-  await app.press("id:toolkit-nav-about");
-  await app.waitFor("id:toolkit-about");
+  await app.press("id:lawnforge-nav-about");
+  await app.waitFor("id:lawnforge-about");
   expect(app.texts()).toContain("Native Shell 0.11.0");
-  await app.press("id:toolkit-settings-open");
-  await app.waitFor("id:toolkit-settings-language");
-  await app.waitFor("id:toolkit-settings-update");
-  expect(app.shows("id:toolkit-settings-tabs")).toBe(true);
-  expect(app.shows("id:toolkit-settings-appearance")).toBe(true);
-  await app.press("id:toolkit-settings-logs");
-  await app.waitFor("id:toolkit-log-viewer");
+  await app.press("id:lawnforge-settings-open");
+  await app.waitFor("id:lawnforge-settings-language");
+  await app.waitFor("id:lawnforge-settings-update");
+  expect(app.shows("id:lawnforge-settings-tabs")).toBe(true);
+  expect(app.shows("id:lawnforge-settings-appearance")).toBe(true);
+  await app.press("id:lawnforge-settings-logs");
+  await app.waitFor("id:lawnforge-log-viewer");
   await app.setViewport(390, 844);
-  await app.press("id:toolkit-settings-general");
-  await app.waitFor("id:toolkit-settings-language");
-  expect(app.shows("id:toolkit-appearance-light")).toBe(true);
+  await app.press("id:lawnforge-settings-general");
+  await app.waitFor("id:lawnforge-settings-language");
+  expect(app.shows("id:lawnforge-appearance-light")).toBe(true);
   await app.keyboard.press("escape");
-  await app.waitFor("id:toolkit-settings", { state: "gone" });
+  await app.waitFor("id:lawnforge-settings", { state: "gone" });
   await app.keyboard.press("enter");
-  await app.waitFor("id:toolkit-settings");
-  await app.press("id:toolkit-settings-close");
-  await app.waitFor("id:toolkit-settings", { state: "gone" });
+  await app.waitFor("id:lawnforge-settings");
+  await app.press("id:lawnforge-settings-close");
+  await app.waitFor("id:lawnforge-settings", { state: "gone" });
 });
 
 test("keeps tablet workspaces edge to edge under the floating navigation", async () => {
   const app = await open(".");
   const fillsViewport = width => {
-    const content = app.layout("id:toolkit-content");
-    const bar = app.layout("id:toolkit-topbar");
+    const content = app.layout("id:lawnforge-content");
+    const bar = app.layout("id:lawnforge-topbar");
     return content && bar && Math.abs(content.x) < 1 && Math.abs(content.width - width) < 1
       && Math.abs(bar.x - 12) < 1 && Math.abs(bar.width - (width - 24)) < 1;
   };
   await app.setViewport(850, 960);
   await app.waitUntil(() => fillsViewport(850));
-  await app.press("id:toolkit-nav-toggle");
-  await app.waitFor("id:toolkit-nav-rsb-patch");
+  await app.press("id:lawnforge-nav-toggle");
+  await app.waitFor("id:lawnforge-nav-rsb-patch");
   await app.waitUntil(() => fillsViewport(850));
-  await app.press("id:toolkit-nav-rsb-patch");
+  await app.press("id:lawnforge-nav-rsb-patch");
   for (const width of [721, 1024, 1200, 720]) {
     await app.setViewport(width, 960);
     await app.waitUntil(() => {
@@ -112,7 +112,7 @@ test("edits Particle and REANIM documents on the native desktop", async () => {
   await app.waitFor("id:particle-discard");
   await app.press("取消");
   await app.waitFor("id:particle-source");
-  await app.press("id:toolkit-nav-toggle");
+  await app.press("id:lawnforge-nav-toggle");
   await app.press("REANIM Editor");
   await app.press("id:reanim-new");
   await app.waitFor("id:reanim-inspector");
@@ -120,10 +120,10 @@ test("edits Particle and REANIM documents on the native desktop", async () => {
   await app.waitFor("text:Frame 1");
   await app.type("X", "-12.5");
   await app.waitFor("text:x -12.5");
-  await app.press("id:toolkit-nav-toggle");
+  await app.press("id:lawnforge-nav-toggle");
   await app.press("Particle Editor");
   await app.waitFor("id:particle-emitters");
-  await app.press("id:toolkit-nav-toggle");
+  await app.press("id:lawnforge-nav-toggle");
   await app.press("REANIM Editor");
   await app.waitFor("text:x -12.5");
   await app.press("id:reanim-remove-frame");
@@ -141,9 +141,9 @@ test("edits a NEWTON manifest on the native desktop", async () => {
   await app.press("id:newton-add-record");
   await app.waitFor("NEW_RESOURCE_1");
   await app.type("路径", "assets/plant.txt");
-  await app.press("id:toolkit-nav-toggle");
+  await app.press("id:lawnforge-nav-toggle");
   await app.press("PAK Archive");
-  await app.press("id:toolkit-nav-toggle");
+  await app.press("id:lawnforge-nav-toggle");
   await app.press("NEWTON Manifest");
   await app.waitFor("NEW_RESOURCE_1");
   expect(app.texts()).toContain("assets/plant.txt");
@@ -159,7 +159,7 @@ test("mounts the WEM and BNK workspaces in the desktop shell", async () => {
   await app.press("WEM Audio");
   await app.waitFor("id:wem-open");
   expect(app.texts()).toContain("打开音频，立即播放或转换");
-  await app.press("id:toolkit-nav-toggle");
+  await app.press("id:lawnforge-nav-toggle");
   await app.press("BNK Archive");
   await app.waitFor("id:bnk-open");
   expect(app.texts()).toContain("打开 Wwise BNK");
@@ -175,7 +175,7 @@ test("mounts the PAK workspace and creates a DZip archive", async () => {
   await app.press("PAK Archive");
   await app.waitFor("id:pak-workspace");
   expect(app.texts()).toContain("打开 PopCap PAK");
-  await app.press("id:toolkit-nav-toggle");
+  await app.press("id:lawnforge-nav-toggle");
   await app.press("DZip Archive");
   await app.press("id:archive-new");
   await app.waitFor("archive.dz");
@@ -262,17 +262,17 @@ test("opens both RSBP workflow dialogs", async () => {
   await app.press("取消");
 });
 
-test("opens the Crypt-Data workspace in the Toolkit shell", async () => {
+test("opens the Crypt-Data workspace in the LawnForge shell", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);
-  expect(app.texts()).toContain("Ed1th's PvZ Toolkit");
+  expect(app.texts()).toContain("LawnForge");
   await app.press("Crypt-Data");
   expect(app.texts()).toContain("加密或解密 PopCap Crypt-Data");
   expect(app.texts()).toContain("选择文件");
-  await app.press("id:toolkit-home");
+  await app.press("id:lawnforge-home");
   await app.waitFor("PAM Editor");
   await app.setViewport(390, 844);
-  await app.press("id:toolkit-nav-toggle");
+  await app.press("id:lawnforge-nav-toggle");
   await app.press("Crypt-Data");
   expect(app.texts()).toContain("选择文件");
 });
@@ -297,8 +297,8 @@ test("mounts the PAM WGPU stage and edits frames", async () => {
   await app.press("id:pam-reset-view");
   expect(app.texts()).toContain("100%");
   await app.press("id:tool-drawer-handle");
-  await app.press("id:toolkit-home");
-  await app.press("id:toolkit-nav-toggle");
+  await app.press("id:lawnforge-home");
+  await app.press("id:lawnforge-nav-toggle");
   await app.press("PAM Editor");
   expect(app.texts()).toContain("1/2");
   await app.waitFor("id:pam-gpu-ready", { timeout: 20_000 });
@@ -606,8 +606,8 @@ test("keeps the native RTON code editor and undo history on navigation", async (
   await app.waitFor("id:rton-code-editor-1");
   await app.type("id:rton-code-editor-1", "abc中文");
   await app.waitFor("text:abc中文");
-  await app.press("id:toolkit-home");
-  await app.press("id:toolkit-nav-toggle");
+  await app.press("id:lawnforge-home");
+  await app.press("id:lawnforge-nav-toggle");
   await app.press("RTON Editor");
   await app.waitFor("text:abc中文");
   await app.press("id:tool-drawer-handle");
@@ -926,7 +926,7 @@ test("opens the SMF and Compiled Text workspaces in the desktop shell", async ()
   await app.press("SMF Container");
   await app.waitFor("id:smf-open");
   expect(app.texts()).toContain("压缩或解开 PopCap SMF");
-  await app.press("id:toolkit-nav-toggle");
+  await app.press("id:lawnforge-nav-toggle");
   await app.press("Compiled Text");
   await app.press("id:compiled-blank");
   await app.waitFor("id:compiled-editor-1");

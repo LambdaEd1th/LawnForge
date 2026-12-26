@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) {
     throw 'Run this smoke test in a Windows desktop session.'
 }
-$name = "Ed1th's PvZ Toolkit"
+$name = "LawnForge"
 $archivePath = (Resolve-Path -LiteralPath $Archive).ProviderPath
 $probe = [System.IO.Directory]::CreateTempSubdirectory('pvz-nsh-windows-')
 $process = $null
@@ -20,7 +20,7 @@ try {
     $start = [System.Diagnostics.ProcessStartInfo]::new($exe)
     $start.WorkingDirectory = $probe.FullName
     $start.UseShellExecute = $false
-    $start.Environment['PVZ_TOOLKIT_CONFIG_DIR'] = Join-Path $probe.FullName 'app-settings'
+    $start.Environment['LAWNFORGE_CONFIG_DIR'] = Join-Path $probe.FullName 'app-settings'
     $null = $start.Environment.Remove('NSH_APP_DIR')
     $null = $start.Environment.Remove('NSH_CHUNK_DIR')
     $process = [System.Diagnostics.Process]::Start($start)

@@ -116,8 +116,8 @@ async function touchScroll(browser) {
   try {
     await page.goto(url);
     const id = name => page.getByTestId(name);
-    await id('toolkit-nav-toggle').click();
-    await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+    await id('lawnforge-nav-toggle').click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     for (let i = 1; i <= 3; i++) {
       await id('rton-new-menu').click();
       await id('rton-new-yaml').click();
@@ -167,7 +167,7 @@ async function check(engine) {
     page.on('pageerror', error => errors.push(error.message));
     const id = name => page.getByTestId(name);
     await page.goto(url);
-    await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     const app = id('rton-workspace');
     const strip = id('rton-tab-strip');
     const tab = name => strip.getByRole('tab', { name, exact: true });

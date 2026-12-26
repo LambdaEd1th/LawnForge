@@ -283,8 +283,8 @@ async function run(browser, rawUrl, legacy, spec) {
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(13000);
     const id = key => page.getByTestId(key);
-    const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('toolkit-sidebar');
-    const nav = legacy ? page.locator('.tk-appbar .tk-icon-button').first() : id('toolkit-nav-toggle');
+    const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('lawnforge-sidebar');
+    const nav = legacy ? page.locator('.tk-appbar .tk-icon-button').first() : id('lawnforge-nav-toggle');
     await page.goto(url.href);
     if (legacy) await referenceShellReady(page);
     await nav.waitFor();

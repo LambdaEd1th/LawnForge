@@ -1921,6 +1921,78 @@ dependencies = [
 ]
 
 [[package]]
+name = "lawnforge"
+version = "0.2.0"
+dependencies = [
+ "base64",
+ "bnk-archive",
+ "bnk-tool",
+ "compiled-text-tool",
+ "compiled_text_worker",
+ "crypt-data-tool",
+ "directories",
+ "dzip",
+ "dzip-tool",
+ "futures-channel",
+ "futures-util",
+ "gstreamer",
+ "hound",
+ "js-sys",
+ "lawnforge-handoff",
+ "newton-manifest",
+ "newton-tool",
+ "nsh-base",
+ "nsh-core",
+ "nsh-i18n",
+ "nsh-platform-linux",
+ "nsh-platform-macos",
+ "nsh-platform-windows",
+ "objc2",
+ "objc2-app-kit",
+ "pak-archive",
+ "pak-tool",
+ "pam-tool",
+ "pam_editor_core",
+ "pam_editor_formats",
+ "pam_editor_renderer",
+ "pam_editor_worker",
+ "particle-codec",
+ "particle-tool",
+ "pollster",
+ "reanim-codec",
+ "reanim-tool",
+ "rsb-archive",
+ "rsb-patch-tool",
+ "rsb-tool",
+ "rsb_patch_worker",
+ "rton-tool",
+ "rton_editor_core",
+ "rusqlite",
+ "rusty-leveldb",
+ "semver",
+ "serde",
+ "serde-rton",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "smf-tool",
+ "smf_worker",
+ "symphonia",
+ "tempfile",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wem-tool",
+ "wem_audio_worker",
+ "wgpu 31.0.1",
+ "zip",
+]
+
+[[package]]
+name = "lawnforge-handoff"
+version = "0.2.0"
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3598,6 +3670,7 @@ dependencies = [
  "gloo-timers",
  "image",
  "js-sys",
+ "lawnforge-handoff",
  "newton-manifest",
  "pam_editor_core",
  "pam_editor_formats",
@@ -3613,7 +3686,6 @@ dependencies = [
  "serde-wasm-bindgen",
  "serde_bytes",
  "serde_json",
- "toolkit-handoff",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -4583,78 +4655,6 @@ name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
-
-[[package]]
-name = "toolkit-handoff"
-version = "0.2.0"
-
-[[package]]
-name = "toolkit-nsh"
-version = "0.2.0"
-dependencies = [
- "base64",
- "bnk-archive",
- "bnk-tool",
- "compiled-text-tool",
- "compiled_text_worker",
- "crypt-data-tool",
- "directories",
- "dzip",
- "dzip-tool",
- "futures-channel",
- "futures-util",
- "gstreamer",
- "hound",
- "js-sys",
- "newton-manifest",
- "newton-tool",
- "nsh-base",
- "nsh-core",
- "nsh-i18n",
- "nsh-platform-linux",
- "nsh-platform-macos",
- "nsh-platform-windows",
- "objc2",
- "objc2-app-kit",
- "pak-archive",
- "pak-tool",
- "pam-tool",
- "pam_editor_core",
- "pam_editor_formats",
- "pam_editor_renderer",
- "pam_editor_worker",
- "particle-codec",
- "particle-tool",
- "pollster",
- "reanim-codec",
- "reanim-tool",
- "rsb-archive",
- "rsb-patch-tool",
- "rsb-tool",
- "rsb_patch_worker",
- "rton-tool",
- "rton_editor_core",
- "rusqlite",
- "rusty-leveldb",
- "semver",
- "serde",
- "serde-rton",
- "serde-wasm-bindgen",
- "serde_json",
- "smf-tool",
- "smf_worker",
- "symphonia",
- "tempfile",
- "toolkit-handoff",
- "url",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "wem-tool",
- "wem_audio_worker",
- "wgpu 31.0.1",
- "zip",
-]
 
 [[package]]
 name = "triomphe"

@@ -31,8 +31,8 @@ function controls(page, engine) {
   const status = message => id('newton-status').filter({ hasText: message }).waitFor();
   const capture = name => snapshots && page.screenshot({ path: resolve(snapshots, `${engine}-${name}.png`) });
   const route = async name => {
-    const sidebar = id('toolkit-sidebar');
-    const toggle = id('toolkit-nav-toggle');
+    const sidebar = id('lawnforge-sidebar');
+    const toggle = id('lawnforge-nav-toggle');
     if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
     await button(sidebar, name).click();
   };
@@ -130,11 +130,11 @@ async function unsavedDialog(page, h, size) {
   assert.equal(destructive.x - neutral.right, 7);
   assert.equal(destructive.backgroundColor, dark ? 'rgb(255, 137, 125)' : 'rgb(186, 26, 26)');
   const shade = await read(scrim);
-  const topbar = await read(h.id('toolkit-topbar'));
+  const topbar = await read(h.id('lawnforge-topbar'));
   assert.equal(shade.y, topbar.y + topbar.height, 'scrim begins below the toolbar');
   assert.match(shade.backgroundColor, /^rgba\(3, 10, 18, 0\.4\d+\)$/);
   assert.equal(await scrim.evaluate(node => getComputedStyle(node).backdropFilter), 'none');
-  assert.equal(await h.id('toolkit-shell').getAttribute('inert'), '', 'toolbar only stays visible');
+  assert.equal(await h.id('lawnforge-shell').getAttribute('inert'), '', 'toolbar only stays visible');
   await h.capture(`newton-discard-${size}`);
 
   await page.keyboard.press('Tab');
@@ -146,7 +146,7 @@ async function unsavedDialog(page, h, size) {
   await focused(closeName);
   await h.dirty('已修改');
 
-  const toggle = h.id('toolkit-nav-toggle');
+  const toggle = h.id('lawnforge-nav-toggle');
   const navWasOpen = await toggle.getAttribute('aria-expanded');
   const nav = await read(toggle);
   await close.click();
@@ -740,7 +740,7 @@ async function pathHint(page, h) {
 // Generate optional handoff fixtures with:
 // NSH_NEWTON_FIXTURE_DIR="$PWD/target/nsh-newton-fixtures" \
 // NSH_ARCHIVE_RSB_BASE="$PWD/target/resource-edit.rsb" \
-// cargo test -p toolkit-nsh --lib write_newton_fixtures_when_requested
+// cargo test -p lawnforge --lib write_newton_fixtures_when_requested
 async function archives(page, h, engine) {
   const read = name => readFile(resolve(fixtures, name)).catch(() => null);
   const pak = await read('newton.pak');

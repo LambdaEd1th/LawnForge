@@ -42,7 +42,11 @@ mod workspaces;
 
 use nsh_core::prelude::*;
 
-#[native_module("pvz-toolkit/native")]
+pub const APP_NAME: &str = "LawnForge";
+pub const APP_ID: &str = "io.github.lambdaed1th.lawnforge";
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+#[native_module("lawnforge/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
@@ -77,7 +81,7 @@ pub fn App() -> impl IntoElement {
         set_quit_mode(QuitMode::LastWindowClosed);
         window()
             .id("main")
-            .title("Ed1th's PvZ Toolkit")
+            .title(APP_NAME)
             .default_size(size(px(1440.0), px(900.0)))
             .content(shell::shell)
     }

@@ -1,7 +1,8 @@
-# Ed1th's PvZ Toolkit
+# LawnForge
 
-A single cross-platform app for inspecting and editing Plants vs. Zombies
-resources, backed by reusable, format-focused Rust libraries.
+LawnForge (草坪工坊) is a cross-platform app by Ed1th for inspecting and
+editing Plants vs. Zombies resources, backed by reusable Rust libraries
+for individual file formats.
 
 The app combines archive workspaces, the RTON editor, PAM editor/exporter,
 Compiled Text editor, WEM audio converter/player, experimental BNK SoundBank
@@ -28,7 +29,7 @@ paging. Drag document tabs to reorder them without switching the active
 animation or changing its playhead and undo history. Playback options remember
 loop, reverse, autoplay, speed and boundary settings. Native Shell reads the old
 PAM preferences if no usable new record exists; it does not rewrite the old
-record or change the toolkit's language or theme.
+record or change LawnForge's language or theme.
 
 ## Project layout
 
@@ -62,7 +63,7 @@ crates/runtime/           Private application runtime crates
   rsb-patch/worker/       RSB patch worker
   rton/                   RTON editor core and worker
   smf/worker/             SMF processing worker
-  toolkit-handoff/       In-memory file payloads and routing across tools
+  lawnforge-handoff/      In-memory file payloads and routing across tools
   web-worker-client/      Shared browser request/response transport for converter Workers
   wem/worker/             WEM conversion worker
 crates/tools/
@@ -86,11 +87,11 @@ The dependency direction is intentionally one-way:
 
 ```text
 public format crates -> private runtime crates -> tool crates ──┐
-public format crates --------------------------> tool crates ──┼-> toolkit-nsh
+public format crates --------------------------> tool crates ──┼-> lawnforge
 private runtime crates ----------------------------------------┘
 ```
 
-`toolkit-handoff` uses only the Rust standard library and defines the shared file
+`lawnforge-handoff` uses only the Rust standard library and defines the shared file
 payload and tool routing without depending on NSH or the format crates. The app
 registers tools at compile time, keeps their workspaces mounted while switching
 pages, and owns application logs and the single appearance preference.
@@ -224,7 +225,7 @@ names, and an error report for skipped resources. Web batches split after
 parts. Ordinary files preserve their original bytes; atlas children are
 cropped to transparent PNGs at full resolution. Double-click an image to
 preview it at fit/100–400% zoom, or double-click a supported file to open its
-existing Toolkit workspace.
+existing LawnForge workspace.
 The **Open with** menu offers all 14 workspaces for ambiguous extensions such
 as JSON/XML. Ordinary resource files are passed in memory, including nested
 RSB archives, RSB patches, SMF containers and Crypt-Data files. A nested RSB
@@ -267,7 +268,7 @@ payloads are required.
 
 The NSH macOS ARM64 package targets macOS 14 or newer. The Linux `.deb` packages
 require GTK 4.14+ and glibc 2.39+. NSH's Windows backend lists Windows 10 1809+
-as its minimum; the Toolkit's minimum Windows version has not been verified.
+as its minimum; LawnForge's minimum Windows version has not been verified.
 PAM preview and rendered export also need a graphics device and driver
 supported by WGPU.
 
@@ -284,8 +285,8 @@ export PATH="$(bash scripts/install-nsh.sh macos arm64 target/nsh-tools):$PATH"
 (cd app && nsh run)
 ```
 
-For native UI tests, set `PVZ_TOOLKIT_CONFIG_DIR` to a fresh absolute directory.
-NSH isolates the test host data, but the toolkit uses its own directory for
+For native UI tests, set `LAWNFORGE_CONFIG_DIR` to a fresh absolute directory.
+NSH isolates the test host data, but LawnForge uses its own directory for
 preferences such as window size and toolbar position.
 
 To build and serve the same layout used by GitHub Pages, install Python 3,
@@ -297,11 +298,11 @@ of the app before packaging it for the Web. Then run:
 rustup target add wasm32-unknown-unknown
 export PATH="$(bash scripts/install-nsh-web-tools.sh):$PATH"
 CC_wasm32_unknown_unknown=clang AR_wasm32_unknown_unknown=llvm-ar \
-  bash scripts/package-nsh-web.sh target/nsh-web-pages/ed1ths-pvz-toolkit
+  bash scripts/package-nsh-web.sh target/nsh-web-pages/LawnForge
 python3 -m http.server 8097 --bind 127.0.0.1 --directory target/nsh-web-pages
 ```
 
-Open `http://127.0.0.1:8097/ed1ths-pvz-toolkit/`. The build compiles the
+Open `http://127.0.0.1:8097/LawnForge/`. The build compiles the
 standalone Workers, including the one that scans RSB directories, syncs
 resource definitions, and repacks modified RSG packets. The runtime, Workers
 and assets use relative URLs. The script also verifies that NSH packaged the
@@ -316,7 +317,7 @@ To test the packaged Web app:
 npm --prefix scripts/ui-tests ci
 (cd scripts/ui-tests && npx playwright install chromium webkit)
 bash scripts/ui-tests/build-nsh-fixtures.sh
-dist=target/nsh-web-pages/ed1ths-pvz-toolkit
+dist=target/nsh-web-pages/LawnForge
 bash scripts/ui-tests/test-nsh-web.sh all --dist "$dist"
 ```
 
@@ -325,7 +326,7 @@ package under its directory name, like GitHub Pages. Omit `--dist` to use a
 server that is already running; pass its package base path with a trailing `/`:
 
 ```bash
-UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ bash scripts/ui-tests/test-nsh-web.sh
+UI_TEST_URL=http://127.0.0.1:8097/LawnForge/ bash scripts/ui-tests/test-nsh-web.sh
 ```
 
 The default `all` runs all suites on Chromium and WebKit. CI uses the same Web
@@ -343,7 +344,7 @@ the Dioxus migration baseline (`7eafbb4`), serve the baseline separately and run
 
 ```bash
 LEGACY_UI_TEST_URL=http://127.0.0.1:8098/ \
-UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ \
+UI_TEST_URL=http://127.0.0.1:8097/LawnForge/ \
 NSH_SCREENSHOT_DIR=target/nsh-parity-review \
   node scripts/ui-tests/capture-nsh-parity.cjs
 ```
@@ -372,7 +373,7 @@ unique editable resource ID in the first archive to also rename that definition
 and verify it in the rebuilt archive, entirely in the browser.
 
 ```bash
-UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ RSB_TEST_SCOPE=real \
+UI_TEST_URL=http://127.0.0.1:8097/LawnForge/ RSB_TEST_SCOPE=real \
   RSB_REAL_FIRST=/path/to/first.rsb RSB_REAL_SECOND=/path/to/second.rsb \
   npm --prefix scripts/ui-tests run test:nsh-rsb
 ```
@@ -442,7 +443,7 @@ starting the packaged site as above, run with Node.js 22 or later:
 ```sh
 RSB_ZIP_SPLIT_FIXTURE_PATH="$PWD/target/rsb-zip-split.rsb" \
   cargo test --locked -p rsb-tool --lib write_zip_split_fixture_when_requested
-UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ RSB_TEST_SCOPE=zip-split \
+UI_TEST_URL=http://127.0.0.1:8097/LawnForge/ RSB_TEST_SCOPE=zip-split \
   node scripts/ui-tests/nsh-rsb.cjs
 ```
 
@@ -466,7 +467,7 @@ texture indexes, raw bytes, and decoded PNG pixels after reopening the RSB.
 
 The release workflow packages Linux `.deb`, macOS `.app` ZIP, Windows portable
 ZIP, and a Web ZIP. On Windows, extract the entire ZIP and launch
-`Ed1th's PvZ Toolkit.exe` with the sibling `nsh` folder intact. The workflow
+`LawnForge.exe` with the sibling `nsh` folder intact. The workflow
 checks the launcher's PE architecture and version, then starts the extracted
 app on its Windows runner before uploading it. Manually running the workflow
 builds artifacts for the original matrix without publishing a release or Pages.
@@ -483,7 +484,7 @@ from `rustc -vV`: `x86_64-pc-windows-msvc` for x64 or
 nsh_arch=x86_64; artifact_arch=x86_64  # ARM64: nsh_arch=arm64; artifact_arch=aarch64
 export PATH="$(bash scripts/install-nsh.sh windows "$nsh_arch" target/nsh-tools):$PATH"
 CARGO_PROFILE_RELEASE_STRIP=symbols bash scripts/package-nsh-desktop.sh \
-  windows "pvz-toolkit-windows-$artifact_arch" v0.2.0 target/nsh-release
+  windows "lawnforge-windows-$artifact_arch" v0.2.0 target/nsh-release
 ```
 
 For a launch check using isolated settings, run
@@ -503,9 +504,15 @@ The app detects the system language on first launch, falls back to English
 for missing messages, and persists the language selected in Settings.
 PAM strings are provided in English and Simplified Chinese.
 
-On desktop, the Toolkit reuses its existing language and window-size files.
-If no native appearance choice exists yet, it imports the old app's local
-appearance setting once without starting a WebView or modifying its database.
+LawnForge reads its own preferences first, then falls back to the previous
+PvZ Toolkit profile. Changes are saved under LawnForge without rewriting the
+old files or browser storage keys. Desktop builds also retain the older
+WebView appearance import and standalone PAM and RTON editor fallbacks.
+On the Web, previous settings are available on the same origin.
+
+For isolated desktop profiles, set `LAWNFORGE_CONFIG_DIR` to an absolute
+directory. The earlier `PVZ_TOOLKIT_CONFIG_DIR` variable is still accepted
+when the new variable is unset. Either override disables host-profile imports.
 
 ## License
 

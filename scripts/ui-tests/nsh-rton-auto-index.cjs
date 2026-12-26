@@ -62,10 +62,10 @@ async function run(engine) {
     const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
     const hex = app.getByTestId('rton-hex-grid').filter({ visible: true });
     const route = async name => {
-      const toggle = id('toolkit-nav-toggle');
+      const toggle = id('lawnforge-nav-toggle');
       await toggle.waitFor();
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-      await id('toolkit-sidebar').getByRole('button', { name, exact: true }).click();
+      await id('lawnforge-sidebar').getByRole('button', { name, exact: true }).click();
     };
     const tab = name => app.getByRole('tab', { name, exact: true });
     const close = async () => {

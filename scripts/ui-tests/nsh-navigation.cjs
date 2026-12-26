@@ -19,12 +19,12 @@ async function test(engine) {
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(15_000);
     const id = name => page.getByTestId(name);
-    const nav = id('toolkit-sidebar');
-    const trigger = id('toolkit-nav-toggle');
-    const settings = id('toolkit-settings');
-    const gear = id('toolkit-settings-open');
-    const backdrop = id('toolkit-nav-backdrop');
-    const scroll = id('toolkit-sidebar-scroll');
+    const nav = id('lawnforge-sidebar');
+    const trigger = id('lawnforge-nav-toggle');
+    const settings = id('lawnforge-settings');
+    const gear = id('lawnforge-settings-open');
+    const backdrop = id('lawnforge-nav-backdrop');
+    const scroll = id('lawnforge-sidebar-scroll');
     const focus = name => page.waitForFunction(name =>
       document.activeElement?.getAttribute('data-testid') === name, name);
     const focusRing = control => control.evaluate(el => {
@@ -34,13 +34,13 @@ async function test(engine) {
     });
     const open = async show => {
       await nav.waitFor({ state: show ? 'visible' : 'hidden' });
-      await page.waitForFunction(show => document.querySelector('[data-testid="toolkit-nav-toggle"]')
+      await page.waitForFunction(show => document.querySelector('[data-testid="lawnforge-nav-toggle"]')
         ?.getAttribute('aria-expanded') === String(show), show);
     };
     const railWidth = width => page.waitForFunction(width => Math.round(document
-      .querySelector('[data-testid="toolkit-sidebar"]')?.getBoundingClientRect().width) === width, width);
+      .querySelector('[data-testid="lawnforge-sidebar"]')?.getBoundingClientRect().width) === width, width);
     const contentEdges = (left, right) => page.waitForFunction(([left, right]) => {
-      const rect = document.querySelector('[data-testid="toolkit-content"]').getBoundingClientRect();
+      const rect = document.querySelector('[data-testid="lawnforge-content"]').getBoundingClientRect();
       return rect.left === left && rect.right === innerWidth - right;
     }, [left, right]);
     const rail = async width => {
@@ -53,10 +53,10 @@ async function test(engine) {
       await mkdir(snapshots, { recursive: true });
       await page.screenshot({ path: resolve(snapshots, `nsh-${engine.name()}-navigation-${state}.png`), animations: 'disabled' });
     };
-    const navHome = id('toolkit-nav-home');
-    const navAbout = id('toolkit-nav-about');
-    const navRton = id('toolkit-nav-rton');
-    const navRsb = id('toolkit-nav-rsb');
+    const navHome = id('lawnforge-nav-home');
+    const navAbout = id('lawnforge-nav-about');
+    const navRton = id('lawnforge-nav-rton');
+    const navRsb = id('lawnforge-nav-rsb');
 
     const chrome = async dark => {
       const settled = () => page.evaluate(() => new Promise(resolve =>
@@ -70,12 +70,12 @@ async function test(engine) {
       // A few extra pixels per section add up to a clipped final entry.
       const list = await scroll.boundingBox();
       const offset = await scroll.evaluate(node => node.scrollTop);
-      for (const [control, top] of [[navHome, 23], [navRsb, 108], [id('toolkit-nav-libraries'), 791], [navAbout, 837]]) {
+      for (const [control, top] of [[navHome, 23], [navRsb, 108], [id('lawnforge-nav-libraries'), 791], [navAbout, 837]]) {
         const rect = await control.boundingBox();
         assert.deepEqual([rect.x, rect.y + offset, rect.width, rect.height],
           [list.x, list.y + top, list.width, 42], (await control.getAttribute('aria-label')) + ' placement');
       }
-      for (const surface of [nav, id('toolkit-topbar')]) {
+      for (const surface of [nav, id('lawnforge-topbar')]) {
         const shadow = await surface.evaluate(node => getComputedStyle(node).boxShadow);
         assert.match(shadow, /0px 0px 0px 1px/);
         assert.match(shadow, /0px 1px 2px 0px/);
@@ -156,22 +156,22 @@ async function test(engine) {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(false);
     await contentEdges(0, 0);
-    await id('toolkit-topbar').getByTestId('toolkit-home').getByText('Home', { exact: true }).waitFor();
+    await id('lawnforge-topbar').getByTestId('lawnforge-home').getByText('Home', { exact: true }).waitFor();
     await trigger.click();
     await open(true);
     await rail(280);
     assert.equal(await nav.evaluate((node, previous) => node === previous, mounted), true, 'disclosure and resize do not remount the sidebar');
-    await focus('toolkit-nav-home');
+    await focus('lawnforge-nav-home');
     await photograph('mobile-dark');
     await page.keyboard.press('Shift+Tab');
-    await focus('toolkit-nav-about');
+    await focus('lawnforge-nav-about');
     await page.keyboard.press('Tab');
-    await focus('toolkit-nav-home');
+    await focus('lawnforge-nav-home');
     await page.keyboard.press('Tab');
-    await focus('toolkit-nav-rsb');
+    await focus('lawnforge-nav-rsb');
     await page.keyboard.press('Escape');
     await open(false);
-    await focus('toolkit-nav-toggle');
+    await focus('lawnforge-nav-toggle');
     assert.ok(await focusRing(trigger), 'Escape restores the visible navigation focus ring');
     assert.equal(await focusRing(gear), false, 'unfocused header action has no ring');
 
@@ -179,18 +179,18 @@ async function test(engine) {
     await open(true);
     await gear.click();
     await settings.waitFor();
-    await focus('toolkit-settings-close');
+    await focus('lawnforge-settings-close');
     assert.ok(await nav.isVisible(), 'Settings opens over the compact navigation');
     const dark = await nav.evaluate(node => getComputedStyle(node).backgroundColor);
-    await id('toolkit-appearance-light').click();
-    await page.waitForFunction(before => getComputedStyle(document.querySelector('[data-testid="toolkit-sidebar"]')).backgroundColor !== before, dark);
+    await id('lawnforge-appearance-light').click();
+    await page.waitForFunction(before => getComputedStyle(document.querySelector('[data-testid="lawnforge-sidebar"]')).backgroundColor !== before, dark);
     await page.keyboard.press('Escape');
     await settings.waitFor({ state: 'hidden' });
     await open(true);
-    await focus('toolkit-settings-open');
+    await focus('lawnforge-settings-open');
     await page.keyboard.press('Escape');
     await open(false);
-    await focus('toolkit-nav-toggle');
+    await focus('lawnforge-nav-toggle');
 
     await trigger.click();
     await open(true);
@@ -201,15 +201,15 @@ async function test(engine) {
     assert.ok(offset > 0, 'About is reachable by scrolling the sidebar');
     await backdrop.click({ position: { x: 365, y: 120 } });
     await open(false);
-    await focus('toolkit-nav-toggle');
+    await focus('lawnforge-nav-toggle');
     await trigger.click();
     await open(true);
-    await page.waitForFunction(offset => document.querySelector('[data-testid="toolkit-sidebar-scroll"]').scrollTop >= offset - 2, offset);
+    await page.waitForFunction(offset => document.querySelector('[data-testid="lawnforge-sidebar-scroll"]').scrollTop >= offset - 2, offset);
     await navAbout.click();
     await open(false);
-    await focus('toolkit-nav-toggle');
-    await id('toolkit-about').waitFor();
-    await id('toolkit-topbar').getByTestId('toolkit-home').getByText('About', { exact: true }).waitFor();
+    await focus('lawnforge-nav-toggle');
+    await id('lawnforge-about').waitFor();
+    await id('lawnforge-topbar').getByTestId('lawnforge-home').getByText('About', { exact: true }).waitFor();
 
     await page.setViewportSize({ width: 300, height: 620 });
     await trigger.click();
@@ -218,12 +218,12 @@ async function test(engine) {
     assert.equal(await navAbout.getAttribute('aria-current'), 'page');
     await trigger.click();
     await open(false);
-    await focus('toolkit-nav-toggle');
+    await focus('lawnforge-nav-toggle');
     assert.deepEqual(errors, []);
     for (let i = 0; i < 4 && !await gear.evaluate(el => el === document.activeElement); i++) {
       await page.keyboard.press('Tab');
     }
-    await focus('toolkit-settings-open');
+    await focus('lawnforge-settings-open');
     assert.ok(await focusRing(gear), 'keyboard focus also outlines the settings action');
     assert.equal(await focusRing(trigger), false, 'navigation ring clears on blur');
     console.log(`${engine.name()} navigation: docked/compact geometry, persistent scroll, focus, Settings and routes passed`);

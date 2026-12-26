@@ -147,6 +147,11 @@ mod tests {
             "L. 12, col. 3",
         );
         for (locale, messages) in map {
+            assert_eq!(
+                embedded.lookup(&locale, "app-name").as_deref(),
+                Some(crate::APP_NAME),
+                "{locale}"
+            );
             assert!(messages.len() >= 300, "{locale}");
             for (key, message) in messages {
                 assert_eq!(

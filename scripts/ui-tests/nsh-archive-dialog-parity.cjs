@@ -75,8 +75,8 @@ async function wrapTab(page, close, submit) {
 
 async function workspace(page, url, slug, legacy) {
   const spec = tools[slug];
-  const nav = legacy ? page.locator('.tk-appbar-start button') : page.getByTestId('toolkit-nav-toggle');
-  const sidebar = legacy ? page.locator('#tk-sidebar') : page.getByTestId('toolkit-sidebar');
+  const nav = legacy ? page.locator('.tk-appbar-start button') : page.getByTestId('lawnforge-nav-toggle');
+  const sidebar = legacy ? page.locator('#tk-sidebar') : page.getByTestId('lawnforge-sidebar');
   const app = legacy
     ? page.locator('.tk-tool-slot--active').filter({ has: page.locator(`.${slug}-page`) })
     : page.getByTestId(`${slug}-workspace`);

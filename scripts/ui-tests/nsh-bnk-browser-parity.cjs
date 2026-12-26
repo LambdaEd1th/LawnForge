@@ -30,15 +30,15 @@ async function exercise(browser, width) {
   try {
     page.setDefaultTimeout(8000);
     await page.addInitScript(theme => {
-      localStorage.setItem('ed1ths-pvz-toolkit-locale','en-US');
-      localStorage.setItem('ed1ths-pvz-toolkit-appearance',theme);
+      localStorage.setItem('lawnforge-locale','en-US');
+      localStorage.setItem('lawnforge-appearance',theme);
     }, dark ? 'dark' : 'light');
     await page.goto(url);
     const id = name => page.getByTestId(name);
-    const toggle = id('toolkit-nav-toggle');
+    const toggle = id('lawnforge-nav-toggle');
     await toggle.waitFor();
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-    await id('toolkit-sidebar').getByRole('button',{name:'BNK Archive',exact:true}).click();
+    await id('lawnforge-sidebar').getByRole('button',{name:'BNK Archive',exact:true}).click();
     const chooser = page.waitForEvent('filechooser');
     await id('bnk-open').click();
     await (await chooser).setFiles({ name:'records.bnk', mimeType:'application/octet-stream',

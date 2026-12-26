@@ -58,16 +58,16 @@ async function check(engine, width, theme) {
       reducedMotion: width < 500 ? 'reduce' : 'no-preference', colorScheme: theme });
     page.setDefaultTimeout(8_000);
     await page.addInitScript(theme => {
-      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
-      localStorage.setItem('ed1ths-pvz-toolkit-appearance', theme);
+      localStorage.setItem('lawnforge-locale', 'en-US');
+      localStorage.setItem('lawnforge-appearance', theme);
     }, theme);
     await page.goto(url);
     const live = name => page.getByTestId(name).and(page.locator(':visible'));
     for (const [name, host, text] of tools) {
-      const toggle = live('toolkit-nav-toggle');
+      const toggle = live('lawnforge-nav-toggle');
       await toggle.waitFor();
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-      await live('toolkit-sidebar').getByRole('button', { name, exact: true }).click();
+      await live('lawnforge-sidebar').getByRole('button', { name, exact: true }).click();
       const board = live(host);
       const badge = live('workspace-drop-indicator');
       await board.waitFor();

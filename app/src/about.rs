@@ -8,7 +8,6 @@ use crate::{
     },
 };
 
-const REPOSITORY: &str = "https://github.com/LambdaEd1th/ed1ths-pvz-toolkit";
 const PROFILE: &str = "https://space.bilibili.com/8217621";
 const AVATAR: &str = "https://github.com/LambdaEd1th.png?size=192";
 const CREDITS: [(&str, &str, &str); 3] = [
@@ -54,16 +53,16 @@ pub(crate) fn page(palette: Palette, i18n: I18n, host_width: f32) -> View {
         .w_full()
         .max_w(px(1040.0))
         .min_w(px(0.0))
-        .test_id("toolkit-about-content")
+        .test_id("lawnforge-about-content")
         .child(
             view()
-                .test_id("toolkit-about-hero")
+                .test_id("lawnforge-about-hero")
                 .px(px(if phone { 15.0 } else { 8.0 }))
                 .pt(px(if phone { 20.0 } else { 18.0 }))
                 .pb(px(if phone { 24.0 } else { 30.0 }))
                 .child(
                     portal_kicker(i18n.t("about-kicker"), palette.accent_text)
-                        .test_id("toolkit-about-kicker"),
+                        .test_id("lawnforge-about-kicker"),
                 )
                 .child(
                     label(i18n.t("about-title"), title_size, 850, palette.ink)
@@ -75,7 +74,7 @@ pub(crate) fn page(palette: Palette, i18n: I18n, host_width: f32) -> View {
                 )
                 .child(
                     label(i18n.t("about-intro"), 14.0, 500, palette.muted)
-                        .test_id("toolkit-about-intro")
+                        .test_id("lawnforge-about-intro")
                         .max_w(px(720.0))
                         .mt(px(13.0))
                         .line_height(px(24.5)),
@@ -97,7 +96,7 @@ pub(crate) fn page(palette: Palette, i18n: I18n, host_width: f32) -> View {
     view()
         .flex_1()
         .min_h(px(0.0))
-        .test_id("toolkit-about")
+        .test_id("lawnforge-about")
         .child(
             scroll().flex_1().min_h(px(0.0)).w_full().child(
                 view()
@@ -196,7 +195,7 @@ fn raised_shadow(palette: Palette) -> [BoxShadow; 3] {
 
 fn mission(palette: Palette, i18n: I18n, narrow: bool) -> View {
     panel(palette, narrow)
-        .test_id("toolkit-about-mission")
+        .test_id("lawnforge-about-mission")
         .child(
             view()
                 .gap(px(16.0))
@@ -219,7 +218,7 @@ fn mission(palette: Palette, i18n: I18n, narrow: bool) -> View {
                 .child(
                     chip(palette, concat!("v", env!("CARGO_PKG_VERSION")), false)
                         .self_start()
-                        .test_id("toolkit-about-version"),
+                        .test_id("lawnforge-about-version"),
                 ),
         )
         .child(
@@ -228,12 +227,12 @@ fn mission(palette: Palette, i18n: I18n, narrow: bool) -> View {
                 .h(px(1.0))
                 .my(px(17.0))
                 .bg(rgb(palette.border))
-                .test_id("toolkit-about-divider"),
+                .test_id("lawnforge-about-divider"),
         )
         .child(
             body(palette, i18n.t("about-mission-body-one"))
                 .max_w(px(720.0))
-                .test_id("toolkit-about-mission-text"),
+                .test_id("lawnforge-about-mission-text"),
         )
         .child(
             body(palette, i18n.t("about-mission-body-two"))
@@ -246,7 +245,7 @@ fn mission(palette: Palette, i18n: I18n, narrow: bool) -> View {
                 .flex_wrap()
                 .gap(px(7.0))
                 .mt(px(18.0))
-                .test_id("toolkit-about-principles")
+                .test_id("lawnforge-about-principles")
                 .children(
                     [
                         "about-principle-local",
@@ -265,7 +264,7 @@ fn maintainer(palette: Palette, i18n: I18n, narrow: bool, wide: bool) -> View {
     let glow = "radial-gradient(circle at 50% 18%, rgba(51, 204, 187, 0.16), transparent 44%)";
     let key = StyleKey::BackgroundImage;
     panel(palette, narrow)
-        .test_id("toolkit-about-maintainer-card")
+        .test_id("lawnforge-about-maintainer-card")
         .min_h(px(if wide { 278.0 } else { 250.0 }))
         .border_color(rgb(border))
         .inline_style(Style::default().with(
@@ -310,7 +309,7 @@ fn maintainer(palette: Palette, i18n: I18n, narrow: bool, wide: bool) -> View {
                 .duration(180.0)
                 .style_when(reduce_motion, |style| style.transition_none())
                 .mb(px(15.0))
-                .test_id("toolkit-maintainer")
+                .test_id("lawnforge-maintainer")
                 .child(label("E", 30.0, 850, 0xffffff).accessibility_elements_hidden(true))
                 .child(
                     image(AVATAR)
@@ -358,7 +357,7 @@ fn stack(palette: Palette, i18n: I18n, narrow: bool) -> View {
         "WebGPU".into(),
     ];
     panel(palette, narrow)
-        .test_id("toolkit-about-stack")
+        .test_id("lawnforge-about-stack")
         .min_h(px(250.0))
         .child(kicker(palette, i18n.t("about-tech-stack")))
         .child(title(palette, i18n.t("about-tech-title")).mt(px(8.0)))
@@ -460,7 +459,7 @@ fn credits(palette: Palette, i18n: I18n, narrow: bool) -> View {
             .mt(px(14.0)),
         )
         .child(
-            external(license_caption.clone(), REPOSITORY)
+            external(license_caption.clone(), crate::REPOSITORY)
                 .self_start()
                 .h(px(34.0))
                 .mt(px(14.0))
@@ -476,12 +475,12 @@ fn credits(palette: Palette, i18n: I18n, narrow: bool) -> View {
                 .transition()
                 .duration(160.0)
                 .style_when(reduce_motion, |style| style.transition_none())
-                .test_id("toolkit-repository")
+                .test_id("lawnforge-repository")
                 .child(label(license_caption, 11.0, 750, palette.ink))
                 .child(label("↗", 12.0, 720, palette.ink)),
         );
     panel(palette, narrow)
-        .test_id("toolkit-about-credits")
+        .test_id("lawnforge-about-credits")
         .child(title(palette, i18n.t("about-credits-title")))
         .child(
             view()
@@ -506,7 +505,7 @@ fn credits_heading(palette: Palette, title: String) -> View {
 
 fn workspaces(palette: Palette, i18n: I18n, narrow: bool) -> View {
     panel(palette, narrow)
-        .test_id("toolkit-about-formats")
+        .test_id("lawnforge-about-formats")
         .child(
             view()
                 .gap(px(16.0))
@@ -578,7 +577,7 @@ fn workspace(palette: Palette, i18n: I18n, tool: ToolDescriptor) -> View {
     card(palette, 17.0)
         .p(px(17.0))
         .bg(rgb(palette.control))
-        .test_id("toolkit-about-format")
+        .test_id("lawnforge-about-format")
         .child(
             view()
                 .flex_row()
@@ -586,7 +585,7 @@ fn workspace(palette: Palette, i18n: I18n, tool: ToolDescriptor) -> View {
                 .gap(px(12.0))
                 .child(
                     view()
-                        .test_id("toolkit-about-format-badge")
+                        .test_id("lawnforge-about-format-badge")
                         .min_w(px(44.0))
                         .h(px(38.0))
                         .rounded(px(12.0))
@@ -642,7 +641,7 @@ fn notice(palette: Palette, i18n: I18n, narrow: bool) -> View {
 
 fn footer(palette: Palette, i18n: I18n, phone: bool) -> View {
     view()
-        .test_id("toolkit-about-footer")
+        .test_id("lawnforge-about-footer")
         .flex_row()
         .items_center()
         .justify_between()
@@ -650,7 +649,7 @@ fn footer(palette: Palette, i18n: I18n, phone: bool) -> View {
         .px(px(8.0))
         .pt(px(26.0))
         .pb(px(4.0))
-        .child(label("Ed1th's PvZ Toolkit", 11.0, 750, palette.muted).line_height(px(13.0)))
+        .child(label(crate::APP_NAME, 11.0, 750, palette.muted).line_height(px(13.0)))
         .child(
             (!phone).then(|| {
                 label(i18n.t("about-footer"), 11.0, 400, palette.faint).line_height(px(13.0))

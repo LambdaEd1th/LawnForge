@@ -114,7 +114,7 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
         .unwrap_or_default();
     for attempt in 0..16_u8 {
         let temporary = parent.join(format!(
-            ".{file_name}.toolkit-{}-{stamp}-{attempt}.tmp",
+            ".{file_name}.lawnforge-{}-{stamp}-{attempt}.tmp",
             std::process::id()
         ));
         let mut file = match std::fs::OpenOptions::new()
@@ -349,7 +349,7 @@ pub fn create_atomic_temp(
         .unwrap_or_default();
     for attempt in 0..16_u8 {
         let temporary = parent.join(format!(
-            ".{file_name}.toolkit-{}-{stamp}-{attempt}.tmp",
+            ".{file_name}.lawnforge-{}-{stamp}-{attempt}.tmp",
             std::process::id()
         ));
         match std::fs::OpenOptions::new()

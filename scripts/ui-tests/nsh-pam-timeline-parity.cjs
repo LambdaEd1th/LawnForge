@@ -33,8 +33,8 @@ function numberPaint(node) {
 }
 
 async function mount(page, address, legacy, fixture) {
-  const nav = legacy ? page.locator('.tk-appbar button').first() : page.getByTestId('toolkit-nav-toggle');
-  const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : page.getByTestId('toolkit-sidebar');
+  const nav = legacy ? page.locator('.tk-appbar button').first() : page.getByTestId('lawnforge-nav-toggle');
+  const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : page.getByTestId('lawnforge-sidebar');
   const button = sidebar.getByRole('button', { name: 'PAM Editor', exact: true });
   await page.goto(address);
   await nav.waitFor();

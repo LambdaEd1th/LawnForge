@@ -9,7 +9,7 @@ const { copyConverterLogs } = require('./converter-logs.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshotDir = process.env.NSH_SCREENSHOT_DIR;
-const fixture = Buffer.from('第一行 – Toolkit\nsecond line\n');
+const fixture = Buffer.from('第一行 – LawnForge\nsecond line\n');
 const seed = 'nsh-converter-test-seed';
 const privateSaveError = '/test-only/private/location/smf-secret-error';
 
@@ -18,14 +18,14 @@ function helpers(page, label) {
   const button = name => page.getByRole('button', { name, exact: true });
   const tab = name => page.getByRole('tab', { name, exact: true });
   const route = async name => {
-    const toggle = id('toolkit-nav-toggle');
+    const toggle = id('lawnforge-nav-toggle');
     await toggle.waitFor();
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-    await id('toolkit-sidebar').getByRole('button', { name, exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name, exact: true }).click();
   };
   const navSettled = (width, open) => page.waitForFunction(({ width, open }) => {
-    const rail = document.querySelector('[data-testid="toolkit-sidebar"]');
-    const toggle = document.querySelector('[data-testid="toolkit-nav-toggle"]');
+    const rail = document.querySelector('[data-testid="lawnforge-sidebar"]');
+    const toggle = document.querySelector('[data-testid="lawnforge-nav-toggle"]');
     return rail?.getBoundingClientRect().width === width
       && (rail.getAttribute('aria-hidden') !== 'true') === open
       && toggle?.getAttribute('aria-expanded') === String(open);
@@ -258,7 +258,7 @@ async function check(engine) {
     page.on('worker', worker => workers.push(worker.url()));
     await page.goto(url);
     const h = helpers(page, engine.name());
-    await h.id('toolkit-sidebar').waitFor();
+    await h.id('lawnforge-sidebar').waitFor();
     await smf(page, h);
     await compiled(page, h);
     await page.setViewportSize({ width: 1440, height: 960 });

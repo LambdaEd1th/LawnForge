@@ -97,10 +97,10 @@ async function check(engine) {
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(15_000);
     await page.goto(url);
-    const nav = page.getByTestId('toolkit-nav-toggle');
+    const nav = page.getByTestId('lawnforge-nav-toggle');
     await nav.waitFor();
     if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
-    await page.getByTestId('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+    await page.getByTestId('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     const workspace = page.getByTestId('rton-workspace');
     const picking = page.waitForEvent('filechooser');
     await workspace.getByTestId('rton-open-empty').click();

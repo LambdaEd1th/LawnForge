@@ -282,14 +282,14 @@ async function check(engine) {
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(installProbes);
     await page.addInitScript(() => {
-      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
-      localStorage.setItem('ed1ths-pvz-toolkit-appearance', 'dark');
+      localStorage.setItem('lawnforge-locale', 'en-US');
+      localStorage.setItem('lawnforge-appearance', 'dark');
     });
     await page.goto(url);
-    const nav = page.getByTestId('toolkit-nav-toggle');
+    const nav = page.getByTestId('lawnforge-nav-toggle');
     await nav.waitFor();
     if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
-    await page.getByTestId('toolkit-sidebar').getByRole('button', { name: 'WEM Audio', exact: true }).click();
+    await page.getByTestId('lawnforge-sidebar').getByRole('button', { name: 'WEM Audio', exact: true }).click();
     const ui = transport(page);
     const sessions = [];
     for (const fixture of fixtures) {

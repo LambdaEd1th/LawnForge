@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use lawnforge_handoff::ToolFile;
 use nsh_base::{Editor, EditorApi, EditorCommand, EditorSearchResult, EditorSelection};
 use nsh_core::{element::create_root, prelude::*};
 use rton_editor_core::{
@@ -14,7 +15,6 @@ use rton_editor_core::{
     encode_rton_bytes, value_to_text,
 };
 use rton_tool::file_paths;
-use toolkit_handoff::ToolFile;
 
 use crate::{
     app_logs::push_application_log,

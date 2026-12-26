@@ -56,9 +56,9 @@ async function exercise(browser, url, legacy, theme, width, fixture) {
       try { await ready(); } catch (err) { if (err.name !== 'TimeoutError') throw err; await page.reload(); await ready(); }
     }
     const id = key => page.getByTestId(key);
-    const nav = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('toolkit-sidebar');
-    if (!await nav.isVisible()) await (legacy ? page.locator('.tk-appbar .tk-icon-button').first() : id('toolkit-nav-toggle')).click();
-    await (legacy ? nav.locator('[data-tool="pam"]') : id('toolkit-nav-pam')).click();
+    const nav = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('lawnforge-sidebar');
+    if (!await nav.isVisible()) await (legacy ? page.locator('.tk-appbar .tk-icon-button').first() : id('lawnforge-nav-toggle')).click();
+    await (legacy ? nav.locator('[data-tool="pam"]') : id('lawnforge-nav-pam')).click();
     await openLoadedFixture(page, legacy, 'pam', fixture);
     const toolbar = legacy ? page.locator('.tk-tool-slot--active .pam-editor-command-group').filter({ has: page.locator('.pam-editor-save') })
       : id('pam-editor-toolbar');

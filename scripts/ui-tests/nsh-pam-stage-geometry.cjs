@@ -25,7 +25,7 @@ function near(actual, expected, tolerance, description) {
 async function exercise(page, engine) {
   const id = name => page.getByTestId(name);
   const button = name => page.getByRole('button', { name, exact: true });
-  const nav = id('toolkit-sidebar');
+  const nav = id('lawnforge-sidebar');
   const stage = id('pam-stage');
   const input = id('pam-stage-input');
   const coordinate = id('pam-stage-coordinate');
@@ -212,15 +212,15 @@ async function emptyStage(browser, width, theme, scale) {
     viewport: { width, height: width < 500 ? 844 : 960 }, reducedMotion: 'reduce' });
   try {
     await page.addInitScript(theme => {
-      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
-      localStorage.setItem('ed1ths-pvz-toolkit-appearance', theme);
+      localStorage.setItem('lawnforge-locale', 'en-US');
+      localStorage.setItem('lawnforge-appearance', theme);
     }, theme);
     await page.goto(url);
     const id = name => page.getByTestId(name);
-    const nav = id('toolkit-nav-toggle');
+    const nav = id('lawnforge-nav-toggle');
     await nav.waitFor();
     if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
-    await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
     const stage = id('pam-stage');
     await stage.getByTestId('pam-empty-checkerboard').waitFor();
     // Read the Canvas itself, not the composited stage (which also has a

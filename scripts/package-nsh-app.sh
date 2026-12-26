@@ -13,7 +13,7 @@ install -m 644 "$repo/Cargo.lock" "$launcher_lock"
 
 # A copy of the app lock by itself proves nothing. Make sure NSH actually
 # resolved its generated crates here before checking the resulting graph.
-if ! grep -Fqx 'name = "nsh-app-toolkit-nsh-describe"' "$launcher_lock"; then
+if ! grep -Fqx 'name = "nsh-app-lawnforge-describe"' "$launcher_lock"; then
   echo "NSH did not resolve its packaging workspace at $launcher_lock" >&2
   exit 1
 fi

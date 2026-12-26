@@ -233,7 +233,7 @@ mod desktop {
 
     use super::*;
 
-    pub(super) const COMPONENT: &str = "pvz-toolkit/pam-stage";
+    pub(super) const COMPONENT: &str = "lawnforge/pam-stage";
     static STAGES: LazyLock<Mutex<HashMap<u64, SharedStage>>> = LazyLock::new(Mutex::default);
     static NEXT_STAGE: AtomicU64 = AtomicU64::new(1);
 

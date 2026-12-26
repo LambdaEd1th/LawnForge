@@ -102,7 +102,7 @@ fn submit(
     let worker = WORKER.get_or_init(|| {
         let (sender, receiver) = mpsc::channel::<Message>();
         std::thread::Builder::new()
-            .name("toolkit-dzip-backend".to_string())
+            .name("lawnforge-dzip-backend".to_string())
             .spawn(move || {
                 let mut service = ArchiveService::default();
                 for message in receiver {

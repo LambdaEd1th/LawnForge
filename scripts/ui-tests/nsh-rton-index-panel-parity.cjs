@@ -124,8 +124,8 @@ async function run(browser, url, legacy, layout) {
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(13000);
     const id = value => page.getByTestId(value);
-    const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('toolkit-sidebar');
-    const nav = legacy ? page.locator('.tk-appbar .tk-icon-button').first() : id('toolkit-nav-toggle');
+    const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('lawnforge-sidebar');
+    const nav = legacy ? page.locator('.tk-appbar .tk-icon-button').first() : id('lawnforge-nav-toggle');
     await page.goto(url.href);
     await nav.waitFor();
     if (legacy) await page.locator('#toolkit-startup').waitFor({ state: 'hidden' });

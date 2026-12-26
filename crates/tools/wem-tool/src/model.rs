@@ -1,4 +1,4 @@
-//! Shared export choices and metadata labels for both Toolkit frontends.
+//! Shared export choices and metadata labels for both LawnForge frontends.
 use wem_audio_worker::{AudioInfo, ExportTarget, SourceFormat};
 
 #[derive(Clone, Copy)]

@@ -18,8 +18,8 @@ async function check(engine) {
     page.setDefaultTimeout(12_000);
     const id = value => page.getByTestId(value);
     const go = async slug => {
-      if (!(await id('toolkit-sidebar').isVisible())) await id('toolkit-nav-toggle').click();
-      await id('toolkit-nav-' + slug).click();
+      if (!(await id('lawnforge-sidebar').isVisible())) await id('lawnforge-nav-toggle').click();
+      await id('lawnforge-nav-' + slug).click();
     };
     const resize = async (width, height = 844) => {
       await page.setViewportSize({ width, height });
@@ -34,12 +34,12 @@ async function check(engine) {
       return box;
     };
     await page.goto(url);
-    await id('toolkit-welcome').waitFor();
-    const background = id('toolkit-tool-backdrop');
+    await id('lawnforge-welcome').waitFor();
+    const background = id('lawnforge-tool-backdrop');
     assert.equal(await background.count(), 0, 'the welcome page has its own background');
 
     await go('reanim');
-    const area = await measure('toolkit-tool-backdrop', 390, 755);
+    const area = await measure('lawnforge-tool-backdrop', 390, 755);
     near(area.y, 82, 'phone workbench origin');
     assert.equal(await background.evaluate(node => getComputedStyle(node).pointerEvents), 'none',
       'the workspace lighting never intercepts input');
@@ -98,8 +98,8 @@ async function check(engine) {
         await measure('archive-empty-actions', null, 38, workspace);
       }
       await resize(1440, 960);
-      const nav = id('toolkit-nav-toggle');
-      const sidebar = id('toolkit-sidebar');
+      const nav = id('lawnforge-nav-toggle');
+      const sidebar = id('lawnforge-sidebar');
       if (!await sidebar.isVisible()) await nav.click();
       await sidebar.waitFor();
       await measure('archive-workspace-card', 1128, 801, workspace);

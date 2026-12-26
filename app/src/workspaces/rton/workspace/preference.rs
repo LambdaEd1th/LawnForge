@@ -81,7 +81,8 @@ mod store {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod store {
-    use std::{fs, path::PathBuf};
+    use crate::preferences::paths::ConfigPaths;
+    use std::path::PathBuf;
 
     use super::Field;
 
@@ -94,63 +95,18 @@ mod store {
         }
     }
 
-    struct ConfigPaths {
-        current: Option<PathBuf>,
-        legacy: Option<PathBuf>,
+    fn paths(roots: ConfigPaths, field: Field) -> ConfigPaths {
+        let file = format!("{DIRECTORY}/{}", file_name(field));
+        roots.at(&file, &file)
     }
 
-    impl ConfigPaths {
-        fn for_host() -> Self {
-            Self::resolve(
-                std::env::var_os("PVZ_TOOLKIT_CONFIG_DIR").map(PathBuf::from),
-                || {
-                    Some(
-                        directories::ProjectDirs::from("io", "LambdaEd1th", "pvz-toolkit")?
-                            .config_dir()
-                            .to_path_buf(),
-                    )
-                },
-                || {
-                    legacy_root(std::env::consts::OS, |key| {
-                        std::env::var_os(key).map(PathBuf::from)
-                    })
-                },
-            )
-        }
-
-        fn resolve(
-            override_root: Option<PathBuf>,
-            app_root: impl FnOnce() -> Option<PathBuf>,
-            legacy_root: impl FnOnce() -> Option<PathBuf>,
-        ) -> Self {
-            if let Some(path) = override_root {
-                // An isolated configuration must never inspect either host preference location.
-                return Self {
-                    current: path.is_absolute().then(|| path.join(DIRECTORY)),
-                    legacy: None,
-                };
-            }
-            Self {
-                current: app_root().map(|path| path.join(DIRECTORY)),
-                legacy: legacy_root().map(|path| path.join(DIRECTORY)),
-            }
-        }
-
-        fn read<T>(&self, field: Field, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
-            let mut dirs = self.current.iter().chain(self.legacy.iter());
-            dirs.find_map(|dir| {
-                let value = fs::read_to_string(dir.join(file_name(field))).ok()?;
-                parse(&value)
+    fn for_host(field: Field) -> ConfigPaths {
+        let roots = ConfigPaths::for_host(|| {
+            legacy_root(std::env::consts::OS, |key| {
+                std::env::var_os(key).map(PathBuf::from)
             })
-        }
-
-        fn write(&self, field: Field, value: &str) {
-            if let Some(dir) = &self.current
-                && fs::create_dir_all(dir).is_ok()
-            {
-                let _ = fs::write(dir.join(file_name(field)), value);
-            }
-        }
+        });
+        paths(roots, field)
     }
 
     // RTON used its own plain-text config files in Dioxus native builds.
@@ -163,17 +119,18 @@ mod store {
     }
 
     pub(super) fn read<T>(field: Field, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
-        ConfigPaths::for_host().read(field, parse)
+        for_host(field).read(parse)
     }
 
     pub(super) fn write(field: Field, value: &str) {
-        ConfigPaths::for_host().write(field, value);
+        let _ = for_host(field).save(value);
     }
 
     #[cfg(test)]
     mod tests {
         use super::super::{WorkerEditorMode, parse_mode, parse_wrap};
-        use super::{ConfigPaths, Field, PathBuf, fs, legacy_root};
+        use super::{ConfigPaths, Field, PathBuf, legacy_root, paths};
+        use std::fs;
 
         #[test]
         fn legacy_paths_match_native_hosts() {
@@ -209,21 +166,44 @@ mod store {
             fs::write(old.join("editor-mode"), "  YaML\n").unwrap();
             fs::write(old.join("line-wrapping"), "YeS").unwrap();
 
-            let paths = ConfigPaths::resolve(None, || Some(app.clone()), || Some(legacy));
-            paths.write(Field::Wrap, "false");
+            let previous = temp.path().join("previous");
+            let previous_mode = previous.join("rton-editor/editor-mode");
+            fs::create_dir_all(previous_mode.parent().unwrap()).unwrap();
+            let paths = |field| {
+                paths(
+                    ConfigPaths::resolve(
+                        None,
+                        || Some(app.clone()),
+                        || Some(previous.clone()),
+                        || Some(legacy.clone()),
+                    ),
+                    field,
+                )
+            };
             assert_eq!(
-                paths.read(Field::Mode, parse_mode),
+                paths(Field::Mode).read(parse_mode),
                 Some(WorkerEditorMode::Yaml)
             );
-            assert_eq!(paths.read(Field::Wrap, parse_wrap), Some(false));
-            assert!(!app.join("rton-editor/editor-mode").exists());
-            paths.write(Field::Mode, "toml");
-            paths.write(Field::Wrap, "invalid");
+            fs::write(&previous_mode, "json").unwrap();
             assert_eq!(
-                paths.read(Field::Mode, parse_mode),
+                paths(Field::Mode).read(parse_mode),
+                Some(WorkerEditorMode::Json)
+            );
+            assert_eq!(paths(Field::Wrap).read(parse_wrap), Some(true));
+            paths(Field::Wrap).save("false").unwrap();
+            assert_eq!(
+                paths(Field::Mode).read(parse_mode),
+                Some(WorkerEditorMode::Json)
+            );
+            assert_eq!(paths(Field::Wrap).read(parse_wrap), Some(false));
+            assert!(!app.join("rton-editor/editor-mode").exists());
+            paths(Field::Mode).save("toml").unwrap();
+            paths(Field::Wrap).save("invalid").unwrap();
+            assert_eq!(
+                paths(Field::Mode).read(parse_mode),
                 Some(WorkerEditorMode::Toml)
             );
-            assert_eq!(paths.read(Field::Wrap, parse_wrap), Some(true));
+            assert_eq!(paths(Field::Wrap).read(parse_wrap), Some(true));
             assert_eq!(
                 fs::read_to_string(old.join("editor-mode")).unwrap(),
                 "  YaML\n"
@@ -239,11 +219,16 @@ mod store {
             let temp = tempfile::tempdir().unwrap();
             let isolated = temp.path().join("isolated");
             let no_host = || panic!("override must not resolve a host configuration");
-            let paths = ConfigPaths::resolve(Some(isolated.clone()), no_host, no_host);
-            assert_eq!(paths.read(Field::Mode, parse_mode), None);
-            assert_eq!(paths.read(Field::Wrap, parse_wrap), None);
-            paths.write(Field::Mode, "rton");
-            paths.write(Field::Wrap, "true");
+            let paths = |field| {
+                paths(
+                    ConfigPaths::resolve(Some(isolated.clone()), no_host, no_host, no_host),
+                    field,
+                )
+            };
+            assert_eq!(paths(Field::Mode).read(parse_mode), None);
+            assert_eq!(paths(Field::Wrap).read(parse_wrap), None);
+            paths(Field::Mode).save("rton").unwrap();
+            paths(Field::Wrap).save("true").unwrap();
             assert_eq!(
                 fs::read_to_string(isolated.join("rton-editor/editor-mode")).unwrap(),
                 "rton"
@@ -253,9 +238,10 @@ mod store {
                 "true"
             );
 
-            let disabled = ConfigPaths::resolve(Some(PathBuf::from("relative")), no_host, no_host);
+            let disabled =
+                ConfigPaths::resolve(Some(PathBuf::from("relative")), no_host, no_host, no_host);
             assert!(disabled.current.is_none());
-            assert_eq!(disabled.read(Field::Mode, parse_mode), None);
+            assert_eq!(disabled.read(parse_mode), None);
         }
     }
 }

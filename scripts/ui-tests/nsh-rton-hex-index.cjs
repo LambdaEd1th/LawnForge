@@ -132,8 +132,8 @@ async function run(engine) {
     };
 
     await page.goto(url);
-    await id('toolkit-nav-toggle').click();
-    await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+    await id('lawnforge-nav-toggle').click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     const chooser = page.waitForEvent('filechooser');
     await app.getByTestId('rton-open-empty').click();
     await (await chooser).setFiles({ name: 'raw-offset.rton', mimeType: 'application/octet-stream', buffer: binary });

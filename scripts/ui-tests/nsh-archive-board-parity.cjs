@@ -59,8 +59,8 @@ async function layout(page, slug, requirements) {
 }
 
 async function route(page, slug, name) {
-  const sidebar = page.getByTestId('toolkit-sidebar');
-  const toggle = page.getByTestId('toolkit-nav-toggle');
+  const sidebar = page.getByTestId('lawnforge-sidebar');
+  const toggle = page.getByTestId('lawnforge-nav-toggle');
   await toggle.waitFor();
   if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
   await sidebar.getByRole('button', { name, exact: true }).click();
@@ -253,13 +253,13 @@ async function checkEntryPresentation(browser) {
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
       page.setDefaultTimeout(12_000);
-      await page.addInitScript(theme => localStorage.setItem('ed1ths-pvz-toolkit-appearance', theme), theme);
+      await page.addInitScript(theme => localStorage.setItem('lawnforge-appearance', theme), theme);
       try {
         await page.goto(url);
         const workspace = await route(page, slug, title);
-        const nav = page.getByTestId('toolkit-nav-toggle');
+        const nav = page.getByTestId('lawnforge-nav-toggle');
         if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
-        await page.getByTestId('toolkit-sidebar').waitFor({ state: 'hidden' });
+        await page.getByTestId('lawnforge-sidebar').waitFor({ state: 'hidden' });
         if (!light) for (const width of widths) await checkMiddleFrame(page, slug, width, 'empty');
         await open(page, workspace, input[0], input);
         await workspace.getByTestId('archive-file-table').waitFor();

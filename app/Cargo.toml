@@ -1,11 +1,11 @@
 [package]
-name = "toolkit-nsh"
+name = "lawnforge"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Native Shell application for Ed1th's PvZ Toolkit"
+description = "Native Shell application for LawnForge"
 
 [build-dependencies]
 nsh-i18n = { workspace = true, features = ["build"] }
@@ -46,7 +46,7 @@ serde.workspace = true
 serde_json.workspace = true
 smf-tool.workspace = true
 smf_worker.workspace = true
-toolkit-handoff.workspace = true
+lawnforge-handoff.workspace = true
 wem_audio_worker.workspace = true
 wem-tool.workspace = true
 

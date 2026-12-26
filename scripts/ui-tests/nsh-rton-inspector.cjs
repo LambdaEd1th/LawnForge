@@ -44,7 +44,7 @@ async function run(engine) {
       }), 'the virtual list has offscreen rows');
     };
 
-    await id('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     const openToolbar = async () => {
       if (!await toolbar.isVisible()) await handle.click();
       await toolbar.waitFor();
@@ -125,7 +125,7 @@ async function run(engine) {
 
     await tab('inspected.json').click();
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')?.getBoundingClientRect().width === 280);
+    await page.waitForFunction(() => document.querySelector('[data-testid="lawnforge-sidebar"]')?.getBoundingClientRect().width === 280);
     await inspect('Inspector sections');
     assert.equal(await query().inputValue(), 'SECOND_UNIQUE');
     const hit = result('second_unique').and(index.getByRole('button', { name: '$.dup', exact: true }));

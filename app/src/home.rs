@@ -50,7 +50,7 @@ pub(crate) fn dashboard(
 
     scroll()
         .flex_1()
-        .test_id("toolkit-home")
+        .test_id("lawnforge-home")
         .items_center()
         .child(
             view()
@@ -101,7 +101,7 @@ pub(crate) fn dashboard(
                         .py(px(12.0))
                         .child(label(i18n.t("app-name"), 11.0, 750, palette.ink))
                         .child(label(i18n.t("home-footer"), 11.0, 500, palette.muted))
-                        .child(label("Ed1th · 2026", 11.0, 500, palette.muted)),
+                        .child(label("by Ed1th · 2026", 11.0, 500, palette.muted)),
                 ),
         )
 }
@@ -174,7 +174,7 @@ fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, viewport_wid
         AppRoute::Newton,
     ];
     glass_card(palette, if narrow { 25.0 } else { 28.0 })
-        .test_id("toolkit-welcome")
+        .test_id("lawnforge-welcome")
         .overflow_hidden()
         .px(px(padding))
         .pt(px(top))
@@ -259,7 +259,7 @@ fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, viewport_wid
                 )
                 .child(
                     view()
-                        .test_id("toolkit-home-actions")
+                        .test_id("lawnforge-home-actions")
                         .when(!narrow, |s| s.flex_row().flex_wrap())
                         .gap(px(10.0))
                         .mt(px(27.0))
@@ -411,7 +411,7 @@ fn preview_window(palette: Palette, scale: f32) -> View {
                         .map(|color| view().size(px(6.0 * scale)).rounded_full().bg(rgba(color))),
                 )
                 .child(
-                    label("TOOLKIT", 6.0 * scale, 700, palette.faint)
+                    label("LAWNFORGE", 6.0 * scale, 700, palette.faint)
                         .ml(px(8.0 * scale))
                         .letter_spacing(px(0.72 * scale)),
                 ),
@@ -452,7 +452,7 @@ fn preview_window(palette: Palette, scale: f32) -> View {
                 )
                 .child(
                     view()
-                        .test_id("toolkit-home-preview-stage")
+                        .test_id("lawnforge-home-preview-stage")
                         .overflow_hidden()
                         .flex_1()
                         .min_w(px(0.0))
@@ -468,7 +468,7 @@ fn preview_window(palette: Palette, scale: f32) -> View {
                         )
                         .child(
                             image(src.clone())
-                                .test_id("toolkit-home-sunflower")
+                                .test_id("lawnforge-home-sunflower")
                                 .absolute()
                                 .left(percentage(0.5))
                                 .top(percentage(0.5))
@@ -582,7 +582,7 @@ fn workspace_card(
         (0xf3f0e8, 0xbfb39a)
     };
     glass_card(palette, 16.0)
-        .test_id(&format!("toolkit-home-workspace-card-{}", tool.slug))
+        .test_id(&format!("lawnforge-home-workspace-card-{}", tool.slug))
         .min_h(px(if narrow { 286.0 } else { 296.0 }))
         .flex_1()
         .overflow_hidden()

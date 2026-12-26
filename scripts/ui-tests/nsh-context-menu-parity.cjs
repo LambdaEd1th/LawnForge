@@ -12,7 +12,7 @@ async function check(browser) {
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(15_000);
     await page.goto(url);
-    await page.getByTestId('toolkit-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
+    await page.getByTestId('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     const app = page.getByTestId('rton-workspace');
     const picking = page.waitForEvent('filechooser');
     await app.getByTestId('rton-open-empty').click();

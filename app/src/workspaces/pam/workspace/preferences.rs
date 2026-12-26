@@ -73,7 +73,8 @@ impl PlaybackPreferences {
 mod store {
     use super::PlaybackPreferences;
 
-    const CURRENT: &str = "ed1ths-pvz-toolkit.pam-playback.v1";
+    const CURRENT: &str = "lawnforge.pam-playback.v1";
+    const PREVIOUS: &str = "ed1ths-pvz-toolkit.pam-playback.v1";
     const LEGACY: &str = "pam-editor-settings-v2";
 
     fn storage() -> Option<web_sys::Storage> {
@@ -82,7 +83,7 @@ mod store {
 
     pub(super) fn load() -> Option<PlaybackPreferences> {
         let storage = storage()?;
-        [CURRENT, LEGACY]
+        [CURRENT, PREVIOUS, LEGACY]
             .into_iter()
             .find_map(|key| PlaybackPreferences::decode(&storage.get_item(key).ok().flatten()?))
     }
@@ -96,98 +97,64 @@ mod store {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod store {
-    use std::{
-        fs,
-        io::{self, Write},
-        path::PathBuf,
-    };
-
     use super::PlaybackPreferences;
+    use crate::preferences::paths::{ConfigPaths, project_dir};
 
-    struct ConfigPaths {
-        current: Option<PathBuf>,
-        legacy: Option<PathBuf>,
+    fn paths(roots: ConfigPaths) -> ConfigPaths {
+        roots.at("pam-editor/playback.json", "settings.json")
     }
 
-    impl ConfigPaths {
-        fn for_host() -> Self {
-            let root = |application| {
-                directories::ProjectDirs::from("io", "LambdaEd1th", application)
-                    .map(|dirs| dirs.config_dir().to_path_buf())
-            };
-            Self::resolve(
-                std::env::var_os("PVZ_TOOLKIT_CONFIG_DIR").map(PathBuf::from),
-                || root("pvz-toolkit"),
-                || root("pam-editor"),
-            )
-        }
-
-        fn resolve(
-            override_root: Option<PathBuf>,
-            toolkit_root: impl FnOnce() -> Option<PathBuf>,
-            pam_root: impl FnOnce() -> Option<PathBuf>,
-        ) -> Self {
-            let current = |root: PathBuf| root.join("pam-editor").join("playback.json");
-            if let Some(path) = override_root {
-                return Self {
-                    current: path.is_absolute().then(|| current(path)),
-                    // Isolated desktop runs never read the real profile.
-                    legacy: None,
-                };
-            }
-            Self {
-                current: toolkit_root().map(current),
-                legacy: pam_root().map(|root| root.join("settings.json")),
-            }
-        }
-
-        fn load(&self) -> Option<PlaybackPreferences> {
-            self.current
-                .iter()
-                .chain(self.legacy.iter())
-                .find_map(|path| PlaybackPreferences::decode(&fs::read_to_string(path).ok()?))
-        }
-
-        fn save(&self, text: &str) -> io::Result<()> {
-            if let Some(path) = &self.current {
-                let parent = path.parent().expect("the playback file is in a directory");
-                fs::create_dir_all(parent)?;
-                let mut staging = tempfile::NamedTempFile::new_in(parent)?;
-                staging.write_all(text.as_bytes())?;
-                staging.persist(path)?;
-            }
-            Ok(())
-        }
+    fn for_host() -> ConfigPaths {
+        paths(ConfigPaths::for_host(|| project_dir("pam-editor")))
     }
 
     pub(super) fn load() -> Option<PlaybackPreferences> {
-        ConfigPaths::for_host().load()
+        for_host().read(PlaybackPreferences::decode)
     }
 
     pub(super) fn save(text: &str) {
-        let _ = ConfigPaths::for_host().save(text);
+        let _ = for_host().save(text);
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::{fs, path::PathBuf};
 
         #[test]
         fn migration_reads_legacy_without_modifying_it_and_prefers_new_settings() {
             let fixture = tempfile::tempdir().unwrap();
-            let toolkit = fixture.path().join("toolkit");
+            let app = fixture.path().join("lawnforge");
+            let previous = fixture.path().join("previous");
             let pam = fixture.path().join("legacy");
             fs::create_dir(&pam).unwrap();
             let legacy =
                 r#"{"locale":"En","theme":"dark","reverse":true,"keep_speed":true,"speed_fps":24}"#;
             let legacy_path = pam.join("settings.json");
             fs::write(&legacy_path, legacy).unwrap();
-            let paths = ConfigPaths::resolve(None, || Some(toolkit), || Some(pam));
+            let paths = paths(ConfigPaths::resolve(
+                None,
+                || Some(app),
+                || Some(previous),
+                || Some(pam),
+            ));
             let current_path = paths.current.as_ref().unwrap();
 
-            assert_eq!(paths.load().unwrap().speed_fps, Some(24));
-            assert!(paths.load().unwrap().reverse);
+            assert_eq!(
+                paths.read(PlaybackPreferences::decode).unwrap().speed_fps,
+                Some(24)
+            );
+            assert!(paths.read(PlaybackPreferences::decode).unwrap().reverse);
             assert!(!current_path.exists());
+
+            let previous_path = paths.previous.as_ref().unwrap();
+            fs::create_dir_all(previous_path.parent().unwrap()).unwrap();
+            let previous = r#"{"reverse":true,"keep_speed":true,"speed_fps":48}"#;
+            fs::write(previous_path, previous).unwrap();
+            assert_eq!(
+                paths.read(PlaybackPreferences::decode).unwrap().speed_fps,
+                Some(48)
+            );
 
             let saved = PlaybackPreferences {
                 reverse: false,
@@ -195,34 +162,37 @@ mod store {
                 ..PlaybackPreferences::default()
             };
             paths.save(&serde_json::to_string(&saved).unwrap()).unwrap();
-            assert_eq!(paths.load(), Some(saved));
+            assert_eq!(paths.read(PlaybackPreferences::decode), Some(saved));
+            assert_eq!(fs::read_to_string(previous_path).unwrap(), previous);
             assert_eq!(fs::read_to_string(&legacy_path).unwrap(), legacy);
 
             fs::write(current_path, "[]").unwrap();
-            assert!(paths.load().unwrap().reverse);
+            assert!(paths.read(PlaybackPreferences::decode).unwrap().reverse);
             assert_eq!(fs::read_to_string(current_path).unwrap(), "[]");
         }
 
         #[test]
         fn isolation_uses_only_the_override_and_rejects_relative_paths() {
             let fixture = tempfile::tempdir().unwrap();
-            let paths = ConfigPaths::resolve(
+            let paths = self::paths(ConfigPaths::resolve(
                 Some(fixture.path().to_owned()),
-                || panic!("toolkit profile queried"),
+                || panic!("LawnForge profile queried"),
+                || panic!("previous profile queried"),
                 || panic!("legacy profile queried"),
-            );
+            ));
             assert_eq!(
                 paths.current,
                 Some(fixture.path().join("pam-editor/playback.json"))
             );
-            assert!(paths.load().is_none());
+            assert!(paths.read(PlaybackPreferences::decode).is_none());
             assert!(paths.legacy.is_none());
 
-            let paths = ConfigPaths::resolve(
+            let paths = self::paths(ConfigPaths::resolve(
                 Some(PathBuf::from("relative")),
-                || panic!("toolkit profile queried"),
+                || panic!("LawnForge profile queried"),
+                || panic!("previous profile queried"),
                 || panic!("legacy profile queried"),
-            );
+            ));
             assert!(paths.current.is_none());
             assert!(paths.legacy.is_none());
         }

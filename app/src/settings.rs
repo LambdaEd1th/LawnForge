@@ -28,8 +28,8 @@ use crate::{
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const API: &str = "https://api.github.com/repos/LambdaEd1th/ed1ths-pvz-toolkit/releases/latest";
-const RELEASE: &str = "https://github.com/LambdaEd1th/ed1ths-pvz-toolkit/releases/latest";
+const API: &str = "https://api.github.com/repos/LambdaEd1th/LawnForge/releases/latest";
+const RELEASE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
 pub(crate) const GEAR: &str = "M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z";
 const CLOSE: &str = "M6 18 18 6M6 6l12 12";
 
@@ -246,7 +246,7 @@ impl Settings {
                 let state = match check_latest().await {
                     Ok(Update::Available(version)) => {
                         push_application_log(
-                            "TOOLKIT",
+                            "LAWNFORGE",
                             "INFO",
                             "UPDATE",
                             format!("Version {version} is available"),
@@ -255,7 +255,7 @@ impl Settings {
                     }
                     Ok(_) => {
                         push_application_log(
-                            "TOOLKIT",
+                            "LAWNFORGE",
                             "INFO",
                             "UPDATE",
                             format!("Version {VERSION} is up to date"),
@@ -264,7 +264,7 @@ impl Settings {
                     }
                     Err(error) => {
                         push_application_log(
-                            "TOOLKIT",
+                            "LAWNFORGE",
                             "ERROR",
                             "UPDATE",
                             format!("Update check failed: {error}"),
@@ -342,7 +342,7 @@ pub(crate) fn panel(
         .p(px(if narrow { 12.0 } else { 16.0 }))
         .child(
             view()
-                .test_id("toolkit-settings-backdrop")
+                .test_id("lawnforge-settings-backdrop")
                 .absolute()
                 .inset_0()
                 .bg(rgba(0x00000059))
@@ -370,7 +370,7 @@ pub(crate) fn panel(
                 .bg(rgba((palette.card << 8) | 0xf0))
                 .overflow_hidden()
                 .shadow(settings_elevation(palette))
-                .test_id("toolkit-settings")
+                .test_id("lawnforge-settings")
                 .child(
                     view()
                         .flex_row()
@@ -405,7 +405,7 @@ pub(crate) fn panel(
                                         state.tail_buttons[state.current_tail() as usize].focus();
                                     }
                                 })
-                                .test_id("toolkit-settings-close")
+                                .test_id("lawnforge-settings-close")
                                 .focusable(true)
                                 .w(px(32.0))
                                 .h(px(32.0))
@@ -428,21 +428,21 @@ pub(crate) fn panel(
                         .gap(px(4.0))
                         .mx(px(20.0))
                         .mt(px(14.0))
-                        .test_id("toolkit-settings-tabs")
+                        .test_id("lawnforge-settings-tabs")
                         .accessibility_label(i18n.t("settings-pages"))
                         .child(settings_tab(
                             state,
                             palette,
                             i18n.t("settings-general"),
                             Page::General,
-                            "toolkit-settings-general",
+                            "lawnforge-settings-general",
                         ))
                         .child(settings_tab(
                             state,
                             palette,
                             i18n.t("settings-logs"),
                             Page::Logs,
-                            "toolkit-settings-logs",
+                            "lawnforge-settings-logs",
                         )),
                 )
                 .child(dynamic(move || match state.page.get() {
@@ -547,7 +547,7 @@ fn general(
         .child(
             section(palette, i18n.t("settings-appearance")).child(
                 segmented(palette)
-                    .test_id("toolkit-settings-appearance")
+                    .test_id("lawnforge-settings-appearance")
                     .role(AccessibilityRole::Group)
                     .label(i18n.t("appearance-mode"))
                     .children(
@@ -555,17 +555,17 @@ fn general(
                             (
                                 Appearance::System,
                                 "appearance-system",
-                                "toolkit-appearance-system",
+                                "lawnforge-appearance-system",
                             ),
                             (
                                 Appearance::Light,
                                 "appearance-light",
-                                "toolkit-appearance-light",
+                                "lawnforge-appearance-light",
                             ),
                             (
                                 Appearance::Dark,
                                 "appearance-dark",
-                                "toolkit-appearance-dark",
+                                "lawnforge-appearance-dark",
                             ),
                         ]
                         .map(|(mode, key, id)| {
@@ -705,7 +705,7 @@ fn update_badge(state: Settings, palette: Palette, update: &Update, name: String
     };
     button(name.clone(), move || state.check())
         .focusable(true)
-        .test_id("toolkit-settings-update")
+        .test_id("lawnforge-settings-update")
         .gap(px(5.0))
         .min_h(px(26.0))
         .px(px(9.0))
@@ -741,7 +741,7 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
     let menu_open = signal(false);
     let mut languages = LANGUAGES;
     languages.sort_unstable_by_key(|(code, _)| *code);
-    view().test_id("toolkit-settings-language").child(
+    view().test_id("lawnforge-settings-language").child(
         // Unlike the compact toolbar Select, the language popup follows the
         // full trigger width; positioning, keyboard and focus stay with NSH.
         select()
@@ -800,7 +800,7 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
                             )
                             .child(
                                 label("✓", 12.0, 700, palette.accent_text)
-                                    .test_id("toolkit-select-check")
+                                    .test_id("lawnforge-select-check")
                                     .accessibility_elements_hidden(true)
                                     .app_class("opacity-0 group-selected:opacity-100"),
                             ),
@@ -888,7 +888,7 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
         .min_h(px(0.0))
         .gap(px(10.0))
         .role(AccessibilityRole::Group)
-        .test_id("toolkit-log-page")
+        .test_id("lawnforge-log-page")
         .child(
             view()
                 .flex_row()
@@ -897,7 +897,7 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
                 .gap(px(8.0))
                 .child(
                     label(title, 13.0, 700, palette.ink)
-                        .test_id("toolkit-log-title")
+                        .test_id("lawnforge-log-title")
                         .line_height(px(16.0))
                         .min_w(px(title_min))
                         .flex_shrink(1.0),
@@ -914,7 +914,7 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
                     .line_height(px(13.0))
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
-                    .test_id("toolkit-log-summary"),
+                    .test_id("lawnforge-log-summary"),
                 ),
         )
         .child(
@@ -930,7 +930,7 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
                 .min_h(px(0.0))
                 .flex_1()
                 .p(px(12.0))
-                .test_id("toolkit-log-viewer")
+                .test_id("lawnforge-log-viewer")
                 .focusable(false)
                 .child(
                     editor()
@@ -987,7 +987,7 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
                         action(palette, i18n.t("logs-refresh"), false, move || {
                             state.refresh_logs()
                         })
-                        .test_id("toolkit-logs-refresh"),
+                        .test_id("lawnforge-logs-refresh"),
                         FocusTail::RefreshLogs,
                     ),
                 )
@@ -1004,7 +1004,7 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
                         }));
                     })
                     .disabled(disabled)
-                    .test_id("toolkit-logs-copy")
+                    .test_id("lawnforge-logs-copy")
                 }))
                 .child(
                     state.last_tab_stop(
@@ -1013,7 +1013,7 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
                             state.refresh_logs();
                         })
                         .disabled(disabled)
-                        .test_id("toolkit-logs-clear"),
+                        .test_id("lawnforge-logs-clear"),
                         FocusTail::ClearLogs,
                     ),
                 ),
@@ -1054,7 +1054,7 @@ async fn check_latest() -> Result<Update, String> {
     let mut request = HttpRequest::get(API).header("Accept", "application/vnd.github+json");
     request.follow_redirects = false;
     #[cfg(not(target_arch = "wasm32"))]
-    let request = request.header("User-Agent", "Ed1ths-PvZ-Toolkit");
+    let request = request.header("User-Agent", crate::APP_NAME);
     let mut response = pin!(fetch(request));
     let mut deadline = pin!(timer(Duration::from_secs(10)));
     let response = poll_fn(|cx| {
@@ -1093,6 +1093,28 @@ fn release_status(code: u16, body: &[u8], current: &str) -> Result<Update, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_identity_and_update_permission_match_the_rust_app() {
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../nsh.json")).unwrap();
+        assert_eq!(manifest["name"], crate::APP_NAME);
+        assert_eq!(manifest["id"], crate::APP_ID);
+        assert_eq!(env!("CARGO_PKG_NAME"), crate::APP_NAME.to_ascii_lowercase());
+        let repo = crate::REPOSITORY
+            .strip_prefix("https://github.com/")
+            .unwrap();
+        let path = format!("/repos/{repo}/releases/latest");
+        assert_eq!(API, format!("https://api.github.com{path}"));
+        let rules = manifest["capabilities"]["network"]["http"]
+            .as_array()
+            .unwrap();
+        assert!(rules.iter().any(|rule| {
+            rule["host"] == "api.github.com"
+                && rule["methods"] == serde_json::json!(["GET"])
+                && rule["paths"] == serde_json::json!([path])
+        }));
+    }
 
     #[test]
     fn update_compares_release_versions_and_rejects_invalid_responses() {

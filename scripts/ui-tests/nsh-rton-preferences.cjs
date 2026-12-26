@@ -43,10 +43,10 @@ async function controls(page) {
   const sheet = id('rton-file-sheet');
   const drawer = open => setRtonDrawer(page, open);
   const go = async name => {
-    const toggle = id('toolkit-nav-toggle');
+    const toggle = id('lawnforge-nav-toggle');
     await toggle.waitFor();
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-    await id('toolkit-sidebar').getByRole('button', { name, exact: true }).click();
+    await id('lawnforge-sidebar').getByRole('button', { name, exact: true }).click();
   };
   const choose = async (trigger, name, data) => {
     const pending = page.waitForEvent('filechooser');

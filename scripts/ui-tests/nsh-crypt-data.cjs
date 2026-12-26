@@ -284,7 +284,7 @@ async function roundTrip(engine, options) {
       await page.screenshot({ path: join(screenshots, 'crypt-preview-dark-1440.png') });
     }
 
-    await page.getByRole('button', { name: "Ed1th's PvZ Toolkit", exact: true }).click();
+    await page.getByRole('button', { name: "LawnForge", exact: true }).click();
     await page.getByRole('button', { name: '打开加密工具', exact: true }).click();
     await page.getByRole('tab', { name: 'synthetic.bin', exact: true }).waitFor();
     assert.ok(await exportButton.isEnabled());
@@ -319,11 +319,11 @@ async function roundTrip(engine, options) {
     await page.getByRole('button', { name: '关闭 synthetic.bin.cdat', exact: true }).click();
     assert.equal(await page.getByRole('tab').count(), 1);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')
+    await page.waitForFunction(() => document.querySelector('[data-testid="lawnforge-sidebar"]')
       ?.getBoundingClientRect().width === 280);
-    await page.getByRole('button', { name: "Ed1th's PvZ Toolkit", exact: true }).click();
-    const sidebar = page.getByTestId('toolkit-sidebar');
-    const toggle = page.getByTestId('toolkit-nav-toggle');
+    await page.getByRole('button', { name: "LawnForge", exact: true }).click();
+    const sidebar = page.getByTestId('lawnforge-sidebar');
+    const toggle = page.getByTestId('lawnforge-nav-toggle');
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     await toggle.click();
     const mounted = await sidebar.elementHandle();

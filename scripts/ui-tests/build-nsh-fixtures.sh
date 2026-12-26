@@ -21,4 +21,4 @@ NSH_ARCHIVE_FIXTURE_DIR="$fixtures/nsh-archive-fixtures" \
 NSH_AUDIO_FIXTURE_DIR="$fixtures/nsh-audio-fixtures" \
 NSH_NEWTON_FIXTURE_DIR="$fixtures/nsh-newton-fixtures" \
 NSH_ANIMATION_FIXTURE_DIR="$fixtures/nsh-animation-fixtures" \
-  cargo test --locked -p toolkit-nsh --lib write_
+  cargo test --locked -p lawnforge --lib write_
