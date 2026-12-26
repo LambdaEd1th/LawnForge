@@ -772,8 +772,12 @@ async function resourceEditorLayout(page, engine) {
   const [headerBefore, footerBefore, firstBefore] = await Promise.all([box(part('header')), box(part('footer')), box(part('field').first())]);
   await body.hover();
   await page.mouse.wheel(0, 1250);
-  await page.waitForFunction(previous => document.querySelector('[data-testid="rsb-resource-editor-field"]')
-    .getBoundingClientRect().y < previous - 100, firstBefore.y);
+  // WebKit can deliver this wheel gesture over several animation frames.
+  await page.waitForFunction(previous => {
+    const viewport = document.querySelector('[data-testid="rsb-resource-editor-body"]');
+    return viewport && viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1
+      && viewport.querySelector('[data-testid="rsb-resource-editor-field"]').getBoundingClientRect().y < previous - 100;
+  }, firstBefore.y);
   near((await box(part('header'))).y, headerBefore.y, 'header remains pinned during a real wheel scroll');
   near((await box(part('footer'))).y, footerBefore.y, 'footer remains pinned during a real wheel scroll');
   const last = await box(part('field').last());
@@ -2814,6 +2818,8 @@ async function check(engine, files, byteLengths) {
       : files.map((file, i) => sparseArchive(file, [1_270_000_000, 1_000_000_000][i]));
     for (const engine of [chromium, webkit]) {
       if (!process.env.NSH_TEST_BROWSER || process.env.NSH_TEST_BROWSER === engine.name()) {
+        // Match the per-engine CI deadline when running both browsers locally.
+        watchdog.refresh();
         await check(engine, files, byteLengths);
       }
     }

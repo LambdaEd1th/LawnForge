@@ -205,7 +205,8 @@ async function check(engine, browser, address, legacy, fixture, width, height, t
     try {
       await page.mouse.move(rail.x + 50, rail.y + 33);
       await page.mouse.wheel(12000, 0);
-      await page.waitForFunction(node => node.scrollLeft >= node.scrollWidth - node.clientWidth - 1, railNode);
+      // WebKit can still have a 1px scroll step pending on the penultimate frame.
+      await page.waitForFunction(node => Math.abs(node.scrollWidth - node.clientWidth - node.scrollLeft) <= 0.5, railNode);
       assert.equal(await railNode.evaluate(node => node.scrollWidth), frames * 24 + 16);
       const last = await ui.cell(frames).evaluate(paint);
       assert.deepEqual(last.radius, ['0px', '4px', '4px', '0px']);

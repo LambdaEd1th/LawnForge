@@ -131,7 +131,24 @@ async function test(browser) {
     near(frame.height, narrow ? 606 : 427, 2, 'hero height');
     near(firstStat.height, 68, 0.5, 'summary tile height');
     near(catalog.y - frame.y - frame.height, 34, 1, 'hero-to-catalog gap');
-    near(grid.y - frame.y, narrow ? 848 : 560, 5, 'first card top from legacy hero origin');
+    // The legacy intro wraps to two lines on Linux and three on macOS at 390px.
+    // Measure its CSS with the host font, keeping the surrounding gaps fixed.
+    const [intro, legacyHeight] = await id('toolkit-libraries-grid').evaluate(grid => {
+      const paragraph = grid.previousElementSibling;
+      const font = getComputedStyle(paragraph.firstElementChild ?? paragraph).fontFamily;
+      const probe = document.createElement('p');
+      probe.textContent = paragraph.textContent;
+      probe.style.cssText = 'position:fixed;visibility:hidden;margin:0;padding:0;white-space:normal;'
+        + `font:400 11px/1.7 ${font};max-width:760px;width:${grid.getBoundingClientRect().width - 14}px`;
+      document.body.append(probe);
+      const height = probe.getBoundingClientRect().height;
+      probe.remove();
+      return [paragraph.getBoundingClientRect().toJSON(), height];
+    });
+    near(intro.y - catalog.y, narrow ? 131 : 59, 3, 'catalog intro top');
+    near(intro.height, legacyHeight, 1, 'legacy intro line wrapping');
+    near(grid.y - intro.bottom, 21, 1, 'intro-to-grid gap');
+    near(firstCard.y, grid.y, 1, 'first card aligns with grid top');
     near(firstCard.height, narrow ? 205 : 215, 1, 'repository card height');
     near(principles.height, narrow ? 467 : 158, 2, 'principles panel height');
     near(footer.height, 45, 1, 'footer height');

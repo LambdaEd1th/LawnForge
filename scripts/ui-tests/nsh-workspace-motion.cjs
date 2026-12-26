@@ -1,6 +1,7 @@
 // Observe both compositor movement and the lifetime of the document below it.
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
+const { withMotionPage } = require('./motion-page.cjs');
 
 const url = process.env.UI_TEST_URL;
 assert.ok(url, 'Set UI_TEST_URL to the served NSH Web package');
@@ -80,7 +81,6 @@ async function exercise(page, compact, reduced) {
     await closeDrawer();
   };
 
-  await page.goto(url);
   await openTool('PAM Editor');
   for (const [kind, direction] of [['images', -1], ['sprites', 1]]) {
     await sheet('pam', id(`pam-${kind}-open`), `pam-${kind}-sheet`, 'pam-resource-backdrop',
@@ -133,7 +133,7 @@ async function check(engine) {
       page.on('pageerror', error => errors.push(String(error)));
       try {
         page.setDefaultTimeout(12_000);
-        await exercise(page, compact, reduced);
+        await withMotionPage(page, url, () => exercise(page, compact, reduced));
         assert.deepEqual(errors, []);
         console.log(`${engine.name()}: ${compact ? 'narrow' : 'wide'} PAM/RTON sheets and unsaved dialog (${reduced ? 'reduced' : 'normal'} motion) passed`);
       } finally {

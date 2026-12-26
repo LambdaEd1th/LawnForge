@@ -91,6 +91,19 @@ async function exercise(browser, reducedMotion) {
     await page.goto(url);
     await page.getByTestId('toolkit-settings-open').click();
     assert.equal(await mode('system').getAttribute('aria-pressed'), 'true');
+    if (process.platform === 'linux' && browser.browserType() === webkit && reducedMotion === 'no-preference') {
+      // The software compositor can miss a whole 240 ms CSS transition.
+      // Slow only existing background animations; verify() still checks the
+      // declared durations, mounted nodes and actual interpolated colors.
+      await page.evaluate(ids => {
+        document.addEventListener('transitionrun', event => {
+          if (event.propertyName !== 'background-color' || !ids.includes(event.target.dataset.testid)) return;
+          for (const animation of event.target.getAnimations()) {
+            if (animation.transitionProperty === 'background-color') animation.playbackRate = 0.2;
+          }
+        });
+      }, surfaces.map(({ id }) => id));
+    }
     let previous = 'light';
     for (const [name, target] of [['dark', 'dark'], ['light', 'light'], ['system', 'light']]) {
       await page.evaluate(record, surfaces);

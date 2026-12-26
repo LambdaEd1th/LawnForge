@@ -14,6 +14,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
+  WEB_DIST: target/nsh-web-ci/site/${{ github.event.repository.name }}
+  NSH_FIXTURE_ROOT: target/nsh-web-ci/fixtures
 
 jobs:
   rust:
@@ -84,13 +86,11 @@ jobs:
           cargo +stable clippy --locked --all-targets --no-deps "${packages[@]}" -- -D warnings
 
   web-build:
-    name: NSH Web Build & Regressions
+    name: NSH Web Build
     runs-on: ubuntu-24.04
     env:
       CC_wasm32_unknown_unknown: clang
       AR_wasm32_unknown_unknown: llvm-ar
-      LIBGL_ALWAYS_SOFTWARE: '1'
-      WEB_DIST: target/nsh-web-pages/${{ github.event.repository.name }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -136,6 +136,42 @@ jobs:
       - name: Prepare synthetic tool fixtures
         run: bash scripts/ui-tests/build-nsh-fixtures.sh
 
+      - name: Share the same package and fixtures with both browsers
+        uses: actions/upload-artifact@v7
+        with:
+          name: nsh-web-ci
+          path: target/nsh-web-ci/
+          if-no-files-found: error
+          retention-days: 1
+
+  web-regressions:
+    name: NSH Web (${{ matrix.browser }})
+    needs: web-build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            browser: chromium
+          # Linux software WebKit lacks the Worker GPU context used by PAM exports.
+          - os: macos-15
+            browser: webkit
+    runs-on: ${{ matrix.os }}
+    env:
+      NSH_TEST_BROWSER: ${{ matrix.browser }}
+      LIBGL_ALWAYS_SOFTWARE: ${{ matrix.os == 'ubuntu-24.04' && '1' || '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Download Web package and fixtures
+        uses: actions/download-artifact@v8
+        with:
+          name: nsh-web-ci
+          path: target/nsh-web-ci/
+
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
@@ -147,9 +183,9 @@ jobs:
         working-directory: scripts/ui-tests
         run: npm ci
 
-      - name: Install browser engines
+      - name: Install browser engine
         working-directory: scripts/ui-tests
-        run: npx playwright install --with-deps chromium webkit
+        run: npx playwright install --with-deps "$NSH_TEST_BROWSER"
 
       - name: Test the packaged site under its Pages path
         run: |

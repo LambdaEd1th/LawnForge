@@ -328,7 +328,9 @@ server that is already running; pass its package base path with a trailing `/`:
 UI_TEST_URL=http://127.0.0.1:8097/ed1ths-pvz-toolkit/ bash scripts/ui-tests/test-nsh-web.sh
 ```
 
-The default `all` runs all suites on Chromium and WebKit, just as CI does.
+The default `all` runs all suites on Chromium and WebKit. CI uses the same Web
+package and fixtures on Linux Chromium (`LIBGL_ALWAYS_SOFTWARE=1`) and macOS
+WebKit, where PAM export Workers can create a graphics context.
 Use `smoke`, `rsb`, or `rton` for a smaller group, or pass a suite name such as
 `nsh-context-menu-parity`. `--list` prints the suite groups. Set
 `NSH_TEST_BROWSER=chromium` or `webkit` to use one engine (`NSH_TEST_ENGINE`

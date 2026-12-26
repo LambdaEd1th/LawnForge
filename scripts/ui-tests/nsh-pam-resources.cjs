@@ -4,6 +4,7 @@ const { mkdir, readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { deflateSync } = require('node:zlib');
 const { chromium, webkit } = require('playwright');
+const { chromiumGpuOptions } = require('./web-test-config.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
@@ -468,13 +469,7 @@ async function check(engine, launchOptions) {
 (async () => {
   const selected = process.env.NSH_TEST_ENGINE;
   if (!selected || selected === 'chromium') {
-    await check(chromium, {
-      ...(process.env.PLAYWRIGHT_CHROMIUM_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {}),
-      args: ['--enable-unsafe-webgpu',
-        ...(process.platform === 'linux' && process.env.LIBGL_ALWAYS_SOFTWARE === '1'
-          ? ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []),
-      ],
-    });
+    await check(chromium, chromiumGpuOptions());
   }
   if (!selected || selected === 'webkit') await check(webkit, {});
 })().catch(error => {

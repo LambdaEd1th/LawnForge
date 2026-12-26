@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { access, readFile } = require('node:fs/promises');
 const { basename, resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { chromiumGpuOptions } = require('./web-test-config.cjs');
 const { selectRtonMode } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
@@ -100,10 +101,7 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
 }
 
 async function check(engine) {
-  const browser = await engine.launch(engine === chromium ? {
-    ...(process.env.PLAYWRIGHT_CHROMIUM_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {}),
-    args: ['--enable-unsafe-webgpu'],
-  } : {});
+  const browser = await engine.launch(engine === chromium ? chromiumGpuOptions() : {});
   try {
     const page = await browser.newPage({
       locale: 'zh-CN', colorScheme: 'dark', viewport: { width: 1440, height: 960 },

@@ -2,7 +2,18 @@ const assert = require('node:assert/strict');
 const { readdirSync } = require('node:fs');
 const { join, resolve } = require('node:path');
 const test = require('node:test');
-const { baseUrl, groups, suitesFor, testEnv } = require('./web-test-config.cjs');
+const { baseUrl, chromiumGpuOptions, groups, suitesFor, testEnv } = require('./web-test-config.cjs');
+
+test('only software-rendered Linux uses SwiftShader for both WebGPU and WebGL', () => {
+  const env = { PLAYWRIGHT_CHROMIUM_CHANNEL: 'chrome', LIBGL_ALWAYS_SOFTWARE: '1' };
+  const { channel, args } = chromiumGpuOptions(env, 'linux');
+  assert.equal(channel, 'chrome');
+  assert.ok(args.includes('--use-vulkan=swiftshader'));
+  assert.ok(args.includes('--disable-vulkan-surface'));
+  assert.ok(args.includes('--use-angle=swiftshader'));
+  assert.deepEqual(chromiumGpuOptions({}, 'linux'), { args: ['--enable-unsafe-webgpu'] });
+  assert.deepEqual(chromiumGpuOptions(env, 'darwin'), { channel, args: ['--enable-unsafe-webgpu'] });
+});
 
 test('the default full run includes every NSH browser suite exactly once', () => {
   const scripts = readdirSync(__dirname).filter(name => /^nsh-.+\.cjs$/.test(name));

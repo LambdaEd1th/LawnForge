@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { chromiumGpuOptions } = require('./web-test-config.cjs');
 
 const sample = join(__dirname, '../../crates/formats/pam-codec/sample/sunflower');
 const groups = ['selectors', 'layers', 'view', 'size', 'export', 'convert'];
@@ -15,10 +16,7 @@ const layouts = [
 const filename = 'SUNFLOWER.PAM';
 
 async function check(engine) {
-  const browser = await engine.launch(engine === chromium ? {
-    ...(process.env.PLAYWRIGHT_CHROMIUM_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {}),
-    args: ['--enable-unsafe-webgpu'],
-  } : {});
+  const browser = await engine.launch(engine === chromium ? chromiumGpuOptions() : {});
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 },
       locale: 'en-US', colorScheme: 'dark', reducedMotion: 'reduce' });
@@ -130,7 +128,12 @@ async function check(engine) {
         engine.name() + ' at ' + width + 'px: ' + what + ' expected ' + expected + 'px, got ' + value + 'px');
       near(load[1], images[1], 'Load on first row');
       near(clearButton[1], images[1], 'Clear on first row');
-      near(sprites[1] - images[1], 44, 'Sprites on second row');
+      // The legacy toolbar wraps at the intrinsic label widths. At 390px
+      // the four controls fit in some host fonts; the document pill is hidden.
+      const firstRow = images[2] + load[2] + clearButton[2] + sprites[2] + 3 * 8;
+      const fits = width <= 920 && firstRow <= innerWidth;
+      near(sprites[1] - images[1], fits ? 0 : 44, 'Sprites follows toolbar wrapping');
+      if (fits) near(sprites[0] - clearButton[0] - clearButton[2], 8, 'Clear-to-Sprites gap');
       assert.equal(await doc.isVisible(), width > 920);
       if (width > 920) await doc.getByText(filename, { exact: true }).waitFor();
       for (const [i, card] of cards.entries()) {

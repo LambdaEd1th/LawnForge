@@ -1,6 +1,7 @@
 // Verify long timelines and persisted playback behavior against a packaged app.
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
+const { chromiumGpuOptions } = require('./web-test-config.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const currentKey = 'ed1ths-pvz-toolkit.pam-playback.v1';
@@ -499,11 +500,7 @@ async function exercise(page) {
 (async () => {
   for (const engine of [chromium, webkit]) {
     if (process.env.NSH_TEST_ENGINE && process.env.NSH_TEST_ENGINE !== engine.name()) continue;
-    const browser = await engine.launch(engine === chromium ? {
-      ...(process.env.PLAYWRIGHT_CHROMIUM_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {}),
-      args: ['--enable-unsafe-webgpu', ...(process.platform === 'linux' && process.env.LIBGL_ALWAYS_SOFTWARE === '1'
-        ? ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : [])],
-    } : {});
+    const browser = await engine.launch(engine === chromium ? chromiumGpuOptions() : {});
     try {
       const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'en-US' });
       const errors = [];

@@ -71,4 +71,16 @@ function baseUrl(value) {
   return url.href;
 }
 
-module.exports = { baseUrl, groups, suitesFor, testEnv };
+function chromiumGpuOptions(env = process.env, platform = process.platform) {
+  const args = ['--enable-unsafe-webgpu'];
+  if (platform === 'linux' && env.LIBGL_ALWAYS_SOFTWARE === '1') {
+    // ANGLE alone can expose an adapter but leave WebGPU screenshots blank.
+    // Run Vulkan on SwiftShader without a native presentation surface too.
+    args.push('--enable-features=Vulkan', '--use-vulkan=swiftshader', '--disable-vulkan-surface',
+      '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader');
+  }
+  const channel = env.PLAYWRIGHT_CHROMIUM_CHANNEL;
+  return channel ? { channel, args } : { args };
+}
+
+module.exports = { baseUrl, chromiumGpuOptions, groups, suitesFor, testEnv };

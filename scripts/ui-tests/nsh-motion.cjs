@@ -1,6 +1,7 @@
 // Observe painted poses, not just whether a component declares a transition.
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
+const { withMotionPage } = require('./motion-page.cjs');
 
 const url = process.env.UI_TEST_URL;
 assert.ok(url, 'Set UI_TEST_URL to the served NSH Web package');
@@ -196,10 +197,11 @@ async function check(engine) {
         page.on('pageerror', error => errors.push(String(error)));
         try {
           page.setDefaultTimeout(10_000);
-          await page.goto(url);
-          await sidebar(page, compact, reduced);
-          await toolDrawer(page, compact, reduced);
-          if (!compact) await settings(page, reduced);
+          await withMotionPage(page, url, async () => {
+            await sidebar(page, compact, reduced);
+            await toolDrawer(page, compact, reduced);
+            if (!compact) await settings(page, reduced);
+          });
           assert.deepEqual(errors, []);
           console.log(`${scenario}: shell and tool drawer passed`);
         } catch (error) {
