@@ -488,7 +488,7 @@ async function bnkMediaLayout(page, h) {
   const close = (actual, expected, description) =>
     assert.ok(Math.abs(actual - expected) <= 1, `${description}: got ${actual}, expected ${expected}`);
   await page.mouse.move(1, 1); // Compare resting action paint, not hover.
-  for (const [width, height] of [[1440, 960], [900, 650], [390, 844]]) {
+  for (const [width, height] of [[1440, 960], [900, 650], [390, 844], [320, 844]]) {
     await page.setViewportSize({ width, height });
     const snapshot = await page.waitForFunction(width => {
       const node = id => document.querySelector(`[data-testid="bnk-${id}"]`);
@@ -499,6 +499,9 @@ async function bnkMediaLayout(page, h) {
       if (!(panel && browser && facts && actions && open && extract && replace && notice && copy)) return false;
       const [p, b, f, a] = [panel, browser, facts, actions].map(rect);
       const equal = (x, y) => Math.abs(x - y) < 1;
+      // The two phone layouts have the same orientation. Wait for NSH
+      // to adopt the new width before measuring the notice again.
+      if (width <= 900 && !equal(rect(node('workspace')).width, width)) return false;
       const ready = width === 1440
         ? p.x > b.x && equal(p.y, b.y) && equal(f.x, a.x)
         : p.y > b.y && equal(p.width, rect(node('panes')).width)
@@ -546,7 +549,10 @@ async function bnkMediaLayout(page, h) {
     // The navigation can take a column even on desktop; comparison is
     // relative to the actual card, not merely the browser's window width.
     const wraps = naturalWidth > copy.width + 0.5;
-    if (width === 390) assert.ok(wraps, `${caption}: notice must allow more than one line`);
+    // At 390px the 322px text area is right at the system font's wrap
+    // threshold. Exercise both line counts away from that boundary too.
+    if (width === 900) assert.ok(!wraps, `${caption}: notice must fit on one line`);
+    if (width === 320) assert.ok(wraps, `${caption}: notice must allow more than one line`);
     close(notice.height, wraps ? 44 : 32, `${caption}: height follows available text width`);
     assert.ok(ink.length > 0 && ink.every(box => box.left >= copy.left - 1 && box.right <= copy.right + 1),
       `${caption}: rendered text must not spill outside the notice`);
