@@ -563,12 +563,11 @@ mod tests {
                 if let Some(buffer) = info.buffer()
                     && let Ok(buffer) = buffer.map_readable()
                 {
-                    samples.lock().unwrap().extend(
-                        buffer
-                            .as_slice()
-                            .chunks_exact(2)
-                            .map(|sample| i16::from_le_bytes([sample[0], sample[1]])),
-                    );
+                    let (frames, _) = buffer.as_slice().as_chunks::<2>();
+                    samples
+                        .lock()
+                        .unwrap()
+                        .extend(frames.iter().copied().map(i16::from_le_bytes));
                 }
                 gst::PadProbeReturn::Ok
             })

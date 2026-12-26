@@ -684,7 +684,8 @@ mod stage {
             let dark = stage.frame(&scene, [71.0, 43.0], 1.0).unwrap();
             assert_eq!(dark.size, [71, 43], "exercise non-aligned row stride");
             assert_eq!(dark.rgba.len(), 71 * 43 * 4);
-            assert!(dark.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255));
+            let (pixels, _) = dark.rgba.as_chunks::<4>();
+            assert!(pixels.iter().all(|pixel| pixel[3] == 255));
             let light = stage
                 .frame(
                     &StageScene {

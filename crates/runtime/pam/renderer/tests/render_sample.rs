@@ -130,10 +130,11 @@ fn gtk_stage_readback_draws_animated_assets_and_responds_to_zoom() {
     );
     stage.image_filter.fill(false);
     let hidden = renderer.frame(&stage, size, 1.0).unwrap();
-    let different = zoomed
-        .rgba
-        .chunks_exact(4)
-        .zip(hidden.rgba.chunks_exact(4))
+    let (zoomed_pixels, _) = zoomed.rgba.as_chunks::<4>();
+    let (hidden_pixels, _) = hidden.rgba.as_chunks::<4>();
+    let different = zoomed_pixels
+        .iter()
+        .zip(hidden_pixels)
         .filter(|(left, right)| left != right)
         .count();
     assert!(

@@ -289,7 +289,9 @@ NSH isolates the test host data, but the toolkit uses its own directory for
 preferences such as window size and toolbar position.
 
 To build and serve the same layout used by GitHub Pages, install Python 3,
-Clang and LLVM's `ar` with WebAssembly target support, then run:
+Clang and LLVM's `ar` with WebAssembly target support. On Linux, install the
+desktop development dependencies above as well: NSH builds a native description
+of the app before packaging it for the Web. Then run:
 
 ```bash
 rustup target add wasm32-unknown-unknown
