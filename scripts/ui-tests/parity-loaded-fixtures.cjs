@@ -59,7 +59,7 @@ async function dropFiles(page, target, files) {
   }
 }
 
-async function openLoadedFixture(page, legacy, slug, { files, testId, oldHost, name }) {
+async function openLoadedFixture(page, legacy, slug, { files, testId, oldHost, name }, closeMenu = 'Close menu') {
   const active = legacy ? page.locator('.tk-tool-slot--active') : page.getByTestId(testId);
   await dropFiles(page, legacy ? active.locator(oldHost) : active, files);
   if (slug === 'rton') {
@@ -67,9 +67,14 @@ async function openLoadedFixture(page, legacy, slug, { files, testId, oldHost, n
     await list.getByText(name, { exact: true }).first().click();
     await (legacy ? page.locator('.virtual-text-line-view')
       : active.locator('[data-testid^="rton-code-editor-"]')).first().waitFor();
-    const close = legacy ? active.getByRole('button', { name: 'Close menu', exact: true }).first()
-      : page.getByTestId('rton-close-files');
-    if (await close.isVisible()) await close.click();
+    if (legacy) {
+      const close = active.getByRole('button', { name: closeMenu, exact: true }).first();
+      if (await close.isVisible()) await close.click();
+    } else {
+      const files = page.getByTestId('rton-file-sheet');
+      if (await files.isVisible()) await page.keyboard.press('Escape');
+      await files.waitFor({ state: 'hidden' });
+    }
   }
   const named = active.getByText(name, { exact: true });
   if (legacy && slug === 'rsb') {

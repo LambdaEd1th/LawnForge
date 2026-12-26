@@ -42,11 +42,19 @@ test("keeps the RTON scrollbars at the native editor edges", async () => {
   });
 
   const track = app.layout(vertical)!;
+  const origin = app.layout(anchor)!;
   await app.drag(vertical, { x: 0, y: 130 });
-  // Vertically dragging far enough unmounts the virtualized first row.
-  await app.waitFor(anchor, { state: "gone" });
+  // NSH recycles row slots and may keep the first line mounted offscreen.
+  // It must leave the viewport, whether or not its slot was recycled.
+  await app.waitUntil(() => {
+    const row = app.layout(anchor);
+    return !row || row.y + row.height <= track.y;
+  });
   await app.drag(vertical, { x: 0, y: 4 - track.height / 2 });
-  await app.waitFor(anchor);
+  await app.waitUntil(() => {
+    const row = app.layout(anchor);
+    return !!row && Math.abs(row.y - origin.y) <= 1;
+  });
 
   const initial = app.layout(anchor);
   expect(!!initial).toBe(true);

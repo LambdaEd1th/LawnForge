@@ -1,4 +1,4 @@
-use nsh_core::{Checked, prelude::*};
+use nsh_core::{Checked, ClipInset, prelude::*};
 use rsb_tool::preview::PreviewAsset;
 
 use super::{
@@ -6,12 +6,62 @@ use super::{
     preview_geometry::{MAX_ZOOM, MIN_ZOOM, Viewport},
     session::{RsbPreview, RsbTab},
 };
-use crate::ui::{Palette, button, card, controls::icon_action, label};
+use crate::{
+    shell::topbar_bottom,
+    ui::{Palette, button, card, controls::icon_action, dialog::toolbar_shade, icon, label},
+};
 
-const CLOSE: &str = "M6 6l12 12M18 6 6 18";
 const COPY: &str = "M8 8h12v12H8zM16 8V4H4v12h4";
 const EXPORT: &str = "M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5";
+const IMAGE: &str = "M4 4h16v16H4zM4 15l5-5 4 4 2-2 5 5M15 8h.01";
 const ZOOM_STEP: f32 = 1.25;
+const VIEWER_WIDTH: f32 = 960.0;
+const VIEWER_HEIGHT: f32 = 720.0;
+
+fn viewer_gutter(narrow: bool) -> f32 {
+    if narrow { 10.0 } else { 24.0 }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct ToolbarOverlap {
+    width: f32,
+    toolbar_bottom: f32,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+impl ToolbarOverlap {
+    fn new(width: f32, height: f32, narrow: bool) -> Self {
+        let inset = viewer_gutter(narrow);
+        let viewer_width = (width - 2.0 * inset).clamp(0.0, VIEWER_WIDTH);
+        let viewer_height = (height - 2.0 * inset).clamp(0.0, VIEWER_HEIGHT);
+        let left = (width - viewer_width) / 2.0;
+        let top = (height - viewer_height) / 2.0;
+        let toolbar_bottom = topbar_bottom(width).min(height);
+        Self {
+            width,
+            toolbar_bottom,
+            left,
+            right: left + viewer_width,
+            top: top.min(toolbar_bottom),
+            bottom: (top + viewer_height).min(toolbar_bottom),
+        }
+    }
+
+    fn overlaps(self) -> bool {
+        self.bottom > self.top && self.right > self.left
+    }
+
+    fn band(self, left: f32, right: f32, top: f32, bottom: f32) -> ClipInset {
+        ClipInset::new()
+            .left(px(left))
+            .right(px(self.width - right))
+            .top(px(top))
+            .bottom(px((self.toolbar_bottom - bottom).max(0.0)))
+    }
+}
 
 pub(crate) fn overlay(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> impl IntoElement {
     when(
@@ -20,41 +70,185 @@ pub(crate) fn overlay(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> impl
     )
 }
 
-fn viewer(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> Modal {
+fn viewer(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> Dialog {
+    let failed = computed(move || {
+        tab.preview
+            .with(|state| matches!(state, Some(RsbPreview::Failed { .. })))
+    });
+    let cold = computed(move || {
+        tab.preview.with(|state| {
+            matches!(
+                state,
+                Some(RsbPreview::Loading {
+                    thumbnail: None,
+                    ..
+                })
+            )
+        })
+    });
+    let overlap = computed(move || {
+        let viewport = window();
+        ToolbarOverlap::new(viewport.width.0, viewport.height.0, narrow.get())
+    });
     nsh_core::element::modal()
         .animation(ModalAnimation::None)
         .on_cancel(move || tab.close_preview())
         .close_on_escape(true)
-        .close_on_backdrop_press(true)
-        .bg(rgba(0x0c1413ad))
-        .items_center()
-        .justify_center()
-        .p(move || px(if narrow.get() { 10.0 } else { 24.0 }))
-        .label("图片预览")
+        .close_on_backdrop_press(false)
+        .bg(rgba(0))
+        .role(move || {
+            if failed.get() {
+                AccessibilityRole::AlertDialog
+            } else {
+                AccessibilityRole::Dialog
+            }
+        })
+        .label(move || {
+            if failed.get() {
+                "纹理预览失败"
+            } else if cold.get() {
+                "正在准备纹理预览"
+            } else {
+                "图片预览"
+            }
+        })
+        .child(preview_backdrop(tab, palette, overlap))
         .child(
-            card(palette, 25.0)
-                .rounded(move || px(if narrow.get() { 20.0 } else { 25.0 }))
-                .test_id("rsb-preview-dialog")
-                .w_full()
-                .h_full()
-                .max_w(px(960.0))
-                .max_h(px(720.0))
-                .overflow_hidden()
-                .shadow_lg()
-                .child(header(tab, palette, narrow))
-                .child(stage(tab, palette, narrow))
-                .child(footer(tab, palette, narrow)),
+            // Keep the old preview's full layout and pointer coordinate
+            // space. Only the portion behind the shell toolbar is clipped.
+            view()
+                .test_id("rsb-preview-paint")
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::BoxNone)
+                .clip_path(move || {
+                    let geometry = overlap.get();
+                    ClipInset::new().top(px(if geometry.overlaps() {
+                        geometry.toolbar_bottom
+                    } else {
+                        0.0
+                    }))
+                })
+                .items_center()
+                .justify_center()
+                .p(move || px(viewer_gutter(narrow.get())))
+                .child(
+                    card(palette, 25.0)
+                        .rounded(move || px(if narrow.get() { 20.0 } else { 25.0 }))
+                        .test_id("rsb-preview-dialog")
+                        .bg(rgb(preview_surface(palette)))
+                        .border_color(rgb(if palette.dark { 0x494b4d } else { 0xe1e3e5 }))
+                        .w_full()
+                        .h_full()
+                        .max_w(px(VIEWER_WIDTH))
+                        .max_h(px(VIEWER_HEIGHT))
+                        .overflow_hidden()
+                        .shadow([preview_shadow(30.0, 100.0, 0.32)])
+                        .child(when(
+                            move || !failed.get(),
+                            move || {
+                                view()
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .child(header(tab, palette, narrow, cold))
+                                    .child(stage(tab, palette, narrow))
+                                    .child(when(
+                                        move || !cold.get(),
+                                        move || footer(tab, palette, narrow),
+                                    ))
+                            },
+                        ))
+                        .child(when(
+                            move || failed.get(),
+                            move || preview_error(tab, palette),
+                        )),
+                ),
         )
 }
 
-fn header(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> View {
+fn preview_backdrop(tab: RsbTab, palette: Palette, overlap: Memo<ToolbarOverlap>) -> View {
+    let scrim = rgba(0x0c1413ad);
+    let tint = if palette.dark {
+        rgb(0x030a12).alpha(0.08)
+    } else {
+        rgb(0x0c1413).alpha(0.16)
+    };
+    let pane_tint = if palette.dark {
+        rgb(0x1f2023).alpha(0.22)
+    } else {
+        rgb(0x0c1413).alpha(0.014)
+    };
     view()
-        .bg(rgb(palette.surface))
+        .test_id("rsb-preview-backdrop")
+        .absolute()
+        .inset_0()
+        .focusable(false)
+        .on_press(move || tab.close_preview())
+        .child(
+            view()
+                .test_id("rsb-preview-scrim")
+                .absolute()
+                .inset_0()
+                .top(move || px(topbar_bottom(window().width.0)))
+                .bg(scrim)
+                .pointer_events(PointerEvents::None),
+        )
+        .child(when(
+            move || !overlap.get().overlaps(),
+            move || toolbar_shade(scrim, tint),
+        ))
+        .child(when(
+            move || overlap.get().overlaps(),
+            move || {
+                // Legacy draws translucent toolbar glass over the preview.
+                // Where a card lay behind that glass, it tinted differently
+                // from the rest of the toolbar. Do not darken the card area
+                // twice, or let the faintly tinted toolbar receive input.
+                type Band = fn(ToolbarOverlap) -> ClipInset;
+                let bands: [(Band, Rgba); 5] = [
+                    (|g| g.band(0.0, g.width, 0.0, g.top), tint),
+                    (|g| g.band(0.0, g.left, g.top, g.bottom), tint),
+                    (|g| g.band(g.right, g.width, g.top, g.bottom), tint),
+                    (|g| g.band(0.0, g.width, g.bottom, g.toolbar_bottom), tint),
+                    (|g| g.band(g.left, g.right, g.top, g.bottom), pane_tint),
+                ];
+                view()
+                    .absolute()
+                    .inset_0()
+                    .pointer_events(PointerEvents::None)
+                    .children(bands.map(|(clip, tint)| {
+                        toolbar_shade(scrim, tint).clip_path(move || clip(overlap.get()))
+                    }))
+            },
+        ))
+}
+
+fn preview_surface(palette: Palette) -> u32 {
+    if palette.dark {
+        palette.control
+    } else {
+        palette.card
+    }
+}
+
+fn preview_shadow(y: f32, blur: f32, alpha: f32) -> BoxShadow {
+    BoxShadow {
+        offset_y: px(y),
+        blur: px(blur),
+        color: rgb(0x06110f).alpha(alpha).into(),
+        ..Default::default()
+    }
+}
+
+fn header(tab: RsbTab, palette: Palette, narrow: Memo<bool>, cold: Memo<bool>) -> View {
+    view()
+        .test_id("rsb-preview-header")
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .gap(px(10.0))
-        .px(move || px(if narrow.get() { 10.0 } else { 14.0 }))
+        .pl(move || px(if narrow.get() { 12.0 } else { 14.0 }))
+        .pr(move || px(if narrow.get() { 10.0 } else { 14.0 }))
         .py(move || px(if narrow.get() { 9.0 } else { 11.0 }))
         .border_b_1()
         .border_color(rgb(palette.border))
@@ -80,14 +274,14 @@ fn header(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> View {
                                 }
                             ),
                         ),
-                        None if matches!(state, RsbPreview::Failed { .. }) => {
-                            (state.name(), "预览未能生成".into())
-                        }
-                        None => (state.name(), "正在准备图片预览".into()),
+                        None => (loading_title(state.name()), "后台解码不会阻塞界面".into()),
                     };
                     Some(
                         view()
                             .gap(px(3.0))
+                            .when(cold.get(), |layout| {
+                                layout.flex_row().items_baseline().gap(px(0.0))
+                            })
                             .child(
                                 label(name.to_owned(), 12.0, 700, palette.ink).number_of_lines(1),
                             )
@@ -96,13 +290,37 @@ fn header(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> View {
                 })),
         )
         .child(
-            icon_action(palette, "关闭预览", CLOSE, move || tab.close_preview())
-                .w(px(32.0))
-                .h(px(32.0))
-                .rounded(px(11.0))
-                .bg(rgb(palette.control))
-                .border_1()
-                .border_color(rgb(palette.border)),
+            button("关闭预览", move || tab.close_preview())
+                .test_id("rsb-preview-close")
+                .focusable(true)
+                .flex_shrink_0()
+                .w(move || px(if cold.get() { 26.0 } else { 32.0 }))
+                .h(move || px(if cold.get() { 24.0 } else { 32.0 }))
+                .rounded(move || px(if cold.get() { 16.0 } else { 11.0 }))
+                .bg(move || {
+                    rgb(if cold.get() && palette.dark {
+                        0x6b6b6b
+                    } else {
+                        palette.control
+                    })
+                })
+                .border(move || px(if cold.get() { 0.0 } else { 1.0 }))
+                .border_color(rgb(palette.border))
+                .focus(move |style| {
+                    style
+                        .outline(px(2.0))
+                        .outline_offset(px(-2.0))
+                        .outline_color(rgb(if palette.dark { 0x9cc9ff } else { 0x1e5fbc }))
+                })
+                .child(dynamic(move || {
+                    label(
+                        "×",
+                        if cold.get() { 16.0 } else { 18.0 },
+                        400,
+                        palette.muted,
+                    )
+                    .line_height(px(22.0))
+                })),
         )
 }
 
@@ -173,21 +391,34 @@ fn stage(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> View {
         .on_responder_release(move |_: &ResponderEvent| drag.set(None))
         .on_responder_terminate(move |_: &ResponderEvent| drag.set(None))
         .child(dynamic(move || {
-            let (uri, name) = tab.preview.with(|preview| {
+            let (uri, name, rendered) = tab.preview.with(|preview| {
                 let image = preview.as_ref()?.image()?;
-                Some((image.asset.url(), image.name.clone()))
+                Some((image.asset.url(), image.name.clone(), image.rendered))
             })?;
             Some(
-                image(uri.to_string())
-                    .test_id("rsb-image-preview")
-                    .label(name)
+                // Keep layout in decoded pixels; apply zoom and pan after
+                // layout so snapping a very thin texture to whole points
+                // does not distort its aspect ratio or make it vanish.
+                view()
                     .absolute()
-                    .left(move || px(frame.get().origin[0]))
-                    .top(move || px(frame.get().origin[1]))
-                    .w(move || px(frame.get().size[0]))
-                    .h(move || px(frame.get().size[1]))
-                    .object_fit(ResizeMode::Contain)
-                    .pointer_events(PointerEvents::None),
+                    .left_0()
+                    .top_0()
+                    .w(px(rendered[0] as f32))
+                    .h(px(rendered[1] as f32))
+                    .translate_x(move || px(frame.get().origin[0]))
+                    .translate_y(move || px(frame.get().origin[1]))
+                    .pointer_events(PointerEvents::None)
+                    .child(
+                        image(uri.to_string())
+                            .test_id("rsb-image-preview")
+                            .label(name)
+                            .w_full()
+                            .h_full()
+                            .origin_top_left()
+                            .scale(move || frame.get().size[0] / rendered[0].max(1) as f32)
+                            .object_fit(ResizeMode::Contain)
+                            .pointer_events(PointerEvents::None),
+                    ),
             )
         }));
     view()
@@ -219,42 +450,132 @@ fn stage(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> View {
                 RsbPreview::Loading {
                     thumbnail: Some(_), ..
                 } => Some(
-                    card(palette, 16.0)
+                    view()
                         .test_id("rsb-preview-loading")
                         .absolute()
                         .right(px(14.0))
                         .top(px(14.0))
-                        .p(px(8.0))
                         .pointer_events(PointerEvents::None)
-                        .child(label("正在加载高分辨率预览", 9.0, 640, palette.muted)),
+                        .child(
+                            card(palette, 999.0)
+                                .test_id("rsb-preview-loading-badge")
+                                .bg(rgb(preview_surface(palette)))
+                                .shadow([preview_shadow(8.0, 24.0, 0.14)])
+                                .flex_row()
+                                .items_center()
+                                .gap(px(7.0))
+                                .h(px(32.0))
+                                .px(px(10.0))
+                                .child(preview_spinner(palette, 14.0))
+                                .child(
+                                    label("正在加载高分辨率预览", 8.0, 400, palette.muted)
+                                        .line_height(px(11.0)),
+                                ),
+                        ),
                 ),
                 RsbPreview::Loading {
-                    thumbnail: None, ..
-                } => Some(
-                    stage_message(palette, "正在准备图片预览", "可以随时关闭".into())
-                        .test_id("rsb-preview-loading"),
-                ),
-                RsbPreview::Failed { message, .. } => Some(
-                    stage_message(palette, "无法预览图片", message)
-                        .test_id("rsb-preview-error")
-                        .role(AccessibilityRole::Alert),
-                ),
+                    thumbnail: None,
+                    name,
+                } => Some(decode_progress(palette, is_ptx(&name))),
+                RsbPreview::Failed { .. } => None,
             }
         }))
         .child(when(available, move || controls(tab, palette, narrow)))
 }
 
-fn stage_message(palette: Palette, title: &'static str, detail: String) -> View {
+fn preview_spinner(palette: Palette, size: f32) -> View {
     view()
+        .test_id("rsb-preview-spinner")
+        .size(px(size))
+        .flex_shrink_0()
+        .rounded_full()
+        .border(px(if size > 14.0 { 3.0 } else { 2.0 }))
+        .border_color(rgb(palette.accent).alpha(0.22))
+        .border_t_color(rgb(palette.accent))
+        .when(!reduce_motion(), |ring| {
+            ring.animation(KeyframeAnimation::new(Keyframes::Spin).duration(750.0))
+        })
+}
+
+fn is_ptx(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("ptx"))
+}
+
+fn loading_title(name: &str) -> &'static str {
+    if is_ptx(name) {
+        "正在准备纹理预览"
+    } else {
+        "正在准备图片预览"
+    }
+}
+
+fn decode_progress(palette: Palette, ptx: bool) -> View {
+    view()
+        .test_id("rsb-preview-loading")
         .absolute()
         .inset_0()
         .items_center()
         .justify_center()
-        .p(px(18.0))
-        .gap(px(6.0))
+        .gap(px(9.0))
         .pointer_events(PointerEvents::None)
-        .child(label(title, 14.0, 690, palette.ink))
-        .child(label(detail, 11.0, 560, palette.muted))
+        .child(preview_spinner(palette, 24.0))
+        .child(
+            label(
+                if ptx {
+                    "正在解码 PTX"
+                } else {
+                    "正在读取资源…"
+                },
+                11.0,
+                700,
+                palette.ink,
+            )
+            .line_height(px(16.0)),
+        )
+        .child(label("可以随时关闭或切换文件", 8.0, 400, palette.faint).line_height(px(11.0)))
+}
+
+fn preview_error(tab: RsbTab, palette: Palette) -> View {
+    let dismiss = element_ref();
+    after_answer(move || dismiss.focus());
+    view()
+        .test_id("rsb-preview-error")
+        .flex_1()
+        .min_h(px(0.0))
+        .items_center()
+        .justify_center()
+        .p(px(34.0))
+        .gap(px(8.0))
+        .child(icon(IMAGE, 0xc96767, 16.0))
+        .child(label("无法预览此纹理", 12.0, 700, palette.ink).line_height(px(16.0)))
+        .child(dynamic(move || match tab.preview.get() {
+            Some(RsbPreview::Failed { message, .. }) => Some(
+                label(message, 9.0, 400, palette.faint)
+                    .line_height(px(14.4))
+                    .text_center()
+                    .role(AccessibilityRole::Alert),
+            ),
+            _ => None,
+        }))
+        .child(
+            button("关闭", move || tab.close_preview())
+                .test_id("rsb-preview-error-dismiss")
+                .element_ref(&dismiss)
+                .focusable(true)
+                .min_w(px(60.0))
+                .h(px(30.0))
+                .mt(px(4.0))
+                .px(px(13.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.control))
+                .focus_visible(move |style| {
+                    style.outline(px(2.0)).outline_color(rgb(palette.accent))
+                })
+                .child(label("关闭", 16.0, 400, palette.ink).line_height(px(22.0))),
+        )
 }
 
 fn controls(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> View {
@@ -269,10 +590,11 @@ fn controls(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> View {
         .child(
             card(palette, 15.0)
                 .test_id("rsb-preview-controls")
-                .bg(rgba((palette.card << 8) | 0xf2))
-                .backdrop_blur(px(20.0))
+                .bg(rgb(palette.card).alpha(0.678))
+                .border_color(rgb(0xdddfe2).alpha(if palette.dark { 0.12 } else { 0.9 }))
+                .backdrop_blur(px(22.0))
                 .backdrop_saturate(1.75)
-                .shadow_md()
+                .shadow([preview_shadow(12.0, 34.0, 0.20)])
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
@@ -301,7 +623,7 @@ fn controls(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> View {
                 ))
                 .child(view().w(px(50.0)).items_center().child(dynamic(move || {
                     label(
-                        format!("{:.0}%", viewport.get().zoom() * 100.0),
+                        format!("{:.0}%", (viewport.get().zoom() * 100.0).round()),
                         10.0,
                         720,
                         palette.ink,
@@ -314,15 +636,27 @@ fn controls(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> View {
                     })
                     .disabled(move || viewport.with(|view| view.zoom() >= MAX_ZOOM)),
                 )
-                .child(view().w(px(1.0)).h(px(20.0)).bg(rgb(palette.border)))
                 .child(
-                    icon_action(palette, "复制纹理到剪贴板", COPY, move || {
-                        tab.copy_current_preview()
-                    })
-                    .w(px(32.0))
-                    .h(px(30.0))
-                    .disabled(move || tab.busy()),
+                    view()
+                        .w(px(1.0))
+                        .h(px(20.0))
+                        .mx(px(1.0))
+                        .bg(rgb(palette.border)),
                 )
+                .child(when(
+                    move || {
+                        tab.preview
+                            .with(|state| matches!(state, Some(RsbPreview::Ready(_))))
+                    },
+                    move || {
+                        icon_action(palette, "复制纹理到剪贴板", COPY, move || {
+                            tab.copy_current_preview()
+                        })
+                        .w(px(32.0))
+                        .h(px(30.0))
+                        .disabled(move || tab.busy())
+                    },
+                ))
                 .child(
                     icon_action(palette, "导出原始尺寸 PNG", EXPORT, move || {
                         tab.export_current_preview()
@@ -391,6 +725,7 @@ fn tool_button(
 
 fn footer(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> View {
     view()
+        .test_id("rsb-preview-footer")
         .h(px(36.0))
         .flex_shrink_0()
         .flex_row()
@@ -400,7 +735,6 @@ fn footer(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> View {
         .px(px(14.0))
         .border_t_1()
         .border_color(rgb(palette.border))
-        .bg(rgb(palette.surface))
         .child(dynamic(move || {
             tab.preview.with(|state| {
                 let image = state.as_ref()?.image()?;

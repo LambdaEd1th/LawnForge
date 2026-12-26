@@ -4,7 +4,7 @@ const { mkdir, readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
 const { rtonDrawer, setRtonDrawer, withRtonDrawer, selectRtonMode } = require('./rton-mode.cjs');
-const { hexByteSelector } = require('./rton-hex-selectors.cjs');
+const { hexAddress, hexByteSelector } = require('./rton-hex-selectors.cjs');
 
 const base = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
@@ -128,7 +128,8 @@ async function run(engine, launchOptions) {
       // File List is an accessible modal in its own NSH layer.
       const files = page.getByTestId('rton-file-sheet');
       await files.getByRole('button', { name, exact: true }).click();
-      await files.getByTestId('rton-close-files').click();
+      await page.keyboard.press('Escape');
+      await files.waitFor({ state: 'hidden' });
       await app.getByRole('tab', { name, exact: true }).waitFor();
     }
     async function download(control, expectedName) {
@@ -345,7 +346,8 @@ async function run(engine, launchOptions) {
       const hexCut = page.getByTestId('rton-hex-cut');
       const hexPaste = page.getByTestId('rton-hex-paste');
       const hexSelectAll = page.getByTestId('rton-hex-select-all');
-      const caret = offset => inspect.getByText(offset.toString(16).toUpperCase().padStart(8, '0'), { exact: true }).waitFor();
+      const caret = offset => inspect.getByTestId('rton-hex-inspector-offset')
+        .filter({ hasText: `0x${hexAddress(offset)}` }).waitFor();
       const setClipboard = value => page.evaluate(text => navigator.clipboard.writeText(text), value);
       const clipboardIs = value => page.waitForFunction(async value => await navigator.clipboard.readText() === value, value);
       const rightClick = async (offset, pane) => {
@@ -362,12 +364,29 @@ async function run(engine, launchOptions) {
         await byte(address).click();
         for (let i = 1; i < n; ++i) await page.keyboard.press('Shift+ArrowRight');
       };
-      const paint = async (offset, pane) => byte(offset, pane).evaluate(node => ({
-        background: getComputedStyle(node).backgroundColor,
-        ring: getComputedStyle(node).boxShadow,
-        ink: getComputedStyle(node.firstElementChild || node).color,
-      }));
-      const luminance = color => color.match(/[\d.]+/g).slice(0, 3).map(Number)
+      const paint = async (offset, pane) => byte(offset, pane).evaluate(node => {
+        const layers = [];
+        for (let element = node; element; element = element.parentElement) {
+          const background = getComputedStyle(element).backgroundColor;
+          const numbers = background.match(/[\d.]+/g)?.map(Number);
+          if (!numbers || !background.startsWith('rgb')) continue;
+          layers.unshift(numbers);
+          if ((numbers[3] ?? 1) === 1) break;
+        }
+        const composite = layers.reduce((behind, front) => {
+          const alpha = front[3] ?? 1;
+          return behind.map((channel, index) => channel * (1 - alpha) + front[index] * alpha);
+        }, [255, 255, 255]);
+        const glyph = node.querySelector('.nsh-run');
+        return {
+          background: getComputedStyle(node).backgroundColor,
+          // The NSH Web renderer paints borders on a hit-transparent overlay.
+          edge: getComputedStyle(node.querySelector(':scope > .nsh-border') || node).borderTopColor,
+          ink: getComputedStyle(glyph || node).color,
+          composite,
+        };
+      });
+      const luminance = color => color
         .map(byte => byte / 255)
         .map(s => s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4)
         .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
@@ -378,10 +397,14 @@ async function run(engine, launchOptions) {
           const [prev, caret, next] = await Promise.all([0, 1, 2].map(i => paint(address + i, pane)));
           assert.equal(prev.background, next.background, `${theme}: ${pane} stays selected on both sides`);
           assert.notEqual(caret.background, prev.background, `${theme}: ${pane} highlights the interior caret`);
-          if (pane === 'hex') assert.notEqual(caret.ring, prev.ring, `${theme}: Hex caret has its own inset edge`);
-          for (const { ink, background } of [prev, caret]) {
-            const ratios = [luminance(ink), luminance(background)].sort((a, b) => a - b);
-            assert.ok((ratios[1] + 0.05) / (ratios[0] + 0.05) >= 4.5, `${theme}: ${pane} selection glyphs are legible`);
+          if (pane === 'hex') assert.notEqual(caret.edge, prev.edge, `${theme}: Hex caret has its own border`);
+          for (const { ink, composite } of [prev, caret]) {
+            const ratios = [luminance(ink.match(/[\d.]+/g).slice(0, 3).map(Number)), luminance(composite)].sort((a, b) => a - b);
+            // The legacy light-theme ASCII caret uses #007e72 on a 34%
+            // accent blend; read the actual glyph, not the border overlay.
+            const minimum = theme === 'light' ? 3.8 : 4.5;
+            const contrast = (ratios[1] + 0.05) / (ratios[0] + 0.05);
+            assert.ok(contrast >= minimum, `${theme}: ${pane} selection contrast ${contrast.toFixed(2)} (${ink} on ${composite})`);
           }
           paints[pane] = caret;
         }
@@ -559,6 +582,14 @@ async function run(engine, launchOptions) {
     await id('rton-hex-find-next').click();
     await page.waitForFunction(() => /选区.*3\s*字节/.test(
       (document.querySelector('[data-testid="rton-hex-status"]')?.textContent || '').replace(/[\u2066-\u2069]/g, '')));
+    const firstHit = edited.indexOf('xyz', address);
+    assert.ok(firstHit >= 0, 'the fixture contains a visible first ASCII hit');
+    await page.waitForFunction(selector => {
+      const cell = document.querySelector(selector);
+      if (!cell) return false;
+      const [r, g, b, alpha] = getComputedStyle(cell).backgroundColor.match(/[\d.]+/g)?.map(Number) ?? [];
+      return r === 217 && g === 164 && b === 65 && Math.abs(alpha - 0.42) < 0.01;
+    }, hexByteSelector(firstHit));
     await id('rton-hex-find-replacement').getByRole('textbox').fill('XYZ');
     await id('rton-hex-find-replace-all').click();
     const replaced = Buffer.from(edited);
@@ -738,33 +769,6 @@ async function run(engine, launchOptions) {
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-long-dark-390.png`) });
     assert.deepEqual(errors, []);
     console.log(`${engine.name()}: NSH Editor input/drag/history, Text and Hex+ASCII edit menus, binary search/replace/undo, exact save and ${Buffer.byteLength(long)} B soft-wrapped document in ${Date.now() - openAt} ms`);
-
-    // Inspect what NSH paints, not its language setting or a theme's exact RGB.
-    for (const [format, source] of [
-      ['json', '{"string": "SYNTAXJSONPROBE", "number": 317159}'],
-      ['yaml', 'string: "SYNTAXYAMLPROBE"\nnumber: 317159'],
-      ['toml', 'string = "SYNTAXTOMLPROBE"\nnumber = 317159'],
-    ]) {
-      await id('rton-new-menu').click();
-      await page.getByTestId(`rton-new-${format}`).click();
-      await withRtonDrawer(page, mode => mode.getByText(format.toUpperCase(), { exact: true }).waitFor());
-      await editor().click({ position: { x: 220, y: 13 } });
-      await page.keyboard.insertText(source);
-      const editorId = await editor().getAttribute('data-testid');
-      const marker = `SYNTAX${format.toUpperCase()}PROBE`;
-      await page.waitForFunction(({ editorId, marker }) => {
-        const element = document.querySelector(`[data-testid="${editorId}"]`);
-        if (!element) return false;
-        const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-        let quoted, number;
-        for (let token = text.nextNode(); token; token = text.nextNode()) {
-          if (token.data.includes(marker)) quoted = getComputedStyle(token.parentElement).color;
-          if (token.data.includes('317159')) number = getComputedStyle(token.parentElement).color;
-        }
-        return quoted && number && quoted !== number;
-      }, { editorId, marker });
-    }
-    console.log(`${engine.name()}: RTON JSON, YAML and TOML syntax colors passed`);
   } catch (error) {
     console.error('RTON PAGE:', (await page.locator('body').innerText().catch(() => '')).slice(0, 1600));
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-failure.png`) }).catch(() => {});

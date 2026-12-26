@@ -1,12 +1,10 @@
 use nsh_base::{SelectItem, SelectValue, SwitchElement, input, switch};
 use nsh_core::prelude::*;
 
-use crate::ui::{
-    Palette, label,
-    select::{SelectAppearance, select_control, select_trigger},
-};
+use crate::ui::{Palette, card, icon, icon_with_stroke, label, select::select_control};
 
 pub(super) fn styled_switch(palette: Palette, title: String) -> SwitchElement {
+    let off: u32 = if palette.dark { 0x94a3b83d } else { 0x334f4c33 };
     switch()
         .accessibility_label(title.clone())
         // Switch places the track before its content; the PAM controls show
@@ -15,35 +13,48 @@ pub(super) fn styled_switch(palette: Palette, title: String) -> SwitchElement {
         .items_center()
         .justify_center()
         .cursor(Cursor::Pointer)
-        .active(|style| style.opacity(0.75))
         .h(px(28.0))
-        .px(px(7.0))
-        .gap(px(5.0))
-        .rounded(px(20.0))
+        .pl(px(8.0))
+        .pr(px(5.0))
+        .gap(px(6.0))
+        .rounded_full()
         .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.control))
+        .border_color(rgb(palette.border).alpha(0.84))
+        .bg(rgb(palette.control).alpha(0.72))
         .track_class(format!(
-            "bg-[#{:06x}] checked:bg-[#{:06x}]",
-            palette.border, palette.accent
+            "bg-[#{off:08x}] checked:bg-[#{:06x}]",
+            palette.accent
         ))
-        .track_style(|style| {
-            style
-                .w(px(28.0))
-                .h(px(16.0))
-                .rounded(px(8.0))
-                .p(px(2.0))
-                .flex_row()
+        .track_style(|s| {
+            s.w(px(30.0))
+                .h(px(18.0))
+                .rounded_full()
+                .p(px(3.0))
+                .transition_colors()
+                .duration(160.0)
+                .style_when(reduce_motion, |s| s.transition_none())
         })
-        .thumb_class("checked:ml-[12px]")
-        .thumb_style(|style| {
-            style
-                .w(px(12.0))
-                .h(px(12.0))
-                .rounded(px(6.0))
+        .thumb_class("checked:translate-x-[12px]")
+        .thumb_style(|s| {
+            s.size(px(12.0))
+                .rounded_full()
                 .bg(rgb(0xffffff))
+                .shadow([BoxShadow {
+                    offset_y: px(2.0),
+                    blur: px(6.0),
+                    color: rgba(0x00000033).into(),
+                    ..Default::default()
+                }])
+                .transition_transform()
+                .duration(180.0)
+                .ease_bezier(0.38, 1.21, 0.22, 1.0)
+                .style_when(reduce_motion, |s| s.transition_none())
         })
-        .child(label(title, 11.0, 550, palette.ink).number_of_lines(1))
+        .child(
+            label(title, 11.0, 700, palette.ink)
+                .line_height(px(13.0))
+                .number_of_lines(1),
+        )
 }
 
 pub(super) fn number_field(
@@ -52,30 +63,77 @@ pub(super) fn number_field(
     value: impl Fn() -> String + 'static,
     commit: impl Fn(&str) + 'static,
 ) -> Input {
-    input()
-        .value(value)
-        .label(title.into())
-        .w(px(48.0))
-        .h(px(32.0))
-        .rounded(px(10.0))
-        .px(px(6.0))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.card))
-        .text_color(rgb(palette.ink))
-        .text_size(px(11.0))
-        .on_submit(commit)
+    inspector_input(palette, title, value, commit)
+        .w(px(54.0))
+        .h(px(40.0))
+        .rounded(px(12.0))
+        .border_color(rgb(palette.faint))
+        .px(px(8.0))
 }
 
-pub(super) fn pam_select_field(palette: Palette, title: String, control: impl IntoElement) -> View {
-    view()
-        .min_w(px(0.0))
-        .gap(px(3.0))
-        .child(label(title, 11.0, 600, palette.muted))
-        .child(control)
+pub(super) enum SelectKind {
+    Speed,
+    Instance,
+    Resource,
 }
 
 pub(super) fn pam_select(
+    palette: Palette,
+    title: String,
+    kind: SelectKind,
+    items: Memo<Vec<SelectItem>>,
+    selected: Memo<Option<SharedString>>,
+    disabled: impl Fn() -> bool + 'static,
+    change: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    let caption = move || {
+        let value = selected.get();
+        items.with(|items| {
+            items
+                .iter()
+                .find(|item| value.as_ref() == Some(&item.value))
+                .map_or_else(|| SharedString::from("—"), |item| item.title.clone())
+        })
+    };
+    let (id, speed) = match kind {
+        SelectKind::Speed => ("pam-speed-select", true),
+        SelectKind::Instance => ("pam-instance-select", false),
+        SelectKind::Resource => ("pam-instance-resource", false),
+    };
+    let trigger = card(palette, 11.0)
+        .test_id(id)
+        .bg(rgb(palette.control))
+        .px(px(10.0))
+        .gap(px(7.0))
+        .flex_row()
+        .items_center()
+        .cursor(Cursor::Pointer)
+        .disabled_style(|s| s.cursor(Cursor::Default))
+        .child(dynamic(move || {
+            label(caption(), if speed { 11.0 } else { 10.0 }, 400, palette.ink)
+                .line_height(px(if speed { 13.0 } else { 12.0 }))
+                .when(!speed, |t| t.flex_1())
+                .truncate()
+        }))
+        .child(icon_with_stroke("m6 9 6 6 6-6", palette.faint, 16.0, 2.0).flex_shrink_0());
+    select_control(palette)
+        .accessibility_label(title)
+        .items(move || items.get())
+        .value(move || SelectValue::from(selected.get()))
+        .disabled(disabled)
+        .popup_style(|style| style.min_w(px(180.0)))
+        .trigger(trigger.h(px(32.0)))
+        .on_change(move |value: &Option<SharedString>| {
+            if let Some(value) = value.as_deref() {
+                change(value);
+            }
+        })
+}
+
+/// The drawer lays out each field at the width of its current value, not
+/// at the size of the playback/inspector controls. An empty picker keeps
+/// just the caret; a long value can shrink only at the edge of the group.
+pub(super) fn drawer_select(
     palette: Palette,
     title: String,
     id: &'static str,
@@ -84,32 +142,56 @@ pub(super) fn pam_select(
     disabled: impl Fn() -> bool + 'static,
     change: impl Fn(&str) + 'static,
 ) -> impl IntoElement {
+    let caption = computed(move || {
+        let current = selected.get();
+        items.with(|options| {
+            options
+                .iter()
+                .find(|item| current.as_ref() == Some(&item.value))
+                .map_or_else(|| SharedString::from(""), |item| item.title.clone())
+        })
+    });
     select_control(palette)
         .accessibility_label(title)
         .items(move || items.get())
         .value(move || SelectValue::from(selected.get()))
         .disabled(disabled)
         .popup_style(|style| style.min_w(px(180.0)))
-        .trigger(
-            select_trigger(palette, SelectAppearance::Compact, move || {
-                let value = selected.get();
-                items.with(|items| {
-                    items
-                        .iter()
-                        .find(|item| value.as_ref() == Some(&item.value))
-                        .map_or_else(|| SharedString::from("—"), |item| item.title.clone())
-                })
-            })
-            .test_id(id)
-            .h(px(32.0))
-            // Leave room for values such as 0.25x in the 65px speed control.
-            .gap(px(4.0)),
-        )
+        .trigger(drawer_select_trigger(palette, id, move || caption.get()))
         .on_change(move |value: &Option<SharedString>| {
             if let Some(value) = value.as_deref() {
                 change(value);
             }
         })
+}
+
+pub(super) fn drawer_select_trigger(
+    palette: Palette,
+    id: &'static str,
+    caption: impl Fn() -> SharedString + 'static,
+) -> View {
+    card(palette, 16.0)
+        .test_id(id)
+        .h(px(32.0))
+        .min_w(px(45.0))
+        .max_w(percentage(1.0))
+        .px(px(10.0))
+        .gap(px(7.0))
+        .rounded_full()
+        .bg(rgb(palette.control))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .cursor(Cursor::Pointer)
+        .hover(move |style| style.bg(rgb(palette.control_hover)))
+        .disabled_style(|style| style.cursor(Cursor::Default))
+        .child(dynamic(move || {
+            label(caption(), 11.0, 650, palette.ink)
+                .line_height(px(11.0))
+                .flex_shrink(1.0)
+                .truncate()
+        }))
+        .child(icon("m6 9 6 6 6-6", palette.muted, 16.0).flex_shrink_0())
 }
 
 /// Keep local text while typing, but commit a single document edit on Enter

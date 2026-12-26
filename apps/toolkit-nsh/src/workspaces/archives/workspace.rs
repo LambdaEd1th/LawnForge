@@ -69,6 +69,7 @@ pub(super) enum Dialog {
 pub(crate) struct Workspace {
     pub(super) kind: Kind,
     pub(super) io: FileIo,
+    pub(super) processing: Signal<bool>,
     pub(super) drawer: ToolDrawer,
     pub(super) tabs: Signal<Vec<Tab>>,
     pub(super) active: Signal<Option<Tab>>,
@@ -93,6 +94,7 @@ impl Workspace {
             kind,
             handoff,
             io: FileIo::new(),
+            processing: signal(false),
             drawer: ToolDrawer::new(),
             tabs,
             active: signal(None),
@@ -146,18 +148,26 @@ impl Workspace {
     fn open(self, files: Vec<Input>) {
         if files.is_empty()
             || self.dialog.get_untracked().is_some()
-            || !self.begin("Open", format!("正在打开 {}…", self.kind.label()))
+            || !self.begin("Open", format!("正在读取并索引 {}…", self.kind.label()))
         {
             return;
         }
         self.io.task(async move {
             let mut opened = 0;
+            let mut opened_notice = None;
             let mut errors = Vec::new();
             match self.kind {
                 Kind::Pak => {
                     for file in files {
                         match io::open_pak(file).await {
                             Ok(doc) => {
+                                if let Data::Pak(archive) = &doc.data {
+                                    opened_notice = Some(format!(
+                                        "已打开 {} · {} 个条目",
+                                        doc.name,
+                                        archive.len()
+                                    ));
+                                }
                                 self.append(doc);
                                 opened += 1;
                             }
@@ -167,6 +177,14 @@ impl Workspace {
                 }
                 Kind::Dzip => match io::open_dzip(files).await {
                     Ok(doc) => {
+                        if let Data::Dzip(draft) = &doc.data {
+                            opened_notice = Some(format!(
+                                "已打开 {} · {} 个文件 · {} 个分卷",
+                                doc.name,
+                                draft.entries.len(),
+                                draft.options.volumes,
+                            ));
+                        }
                         self.append(doc);
                         opened += 1;
                     }
@@ -174,9 +192,13 @@ impl Workspace {
                 },
             }
             batch(|| {
-                self.io.busy.set(false);
+                self.end_processing();
                 let status = if errors.is_empty() {
-                    (format!("已打开 {opened} 个归档。"), Tone::Normal)
+                    let message = if opened == 1 { opened_notice } else { None };
+                    (
+                        message.unwrap_or_else(|| format!("已打开 {opened} 个归档。")),
+                        Tone::Normal,
+                    )
                 } else if opened == 0 {
                     (errors.join("；"), Tone::Error)
                 } else {
@@ -539,11 +561,21 @@ impl Workspace {
     }
 
     fn begin(self, action: &'static str, message: impl Into<String>) -> bool {
-        if !self.io.begin(message) {
-            return false;
-        }
-        self.log_action(action, "started", Tone::Normal);
-        true
+        batch(|| {
+            if !self.io.begin(message) {
+                return false;
+            }
+            // FileIo also marks the system picker busy. It is not processing
+            // an archive yet and should not paint the processing indicator.
+            self.processing.set(true);
+            self.log_action(action, "started", Tone::Normal);
+            true
+        })
+    }
+
+    fn end_processing(self) {
+        self.processing.set(false);
+        self.io.busy.set(false);
     }
 
     // Keep exportable log text separate from UI notices, which can contain
@@ -578,7 +610,7 @@ impl Workspace {
 
     fn finish(self, action: &'static str, result: Result<Option<String>, String>, tone: Tone) {
         batch(|| {
-            self.io.busy.set(false);
+            self.end_processing();
             match result {
                 Ok(Some(message)) => {
                     self.log_action(action, "succeeded", tone);

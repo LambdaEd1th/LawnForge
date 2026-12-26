@@ -1,5 +1,5 @@
 //! Shared frame and NSH editor mount for the two animation tools.
-use nsh_base::{SelectItem, editor};
+use nsh_base::editor;
 use nsh_core::{keymap::Keystroke, prelude::*};
 
 use crate::{
@@ -7,14 +7,15 @@ use crate::{
     file_io::with_drop,
     ui::editor::editor_styles,
     ui::workspace as ui,
-    ui::{
-        Palette, button, card, dialog::dialog_layer, form::select_field_with_disabled, icon, label,
-    },
+    ui::{Palette, button, card, dialog::dialog_layer, icon, label},
 };
 
 pub(super) const PLUS: &str = "M12 5v14M5 12h14";
-pub(super) const TRASH: &str = "M4 6h16m-13 0 1 14h8l1-14m-8 0V3h6v3";
-pub(super) const IMAGE: &str = "M4 4h16v16H4V4Zm0 13 5-5 4 3 3-4 4 4M9 8h.01";
+pub(super) const TRASH: &str = "M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5";
+pub(super) const IMAGE: &str = "M4 5h16v14H4zM8 10a2 2 0 1 0 0-4M4 16l5-5 4 4 2-2 5 5";
+pub(super) const FORMAT: &str = "M5 4h14v16H5zM8 8h8M8 12h8M8 16h5";
+pub(super) const CODE: &str = "M8 9l-4 3 4 3M16 9l4 3-4 3M14 5l-4 14";
+pub(super) const DOWNLOAD: &str = "M12 3v12M7 10l5 5 5-5M5 20h14";
 const CHECK: &str = "m4 12 5 5 11-11";
 const WARNING: &str = "M12 4 3 20h18L12 4Zm0 6v4m0 3h.01";
 pub(super) const NEXT: &str = "m9 6 6 6-6 6";
@@ -25,20 +26,24 @@ pub(super) const VERSIONS: [(&str, &str); 3] = [
     ("phone64", "Mobile · 64-bit"),
 ];
 
-pub(super) struct Page<D: Model> {
+pub(super) struct Page<D: Model, F> {
     pub test_id: &'static str,
     pub drop_hint: &'static str,
     pub status_id: &'static str,
     pub discard_id: &'static str,
     pub empty: fn(Workspace<D>, Palette) -> View,
-    pub loaded: fn(Workspace<D>, Tab<D>, Memo<bool>) -> View,
+    pub loaded: F,
 }
 
-pub(super) fn page<D: Model>(
+/// The animation tools use the insets of the drawerless Dioxus workspaces.
+pub(super) fn page_in_frame<
+    D: Model,
+    F: Fn(Workspace<D>, Tab<D>, Memo<bool>) -> View + Copy + 'static,
+>(
     state: Workspace<D>,
     shown: Memo<bool>,
     width: Memo<f32>,
-    spec: Page<D>,
+    spec: Page<D, F>,
 ) -> View {
     let Page {
         test_id,
@@ -50,6 +55,8 @@ pub(super) fn page<D: Model>(
     } = spec;
     let narrow = computed(move || width.get() <= 760.0);
     let panel = ui::workspace_card(Palette::current(), state.io, drop_hint)
+        .test_id("animation-workspace-card")
+        .rounded(px(24.0))
         .border_color(move || rgb(Palette::current().border))
         .bg(move || rgb(Palette::current().card))
         .child(when(
@@ -82,9 +89,9 @@ pub(super) fn page<D: Model>(
         .child(
             view()
                 .absolute()
-                .left(px(12.0))
-                .right(px(12.0))
-                .bottom(px(7.0))
+                .left(px(6.0))
+                .right(px(6.0))
+                .bottom(px(9.0))
                 .pointer_events(PointerEvents::None)
                 .when(D::FORMAT == "XML", |v| v.items_end())
                 .when(D::FORMAT == "JSON", |v| v.items_center())
@@ -93,16 +100,9 @@ pub(super) fn page<D: Model>(
                     ui::status(state.io, Palette::current()).test_id(status_id)
                 })),
         );
-    let page = view()
-        .flex_1()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
+    let page = ui::drawerless_frame()
         .overflow_hidden()
         .accessibility_elements_hidden(move || !shown.get())
-        .gap(px(9.0))
-        .py(px(10.0))
-        .pl(move || px(if narrow.get() { 8.0 } else { 12.0 }))
-        .pr(move || px(if narrow.get() { 8.0 } else { 12.0 }))
         .style_with(move |style| {
             if shown.get() {
                 style.flex().flex_col()
@@ -168,7 +168,7 @@ fn tabs<D: Model>(state: Workspace<D>, palette: Palette, width: f32) -> View {
                         width,
                         name.clone(),
                         state.active.get() == Some(tab),
-                        tab.unsaved(),
+                        tab.unsaved().then_some(ui::TabChange::Pending),
                         move || state.activate(tab),
                         move || state.request_close(tab),
                     )
@@ -189,7 +189,7 @@ fn discard<D: Model>(
     tab: Tab<D>,
     palette: Palette,
     id: &'static str,
-) -> Modal {
+) -> Dialog {
     dialog_layer("放弃未保存的更改？", move || {
         state.discard.set(None)
     })
@@ -250,54 +250,94 @@ pub(super) fn source<D: Model>(
         revert,
     } = spec;
     let blocked = move || state.io.busy.get() || !tab.draft_changed();
+    let particle = language == "xml";
+    let inset = if particle { 13.0 } else { 12.0 };
     panel(Palette::current(), 15.0)
         .test_id(id)
-        .h(move || {
-            px(if narrow.get() {
-                366.0
-            } else if language == "xml" {
-                (window().height.0 - 603.0).clamp(300.0, 600.0)
+        .bg(move || {
+            let palette = Palette::current();
+            if particle {
+                rgb(palette.strong_surface()).alpha(0.68)
             } else {
-                382.0
-            })
+                rgb(palette.tool_surface()).alpha(0.80)
+            }
+        })
+        .when(!particle, |v| {
+            v.h(move || px(if narrow.get() { 366.0 } else { 382.0 }))
         })
         .flex_shrink_0()
-        .p(px(12.0))
-        .gap(px(8.0))
+        .p(px(inset))
+        .gap(px(if particle { 10.0 } else { 8.0 }))
         .child(dynamic(move || {
             let palette = Palette::current();
+            let row = !narrow.get();
             view()
-                .gap(px(6.0))
+                .when(particle, |v| v.test_id("particle-source-heading"))
+                .gap(px(if particle { 12.0 } else { 6.0 }))
                 .flex_shrink_0()
-                .when(!narrow.get(), |v| {
-                    v.flex_row().items_center().justify_between()
-                })
+                .when(row, |v| v.flex_row().items_center().justify_between())
                 .child(
                     view()
                         .min_w(px(0.0))
                         .gap(px(3.0))
-                        .child(ui::kicker(palette, "SOURCE"))
-                        .child(label(title, 14.0, 695, palette.ink))
-                        .child(label(hint, 10.0, 530, palette.muted)),
+                        .when(particle, |v| v.h(px(51.0)).justify_center())
+                        .child(if particle {
+                            particle_eyebrow(palette, "SOURCE")
+                        } else {
+                            ui::kicker(palette, "SOURCE")
+                        })
+                        .child(label(
+                            title,
+                            if particle { 12.0 } else { 14.0 },
+                            if particle { 600 } else { 695 },
+                            palette.ink,
+                        ))
+                        .child(label(
+                            hint,
+                            if particle { 9.0 } else { 10.0 },
+                            if particle { 400 } else { 530 },
+                            palette.muted,
+                        )),
                 )
                 .child(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(if particle { 8.0 } else { 6.0 }))
+                        .when(particle && !row, |v| v.w_full().justify_end())
                         .flex_wrap()
-                        .child(
-                            tab.draft_changed()
-                                .then(|| label("未应用", 10.0, 620, palette.warning)),
-                        )
+                        .child(tab.draft_changed().then(|| {
+                            if particle {
+                                view()
+                                    .rounded_full()
+                                    .bg(rgb(0xe5ad46).alpha(0.12))
+                                    .px(px(7.0))
+                                    .py(px(4.0))
+                                    .child(label("未应用", 8.0, 800, 0xe5ad46))
+                            } else {
+                                view().child(label("未应用", 10.0, 620, palette.warning))
+                            }
+                        }))
                         .child(revert.then(|| {
                             ui::action(palette, "还原", None, false, move || state.revert(tab))
                                 .disabled(blocked)
                         }))
                         .child(
-                            ui::action(palette, apply, Some(CHECK), true, move || state.apply(tab))
-                                .disabled(blocked)
-                                .test_id("animation-apply-source"),
+                            (if particle {
+                                particle_action(
+                                    palette,
+                                    apply,
+                                    Some(CHECK),
+                                    move || tab.draft_changed(),
+                                    move || state.apply(tab),
+                                )
+                            } else {
+                                ui::action(palette, apply, Some(CHECK), true, move || {
+                                    state.apply(tab)
+                                })
+                            })
+                            .disabled(blocked)
+                            .test_id("animation-apply-source"),
                         ),
                 )
         }))
@@ -306,13 +346,21 @@ pub(super) fn source<D: Model>(
                 .flex_1()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .rounded(px(9.0))
+                .rounded(px(if particle { 12.0 } else { 9.0 }))
                 .overflow_hidden()
-                .px(px(8.0))
-                .py(px(5.0))
+                .px(px(if particle { 15.0 } else { 8.0 }))
+                .py(px(if particle { 13.0 } else { 5.0 }))
                 .border_1()
-                .border_color(move || rgb(Palette::current().border))
+                .border_color(move || {
+                    rgb(if particle {
+                        Palette::current().faint
+                    } else {
+                        Palette::current().border
+                    })
+                })
+                .when(particle, |v| v.bg(move || rgb(Palette::current().card)))
                 .test_id("animation-code")
+                .focusable(false)
                 .child(
                     editor()
                         .component_ref(&tab.editor)
@@ -326,8 +374,8 @@ pub(super) fn source<D: Model>(
                         .auto_close(false)
                         .auto_indent(false)
                         .highlighting(false)
-                        .font_size(Points(11.0))
-                        .line_height(Points(17.0))
+                        .font_size(Points(if particle { 10.0 } else { 11.0 }))
+                        .line_height(Points(if particle { 16.5 } else { 17.0 }))
                         .read_only(move || state.io.busy.get())
                         .styles(move || editor_styles(Palette::current()))
                         .on_change(move |value: &SharedString| tab.draft.set(value.clone()))
@@ -336,65 +384,67 @@ pub(super) fn source<D: Model>(
         )
 }
 
+pub(super) fn particle_eyebrow(palette: Palette, title: &'static str) -> Text {
+    label(title, 8.0, 850, palette.accent_text)
+        .line_height(px(10.0))
+        .letter_spacing(px(1.12))
+}
+
+pub(super) fn particle_action(
+    palette: Palette,
+    title: &'static str,
+    path: Option<&'static str>,
+    strong: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    let ink = move || {
+        if strong() {
+            palette.accent_text
+        } else {
+            palette.ink
+        }
+    };
+    button(title, press)
+        .focusable(true)
+        .flex_shrink_0()
+        .h(px(34.0))
+        .px(px(14.0))
+        .gap(px(7.0))
+        .rounded(px(11.0))
+        .border_1()
+        .border_color(move || {
+            if strong() {
+                rgb(palette.accent).alpha(0.55)
+            } else {
+                rgb(palette.border)
+            }
+        })
+        .bg(move || {
+            if strong() {
+                rgb(palette.accent_soft)
+            } else {
+                rgb(palette.strong_surface()).alpha(0.84)
+            }
+        })
+        .hover(move |s| {
+            s.bg(rgb(palette.accent_soft))
+                .border_color(rgb(palette.accent).alpha(0.48))
+        })
+        .disabled_style(|s| s.opacity(0.42))
+        .child(path.map(|path| dynamic(move || icon(path, ink(), 17.0))))
+        .child(
+            label(title, 9.0, 760, palette.ink)
+                .text_color(move || rgb(ink()))
+                .number_of_lines(1),
+        )
+}
+
 pub(super) fn panel(palette: Palette, radius: f32) -> View {
     card(palette, radius)
         .min_h(px(0.0))
         .min_w(px(0.0))
         .overflow_hidden()
-        .bg(move || rgb(Palette::current().surface))
         .border_color(move || rgb(Palette::current().border))
-}
-
-pub(super) fn metrics(
-    palette: Palette,
-    narrow: bool,
-    values: [(&'static str, String, &'static str); 4],
-) -> View {
-    let row = |range: std::ops::Range<usize>| {
-        view()
-            .flex_row()
-            .gap(px(8.0))
-            .children(values[range].iter().map(|(title, value, glyph)| {
-                ui::metric(palette, title, value.clone(), Some(glyph), false).h(px(51.0))
-            }))
-    };
-    if narrow {
-        view().gap(px(7.0)).child(row(0..2)).child(row(2..4))
-    } else {
-        row(0..4)
-    }
-}
-
-pub(super) fn identity(
-    palette: Palette,
-    mark: &'static str,
-    title: String,
-    subtitle: String,
-    narrow: bool,
-) -> View {
-    view()
-        .flex_row()
-        .min_w(px(0.0))
-        .items_center()
-        .gap(px(10.0))
-        .child((!narrow || mark != "REANIM").then(|| {
-            card(palette, 11.0)
-                .min_h(px(if mark == "REANIM" { 34.0 } else { 42.0 }))
-                .px(px(8.0))
-                .items_center()
-                .justify_center()
-                .bg(rgb(palette.accent_soft))
-                .border_color(rgba((palette.accent << 8) | 0x4a))
-                .child(ui::kicker(palette, mark))
-        }))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap(px(3.0))
-                .child(label(title, 15.0, 705, palette.ink).number_of_lines(1))
-                .child(label(subtitle, 10.0, 535, palette.muted).number_of_lines(1)),
-        )
 }
 
 pub(super) fn symbol_button(
@@ -415,53 +465,4 @@ pub(super) fn symbol_button(
         .hover(move |style| style.bg(rgb(palette.control_hover)))
         .disabled_style(|style| style.opacity(0.38))
         .child(icon(glyph, palette.ink, 13.0))
-}
-
-pub(super) fn heading(
-    palette: Palette,
-    eyebrow: &'static str,
-    title: impl Into<SharedString>,
-    right: impl IntoElement,
-) -> View {
-    view()
-        .flex_row()
-        .gap(px(7.0))
-        .items_center()
-        .justify_between()
-        .flex_shrink_0()
-        .p(px(10.0))
-        .child(
-            view()
-                .min_w(px(0.0))
-                .flex_1()
-                .gap(px(3.0))
-                .child(ui::kicker(palette, eyebrow))
-                .child(label(title, 13.0, 710, palette.ink).number_of_lines(1)),
-        )
-        .child(right)
-}
-
-pub(super) fn select_field(
-    palette: Palette,
-    name: &'static str,
-    options: &'static [(&'static str, &'static str)],
-    value: impl Fn() -> &'static str + Copy + 'static,
-    disabled: impl Fn() -> bool + Copy + 'static,
-    change: impl Fn(&str) + 'static,
-) -> View {
-    select_field_with_disabled(
-        palette,
-        name,
-        move || value().to_owned(),
-        options
-            .iter()
-            .map(|(key, title)| SelectItem::new(*key, *title))
-            .collect(),
-        disabled,
-        move |value| change(&value),
-    )
-}
-
-pub(super) fn empty_mark(palette: Palette, glyph: &'static str) -> View {
-    ui::badge(palette, glyph, 84.0)
 }

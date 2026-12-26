@@ -50,16 +50,11 @@ pub(super) fn pick_manifest(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn pick_manifest(mut imports: Imports) -> Result<Option<Import>, String> {
-    use nsh_core::file_dialog::{FileFilter, OpenDialog};
     use rsb_tool::resources::{MAX_MANIFEST_BYTES, parse_external_manifest};
     use std::io::Read as _;
 
-    let dialog =
-        OpenDialog::files().filter(FileFilter::new("资源清单", ["rton", "newton", "json"]));
-    let Some(path) = pick_paths(dialog)
-        .await?
-        .and_then(|paths| paths.into_iter().next())
-    else {
+    let dialog = FileDialog::new().filter(FileFilter::new("资源清单", ["rton", "newton", "json"]));
+    let Some(path) = dialog.open_file().await? else {
         return Ok(None);
     };
     blocking(move || {

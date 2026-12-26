@@ -11,6 +11,7 @@ pub(super) struct Job {
     kind: ExportKind,
     cancelled: Arc<AtomicBool>,
     cancellable: bool,
+    progress_visible: bool,
     #[cfg(target_arch = "wasm32")]
     notify: Rc<RefCell<Option<futures_channel::oneshot::Sender<()>>>>,
 }
@@ -73,6 +74,29 @@ impl PamWorkspace {
         })
     }
 
+    pub(in crate::workspaces::pam) fn export_progress(self) -> Option<&'static str> {
+        self.export.with(|job| {
+            let job = job.as_ref().filter(|job| job.progress_visible)?;
+            Some(match job.kind {
+                ExportKind::Png => "Png",
+                ExportKind::Apng => "Apng",
+                ExportKind::Webp => "Webp",
+                ExportKind::Json => "Json",
+                ExportKind::Yaml => "Yaml",
+                ExportKind::Toml => "Toml",
+                ExportKind::Pam => "Pam",
+                ExportKind::ImagesZip => "ImagesZip",
+            })
+        })
+    }
+
+    pub(in crate::workspaces::pam) fn export_cancel_requested(self) -> bool {
+        self.export.with(|job| {
+            job.as_ref()
+                .is_some_and(|job| job.cancelled.load(Ordering::Relaxed))
+        })
+    }
+
     pub(in crate::workspaces::pam) fn cancel_export(self) {
         self.export.update(|job| {
             if let Some(job) = job.as_mut().filter(|job| job.cancellable) {
@@ -85,6 +109,9 @@ impl PamWorkspace {
         self.export.update(|job| {
             if let Some(job) = job {
                 job.cancellable = can_cancel;
+                // On desktop the first cancellable phase starts after the
+                // native file picker. Keep progress visible through writing.
+                job.progress_visible |= can_cancel;
             }
         });
     }
@@ -169,6 +196,7 @@ impl PamWorkspace {
             kind,
             cancelled: cancelled.clone(),
             cancellable: cfg!(target_arch = "wasm32"),
+            progress_visible: cfg!(target_arch = "wasm32"),
             #[cfg(target_arch = "wasm32")]
             notify: Rc::new(RefCell::new(Some(notify))),
         }));
@@ -213,10 +241,12 @@ impl PamWorkspace {
         request: ExportRequest,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Outcome, String> {
-        use nsh_core::file_dialog::{FileFilter, SaveDialog};
-
         let filter = FileFilter::new(format_name(request.kind), [extension(request.kind)]);
-        let Some(path) = pick_save_path(SaveDialog::new().file_name(name).filter(filter)).await?
+        let Some(path) = FileDialog::new()
+            .file_name(name)
+            .filter(filter)
+            .save_file()
+            .await?
         else {
             return Ok(Outcome::Dismissed);
         };

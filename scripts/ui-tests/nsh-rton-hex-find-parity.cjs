@@ -107,7 +107,7 @@ async function check(engine) {
     await (await picking).setFiles({ name: filename, mimeType: 'application/octet-stream', buffer: binary });
     const files = page.getByTestId('rton-file-sheet');
     await files.getByRole('button', { name: filename, exact: true }).click();
-    await files.getByTestId('rton-close-files').click();
+    await page.keyboard.press('Escape');
     await files.waitFor({ state: 'hidden' });
 
     const grid = workspace.getByTestId('rton-hex-grid');

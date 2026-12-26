@@ -155,7 +155,7 @@ pub(super) fn selected_encoding(key: &str) -> TextureEncoding {
         .map_or(TextureEncoding::Metadata, |(encoding, _, _)| *encoding)
 }
 
-pub(super) fn import_dialog(tab: RsbTab, palette: Palette, draft: &ImportDraft) -> Modal {
+pub(super) fn import_dialog(tab: RsbTab, palette: Palette, draft: &ImportDraft) -> Dialog {
     let count = draft.files.len();
     let title = if let [file] = draft.files.as_slice() {
         file.name.clone()
@@ -277,7 +277,7 @@ fn error(tab: RsbTab, palette: Palette) -> impl IntoElement {
     })
 }
 
-pub(super) fn attributes_dialog(tab: RsbTab, palette: Palette, draft: AttributesDialog) -> Modal {
+pub(super) fn attributes_dialog(tab: RsbTab, palette: Palette, draft: AttributesDialog) -> Dialog {
     let adding = matches!(draft.target, AttributesTarget::Add { .. });
     let encoding = matches!(
         draft.target,

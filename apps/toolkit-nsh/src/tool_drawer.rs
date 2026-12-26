@@ -1,9 +1,12 @@
 //! The floating tool panel shared by tool workspaces.
-use nsh_core::{LayoutCurve, LayoutTransition, animation::Easing, keymap::Keystroke, prelude::*};
+use nsh_core::{
+    LayoutCurve, LayoutTransition, animation::Easing, element::LinkedSignal, keymap::Keystroke,
+    prelude::*,
+};
 
 use crate::{
     preferences,
-    ui::{Palette, button, card, icon_with_stroke, label},
+    ui::{Palette, animated_presence, button, card, icon_with_stroke, label},
 };
 
 // The circles are the three hollow knobs of the legacy toolbar glyph.
@@ -273,7 +276,7 @@ struct HandleDrag {
 
 #[derive(Clone, Copy)]
 struct DrawerMotion {
-    present: Signal<bool>,
+    present: LinkedSignal<bool>,
     slide: AnimatedValue,
     opacity: AnimatedValue,
 }
@@ -283,7 +286,10 @@ impl DrawerMotion {
         let opened = drawer.open.get_untracked();
         let value = if opened { 1.0 } else { 0.0 };
         let motion = Self {
-            present: signal(opened),
+            present: animated_presence(
+                move || drawer.open.get(),
+                move || drawer.dismiss_requested.get(),
+            ),
             slide: animated_value(value),
             opacity: animated_value(value),
         };
@@ -302,7 +308,7 @@ impl DrawerMotion {
             });
             // File pickers and workspace actions close the drawer by changing
             // `open` directly. Don't leave a retiring modal over their new UI.
-            let exiting = !opened && drawer.dismiss_requested.get_untracked();
+            let exiting = !opened && drawer.dismiss_requested.get();
             if docked && opened != was_open && !reduced && (opened || exiting) {
                 drawer.content.animate_layout(LayoutTransition::new(
                     LayoutCurve::bezier(0.38, 1.21, 0.22, 1.0),
@@ -311,13 +317,11 @@ impl DrawerMotion {
             }
             let target = if opened { 1.0 } else { 0.0 };
             if opened {
-                drawer.dismiss_requested.set(false);
-                motion.present.set(true);
+                drawer.dismiss_requested.replace(false);
             }
             if reduced || (!opened && !exiting) {
                 motion.slide.set(target);
                 motion.opacity.set(target);
-                motion.present.set(opened);
                 if exiting {
                     drawer.finish_dismiss();
                 }
@@ -351,10 +355,9 @@ impl DrawerMotion {
 #[derive(Clone, Copy)]
 pub(crate) struct ToolDrawer {
     pub open: Signal<bool>,
-    dismiss_requested: Signal<bool>,
+    dismiss_requested: Stored<bool>,
     position: HandlePosition,
     handle: ElementRef,
-    close_button: ElementRef,
     content: ElementRef,
     owner: Owner,
 }
@@ -363,11 +366,10 @@ impl ToolDrawer {
     pub(crate) fn new() -> Self {
         Self {
             open: signal(false),
-            dismiss_requested: signal(false),
+            dismiss_requested: stored(false),
             position: use_context::<HandlePosition>()
                 .unwrap_or_else(|| HandlePosition(signal(None))),
             handle: element_ref(),
-            close_button: element_ref(),
             content: element_ref(),
             owner: Owner::current(),
         }
@@ -399,14 +401,12 @@ impl ToolDrawer {
         if !self.open.get_untracked() {
             return;
         }
-        batch(|| {
-            self.dismiss_requested.set(true);
-            self.open.set(false);
-        });
+        self.dismiss_requested.replace(true);
+        self.open.set(false);
     }
 
     fn finish_dismiss(self) {
-        self.dismiss_requested.set(false);
+        self.dismiss_requested.replace(false);
         self.owner.run(|| {
             after_answer(move || {
                 if !self.open.get_untracked() {
@@ -480,7 +480,9 @@ impl ToolDrawer {
                     .child(
                         button("", move || self.dismiss())
                             .label(move || SharedString::from(nsh_core::t!("toolbar-collapse")))
-                            .element_ref(&self.close_button)
+                            // First tab stop: NSH focuses it on presentation.
+                            // A delayed on_open focus would undo a quick Tab
+                            // or a nested dialog's focus restoration.
                             .test_id("tool-drawer-close")
                             .focusable(true)
                             .flex_shrink_0()
@@ -513,7 +515,7 @@ impl ToolDrawer {
         motion: DrawerMotion,
         surface: impl Fn() -> DrawerSurface + Copy + 'static,
         actions: impl IntoElement,
-    ) -> Modal {
+    ) -> Dialog {
         #[cfg(target_arch = "wasm32")]
         let _tab_scope = {
             let (notify, escape) = futures_channel::oneshot::channel();
@@ -546,7 +548,6 @@ impl ToolDrawer {
             // finished sliding out. Its panel handles Escape during that time.
             .close_on_escape(false)
             .on_cancel(move || self.dismiss())
-            .on_open(move || self.close_button.focus())
             .child(when(
                 move || self.open.get(),
                 move || {

@@ -61,7 +61,8 @@ async function run(engine) {
       await (await pending).setFiles({ name, mimeType: 'application/json', buffer: Buffer.from(text) });
       await id('rton-files').getByRole('button', { name, exact: true }).click();
       await tab(name).waitFor();
-      await id('rton-close-files').click();
+      await page.keyboard.press('Escape');
+      await id('rton-file-sheet').waitFor({ state: 'hidden' });
       await editor().waitFor();
     };
     const inspect = async label => {
@@ -69,7 +70,7 @@ async function run(engine) {
       await toolbar.getByRole('button', { name: label, exact: true }).click();
       await sheet.getByTestId('rton-inspector-index-tab').click();
       await index.waitFor();
-      await index.getByTestId('rton-index-count').waitFor();
+      await index.getByRole('textbox', { name: 'Search', exact: true, disabled: false }).waitFor();
       await toolbar.waitFor({ state: 'hidden' });
     };
     const closeInspector = async () => {
@@ -90,7 +91,9 @@ async function run(engine) {
     await inspect('Validate');
     const mountedSearch = await query().elementHandle();
     await query().fill('nested.leaves[0]');
-    await result('deep token').getByText('$.nested.leaves[0]', { exact: true }).waitFor();
+    // The restored path column can paint an ellipsis. Its action still
+    // exposes the entire path as its accessible name.
+    await result('deep token').and(index.getByRole('button', { name: '$.nested.leaves[0]', exact: true })).waitFor();
     assert.ok(await query().evaluate((node, previous) => node === previous, mountedSearch), 'live results do not remount the query input');
     await query().fill('does_not_exist');
     await summary('No matches').waitFor();
@@ -103,7 +106,7 @@ async function run(engine) {
     await load('many.json', JSON.stringify(Object.fromEntries(
       Array.from({ length: 320 }, (_, number) => [`entry${number}`, 'only_other']),
     )));
-    await inspect('Inspector');
+    await inspect('Inspector sections');
     assert.equal(await query().inputValue(), '', 'search text belongs to its document tab');
     const rows = index.getByTestId('rton-index-rows');
     const lastRow = rows.getByRole('button', { name: 'entry319', exact: true });
@@ -123,10 +126,10 @@ async function run(engine) {
     await tab('inspected.json').click();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-sidebar"]')?.getBoundingClientRect().width === 280);
-    await inspect('Inspector');
+    await inspect('Inspector sections');
     assert.equal(await query().inputValue(), 'SECOND_UNIQUE');
-    const hit = result('second_unique');
-    await hit.getByText('$.dup', { exact: true }).waitFor();
+    const hit = result('second_unique').and(index.getByRole('button', { name: '$.dup', exact: true }));
+    await hit.waitFor();
     if (screenshots) {
       await mkdir(screenshots, { recursive: true });
       await page.screenshot({ path: resolve(screenshots, `nsh-${engine.name()}-rton-inspector-mobile.png`), animations: 'disabled' });
@@ -135,7 +138,7 @@ async function run(engine) {
     const input = await sink.elementHandle();
     const origin = await sink.boundingBox();
     assert.ok(origin, 'the source editor caret is mounted');
-    const target = hit.and(index.getByRole('button', { name: '$.dup', exact: true }));
+    const target = hit;
     await target.click();
     // NSH positions its hidden input at the actual editor caret, even when
     // the Inspector holds keyboard focus. The final Save proves the exact column.

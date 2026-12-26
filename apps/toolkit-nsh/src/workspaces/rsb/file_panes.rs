@@ -805,7 +805,7 @@ fn inspector_surface(palette: Palette) -> u32 {
     }
 }
 
-pub(super) fn properties_dialog(tab: RsbTab, palette: Palette) -> Modal {
+pub(super) fn properties_dialog(tab: RsbTab, palette: Palette) -> Dialog {
     dialog_layer("归档属性", move || tab.show_file_properties.set(false)).child(
         card(palette, 16.0)
             .w_full()

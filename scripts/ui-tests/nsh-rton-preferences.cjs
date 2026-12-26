@@ -59,7 +59,8 @@ async function controls(page) {
     if (!first) await drawer(true);
     await choose(first ? empty : action('rton-open'), name, data);
     await sheet.getByRole('button', { name, exact: true }).click();
-    await sheet.getByTestId('rton-close-files').click();
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'hidden' });
     await tab(name).waitFor();
   };
   const handoff = async (name, marker) => {

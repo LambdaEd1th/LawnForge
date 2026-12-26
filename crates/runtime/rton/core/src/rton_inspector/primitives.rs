@@ -114,10 +114,14 @@ pub(crate) fn decode_utf8(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).to_string()
 }
 
+pub(crate) const STRING_PREVIEW_CHARS: usize = 96;
+
 pub(crate) fn trim_preview(text: &str) -> String {
-    const LIMIT: usize = 96;
     let mut chars = text.chars();
-    let preview = chars.by_ref().take(LIMIT).collect::<String>();
+    let preview = chars
+        .by_ref()
+        .take(STRING_PREVIEW_CHARS)
+        .collect::<String>();
     if chars.next().is_some() {
         format!("{preview}...")
     } else {

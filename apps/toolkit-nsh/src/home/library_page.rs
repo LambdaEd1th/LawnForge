@@ -1,9 +1,13 @@
+use super::kicker;
 use nsh_core::prelude::*;
+use nsh_core::{
+    ColorStop, Gradient, GradientKind, GradientSize, PropertyValue, StyleKey, element::Style,
+};
 
 use crate::{
     i18n::I18n,
     library_registry::{LIBRARIES, LibraryDescriptor},
-    ui::{Palette, button, card, label},
+    ui::{Palette, PortalText, button, card, label},
 };
 
 const REPOSITORY: &str = "https://github.com/LambdaEd1th/ed1ths-pvz-toolkit";
@@ -46,25 +50,11 @@ impl Layout {
 }
 
 pub(crate) fn page(palette: Palette, i18n: I18n, content_width: f32, window_width: f32) -> Scroll {
-    // Below the sidebar breakpoint, legacy Libraries uses the full viewport.
-    // The NSH shell already removes the horizontal inset at 720px and below.
-    let layout = Layout::new(
-        if window_width <= 1200.0 {
-            window_width
-        } else {
-            content_width
-        },
-        window_width,
-    );
+    let layout = Layout::new(content_width, window_width);
     scroll()
         .test_id("toolkit-libraries")
         .flex_1()
         .min_h(px(0.0))
-        .mx(px(if window_width > 720.0 && window_width <= 1200.0 {
-            -12.0
-        } else {
-            0.0
-        }))
         .child(
             view()
                 .w_full()
@@ -97,8 +87,38 @@ fn strong_surface(palette: Palette, alpha: u32) -> AdaptiveColor {
     .into()
 }
 
-fn kicker(palette: Palette, value: String) -> Text {
-    label(value.to_uppercase(), 11.0, 800, palette.accent_text).letter_spacing(px(1.43))
+fn library_shadow(palette: Palette, elevated: bool) -> Vec<BoxShadow> {
+    let shadow = |y, blur, spread, color| BoxShadow {
+        offset_y: px(y),
+        blur: px(blur),
+        spread: px(spread),
+        color,
+        ..Default::default()
+    };
+    let ink = rgb(if palette.dark { 0x000000 } else { 0x141a26 });
+    let edge = if palette.dark {
+        rgb(0xffffff).alpha(0.08)
+    } else {
+        ink.alpha(0.06)
+    };
+    let mut layers = vec![
+        shadow(0.0, 0.0, 1.0, edge.into()),
+        shadow(
+            1.0,
+            2.0,
+            0.0,
+            ink.alpha(if palette.dark { 0.30 } else { 0.06 }).into(),
+        ),
+    ];
+    if elevated {
+        layers.push(shadow(
+            4.0,
+            12.0,
+            -4.0,
+            ink.alpha(if palette.dark { 0.40 } else { 0.16 }).into(),
+        ));
+    }
+    layers
 }
 
 fn external(name: String, url: &'static str) -> View {
@@ -116,10 +136,35 @@ fn hero(palette: Palette, i18n: I18n, layout: Layout) -> View {
     let sky = if palette.dark { 0x6dbeff } else { 0x0075b1 };
     let link = i18n.t("libraries-toolkit-github");
     let link_ink = if palette.dark { 0x17181a } else { 0xffffff };
+    let flare = rgb(palette.accent_soft);
+    let gradient = Gradient {
+        kind: GradientKind::Radial {
+            circle: true,
+            size: GradientSize::FarthestCorner,
+            x: percentage(0.82),
+            y: percentage(0.18),
+        },
+        stops: vec![
+            ColorStop {
+                color: flare.into(),
+                position: Some(percentage(0.0).into()),
+            },
+            ColorStop {
+                color: flare.alpha(0.0).into(),
+                position: Some(percentage(0.35).into()),
+            },
+        ],
+        repeating: false,
+    };
+    let background = Style::default().with(
+        StyleKey::BackgroundImage,
+        PropertyValue::Gradients(vec![gradient].into()),
+    );
     card(palette, if layout.narrow { 24.0 } else { 30.0 })
         .test_id("toolkit-libraries-hero")
         .bg(strong_surface(palette, 235))
-        .shadow_sm()
+        .inline_style(background)
+        .shadow(library_shadow(palette, true))
         .overflow_hidden()
         .px(px(padding))
         .py(px(if layout.narrow { 26.0 } else { padding }))
@@ -127,32 +172,16 @@ fn hero(palette: Palette, i18n: I18n, layout: Layout) -> View {
         .when(!layout.stacked_hero, |v| v.flex_row().items_center())
         .child(
             view()
-                .absolute()
-                .top(px(if layout.narrow {
-                    -38.0
-                } else {
-                    -layout.frame * 0.25
-                }))
-                .right(px(-layout.frame * 0.145))
-                .w(px(layout.frame * 0.65))
-                .h(px(layout.frame * 0.65))
-                .pointer_events(PointerEvents::None)
-                .bg_radial()
-                .gradient_from(rgb(palette.accent_soft))
-                .gradient_to(rgba(palette.accent_soft << 8))
-                .gradient_to_position(percentage(0.65)),
-        )
-        .child(
-            view()
+                .test_id("toolkit-libraries-hero-glow")
                 .absolute()
                 .right(px(-90.0))
                 .bottom(px(-150.0))
                 .w(px(330.0))
                 .h(px(330.0))
+                .rounded_full()
                 .pointer_events(PointerEvents::None)
-                .bg_radial()
-                .gradient_from(rgba((sky << 8) | 20))
-                .gradient_to(rgba(sky << 8)),
+                .bg(rgb(sky).alpha(0.08))
+                .blur(px(20.0)),
         )
         .child(
             view()
@@ -169,12 +198,14 @@ fn hero(palette: Palette, i18n: I18n, layout: Layout) -> View {
                     .role(AccessibilityRole::Header)
                     .accessibility_level(1)
                     .line_height(px(layout.title_size * 1.08))
+                    .max_w(px(670.0))
                     .letter_spacing(px(-layout.title_size * 0.045))
                     .mt(px(10.0)),
                 )
                 .child(
                     label(i18n.t("libraries-intro"), 13.0, 400, palette.muted)
                         .line_height(px(22.75))
+                        .max_w(px(660.0))
                         .mt(px(16.0)),
                 )
                 .child(
@@ -231,7 +262,7 @@ fn summary(palette: Palette, i18n: I18n, layout: Layout) -> View {
                     .px(px(15.0))
                     .py(px(10.0))
                     .bg(strong_surface(palette, 194))
-                    .shadow_sm()
+                    .shadow(library_shadow(palette, false))
                     .when(row, |v| v.flex_1().justify_center().gap(px(4.0)))
                     .when(!row, |v| v.flex_row().items_center().gap(px(14.0)))
                     .child(
@@ -255,6 +286,7 @@ fn format_section(palette: Palette, i18n: I18n, layout: Layout) -> View {
         &[("count", LIBRARIES.len().to_string())],
     );
     view()
+        .test_id("toolkit-libraries-catalog")
         .mt(px(34.0))
         .child(
             view()
@@ -268,7 +300,8 @@ fn format_section(palette: Palette, i18n: I18n, layout: Layout) -> View {
                         .gap(px(7.0))
                         .child(kicker(palette, i18n.t("libraries-format-crates")))
                         .child(
-                            label(i18n.t("libraries-section-title"), 23.0, 830, palette.ink)
+                            PortalText::LibraryTitle
+                                .label(i18n.t("libraries-section-title"), 830, palette.ink)
                                 .letter_spacing(px(-0.575))
                                 .role(AccessibilityRole::Header)
                                 .accessibility_level(2),
@@ -283,7 +316,8 @@ fn format_section(palette: Palette, i18n: I18n, layout: Layout) -> View {
                         .rounded_full()
                         .bg(rgb(palette.accent_soft))
                         .child(
-                            label(count.to_uppercase(), 11.0, 700, palette.accent_text)
+                            PortalText::Caption
+                                .label(count.to_uppercase(), 700, palette.accent_text)
                                 .letter_spacing(px(0.44)),
                         ),
                 ),
@@ -349,18 +383,18 @@ fn library_card(palette: Palette, i18n: I18n, library: LibraryDescriptor, narrow
         .gradient_from(rgba((accent << 8) | 15))
         .gradient_to(rgba(accent << 8))
         .gradient_to_position(percentage(0.46))
-        .shadow_sm()
+        .shadow(library_shadow(palette, false))
         .hover(move |s| {
             s.border_color(rgb(highlight))
-                .shadow_md()
+                .shadow(library_shadow(palette, true))
                 .translate_y(px(-3.0))
         })
         .focus_visible(move |s| {
             s.border_color(rgb(highlight))
                 .outline(px(2.0))
                 .outline_offset(px(2.0))
-                .outline_color(rgb(highlight))
-                .shadow_md()
+                .outline_color(rgb(accent).alpha(0.34))
+                .shadow(library_shadow(palette, true))
                 .translate_y(px(-3.0))
         })
         .child(
@@ -393,6 +427,7 @@ fn library_card(palette: Palette, i18n: I18n, library: LibraryDescriptor, narrow
                         .rounded_full()
                         .child(
                             label(format!("v{}", library.version), 11.0, 700, palette.faint)
+                                .line_height(px(13.0))
                                 .font_family("monospace"),
                         ),
                 ),
@@ -406,10 +441,15 @@ fn library_card(palette: Palette, i18n: I18n, library: LibraryDescriptor, narrow
                 .mt(px(17.0))
                 .child(
                     label(library.name, 14.0, 800, palette.ink)
+                        .line_height(px(17.0))
                         .font_family("monospace")
                         .number_of_lines(1),
                 )
-                .child(label("↗", 15.0, 500, marker).accessibility_elements_hidden(true)),
+                .child(
+                    label("↗", 15.0, 500, marker)
+                        .line_height(px(18.0))
+                        .accessibility_elements_hidden(true),
+                ),
         )
         .child(
             label(
@@ -430,11 +470,15 @@ fn library_card(palette: Palette, i18n: I18n, library: LibraryDescriptor, narrow
                 .gap(px(6.0))
                 .children(library.tags.iter().map(|&tag| {
                     view()
+                        .test_id("toolkit-library-tag")
                         .px(px(8.0))
                         .py(px(5.0))
                         .rounded_full()
-                        .bg(rgb(mix(accent, palette.surface, 10)))
-                        .child(label(tag, 11.0, 750, mix(accent, palette.ink, 72)))
+                        .bg(rgb(mix(accent, palette.control, 10)))
+                        .child(
+                            label(tag, 11.0, 750, mix(accent, palette.ink, 72))
+                                .line_height(px(13.0)),
+                        )
                 })),
         )
 }
@@ -454,6 +498,7 @@ fn mark(size: f32, radius: f32, font: f32, surface: u32, ink: u32) -> View {
 fn principles(palette: Palette, i18n: I18n, narrow: bool) -> View {
     card(palette, 24.0)
         .test_id("toolkit-libraries-principles")
+        .shadow(library_shadow(palette, true))
         .mt(px(22.0))
         .p(px(24.0))
         .when(!narrow, |v| v.flex_row())
@@ -489,6 +534,7 @@ fn principles(palette: Palette, i18n: I18n, narrow: bool) -> View {
                                 800,
                                 palette.ink,
                             )
+                            .line_height(px(15.0))
                             .mt(px(13.0))
                             .role(AccessibilityRole::Header)
                             .accessibility_level(2),
@@ -518,9 +564,11 @@ fn footer(palette: Palette, i18n: I18n, narrow: bool) -> View {
         .px(px(8.0))
         .pt(px(28.0))
         .pb(px(4.0))
-        .child(label(i18n.t("app-name"), 11.0, 750, palette.muted))
+        .child(label(i18n.t("app-name"), 11.0, 750, palette.muted).line_height(px(13.0)))
         .when(!narrow, |v| {
-            v.child(label(i18n.t("libraries-footer"), 11.0, 400, palette.faint))
+            v.child(
+                label(i18n.t("libraries-footer"), 11.0, 400, palette.faint).line_height(px(13.0)),
+            )
         })
-        .child(label("AGPL-3.0-or-later", 11.0, 650, palette.faint))
+        .child(label("AGPL-3.0-or-later", 11.0, 650, palette.faint).line_height(px(13.0)))
 }

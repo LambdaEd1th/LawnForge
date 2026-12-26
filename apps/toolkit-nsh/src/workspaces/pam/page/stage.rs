@@ -3,11 +3,14 @@ use pam_tool::model::Locale;
 
 use crate::{
     i18n::{I18n, pam as tr},
-    ui::{Palette, button, card, icon, label},
+    ui::{
+        Palette, icon, label,
+        workspace::{stage_folder, stage_formats},
+    },
 };
 
 use super::super::stage::Status;
-use super::{FOLDER, PamWorkspace, export};
+use super::{FOLDER, PamWorkspace, drawer};
 
 mod gesture;
 mod interaction;
@@ -23,7 +26,7 @@ pub(super) fn heading(state: PamWorkspace, palette: Palette, locale: Locale) -> 
         .justify_between()
         .border_b_1()
         .border_color(rgb(palette.border))
-        .child(label(tr(locale, "stage"), 11.0, 700, palette.ink))
+        .child(label(tr(locale, "stage"), 10.0, 650, palette.muted))
         .child(dynamic(move || {
             state.active.get().map(|tab| {
                 let (size, fps) = tab
@@ -31,9 +34,9 @@ pub(super) fn heading(state: PamWorkspace, palette: Palette, locale: Locale) -> 
                     .with(|tab| (tab.document.pam.size, tab.document.pam.frame_rate));
                 label(
                     format!("{} × {} · {fps} FPS", size[0], size[1]),
-                    11.0,
-                    500,
-                    palette.muted,
+                    10.0,
+                    400,
+                    palette.faint,
                 )
             })
         }))
@@ -45,6 +48,7 @@ pub(super) fn surface(
     locale: Locale,
     size: Signal<[f32; 2]>,
     loaded: Memo<bool>,
+    width: f32,
 ) -> View {
     let gpu_status = signal(Status::Starting);
     // List regexes, export settings and saved status live on the same tab
@@ -71,54 +75,64 @@ pub(super) fn surface(
                 view()
                     .absolute()
                     .inset_0()
+                    .px(px(28.0))
                     .items_center()
                     .justify_center()
                     .gap(px(9.0))
                     .child(
-                        canvas(move || checkerboard(palette, size.get()))
-                            .absolute()
-                            .inset_0()
-                            .pointer_events(PointerEvents::None),
+                        canvas(move || {
+                            checkerboard(palette.dark, size.get(), nsh_core::element::pixel_ratio())
+                        })
+                        .absolute()
+                        .inset_0()
+                        .test_id("pam-empty-checkerboard")
+                        .pointer_events(PointerEvents::None),
+                    )
+                    .child(stage_folder(view(), palette, 22.0).test_id("pam-empty-stage-icon"))
+                    .child(
+                        label(tr(locale, "drop_title"), 18.0, 600, palette.ink)
+                            .test_id("pam-empty-stage-title")
+                            .line_height(px(21.0))
+                            .letter_spacing(px(-0.36))
+                            .text_center(),
                     )
                     .child(
-                        card(palette, 19.0)
-                            .w(px(56.0))
-                            .h(px(56.0))
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(palette.accent_soft))
-                            .child(icon(FOLDER, palette.accent_text, 22.0)),
-                    )
-                    .child(label(tr(locale, "drop_title"), 17.0, 720, palette.ink).text_center())
-                    .child(
-                        label(tr(locale, "drop_subtitle"), 12.0, 500, palette.muted).text_center(),
-                    )
-                    .child(view().flex_row().gap(px(5.0)).children(
-                        ["PAM", "JSON", "YAML", "TOML"].map(|name| {
-                            card(palette, 9.0)
-                                .px(px(11.0))
-                                .py(px(6.0))
-                                .bg(rgb(palette.control))
-                                .child(label(name, 11.0, 660, palette.muted))
-                        }),
-                    ))
-                    .child(
-                        button(tr(locale, "load"), move || state.open(true))
-                            .h(px(42.0))
-                            .w(px(88.0))
-                            .mt(px(3.0))
-                            .rounded(px(14.0))
-                            .bg(rgb(if palette.dark {
-                                0x4dd2c5
+                        label(
+                            tr(locale, "drop_subtitle"),
+                            12.0,
+                            400,
+                            if palette.dark {
+                                0x94a3b8
                             } else {
-                                palette.accent_text
-                            }))
-                            .shadow_sm()
-                            .focusable(true)
-                            .disabled(move || state.busy.get())
-                            .test_id("pam-load-folder")
-                            .child(icon(FOLDER, 0xffffff, 15.0))
-                            .child(label(tr(locale, "load"), 12.0, 660, 0xffffff)),
+                                palette.muted
+                            },
+                        )
+                        .test_id("pam-empty-stage-subtitle")
+                        .max_w(px(410.0))
+                        .line_height(px(19.2))
+                        .text_center(),
+                    )
+                    .child(
+                        (width > 640.0)
+                            .then(|| stage_formats(palette, "PAM").test_id("pam-empty-formats")),
+                    )
+                    .child(
+                        drawer::action_frame(palette, tr(locale, "load").into(), true, move || {
+                            state.open(true)
+                        })
+                        .h(px(42.0))
+                        .px(px(18.0))
+                        .gap(px(7.0))
+                        .mt(px(5.0))
+                        .rounded(px(14.0))
+                        .disabled(move || state.busy.get())
+                        .test_id("pam-load-folder")
+                        .child(icon(FOLDER, 0xffffff, 16.0))
+                        .child(
+                            label(tr(locale, "load"), 13.0, 750, 0xffffff)
+                                .line_height(px(13.0))
+                                .number_of_lines(1),
+                        ),
                     )
             },
         ))
@@ -149,43 +163,51 @@ pub(super) fn surface(
         ))
         .child(when(
             move || state.drag_over.get(),
-            move || {
-                view()
-                    .absolute()
-                    .inset_0()
-                    .bg(rgba((palette.accent_soft << 8) | 0xee))
-                    .pointer_events(PointerEvents::None)
-                    .items_center()
-                    .justify_center()
-                    .child(label(
-                        tr(locale, "drop_title"),
-                        17.0,
-                        720,
-                        palette.accent_text,
-                    ))
-            },
+            move || crate::ui::workspace::drop_indicator(palette, tr(locale, "drop_title")),
         ))
 }
 
-fn checkerboard(palette: Palette, [width, height]: [f32; 2]) -> Painter {
-    let (a, b) = if palette.dark {
-        (0x17191d, 0x202328)
+fn checkerboard(dark: bool, [width, height]: [f32; 2], pixel_ratio: f32) -> Painter {
+    // The PAM shader uses framebuffer coordinates: ten device pixels per
+    // tile, with its base color at (0, 0), regardless of display scale.
+    let (base, alternate) = if dark {
+        (0x181b20, 0x212327)
     } else {
-        (0xf8fafc, 0xe9eef1)
+        (0xfafafa, 0xf4f4f4)
     };
-    let step = 10;
-    let columns = (width as u32).div_ceil(step);
-    let rows = (height as u32).div_ceil(step);
+    let step = 10.0 / pixel_ratio.max(1.0);
     let mut painter = Painter::new()
-        .fill_color(rgb(a))
+        .fill_color(rgb(base))
         .fill_rect(0.0, 0.0, width, height)
-        .fill_color(rgb(b));
-    for row in 0..rows {
-        for column in (row % 2..columns).step_by(2) {
-            painter = painter.fill_rect((column * step) as f32, (row * step) as f32, 10.0, 10.0);
-        }
+        .fill_color(rgb(alternate))
+        .begin_path();
+    // The odd strips on either axis are alternate; their intersections
+    // cancel. Emit rows + columns rather than a draw command per tile.
+    for column in (1..(width / step).ceil() as usize).step_by(2) {
+        painter = painter.rect(Bounds {
+            origin: Point {
+                x: px(column as f32 * step),
+                y: px(0.0),
+            },
+            size: Size {
+                width: px(step),
+                height: px(height),
+            },
+        });
     }
-    painter
+    for row in (1..(height / step).ceil() as usize).step_by(2) {
+        painter = painter.rect(Bounds {
+            origin: Point {
+                x: px(0.0),
+                y: px(row as f32 * step),
+            },
+            size: Size {
+                width: px(width),
+                height: px(step),
+            },
+        });
+    }
+    painter.fill_with(nsh_core::canvas::FillRule::EvenOdd)
 }
 
 pub(super) fn status_bar(
@@ -247,7 +269,6 @@ pub(super) fn status_bar(
                 .test_id("pam-stage-message")
                 .number_of_lines(1)
         }))
-        .child(export::cancel(state, palette, locale, "pam-export-cancel"))
         .child((width > 640.0).then(|| {
             dynamic(move || {
                 let tab = state.active.get()?;

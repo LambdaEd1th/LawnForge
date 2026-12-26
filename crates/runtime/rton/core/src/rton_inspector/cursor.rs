@@ -1,6 +1,7 @@
 use super::primitives::read_rton_varint;
 use super::types::RtonVarintInfo;
 use crate::ByteRead;
+use std::ops::Range;
 
 pub(crate) struct RtonCursor<'a, B: ByteRead> {
     bytes: &'a B,
@@ -12,17 +13,13 @@ impl<'a, B: ByteRead> RtonCursor<'a, B> {
         Self { bytes, offset }
     }
 
-    pub(crate) fn offset(&self) -> usize {
-        self.offset
-    }
-
     pub(crate) fn read_varint(&mut self, message: &str) -> Result<RtonVarintInfo, String> {
         let value = read_rton_varint(self.bytes, self.offset).ok_or_else(|| message.to_string())?;
         self.offset = value.next_offset;
         Ok(value)
     }
 
-    pub(crate) fn read_vec(&mut self, length: usize) -> Result<Vec<u8>, String> {
+    pub(crate) fn read_range(&mut self, length: usize) -> Result<Range<usize>, String> {
         let end = self
             .offset
             .checked_add(length)
@@ -30,11 +27,8 @@ impl<'a, B: ByteRead> RtonCursor<'a, B> {
         if end > self.bytes.len() {
             return Err("Unexpected end of RTON bytes".to_string());
         }
-        let bytes = self
-            .bytes
-            .range_to_vec(self.offset, end)
-            .ok_or_else(|| "Unexpected end of RTON bytes".to_string())?;
+        let range = self.offset..end;
         self.offset = end;
-        Ok(bytes)
+        Ok(range)
     }
 }

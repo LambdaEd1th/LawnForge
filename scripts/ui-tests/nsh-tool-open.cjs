@@ -209,7 +209,7 @@ async function check(engine) {
     await options.getByRole('option', { name: 'Compiled Text', exact: true }).click();
     await options.waitFor({ state: 'hidden' });
     await id('rsb-open-resource').click();
-    const text = compiled.locator('[data-testid^="compiled-editor-"]:visible');
+    const text = compiled.getByTestId(/^compiled-editor-\d+$/).filter({ visible: true });
     await text.waitFor();
     assert.equal(downloads, 2);
     assert.equal(

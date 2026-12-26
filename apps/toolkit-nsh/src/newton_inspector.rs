@@ -1,33 +1,38 @@
 use newton_manifest::{ResourceGroup, ResourceType, ValidationSeverity};
 use newton_tool::model::{self, ManifestSelection};
-use nsh_base::{SelectItem, input, switch};
+use nsh_base::{SelectItem, SelectValue, input, switch};
 use nsh_core::prelude::*;
 
 use crate::{
-    newton_page::{TRASH, WARNING, chip, pane, pane_heading},
+    newton_page::{TRASH, pane, pane_heading},
     newton_workspace::{NumberField, ResourceNumber, Tab, Workspace, resource, subgroup},
-    ui::{Palette, button, card, form::select_field, icon, label, workspace as ui},
+    ui::{
+        Palette, button, card, icon, label,
+        select::{SelectAppearance, select_caret, select_control, select_trigger_frame},
+    },
 };
 
-pub(super) fn panel(state: Workspace, tab: Tab, palette: Palette, outer_scroll: bool) -> View {
+pub(super) fn panel(state: Workspace, palette: Palette) -> View {
     let fields = view()
-        .gap(px(8.0))
-        .p(px(9.0))
+        .gap(px(9.0))
+        .p(px(10.0))
         .min_w(px(0.0))
         .child(dynamic(move || {
+            let tab = state.active.get()?;
             tab.structure.get();
-            section(palette, "清单").child(numeric(
+            Some(section(palette, "清单").child(numeric(
                 state,
                 tab,
                 palette,
                 NumberField::Slots,
                 "槽位总数",
                 "0",
-            ))
+            )))
         }))
         .child(dynamic(move || {
             // The form's lifetime follows selection/structure, not the document's
             // live revision. Updating a name or path must not remount the input.
+            let tab = state.active.get()?;
             tab.structure.get();
             let group = tab.group.get();
             let selection = tab.selection.get();
@@ -52,7 +57,9 @@ pub(super) fn panel(state: Workspace, tab: Tab, palette: Palette, outer_scroll: 
                 _ => group_fields(state, tab, palette, group, composite),
             })
         }))
-        .child(dynamic(move || validation(tab, palette)));
+        .child(dynamic(move || {
+            state.active.get().map(|tab| validation(tab, palette))
+        }));
     pane(palette)
         .test_id("newton-inspector")
         .child(pane_heading(
@@ -60,21 +67,33 @@ pub(super) fn panel(state: Workspace, tab: Tab, palette: Palette, outer_scroll: 
             "INSPECTOR",
             "属性",
             dynamic(move || {
-                let dirty = tab.modified();
-                chip(palette, if dirty { "已修改" } else { "已保存" }, dirty)
+                let dirty = state.active.get().is_some_and(|tab| tab.modified());
+                view()
                     .test_id("newton-dirty")
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .bg(rgb(palette.accent_soft))
+                    .child(
+                        label(
+                            if dirty { "已修改" } else { "已保存" },
+                            8.0,
+                            800,
+                            palette.accent_text,
+                        )
+                        .line_height(px(11.0)),
+                    )
             }),
         ))
-        .child(if outer_scroll {
-            fields.into_element()
-        } else {
+        .child(
             scroll()
+                .test_id("newton-inspector-scroll")
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
-                .child(fields)
-                .into_element()
-        })
+                .child(fields),
+        )
 }
 
 fn group_fields(
@@ -96,15 +115,23 @@ fn group_fields(
             .unwrap_or_default()
     });
     section(palette, "资源组")
-        .child(chip(
-            palette,
-            if composite {
-                "复合资源组"
-            } else {
-                "简单资源组"
-            },
-            true,
-        ))
+        .child(
+            view()
+                .rounded(px(10.0))
+                .px(px(9.0))
+                .py(px(8.0))
+                .bg(rgb(palette.accent_soft))
+                .child(label(
+                    if composite {
+                        "复合资源组"
+                    } else {
+                        "简单资源组"
+                    },
+                    9.0,
+                    790,
+                    palette.accent_text,
+                )),
+        )
         .child(text_field(
             state,
             palette,
@@ -200,28 +227,12 @@ fn resource_fields(
     let atlas = computed(move || {
         tab.observe(|doc| resource(doc.groups.get(group), index).is_some_and(|item| item.atlas))
     });
-    let types = model::resource_type_options()
-        .into_iter()
-        .map(|(value, title)| SelectItem::new(value, title))
-        .collect();
     view()
-        .gap(px(8.0))
+        .gap(px(9.0))
         .min_w(px(0.0))
         .child(
             section(palette, "资源")
-                .child(select_field(
-                    palette,
-                    "类型",
-                    move || model::resource_type_key(kind.get()).into(),
-                    types,
-                    move |key| {
-                        if !state.io.busy.get_untracked()
-                            && let Some(value) = model::resource_type_from_key(&key)
-                        {
-                            tab.change_type(group, index, value);
-                        }
-                    },
-                ))
+                .child(resource_type_field(palette, kind, state, tab, group, index))
                 .child(numeric(
                     state,
                     tab,
@@ -278,6 +289,51 @@ fn resource_fields(
         )))
 }
 
+fn resource_type_field(
+    palette: Palette,
+    kind: Memo<ResourceType>,
+    state: Workspace,
+    tab: Tab,
+    group: usize,
+    index: usize,
+) -> View {
+    field(palette, "类型").child(
+        select_control(palette)
+            .accessibility_label("类型")
+            .items(
+                model::resource_type_options()
+                    .into_iter()
+                    .map(|(value, title)| SelectItem::new(value, title))
+                    .collect::<Vec<_>>(),
+            )
+            .value(move || SelectValue::from(model::resource_type_key(kind.get())))
+            .disabled(move || state.io.busy.get())
+            // The legacy resource type was a separate choice control, not
+            // an outlined text field. Keep its 32px NSH Select trigger.
+            .trigger(
+                select_trigger_frame(palette, SelectAppearance::Form)
+                    .child(dynamic(move || {
+                        label(
+                            model::resource_type_label(kind.get()),
+                            11.0,
+                            730,
+                            palette.ink,
+                        )
+                        .flex_1()
+                        .truncate()
+                    }))
+                    .child(select_caret(palette)),
+            )
+            .on_change(move |selected: &Option<SharedString>| {
+                if !state.io.busy.get_untracked()
+                    && let Some(value) = selected.as_deref().and_then(model::resource_type_from_key)
+                {
+                    tab.change_type(group, index, value);
+                }
+            }),
+    )
+}
+
 fn geometry(state: Workspace, tab: Tab, palette: Palette, group: usize, index: usize) -> View {
     use ResourceNumber::*;
     section(palette, "图像与图集几何").children(
@@ -291,7 +347,7 @@ fn geometry(state: Workspace, tab: Tab, palette: Palette, group: usize, index: u
         .map(|pair| {
             view()
                 .flex_row()
-                .gap(px(7.0))
+                .gap(px(8.0))
                 .children(pair.map(|(field, title)| {
                     numeric(
                         state,
@@ -313,6 +369,11 @@ fn atlas_switch(
     atlas: Memo<bool>,
     change: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
+    let track = if palette.dark {
+        palette.control
+    } else {
+        palette.card
+    };
     switch()
         .accessibility_label("图集资源")
         .checked(move || atlas.get())
@@ -323,41 +384,40 @@ fn atlas_switch(
         .cursor(Cursor::Pointer)
         .active(|style| style.opacity(0.75))
         .h(px(34.0))
-        .gap(px(8.0))
+        .gap(px(10.0))
         .justify_between()
         .track_class(format!(
-            "bg-[#{:06x}] checked:bg-[#{:06x}]",
-            palette.control_hover, palette.accent
+            "bg-[#{track:06x}] checked:bg-[#{:06x}] border-[#{:06x}] checked:border-[#{:06x}73]",
+            palette.accent, palette.border, palette.accent,
         ))
-        .track_style(|style| {
-            style
-                .w(px(35.0))
-                .h(px(20.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(rgb(palette.border))
-        })
+        .track_style(|style| style.w(px(34.0)).h(px(19.0)).rounded_full().border_1())
         .thumb_class(format!(
-            "left-[3px] checked:left-[18px] bg-[#{:06x}] checked:bg-[#07342f]",
-            palette.faint
+            "left-[3px] checked:left-[18px] bg-[#{:06x}] checked:bg-[#17181a]",
+            palette.muted
         ))
         .thumb_style(|style| {
             style
                 .absolute()
                 .top(px(3.0))
-                .w(px(12.0))
-                .h(px(12.0))
+                .w(px(11.0))
+                .h(px(11.0))
                 .rounded(px(6.0))
         })
-        .child(label("图集资源", 11.0, 630, palette.muted))
+        .child(label("图集资源", 9.0, 730, palette.muted))
 }
 
 fn section(palette: Palette, title: &'static str) -> View {
-    card(palette, 12.0)
-        .min_w(px(0.0))
-        .p(px(9.0))
-        .gap(px(7.0))
-        .child(ui::kicker(palette, title))
+    card(palette, 16.0)
+        .test_id("newton-inspector-section")
+        .bg(rgb(palette.control))
+        .p(px(11.0))
+        .gap(px(8.0))
+        .child(
+            label(title, 8.0, 850, palette.accent_text)
+                .line_height(px(10.5))
+                .letter_spacing(px(0.96))
+                .mb(px(1.0)),
+        )
 }
 
 fn text_field(
@@ -399,7 +459,7 @@ fn numeric(
                     rgb(if invalid() {
                         palette.error
                     } else {
-                        palette.border
+                        palette.faint
                     })
                 })
                 .on_change(move |text: &str| {
@@ -426,10 +486,13 @@ fn numeric(
 }
 
 fn field(palette: Palette, title: &'static str) -> View {
-    view()
-        .min_w(px(0.0))
-        .gap(px(4.0))
-        .child(label(title, 10.0, 630, palette.muted))
+    view().min_w(px(0.0)).gap(px(5.0)).child(
+        label(title, 8.0, 730, palette.muted).line_height(px(if title.is_ascii() {
+            10.0
+        } else {
+            10.5
+        })),
+    )
 }
 
 fn input_box(
@@ -441,19 +504,32 @@ fn input_box(
 ) -> Input {
     input()
         .label(title)
+        .test_id("newton-inspector-input")
         .placeholder(placeholder)
         .value(move || value.get())
         .disabled(move || state.io.busy.get())
         .min_w(px(0.0))
         .w_full()
-        .h(px(34.0))
-        .px(px(8.0))
-        .rounded(px(8.0))
+        .h(px(40.0))
+        .px(px(9.0))
+        .rounded(px(12.0))
         .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.surface))
+        .border_color(rgb(palette.faint))
+        .bg(rgb(palette.card))
         .text_color(rgb(palette.ink))
-        .text_size(px(11.0))
+        .text_size(px(10.0))
+        .font_weight(FontWeight(730))
+        .focus_visible(move |style| {
+            let ink = if palette.dark {
+                palette.accent
+            } else {
+                palette.accent_text
+            };
+            style
+                .outline(px(2.0))
+                .outline_offset(px(1.0))
+                .outline_color(rgb(ink))
+        })
 }
 
 fn delete(
@@ -463,16 +539,21 @@ fn delete(
     clicked: impl Fn() + 'static,
 ) -> View {
     button(title, clicked)
+        .test_id("newton-inspector-delete")
         .focusable(true)
         .h(px(33.0))
-        .rounded(px(9.0))
+        .rounded(px(11.0))
         .border_1()
-        .border_color(rgba((palette.error << 8) | 0x5a))
-        .bg(rgba((palette.error << 8) | 0x15))
-        .hover(|style| style.opacity(0.84))
+        .border_color(rgba(0))
+        .bg(rgb(palette.error).alpha(0.08))
+        .hover(move |style| {
+            style
+                .border_color(rgb(palette.error).alpha(0.30))
+                .bg(rgb(palette.error).alpha(0.14))
+        })
         .disabled(move || state.io.busy.get())
-        .child(icon(TRASH, palette.error, 13.0))
-        .child(label(title, 11.0, 620, palette.error))
+        .child(icon(TRASH, palette.error, 17.0))
+        .child(label(title, 11.0, 760, palette.error).line_height(px(15.0)))
 }
 
 fn validation(tab: Tab, palette: Palette) -> View {
@@ -481,45 +562,92 @@ fn validation(tab: Tab, palette: Palette) -> View {
     let invalid = tab.invalid.with(|fields| fields.len());
     let errors = report.errors().count();
     let warnings = report.warnings().count();
-    let (message, tone) = if invalid > 0 {
-        (format!("{invalid} 个数值字段需要修正"), palette.error)
+    let message = if invalid > 0 {
+        format!("{invalid} 个数值字段需要修正")
     } else if stale {
-        ("内容已变化，需要重新校验".into(), palette.warning)
+        "内容已变化，需要重新校验".into()
     } else if errors + warnings == 0 {
-        ("清单符合规范".into(), palette.accent_text)
+        "清单符合规范".into()
     } else {
-        (
-            format!("{errors} 个错误 · {warnings} 个警告"),
-            if errors > 0 {
-                palette.error
-            } else {
-                palette.warning
-            },
-        )
+        format!("{errors} 个错误 · {warnings} 个警告")
     };
-    section(palette, "校验")
+    let dot = if invalid > 0 || errors > 0 {
+        palette.error
+    } else if stale || warnings > 0 {
+        palette.warning
+    } else {
+        palette.accent
+    };
+    card(palette, 16.0)
         .test_id("newton-validation")
-        .child(label(message, 11.0, 665, tone))
-        .children(report.issues.iter().take(8).map(|issue| {
-            let color = if issue.severity == ValidationSeverity::Error {
-                palette.error
-            } else {
-                palette.warning
-            };
+        .bg(rgb(palette.control))
+        .p(px(11.0))
+        .gap(px(9.0))
+        .child(
             view()
                 .flex_row()
-                .gap(px(6.0))
-                .p(px(6.0))
-                .rounded(px(8.0))
-                .bg(rgb(palette.surface))
-                .child(icon(WARNING, color, 12.0).flex_shrink_0())
+                .justify_between()
+                .items_center()
+                .gap(px(8.0))
                 .child(
                     view()
                         .min_w(px(0.0))
-                        .flex_1()
-                        .gap(px(3.0))
-                        .child(label(issue.path.clone(), 10.0, 640, color))
-                        .child(label(issue.message.clone(), 10.0, 530, palette.muted)),
+                        .gap(px(9.0))
+                        .child(
+                            label("校验", 8.0, 850, palette.accent_text)
+                                .line_height(px(11.0))
+                                .letter_spacing(px(0.96)),
+                        )
+                        .child(label(message, 9.0, 900, palette.ink).line_height(px(12.0))),
                 )
+                .child(
+                    view()
+                        .test_id("newton-validation-dot")
+                        .size(px(8.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(rgb(dot))
+                        .shadow([BoxShadow {
+                            spread: px(4.0),
+                            color: if dot == palette.accent {
+                                rgb(palette.accent_soft)
+                            } else {
+                                rgb(dot).alpha(0.12)
+                            }
+                            .into(),
+                            ..Default::default()
+                        }]),
+                ),
+        )
+        .child((!report.issues.is_empty()).then(|| {
+            view()
+                .gap(px(6.0))
+                .children(report.issues.iter().take(8).map(|issue| {
+                    let color = if issue.severity == ValidationSeverity::Error {
+                        palette.error
+                    } else {
+                        palette.warning
+                    };
+                    view()
+                        .test_id("newton-validation-issue")
+                        .min_w(px(0.0))
+                        .gap(px(2.0))
+                        .px(px(8.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .border_l(px(2.0))
+                        .border_color(rgb(color))
+                        .bg(rgb(color).alpha(0.08))
+                        .child(
+                            label(issue.path.clone(), 8.0, 700, palette.ink)
+                                .line_height(px(12.0))
+                                .selectable(true),
+                        )
+                        .child(
+                            label(issue.message.clone(), 8.0, 400, palette.muted)
+                                .line_height(px(12.0))
+                                .selectable(true),
+                        )
+                }))
         }))
 }

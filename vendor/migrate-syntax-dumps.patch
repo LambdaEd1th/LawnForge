@@ -1,0 +1,292 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -49,0 +50,2 @@
++[workspace]
++
+@@ -118,0 +121,4 @@
++[[bin]]
++name = "postcard-probe"
++path = "src/bin/postcard_probe.rs"
++
+@@ -178,0 +185,5 @@
++[dependencies.postcard]
++version = "=1.2.0"
++default-features = false
++features = ["alloc"]
++
+--- a/src/dumps.rs
++++ b/src/dumps.rs
+@@ -39,0 +40,23 @@
++
++/// Temporary converter: versioned Postcard payload, before optional zlib.
++pub const POSTCARD_MAGIC: &[u8] = b"STPC\x01";
++
++/// Temporary converter: serialize one versioned, optionally compressed payload.
++pub fn to_postcard_dump<T: Serialize>(value: &T, compressed: bool) -> Vec<u8> {
++    let mut raw = POSTCARD_MAGIC.to_vec();
++    raw.extend_from_slice(&postcard::to_allocvec(value).unwrap());
++    if !compressed {
++        return raw;
++    }
++    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
++    encoder.write_all(&raw).unwrap();
++    encoder.finish().unwrap()
++}
++
++/// Temporary converter: inflated bytes from a compressed dump.
++pub fn inflate_dump(input: &[u8]) -> Vec<u8> {
++    use std::io::Read;
++    let mut out = Vec::new();
++    ZlibDecoder::new(input).read_to_end(&mut out).unwrap();
++    out
++}
+@@ -40,0 +64,15 @@
++/// Temporary converter: verify a versioned Postcard payload exactly.
++pub fn from_postcard_dump<T: DeserializeOwned>(input: &[u8], compressed: bool) -> T {
++    let inflated;
++    let raw = if compressed {
++        inflated = inflate_dump(input);
++        &inflated
++    } else {
++        input
++    };
++    let raw = raw.strip_prefix(POSTCARD_MAGIC).expect("STPC schema version");
++    let (data, rest) = postcard::take_from_bytes(raw).unwrap();
++    assert!(rest.is_empty(), "trailing bytes in migrated dump");
++    data
++}
++
+--- a/src/parsing/syntax_set.rs
++++ b/src/parsing/syntax_set.rs
+@@ -469 +469,31 @@
+-        crate::dumps::from_reader(data).expect("data is not corrupt or out of sync with the code")
++        let raw = crate::dumps::inflate_dump(data);
++        if raw.starts_with(crate::dumps::POSTCARD_MAGIC) {
++            crate::dumps::from_postcard_dump(&raw, false)
++        } else {
++            crate::dumps::from_uncompressed_data(&raw)
++                .expect("old data is not corrupt or out of sync with the code")
++        }
++    }
++}
++
++impl SyntaxSet {
++    /// Temporary converter: recursively replace old embedded lazy contexts.
++    pub fn migrate_postcard_contexts(&mut self) -> (usize, usize) {
++        use crate::dumps::{from_postcard_dump, to_postcard_dump};
++        let mut count = 0;
++        let mut context_count = 0;
++        for syntax in &mut self.syntaxes {
++            let old: LazyContexts =
++                crate::dumps::from_reader(&syntax.serialized_lazy_contexts[..]).unwrap();
++            let new = to_postcard_dump(&old, true);
++            let decoded: LazyContexts = from_postcard_dump(&new, true);
++            // Compare entire syntax-local context graph, including index ranges,
++            // flags and pattern text, not just its successful deserialization.
++            assert_eq!(bincode::serialize(&old).unwrap(), bincode::serialize(&decoded).unwrap(),
++                "semantic mismatch in {}", syntax.name);
++            count += 1;
++            context_count += decoded.contexts.len();
++            syntax.serialized_lazy_contexts = new;
++            syntax.lazy_contexts = OnceCell::new();
++        }
++        (count, context_count)
+--- /dev/null
++++ b/src/bin/postcard_probe.rs
+@@ -0,0 +1,196 @@
++//! Release-asset migration proof, intentionally separate from the app's dependency graph.
++
++use serde::{de::DeserializeOwned, Serialize};
++use serde_derive::{Deserialize, Serialize};
++use std::{
++    collections::BTreeMap,
++    env, fs,
++    path::{Path, PathBuf},
++};
++use syntect::{
++    dumps::{from_binary, from_postcard_dump, from_uncompressed_data, to_postcard_dump},
++    highlighting::{Theme, ThemeSet},
++    parsing::{Metadata, ParseState, SyntaxSet},
++};
++
++// Mirrors two-face 0.4.5's narrow serde layout, omitting skipped caches.
++#[derive(Serialize, Deserialize)]
++struct LazyThemes {
++    themes: BTreeMap<String, LazyTheme>,
++}
++#[derive(Serialize, Deserialize)]
++struct LazyTheme {
++    serialized: Vec<u8>,
++}
++
++#[derive(Serialize, Deserialize)]
++struct Acknowledgements {
++    for_syntaxes: Vec<License>,
++    for_themes: Vec<License>,
++}
++#[derive(Serialize, Deserialize)]
++struct License {
++    ty: LicenseType,
++    text: String,
++    rel_path: PathBuf,
++}
++#[derive(Serialize, Deserialize)]
++enum LicenseType {
++    Sublime,
++    Mit,
++    Bsd2Clause,
++    Bsd2ClauseFreeBsd,
++    Unlicense,
++    Bsd3Clause,
++    Apache2,
++    Wtfpl,
++}
++
++const SAMPLES: &[(&str, &str)] = &[
++    ("json", "{\n  \"hello\": [3, false, \"World\"]\n}\n"),
++    (
++        "yaml",
++        "key: \"世界\"\narray: [15, true]\nmultiline: |\n  abc\n  123\n",
++    ),
++    ("toml", "[table]\nstring = \"World\" # C\nvalue = 42\n"),
++    (
++        "js",
++        "const regex = /abc[0-9]/g;\nconsole.log(`Number: ${1 + 2}`);\n",
++    ),
++    ("md", "# Title\n\n```js\nconsole.log(true);\n```\n"),
++    (
++        "html",
++        "<div class=\"title\"><script>let x = 1;</script></div>\n",
++    ),
++    ("css", ".example { color: #abcdef; display: grid; }\n"),
++    ("py", "def greet(name):\n    return f'Hello, {name}'\n"),
++    (
++        "rs",
++        "fn main() {\n    assert_eq!(42, 0x2a); // answer\n}\n",
++    ),
++    (
++        "sh",
++        "set -e\nvar=${APP_NAME:-app}\nprintf '%s\\n' \"$var\"\n",
++    ),
++    ("xml", "<?xml version=\"1.0\"?>\n<p key=\"x\">value</p>\n"),
++    ("cpp", "#include <string>\nint main() { return 0; }\n"),
++    (
++        "ts",
++        "type N = {value: number};\nconst n: N = {value: 3};\n",
++    ),
++    ("go", "package main\nfunc main() {}\n"),
++    ("sql", "SELECT * FROM pets WHERE name = '猫';\n"),
++];
++
++fn parse(set: &SyntaxSet, no_newlines: bool) -> Vec<(String, String, String)> {
++    SAMPLES
++        .iter()
++        .filter_map(|(ext, input)| {
++            let language = set.find_syntax_by_extension(ext)?;
++            let mut state = ParseState::new(language);
++            let mut report = String::new();
++            for line in input.split_inclusive('\n') {
++                let line = if no_newlines {
++                    line.trim_end_matches('\n')
++                } else {
++                    line
++                };
++                report.push_str(&format!("{:?}\n", state.parse_line(line, set).unwrap()));
++            }
++            Some((ext.to_string(), language.name.clone(), report))
++        })
++        .collect()
++}
++
++fn checked<T: Serialize + DeserializeOwned>(value: &T, compressed: bool) -> Vec<u8> {
++    let bytes = to_postcard_dump(value, compressed);
++    let decoded: T = from_postcard_dump(&bytes, compressed);
++    assert_eq!(
++        bincode::serialize(value).unwrap(),
++        bincode::serialize(&decoded).unwrap()
++    );
++    bytes
++}
++
++fn convert_syntaxes(path: &Path, source: &[u8]) -> Vec<u8> {
++    let mut set: SyntaxSet = from_uncompressed_data(source).unwrap();
++    let syntax_names: Vec<_> = set.syntaxes().iter().map(|s| s.name.clone()).collect();
++    let name = path.file_name().unwrap().to_string_lossy();
++    let no_newlines = name.contains("nonewlines") || name.contains("no-newlines");
++    let parse_supported = !name.contains("-onig-") || cfg!(feature = "regex-onig");
++    let expected = parse_supported.then(|| parse(&set, no_newlines));
++    if let Some(expected) = expected.as_ref().filter(|_| name.starts_with("syntaxes-")) {
++        for ext in ["json", "yaml", "toml"] {
++            assert!(expected.iter().any(|(e, _, _)| e == ext), "missing {ext}");
++        }
++    }
++    let (lazy_blocks, context_total) = set.migrate_postcard_contexts();
++    let converted = checked(&set, false);
++    let read: SyntaxSet = from_postcard_dump(&converted, false);
++    let actual = parse_supported.then(|| parse(&read, no_newlines));
++    assert_eq!(expected, actual, "syntax operations diverged in {name}");
++    assert!(read
++        .syntaxes()
++        .iter()
++        .map(|s| &s.name)
++        .eq(syntax_names.iter()));
++    println!("{name}: {lazy_blocks} verified lazy blocks/{context_total} linked contexts, {} exact parse comparisons; {} => {} bytes",
++        actual.map_or(0, |rows| rows.len()), source.len(), converted.len());
++    converted
++}
++
++fn main() {
++    let roots: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
++    assert_eq!(roots.len(), 3, "syntect-source two-face-source output");
++    let out = &roots[2];
++    fs::create_dir_all(out).unwrap();
++    let assets = roots[0].join("assets");
++    let face = roots[1].join("generated");
++    for source in [
++        assets.join("default_newlines.packdump"),
++        assets.join("default_nonewlines.packdump"),
++        face.join("syntaxes-fancy-newlines.bin"),
++        face.join("syntaxes-fancy-no-newlines.bin"),
++        face.join("syntaxes-onig-newlines.bin"),
++        face.join("syntaxes-onig-no-newlines.bin"),
++    ] {
++        let converted = convert_syntaxes(&source, &fs::read(&source).unwrap());
++        fs::write(out.join(source.file_name().unwrap()), converted).unwrap();
++    }
++    let theme = assets.join("default.themedump");
++    let themes: ThemeSet = from_binary(&fs::read(&theme).unwrap());
++    fs::write(out.join(theme.file_name().unwrap()), checked(&themes, true)).unwrap();
++
++    let metadata = assets.join("default_metadata.packdump");
++    let metadata_data: Metadata = from_binary(&fs::read(&metadata).unwrap());
++    fs::write(
++        out.join(metadata.file_name().unwrap()),
++        checked(&metadata_data, true),
++    )
++    .unwrap();
++
++    let lazy = face.join("themes.bin");
++    let mut lazy_themes: LazyThemes = from_uncompressed_data(&fs::read(&lazy).unwrap()).unwrap();
++    for value in lazy_themes.themes.values_mut() {
++        let theme: Theme = from_binary(&value.serialized);
++        value.serialized = checked(&theme, true);
++    }
++    println!(
++        "themes.bin: {} verified nested themes",
++        lazy_themes.themes.len()
++    );
++    fs::write(
++        out.join(lazy.file_name().unwrap()),
++        checked(&lazy_themes, false),
++    )
++    .unwrap();
++
++    let ack = face.join("acknowledgements_full.bin");
++    let ack_data: Acknowledgements = from_binary(&fs::read(&ack).unwrap());
++    println!(
++        "acknowledgements_full.bin: {} syntax licenses and {} theme licenses verified",
++        ack_data.for_syntaxes.len(),
++        ack_data.for_themes.len()
++    );
++    fs::write(out.join(ack.file_name().unwrap()), checked(&ack_data, true)).unwrap();
++}

@@ -66,15 +66,15 @@ impl ByteRead for [u8] {
 
 impl ByteRead for Vec<u8> {
     fn len(&self) -> usize {
-        self.as_slice().len()
+        Vec::len(self)
     }
 
     fn byte_at(&self, offset: usize) -> Option<u8> {
-        self.as_slice().get(offset).copied()
+        self.get(offset).copied()
     }
 
     fn range_to_vec(&self, start: usize, end: usize) -> Option<Vec<u8>> {
-        self.as_slice().get(start..end).map(|bytes| bytes.to_vec())
+        self.get(start..end).map(|bytes| bytes.to_vec())
     }
 }
 

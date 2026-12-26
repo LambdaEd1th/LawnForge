@@ -98,7 +98,7 @@ async function controls(page) {
     await list.waitFor();
   };
   const close = async () => {
-    await id('rton-close-files').click();
+    await page.keyboard.press('Escape');
     await list.waitFor({ state: 'hidden' });
   };
   const selectCount = count => id('rton-files-selection').filter({ hasText: new RegExp(`selected ${count}\\b`, 'i') }).waitFor();
@@ -237,6 +237,82 @@ async function responsiveFileSheet(page) {
   await h.editing('compact_marker_1');
 }
 
+async function dirtyRemoval(page) {
+  const h = await controls(page);
+  const name = 'untitled-1.json';
+  const marker = 'kept_until_discard';
+  const sheet = h.id('rton-file-sheet');
+  const row = h.file(name);
+  const select = row.getByTestId('rton-file-select');
+  const confirm = h.id('rton-files-remove-confirm');
+  const close = 'rton-files-remove-close';
+  const cancel = 'rton-files-remove-cancel';
+  const discard = 'rton-files-remove-discard';
+  const focus = async testId => {
+    try {
+      await page.waitForFunction(id => Boolean(document.activeElement?.closest(`[data-testid="${id}"]`)), testId);
+    } catch (cause) {
+      const active = await page.evaluate(() => document.activeElement?.closest('[data-testid]')?.getAttribute('data-testid'));
+      throw new Error(`Expected confirmation focus on ${testId}, found ${active ?? 'no tested control'}`, { cause });
+    }
+  };
+
+  await h.id('rton-new-menu').click();
+  await h.id('rton-new-json').click();
+  await h.tab(name).waitFor();
+  await h.editor.click({ position: { x: 120, y: 13 } });
+  const modifier = await page.evaluate(() => /Mac/.test(navigator.platform) ? 'Meta' : 'Control');
+  await page.keyboard.press(`${modifier}+a`);
+  await page.keyboard.insertText(`{"value":"${marker}"}`);
+  await h.editing(marker);
+  await h.reopen();
+  await select.click();
+  await h.selectCount(1);
+
+  const openConfirm = async () => {
+    await row.getByTestId('rton-file-remove').click();
+    await confirm.waitFor();
+    await focus(cancel);
+  };
+  await openConfirm();
+  assert.ok(await confirm.evaluate(node => node.closest('[role="alertdialog"][aria-modal="true"]') !== null),
+    'the nested removal warning is an accessible modal');
+
+  // Test both wraps. Tab must never reach the parent File List controls
+  // while the confirmation is open, and its first focused action is safe.
+  for (const [key, target] of [['Tab', discard], ['Tab', close], ['Tab', cancel],
+    ['Shift+Tab', close], ['Shift+Tab', discard], ['Shift+Tab', cancel]]) {
+    await page.keyboard.press(key);
+    await focus(target);
+  }
+
+  const dismissals = [
+    ['Escape', () => page.keyboard.press('Escape')],
+    ['X', () => h.id(close).click()],
+    ['backdrop', () => h.id('rton-files-remove-backdrop').click({ position: { x: 20, y: 20 } })],
+    ['Enter on initial Cancel', () => page.keyboard.press('Enter')],
+  ];
+  for (const [path, dismiss] of dismissals) {
+    await dismiss();
+    await confirm.waitFor({ state: 'hidden' });
+    assert.ok(await sheet.isVisible(), `${path}: the parent File List stays open`);
+    await row.waitFor();
+    assert.ok(await select.isChecked(), `${path}: the row remains selected`);
+    await h.selectCount(1);
+    await h.id('rton-tab-1').waitFor();
+    await h.editing(marker);
+    await openConfirm();
+  }
+
+  await h.id(discard).click();
+  await confirm.waitFor({ state: 'hidden' });
+  await row.waitFor({ state: 'hidden' });
+  await h.id('rton-tab-1').waitFor({ state: 'hidden' });
+  await h.editor.waitFor({ state: 'hidden' });
+  await h.selectCount(0);
+  assert.ok(await sheet.isVisible(), 'discard removes the document without closing the File List');
+}
+
 async function batch(page, directory) {
   await gateBatchWorker(page);
   let downloads = 0;
@@ -256,6 +332,7 @@ async function batch(page, directory) {
   await h.folder('bundle').waitFor();
   await deep.waitFor();
   await keep.waitFor();
+  assert.equal(await h.id('rton-files-batch-status').count(), 0, 'staging files does not add a batch footer');
   assert.equal(await h.id('rton-files').getAttribute('role'), 'tree');
   const selectedTabs = page.getByTestId('rton-workspace').locator('[role="tab"][aria-selected="true"]');
   const activeTabBeforeChecks = await selectedTabs.count();
@@ -341,6 +418,7 @@ async function check(engine, directory) {
     for (const [feature, verify] of [
       ['large recycled list', recycler], ['folder selection, four partial ZIP formats and cancellation', page => batch(page, directory)],
       ['desktop/compact sheet and filtered opening', responsiveFileSheet],
+      ['nested dirty-removal confirmation, safe dismissal and explicit discard', dirtyRemoval],
     ]) {
       const page = await browser.newPage({
         locale: 'en-US', colorScheme: 'dark', viewport: { width: 1440, height: 960 }, acceptDownloads: true,

@@ -26,14 +26,13 @@ if [[ -n ${NSH_DESKTOP_BUNDLE_DIR:-} ]]; then
   bundle="$(cd "$NSH_DESKTOP_BUNDLE_DIR" && pwd -P)"
 else
   bundle="$(mktemp -d "$repo/target/nsh-$platform-package.XXXXXX")"
-  (
-    cd "$repo/apps/toolkit-nsh"
-    # NSH builds its launcher in a separate generated Cargo workspace.
-    # Seed its resolver with the versions already reviewed for the app.
-    install -d .nsh/rust
-    install -m 644 "$repo/Cargo.lock" .nsh/rust/Cargo.lock
-    "${NSH_CLI:-nsh}" package --target "$platform" --app-version "$version" --out "$bundle"
-  )
+  args=(--target "$platform" --app-version "$version" --out "$bundle")
+  # Since NSH 0.11 a macOS app is unsigned by default. Retain the ad hoc
+  # signature expected by the verification step and local distribution.
+  if [[ $platform == macos ]]; then
+    args+=(--sign -)
+  fi
+  bash "$repo/scripts/package-nsh-app.sh" "${args[@]}"
 fi
 
 check_metadata() {

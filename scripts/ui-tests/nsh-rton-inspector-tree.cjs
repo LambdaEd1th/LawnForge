@@ -40,7 +40,8 @@ async function controls(page) {
     await (await pending).setFiles({ name, mimeType: 'application/json', buffer: Buffer.from(value) });
     const files = id('rton-file-sheet');
     await files.getByRole('button', { name, exact: true }).click();
-    await files.getByTestId('rton-close-files').click();
+    await page.keyboard.press('Escape');
+    await files.waitFor({ state: 'hidden' });
     await tab(name).waitFor();
     await editor.waitFor();
   };
@@ -236,7 +237,11 @@ async function testTree(page) {
   const dup = h.row('dup');
   assert.equal(await dup.count(), 2, 'duplicate keys remain separate tree nodes');
   assert.equal(await h.row('leaves').count(), 0, 'only the root starts expanded');
+  const mountedTree = await h.list.elementHandle();
   await h.toggle(h.row('nested'), true);
+  assert.ok(await h.list.evaluate((node, original) => node === original, mountedTree),
+    'an expansion response updates the rows without remounting the native Tree');
+  await mountedTree.dispose();
   await h.toggle(h.row('leaves'), true);
   await h.preview('array_sibling').waitFor();
   await h.toggle(h.row('[0]'), true);
@@ -374,6 +379,7 @@ async function treeKeyboard(page) {
   await leaf.waitFor();
   assert.equal(await h.list.getByRole('treeitem').count(), 3, 'expanding adds only the projected value');
   assert.equal(await item(branch).getAttribute('aria-expanded'), 'true');
+  assert.ok(await h.list.evaluate(node => node === document.activeElement), 'expansion keeps the native Tree focused');
   await page.keyboard.press('ArrowRight');
   await item(leaf).and(h.list.locator('[aria-selected="true"]')).waitFor();
   const input = await h.editor.locator('textarea').elementHandle();

@@ -145,6 +145,11 @@ tools, PAM, RTON, Compiled Text, SMF and Crypt-Data. These events omit source
 paths, keys, seeds, document contents and raw error details; some events include
 only the outer file name. Detailed errors remain visible in the workspace.
 
+In the PAM tool drawer, **Load** opens an animation folder; **Load files**
+opens a selection of individual files. **Clear** closes all open PAM tabs,
+not the files on disk. If any tab has unsaved changes, including a background
+tab, you can cancel to keep the whole session.
+
 The PAM **Images** and **Sprites** panels keep each tab's resource visibility
 and regex queries separate from the document. A query only narrows the list;
 the checkboxes and bulk buttons change what the stage and rendered exports show.
@@ -297,7 +302,8 @@ python3 -m http.server 8097 --bind 127.0.0.1 --directory target/nsh-web-pages
 Open `http://127.0.0.1:8097/ed1ths-pvz-toolkit/`. The build compiles the
 standalone Workers, including the one that scans RSB directories, syncs
 resource definitions, and repacks modified RSG packets. The runtime, Workers
-and assets use relative URLs.
+and assets use relative URLs. The script also verifies that NSH packaged the
+matching [Postcard syntax data](vendor/README.md) for the built-in RTON editor.
 Use a new output directory when building another copy of the site.
 On macOS, if `llvm-ar` is not installed system-wide, pass the one provided by
 `rustup component add llvm-tools`: `$(rustc --print target-libdir)/../bin/llvm-ar`.
@@ -351,6 +357,8 @@ the `NSH_FIXTURE_ROOT` you used) to also capture all 14 workspaces with the
 same sample payloads open in both apps. These comparisons use fresh browser
 contexts and never modify the input files. `NSH_PARITY_LAYOUT=wide-dark`,
 `wide-light`, `narrow-dark` or `narrow-light` optionally selects one layout.
+Use `NSH_PARITY_LOCALE=zh-CN` to compare the Simplified Chinese UI instead
+of the default `en-US`. Use a new output directory for each locale.
 
 For the optional real-archive test, pass two existing RSB files with different
 names. It drops the second file on the Resource Manager, checks that both tabs

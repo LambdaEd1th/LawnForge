@@ -6,11 +6,14 @@ use std::{
     time::Duration,
 };
 
-use nsh_base::{SelectEvent, SelectItem, SelectValue, editor, tab, tabs, toggle};
+use nsh_base::{
+    SelectEntry, SelectEvent, SelectItem, SelectValue, editor, select, tab, tabs, toggle,
+};
 use nsh_core::{
+    EventKind, EventPayload,
     animation::Easing,
-    element::{ElementRef, Style, StyleRefinement, after_answer, element_ref, modal},
-    keymap::Keystroke,
+    element::{ElementRef, Listener, Style, StyleRefinement, after_answer, element_ref, modal},
+    keymap::{Keystroke, When},
     platform::HttpRequest,
     prelude::*,
 };
@@ -20,8 +23,8 @@ use crate::{
     i18n::{self, I18n, LANGUAGES},
     preferences::{self, Preference},
     ui::editor::editor_styles,
-    ui::select::{SelectAppearance, select_caret, select_control, select_trigger_frame},
-    ui::{Palette, button, card, icon, label},
+    ui::select::{SelectAppearance, select_caret, select_trigger_frame},
+    ui::{Palette, button, card, icon, icon_with_stroke, label},
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -38,6 +41,15 @@ pub(crate) fn selected_tab_ink(palette: Palette) -> u32 {
 enum Page {
     General,
     Logs,
+}
+
+impl Page {
+    fn index(self) -> usize {
+        match self {
+            Self::General => 0,
+            Self::Logs => 1,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -66,6 +78,9 @@ pub(crate) struct Settings {
     copied: Signal<bool>,
     update: Signal<Update>,
     close_button: ElementRef,
+    tab_buttons: [ElementRef; 2],
+    focused_tab: Signal<Option<Page>>,
+    pointer_tab_focus: Signal<Option<Page>>,
     tail_buttons: [ElementRef; 4],
     panel_progress: AnimatedValue,
     backdrop_opacity: AnimatedValue,
@@ -82,6 +97,9 @@ impl Settings {
             copied: signal(false),
             update: signal(Update::Idle),
             close_button: element_ref(),
+            tab_buttons: std::array::from_fn(|_| element_ref()),
+            focused_tab: signal(None),
+            pointer_tab_focus: signal(None),
             tail_buttons: std::array::from_fn(|_| element_ref()),
             panel_progress: animated_value(1.0),
             backdrop_opacity: animated_value(1.0),
@@ -118,6 +136,8 @@ impl Settings {
     fn dismiss(self) {
         self.panel_progress.stop();
         self.backdrop_opacity.stop();
+        self.focused_tab.set(None);
+        self.pointer_tab_focus.set(None);
         self.visible.set(false);
         self.focus_after_commit(false, self.trigger);
     }
@@ -171,6 +191,37 @@ impl Settings {
             }
             self.page.set(page);
         });
+    }
+
+    fn focus_clicked_tab(self, page: Page) {
+        self.pointer_tab_focus.set(Some(page));
+        if let Some(previous) = self.focused_tab.get_untracked().filter(|p| *p != page) {
+            // NSH keeps the focused member as the roving stop until its
+            // blur arrives. Let the stock tab release that stop first.
+            self.tab_buttons[previous.index()].blur();
+        } else {
+            self.finish_clicked_tab_focus();
+        }
+    }
+
+    fn tab_blurred(self, page: Page) {
+        if self.focused_tab.get_untracked() == Some(page) {
+            self.focused_tab.set(None);
+        }
+        self.finish_clicked_tab_focus();
+    }
+
+    fn finish_clicked_tab_focus(self) {
+        if let Some(page) = self.pointer_tab_focus.get_untracked() {
+            after_answer(move || {
+                if self.pointer_tab_focus.get_untracked() == Some(page) {
+                    self.pointer_tab_focus.set(None);
+                    if self.visible.get_untracked() && self.page.get_untracked() == page {
+                        self.tab_buttons[page.index()].focus();
+                    }
+                }
+            });
+        }
     }
 
     fn refresh_logs(self) {
@@ -236,6 +287,41 @@ fn capture_tab(binding: &str) -> KeyCapture {
     KeyCapture::keys([Keystroke::parse_with(binding, false).expect("valid Tab binding")])
 }
 
+fn settings_elevation(palette: Palette) -> [BoxShadow; 3] {
+    let [edge, contact, ambient] = if palette.dark {
+        [0xffffff14, 0x00000059, 0x00000073]
+    } else {
+        [0x141a260f, 0x141a261a, 0x141a2638]
+    };
+    [
+        (0.0, 0.0, 1.0, edge),
+        (4.0, 8.0, -2.0, contact),
+        (16.0, 32.0, -10.0, ambient),
+    ]
+    .map(|(y, blur, spread, color)| BoxShadow {
+        offset_y: px(y),
+        blur: px(blur),
+        spread: px(spread),
+        color: rgba(color).into(),
+        ..Default::default()
+    })
+}
+
+fn settings_focus(style: StyleRefinement, color: u32) -> StyleRefinement {
+    style
+        .outline(px(2.0))
+        .outline_color(rgb(color))
+        .outline_offset(px(2.0))
+}
+
+fn accent_border(palette: Palette, percent: u32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |color, shift| {
+        let a = (palette.accent >> shift) & 255;
+        let b = (palette.border >> shift) & 255;
+        color | (((percent * a + (100 - percent) * b + 50) / 100) << shift)
+    })
+}
+
 pub(crate) fn panel(
     state: Settings,
     palette: Palette,
@@ -243,7 +329,7 @@ pub(crate) fn panel(
     locale: Signal<&'static str>,
     appearance: Signal<Appearance>,
     narrow: bool,
-) -> Modal {
+) -> Dialog {
     let title = i18n.t("settings-title");
     modal()
         .animation(ModalAnimation::None)
@@ -283,7 +369,7 @@ pub(crate) fn panel(
                 })
                 .bg(rgba((palette.card << 8) | 0xf0))
                 .overflow_hidden()
-                .shadow_lg()
+                .shadow(settings_elevation(palette))
                 .test_id("toolkit-settings")
                 .child(
                     view()
@@ -304,7 +390,7 @@ pub(crate) fn panel(
                                 .flex_row()
                                 .items_center()
                                 .gap(px(9.0))
-                                .child(icon(GEAR, palette.accent_text, 17.0))
+                                .child(icon_with_stroke(GEAR, palette.accent_text, 17.0, 2.0))
                                 .child(label(title, 16.0, 700, palette.ink).line_height(px(24.0))),
                         )
                         .child(
@@ -325,6 +411,7 @@ pub(crate) fn panel(
                                 .h(px(32.0))
                                 .rounded(px(8.0))
                                 .hover(move |s| s.bg(rgb(palette.control_hover)))
+                                .focus(move |s| settings_focus(s, palette.accent))
                                 .child(icon(CLOSE, palette.muted, 16.0)),
                         ),
                 )
@@ -365,9 +452,7 @@ pub(crate) fn panel(
                         .w_full()
                         .child(general(state, palette, i18n, locale, appearance).p(px(20.0)))
                         .into_element(),
-                    Page::Logs => log_page(state, palette, i18n, narrow)
-                        .p(px(20.0))
-                        .into_element(),
+                    Page::Logs => log_page(state, palette, i18n).p(px(20.0)).into_element(),
                 })),
         )
 }
@@ -384,6 +469,25 @@ fn settings_tab(
         .selected_style(move |style| style.bg(rgb(palette.accent_soft)))
         .accessibility_label(name.clone())
         .on_press(move || state.change_page(page))
+        .element_ref(&state.tab_buttons[page.index()])
+        // Listen to the stock tab's host to distinguish a real pointer
+        // press from its typed activation event (also sent by arrow keys).
+        .__listen(
+            EventKind::Press,
+            Listener::from(move |event: &EventPayload| {
+                if matches!(event, EventPayload::Press(press) if press.clicks > 0) {
+                    state.focus_clicked_tab(page);
+                }
+            }),
+        )
+        .__listen(
+            EventKind::Focus,
+            Listener::from(move |_: &EventPayload| state.focused_tab.set(Some(page))),
+        )
+        .__listen(
+            EventKind::Blur,
+            Listener::from(move |_: &EventPayload| state.tab_blurred(page)),
+        )
         .test_id(id)
         .flex_row()
         .items_center()
@@ -395,6 +499,7 @@ fn settings_tab(
         .h(px(36.0))
         .px(px(12.0))
         .rounded(px(8.0))
+        .focus_visible(move |s| settings_focus(s, settings_primary(palette)))
         .child(dynamic(move || {
             label(
                 name.clone(),
@@ -407,6 +512,14 @@ fn settings_tab(
                 },
             )
         }))
+}
+
+fn settings_primary(palette: Palette) -> u32 {
+    if palette.dark {
+        palette.accent
+    } else {
+        palette.accent_text
+    }
 }
 
 fn segmented(palette: Palette) -> View {
@@ -478,6 +591,9 @@ fn general(
                                 .min_h(px(36.0))
                                 .px(px(4.0))
                                 .rounded(px(8.0))
+                                .focus_visible(move |s| {
+                                    settings_focus(s, settings_primary(palette))
+                                })
                                 .child(dynamic(move || {
                                     label(
                                         name.clone(),
@@ -623,9 +739,14 @@ fn update_badge(state: Settings, palette: Palette, update: &Update, name: String
 
 fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -> View {
     let menu_open = signal(false);
+    let mut languages = LANGUAGES;
+    languages.sort_unstable_by_key(|(code, _)| *code);
     view().test_id("toolkit-settings-language").child(
-        select_control(palette)
+        // Unlike the compact toolbar Select, the language popup follows the
+        // full trigger width; positioning, keyboard and focus stay with NSH.
+        select()
             .accessibility_label(i18n.t("settings-language"))
+            .cover(false)
             .offset(Points(7.0))
             .open(move || Some(menu_open.get()))
             .on_open_change(move |event: &SelectEvent| {
@@ -633,8 +754,13 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
                     menu_open.set(*open);
                 }
             })
-            .popup_style(|style| {
+            .popup_style(move |style| {
                 style
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(palette.card))
+                    .shadow(settings_elevation(palette))
                     .max_h(px(210.0))
                     .opacity(1.0)
                     .translate_y(px(0.0))
@@ -646,18 +772,56 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
             })
             .popup_starting_style(|s| s.opacity(0.0).translate_y(px(-5.0)).scale(0.985))
             .popup_ending_style(|s| s.opacity(0.0).translate_y(px(-5.0)).scale(0.985))
-            .items(
-                LANGUAGES
-                    .map(|(code, title)| SelectItem::new(code, title))
-                    .to_vec(),
-            )
+            .list_style(|s| s.p(px(5.0)).max_h(px(208.0)))
+            .item_class("group")
+            .item_style(|s| s.flex_col().items_stretch().cursor(Cursor::Pointer))
+            .render_item(move |entry: &SelectEntry| {
+                view()
+                    .pb(px(if entry.index as usize + 1 == LANGUAGES.len() { 0.0 } else { 3.0 }))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .h(px(34.0))
+                            .px(px(10.0))
+                            .rounded(px(9.0))
+                            .app_class(format!(
+                                "group-focus:bg-[#{0:06x}] group-selected:bg-[#{0:06x}]",
+                                palette.accent_soft,
+                            ))
+                            .child(
+                                label(entry.title.clone(), 12.0, 650, palette.muted).app_class(
+                                    format!(
+                                        "group-focus:text-[#{0:06x}] group-selected:text-[#{0:06x}] group-selected:font-extrabold",
+                                        palette.accent_text,
+                                    ),
+                                ),
+                            )
+                            .child(
+                                label("✓", 12.0, 700, palette.accent_text)
+                                    .test_id("toolkit-select-check")
+                                    .accessibility_elements_hidden(true)
+                                    .app_class("opacity-0 group-selected:opacity-100"),
+                            ),
+                    )
+            })
+            .items(languages.map(|(code, title)| SelectItem::new(code, title)).to_vec())
             .value(move || SelectValue::from(locale.get()))
             .trigger(
                 select_trigger_frame(palette, SelectAppearance::Form)
                     .rounded(px(12.0))
                     .h(px(42.0))
                     .px(px(13.0))
-                    .bg(rgb(palette.background))
+                    .bg(move || rgb(if menu_open.get() { palette.control } else { palette.background }))
+                    .border_color(move || rgb(if menu_open.get() {
+                        accent_border(palette, 38)
+                    } else {
+                        palette.border
+                    }))
+                    .ring(move || px(if menu_open.get() { 3.0 } else { 0.0 }))
+                    .ring_color(rgba((palette.accent << 8) | 0x24))
+                    .focus_visible(move |s| s.ring(px(3.0)).ring_color(rgba((palette.accent << 8) | 0x24)))
                     .child(dynamic(move || {
                         let code = locale.get();
                         let title = LANGUAGES
@@ -686,9 +850,39 @@ fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -
     )
 }
 
-fn log_page(state: Settings, palette: Palette, i18n: I18n, narrow: bool) -> View {
+fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
+    let reader_focused = signal(false);
+    effect(move || {
+        if reader_focused.get() {
+            // NSH Editor binds indent/outdent even in read-only mode.
+            // This log is a viewer: keep its selection and copy keys, but
+            // let the platform traverse the modal's controls with Tab.
+            for binding in ["tab", "shift+tab"] {
+                on_key_with(
+                    binding,
+                    KeyOptions {
+                        when: When::Always,
+                        over_focused: nsh_core::keymap::OverFocused::Always,
+                        pass_through: true,
+                        ..Default::default()
+                    },
+                    |_| {},
+                );
+            }
+        }
+    });
     let disabled = move || state.logs.with(Vec::is_empty);
-    let title_width = if narrow { 74.0 } else { 105.0 };
+    let title = i18n.t("logs-title");
+    // Match a flex text label's min-content size: shrink to a whole word,
+    // not part of one. Unspaced CJK text may still wrap between characters.
+    let title_min = if title.contains(' ') {
+        title
+            .split_whitespace()
+            .map(|word| measure_text("700 13px system-ui", word).0.ceil())
+            .fold(0.0_f32, f32::max)
+    } else {
+        0.0
+    };
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -702,68 +896,81 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n, narrow: bool) -> View
                 .flex_shrink_0()
                 .gap(px(8.0))
                 .child(
-                    label(i18n.t("logs-title"), 13.0, 700, palette.ink)
-                        .w(px(title_width))
-                        .flex_shrink_0(),
+                    label(title, 13.0, 700, palette.ink)
+                        .test_id("toolkit-log-title")
+                        .line_height(px(16.0))
+                        .min_w(px(title_min))
+                        .flex_shrink(1.0),
                 )
                 .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .test_id("toolkit-log-summary")
-                        .child(dynamic(move || {
-                            label(
-                                i18n.t_args(
-                                    "logs-summary",
-                                    &[("count", state.logs.with(Vec::len).to_string())],
-                                ),
-                                11.0,
-                                400,
-                                palette.faint,
-                            )
-                            .w_full()
-                            .line_height(px(17.0))
-                        })),
+                    text(move || {
+                        SharedString::from(i18n.t_args(
+                            "logs-summary",
+                            &[("count", state.logs.with(Vec::len).to_string())],
+                        ))
+                    })
+                    .text_size(px(11.0))
+                    .text_color(rgb(palette.faint))
+                    .line_height(px(13.0))
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .test_id("toolkit-log-summary"),
                 ),
         )
         .child(
             card(palette, 12.0)
                 .bg(rgb(palette.background))
                 .overflow_hidden()
+                .focus_within(move |s| {
+                    s.border_color(rgb(accent_border(palette, 46)))
+                        .ring(px(3.0))
+                        .ring_color(rgba((palette.accent << 8) | 0x1f))
+                })
                 .min_w(px(0.0))
                 .min_h(px(0.0))
                 .flex_1()
                 .p(px(12.0))
                 .test_id("toolkit-log-viewer")
-                .child(dynamic(move || {
-                    let log = state.logs.with(|lines| lines.join("\n"));
-                    if log.is_empty() {
-                        return label(i18n.t("logs-empty"), 11.0, 400, palette.faint)
-                            .into_element();
-                    }
+                .focusable(false)
+                .child(
                     editor()
                         .accessibility_label(i18n.t("logs-title"))
-                        .default_value(log)
+                        .value(move || Some(state.logs.with(|lines| lines.join("\n")).into()))
+                        .placeholder(i18n.t("logs-empty"))
                         .read_only(true)
+                        .on_focus(move || reader_focused.set(true))
+                        .on_blur(move || reader_focused.set(false))
                         .line_numbers(false)
                         .folding(false)
                         .soft_wrap(true)
                         .highlighting(false)
+                        .active_line(false)
+                        .indent_guides(false)
+                        .tab_size(2)
+                        .scroll_beyond_last_line(false)
                         .styles(move || {
                             let palette = Palette::current();
                             let mut styles = editor_styles(palette);
                             let background = StyleRefinement::default().bg(rgb(palette.background));
                             styles.content = Some(
-                                Style::from(background.clone().text_color(rgb(palette.ink))).into(),
+                                Style::from(background.text_color(rgb(palette.ink)).pl(px(0.0)))
+                                    .into(),
                             );
-                            styles.active_line = Some(Style::from(background).into());
+                            styles.placeholder = Some(
+                                Style::from(
+                                    StyleRefinement::default().text_color(rgb(palette.faint)),
+                                )
+                                .into(),
+                            );
                             styles
                         })
+                        .font_family(
+                            "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                        )
                         .font_size(Points(11.0))
-                        .line_height(Points(17.0))
-                        .size_full()
-                        .into_element()
-                })),
+                        .line_height(Points(17.05))
+                        .size_full(),
+                ),
         )
         .child(
             view()
@@ -791,7 +998,7 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n, narrow: bool) -> View
                         "logs-copy"
                     };
                     action(palette, i18n.t(key), false, move || {
-                        let write = set_clipboard(state.logs.with(|lines| lines.join("\n")));
+                        let write = set_clipboard_text(state.logs.with(|lines| lines.join("\n")));
                         drop(spawn(async move {
                             state.copied.set(write.await != ClipboardWrite::Failed);
                         }));

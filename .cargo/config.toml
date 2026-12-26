@@ -1,0 +1,5 @@
+# The NSH CLI generates a separate workspace under apps/toolkit-nsh/.nsh.
+# Put these patches in Cargo config so that its launchers use the same codec.
+[patch.crates-io]
+syntect = { path = "vendor/syntect" }
+two-face = { path = "vendor/two-face" }

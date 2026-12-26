@@ -1,8 +1,10 @@
+use std::ops::Range;
+
 use super::cursor::RtonCursor;
 use super::primitives::{
-    byte_to_hex, bytes_to_spaced_hex, decode_latin1, decode_utf8, offset_range, read_f32, read_f64,
-    read_i8, read_i16, read_i32, read_i64, read_rton_varint, read_u16, read_u32, read_u64,
-    safe_length, trim_preview,
+    STRING_PREVIEW_CHARS, byte_to_hex, bytes_to_spaced_hex, decode_latin1, decode_utf8,
+    offset_range, read_f32, read_f64, read_i8, read_i16, read_i32, read_i64, read_rton_varint,
+    read_u16, read_u32, read_u64, safe_length, trim_preview,
 };
 use super::types::{ParsedStringPayload, RtonPayloadInfo, RtonTagInfo};
 use crate::ByteRead;
@@ -186,11 +188,12 @@ fn inspect_rtid_payload(bytes: &impl ByteRead, offset: usize) -> Option<RtonPayl
 
 fn string_payload(bytes: &impl ByteRead, offset: usize, utf8: bool) -> Option<RtonPayloadInfo> {
     let parsed = read_string_payload(bytes, offset, utf8).ok()?;
+    let end = parsed.range.end;
     Some(RtonPayloadInfo {
         label: if utf8 { "utf8 string" } else { "ascii string" }.to_string(),
-        value: trim_preview(&parsed.text),
+        value: read_string_preview(bytes, parsed.range, utf8)?,
         bytes: None,
-        range: Some(offset_range(offset, parsed.end_offset)),
+        range: Some(offset_range(offset, end)),
     })
 }
 
@@ -250,23 +253,37 @@ pub(crate) fn read_string_payload(
     if !utf8 {
         let length = cursor.read_varint("Unexpected end of string length")?;
         let byte_count = safe_length(length.raw_value)?;
-        let text_bytes = cursor.read_vec(byte_count)?;
         return Ok(ParsedStringPayload {
-            text: decode_latin1(&text_bytes),
             length: Some(length.raw_value),
             byte_length: length.raw_value,
-            end_offset: cursor.offset(),
+            range: cursor.read_range(byte_count)?,
         });
     }
 
     let char_count = cursor.read_varint("Unexpected end of UTF-8 char count")?;
     let byte_length = cursor.read_varint("Unexpected end of UTF-8 byte length")?;
     let byte_count = safe_length(byte_length.raw_value)?;
-    let text_bytes = cursor.read_vec(byte_count)?;
     Ok(ParsedStringPayload {
-        text: decode_utf8(&text_bytes),
         length: Some(char_count.raw_value),
         byte_length: byte_length.raw_value,
-        end_offset: cursor.offset(),
+        range: cursor.read_range(byte_count)?,
     })
+}
+
+pub(crate) fn read_string_preview(
+    bytes: &impl ByteRead,
+    range: Range<usize>,
+    utf8: bool,
+) -> Option<String> {
+    // Allow one extra character to preserve the ellipsis. This prefix also
+    // covers the first 96 characters when UTF-8 is malformed or multibyte.
+    let budget = (STRING_PREVIEW_CHARS + 1) * if utf8 { 4 } else { 1 };
+    let end = range.end.min(range.start.saturating_add(budget));
+    let data = bytes.range_to_vec(range.start, end)?;
+    let text = if utf8 {
+        decode_utf8(&data)
+    } else {
+        decode_latin1(&data)
+    };
+    Some(trim_preview(&text))
 }

@@ -1,18 +1,28 @@
 //! The RTON file list shows staged files and open tabs in the same tree.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
+};
 
-use nsh_base::{CheckboxElement, SelectValue, TreeEntry, TreeItem, checkbox as nsh_checkbox, tree};
-use nsh_core::{Checked, keymap::Keystroke, prelude::*};
+use nsh_base::{
+    CheckboxElement, SelectValue, TreeEntry, TreeItem, checkbox as nsh_checkbox, input, tooltip,
+    tree,
+};
+use nsh_core::{Checked, element::ImageSrc, keymap::Keystroke, overlay::Placement, prelude::*};
 use rton_editor_core::BatchExportMode;
 
-use super::{CLOSE, I18n, Palette, button, card, control, field, icon, label};
-use crate::ui::island;
-use crate::workspaces::rton::workspace::{FileListItem, FileListKey, RtonWorkspace};
+use super::{CLOSE, I18n, Palette, button, card, control, icon, label, sheet_header_card, unsaved};
+use crate::workspaces::rton::{
+    MONO_FONT_FAMILY,
+    workspace::{FileListItem, FileListKey, RtonWorkspace},
+};
 
 const ROW_HEIGHT: f32 = 54.0;
+const COMPACT_CHROME_HEIGHT: f32 = 232.5;
+const EMPTY_HEIGHT: f32 = 44.0;
+const SHEET_HEIGHT_CAP: f32 = 640.0;
 const MAX_TREE_FOLDER_DEPTH: usize = 64;
-const CHEVRON_RIGHT: &str = "m9 6 6 6-6 6";
-const CHEVRON_DOWN: &str = "m6 9 6 6 6-6";
 const FILE_ARCHIVE: &str = "M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z M14 2v6h6 M10 12v-1 M10 15v-1 M10 18h2";
 const SEARCH: &str = "M21 21l-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z";
 const SELECT_ALL: &str = "m3 12 3 3 6-6m-1 6 2 2 8-9";
@@ -243,6 +253,31 @@ fn tree_items(rows: &[Row]) -> Vec<TreeItem> {
     level(rows, &mut 0, 0)
 }
 
+/// The native Tree needs the complete projection to expand folders. Size the
+/// compact drawer from the visible preorder rows without replacing that tree.
+fn compact_height(rows: &[Row], collapsed: &HashSet<String>) -> f32 {
+    if rows.is_empty() {
+        return COMPACT_CHROME_HEIGHT + EMPTY_HEIGHT;
+    }
+    let mut hidden_below = None;
+    let mut height = COMPACT_CHROME_HEIGHT;
+    for row in rows {
+        let depth = row.depth();
+        if hidden_below.is_some_and(|folder_depth| depth > folder_depth) {
+            continue;
+        }
+        hidden_below = match row {
+            Row::Folder { path, .. } if collapsed.contains(path) => Some(depth),
+            _ => None,
+        };
+        height += ROW_HEIGHT;
+        if height >= SHEET_HEIGHT_CAP {
+            return SHEET_HEIGHT_CAP;
+        }
+    }
+    height
+}
+
 #[derive(Clone, Copy)]
 struct List {
     state: RtonWorkspace,
@@ -281,6 +316,7 @@ pub(super) fn panel(
     width: Memo<f32>,
     locale: Signal<&'static str>,
 ) -> impl IntoElement {
+    let confirmation_compact = computed(move || width.get() <= 640.0);
     #[cfg(target_arch = "wasm32")]
     let _tab_scope = stored(web_tab_scope::TabScope::install());
     let motion = crate::sheet_motion::SheetMotion::open(if width.get_untracked() <= 720.0 {
@@ -305,12 +341,28 @@ pub(super) fn panel(
         filtered.with(|items| {
             state
                 .file_selection
-                .with(|selected| tree_rows(items, selected, &HashSet::new()))
+                .with(|selected| Rc::new(tree_rows(items, selected, &HashSet::new())))
         })
     });
-    let nodes = computed(move || rows.with(|rows| tree_items(rows)));
+    let has_rows = computed(move || rows.with(|rows| !rows.is_empty()));
+    let projected_rows = {
+        let last = RefCell::new(Rc::new(Vec::new()));
+        computed(move || {
+            // In NSH 0.7, changing an existing Tree from a nonempty
+            // projection to zero rows can retire an expanded row's owner
+            // before the Tree finishes reading its memo. Retain its last
+            // projection only while the Tree is invisible and unfocusable.
+            rows.with(|rows| {
+                if !rows.is_empty() {
+                    last.replace(rows.clone());
+                }
+                last.borrow().clone()
+            })
+        })
+    };
+    let nodes = computed(move || projected_rows.with(|rows| tree_items(rows)));
     let by_id = computed(move || {
-        rows.with(|rows| {
+        projected_rows.with(|rows| {
             rows.iter()
                 .map(|row| (row.key(), row.clone()))
                 .collect::<HashMap<_, _>>()
@@ -322,6 +374,26 @@ pub(super) fn panel(
         items,
         filtered,
     };
+    let desired_height = computed(move || {
+        let natural = rows.with(|rows| panel.collapsed.with(|closed| compact_height(rows, closed)));
+        let feedback = if state.batch_progress.with(Option::is_some) {
+            61.0
+        } else if state.file_list_feedback().is_some() {
+            25.0
+        } else {
+            0.0
+        };
+        (natural + feedback).min(SHEET_HEIGHT_CAP)
+    });
+    let sheet_height = signal(desired_height.get_untracked());
+    effect(move || {
+        let height = desired_height.get();
+        if sheet_height.get_untracked() != height {
+            // Commit the Tree's new keyed rows before resizing its viewport,
+            // keeping viewport measurement separate from recycling rows.
+            after_answer(move || sheet_height.set(desired_height.get_untracked()));
+        }
+    });
     dynamic(move || {
         let palette = Palette::current();
         let i18n = I18n::new(locale.get());
@@ -329,36 +401,53 @@ pub(super) fn panel(
         let viewport = untracked(window);
         let compact = width <= 720.0;
         let [left, top] = crate::shell::drawer_workspace_origin(viewport.width.0, width);
-        let close_button = element_ref();
+        let sheet_ref = element_ref();
         let select_all = element_ref();
         let dismiss = move || state.files_open.set(false);
+        let enter_sheet = move || {
+            if filtered.with_untracked(Vec::is_empty) || state.busy.get_untracked() {
+                sheet_ref.focus();
+            } else {
+                select_all.focus();
+            }
+        };
         let was_confirming = std::cell::Cell::new(false);
         effect(move || {
             let confirming = state.pending_file_removal.with(Option::is_some);
             if was_confirming.replace(confirming) && !confirming {
-                after_answer(move || close_button.focus());
+                after_answer(enter_sheet);
             }
         });
-        let sheet = island(palette)
+        let sheet = view()
             .bind_motion(&motion.panel)
             .test_id("rton-file-sheet")
+            .element_ref(&sheet_ref)
+            .focusable(true)
             .absolute()
             .left_0()
             .bottom_0()
             .min_h(px(0.0))
             .overflow_hidden()
-            .bg(rgba((palette.card << 8) | 0xf0))
+            .rounded(px(28.0))
+            .border_1()
+            .border_color(rgb(0xdddfe2).alpha(if palette.dark { 0.12 } else { 0.90 }))
+            .bg(rgb(palette.card).alpha(0.72 * 0.94))
+            .shadow([BoxShadow {
+                offset_x: px(if compact { 0.0 } else { 24.0 }),
+                offset_y: px(if compact { -24.0 } else { 0.0 }),
+                blur: px(70.0),
+                color: rgb(0x0a221d)
+                    .alpha(if compact { 0.20 } else { 0.18 })
+                    .into(),
+                ..Default::default()
+            }])
             .backdrop_blur(px(30.0))
             .backdrop_saturate(1.45)
             .style_with(move |style| {
                 if compact {
-                    // Account for the grip, controls, search and status. Keep small
-                    // lists snug, but let larger lists scroll in the same bottom tray.
-                    let content_height =
-                        206.0 + rows.with(Vec::len).clamp(1, 12) as f32 * ROW_HEIGHT;
                     style
                         .w_full()
-                        .h(px(content_height.min(640.0)))
+                        .h(move || px(sheet_height.get()))
                         .max_h(percentage(0.78))
                         .rounded_b(px(0.0))
                         .pt(px(9.0))
@@ -376,6 +465,7 @@ pub(super) fn panel(
                     .self_center()
                     .w(px(38.0))
                     .h(px(4.0))
+                    .mb(px(2.0))
                     .flex_shrink_0()
                     .rounded_full()
                     .bg(rgb(palette.faint))
@@ -384,40 +474,66 @@ pub(super) fn panel(
                 view()
                     .flex_1()
                     .min_h(px(0.0))
-                    .p(px(16.0))
+                    .p(px(17.0))
                     .gap(px(10.0))
-                    .child(toolbar(
-                        list,
-                        palette,
-                        i18n,
-                        compact,
-                        select_all,
-                        close_button,
-                    ))
+                    .child(toolbar(list, palette, i18n, width <= 640.0, select_all))
                     .child(search(list, palette, i18n))
                     .child(
                         card(palette, 16.0)
-                            .bg(rgb(palette.surface))
+                            .test_id("rton-files-rail")
+                            .bg(rgb(palette.control).alpha(0.62))
+                            .relative()
                             .flex_1()
                             .min_h(px(0.0))
                             .overflow_hidden()
                             .child(when(
-                                move || rows.with(Vec::is_empty),
+                                move || !has_rows.get(),
                                 move || {
-                                    label(i18n.t("file-list-no-matches"), 12.0, 550, palette.muted)
+                                    card(palette, 4.0)
+                                        .test_id("rton-files-empty")
+                                        // Showing a message must not resize the
+                                        // scroller while it drops its old rows.
+                                        .absolute()
+                                        .left(px(8.0))
+                                        .right(px(8.0))
+                                        .top(px(8.0))
+                                        .pointer_events(PointerEvents::None)
+                                        .h(px(EMPTY_HEIGHT))
+                                        .justify_center()
                                         .px(px(12.0))
-                                        .pt(px(12.0))
+                                        .bg(rgb(palette.control))
+                                        .child(dynamic(move || {
+                                            label(
+                                                if list
+                                                    .panel
+                                                    .query
+                                                    .with(|query| query.trim().is_empty())
+                                                {
+                                                    i18n.t("common-no-file")
+                                                } else {
+                                                    i18n.t("file-list-no-matches")
+                                                },
+                                                12.0,
+                                                400,
+                                                palette.muted,
+                                            )
+                                            .line_height(px(18.0))
+                                        }))
                                 },
                             ))
                             .child(
                                 tree()
                                     .test_id("rton-files")
+                                    // Also exclude the retained rows from the
+                                    // Web modal's explicit Tab-stop cycle.
+                                    .disabled(move || !has_rows.get())
+                                    .style_when(move || !has_rows.get(), |style| style.invisible())
                                     .accessibility_label(SharedString::from(
                                         i18n.t("file-list-loaded-files"),
                                     ))
                                     .items(move || nodes.get())
                                     .expanded(move || {
-                                        Some(rows.with(|rows| {
+                                        Some(projected_rows.with(|rows| {
                                             panel.collapsed.with(|collapsed| {
                                                 rows.iter()
                                                     .filter_map(|row| match row {
@@ -441,7 +557,7 @@ pub(super) fn panel(
                                                     by_id.with(|rows| rows.contains_key(id))
                                                 })
                                                 .or_else(|| {
-                                                    rows.with(|rows| {
+                                                    projected_rows.with(|rows| {
                                                         rows.iter().find_map(|row| match row {
                                                             Row::File { item, .. }
                                                                 if item.active =>
@@ -468,6 +584,9 @@ pub(super) fn panel(
                                         }
                                     })
                                     .on_action(move |id: &SharedString| {
+                                        if !has_rows.get_untracked() {
+                                            return;
+                                        }
                                         let key = by_id.with_untracked(|rows| match rows.get(id) {
                                             Some(Row::File { item, .. }) => Some(item.key),
                                             _ => None,
@@ -487,6 +606,7 @@ pub(super) fn panel(
                                             })
                                         })
                                     })
+                                    .list_style(|style| style.p(px(8.0)))
                                     .flex_1()
                                     .min_h(px(0.0)),
                             ),
@@ -503,37 +623,50 @@ pub(super) fn panel(
             ))
             .close_on_escape(true)
             .on_cancel(dismiss)
-            .on_open(move || {
-                if filtered.with_untracked(Vec::is_empty) || state.busy.get_untracked() {
-                    close_button.focus();
-                } else {
-                    select_all.focus();
-                }
-            })
+            .auto_focus(false)
+            .on_open(enter_sheet)
             .child(
                 view()
                     .absolute()
                     .left(px(left))
-                    .right_0()
+                    .right(px(if compact { 0.0 } else { 12.0 }))
                     .top(px(top))
-                    .bottom(px(12.0))
+                    .bottom(px(if compact { 7.0 } else { 12.0 }))
                     .child(
                         view()
                             .bind_motion(&motion.backdrop)
                             .test_id("rton-file-sheet-backdrop")
                             .absolute()
                             .inset_0()
-                            .bg(rgba(0x0c1a2338))
+                            .bg(rgb(0x0c1a17).alpha(0.22))
+                            .rounded(px(16.0))
                             .backdrop_blur(px(5.0))
+                            .role(AccessibilityRole::Button)
+                            .label(i18n.t("toolbar-close-menu"))
                             .focusable(false)
                             .on_press(dismiss),
                     )
                     .child(sheet),
             )
-            .child(when(
-                move || state.pending_file_removal.with(Option::is_some),
-                move || confirm_removal(list, palette, i18n),
-            ))
+            .child(dynamic(move || {
+                state.pending_file_removal.get().map(|keys| {
+                    let name = list.items.with_untracked(|items| {
+                        items
+                            .iter()
+                            .find(|item| item.dirty && keys.contains(&item.key))
+                            .map(|item| item.path.clone())
+                            .unwrap_or_default()
+                    });
+                    unsaved::dialog(
+                        state,
+                        unsaved::Request::Files(keys),
+                        name,
+                        palette,
+                        i18n,
+                        confirmation_compact,
+                    )
+                })
+            }))
     })
 }
 
@@ -632,7 +765,6 @@ fn toolbar(
     i18n: I18n,
     compact: bool,
     select_all: ElementRef,
-    close_button: ElementRef,
 ) -> View {
     let state = list.state;
     let no_visible_selection = move || {
@@ -642,65 +774,65 @@ fn toolbar(
                 .with(|selected| !items.iter().any(|item| selected.contains(&item.key)))
         })
     };
-    card(palette, 16.0)
-        .bg(rgb(palette.control))
+    sheet_header_card(palette)
+        .test_id("rton-files-header")
         .gap(px(10.0))
-        .p(px(12.0))
-        .flex_shrink_0()
         .child(
             view()
                 .flex_row()
-                .items_center()
-                .gap(px(5.0))
+                .items_start()
+                .gap(px(10.0))
                 .child(
                     view()
                         .flex_1()
                         .min_w(px(0.0))
-                        .gap(px(1.0))
+                        .gap(px(3.0))
                         .child(
                             view()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(px(9.0))
+                                .h(px(16.0))
                                 .child(icon(FILE_ARCHIVE, palette.accent_text, 16.0))
                                 .child(
-                                    label(i18n.t("file-list-title"), 15.0, 700, palette.ink)
-                                        .number_of_lines(1),
+                                    label(i18n.t("file-list-title"), 15.0, 600, palette.ink)
+                                        .line_height(px(15.0))
+                                        .letter_spacing(px(-0.3))
+                                        .truncate(),
                                 ),
                         )
                         .child(selection_summary(list, palette, i18n)),
                 )
                 .child(
-                    selection_control(
-                        palette,
-                        i18n.t("file-list-select-all"),
-                        SELECT_ALL,
-                        compact,
-                        move || list.select_visible(true),
-                    )
-                    .element_ref(&select_all)
-                    .test_id("rton-files-select-all")
-                    .disabled(move || state.busy.get() || list.filtered.with(Vec::is_empty)),
-                )
-                .child(
-                    selection_control(
-                        palette,
-                        i18n.t("file-list-select-none"),
-                        SELECT_NONE,
-                        compact,
-                        move || list.select_visible(false),
-                    )
-                    .test_id("rton-files-select-none")
-                    .disabled(move || state.busy.get() || no_visible_selection()),
-                )
-                .child(
-                    remove_button(
-                        palette,
-                        i18n.t("toolbar-close-menu"),
-                        "rton-close-files",
-                        move || state.files_open.set(false),
-                    )
-                    .element_ref(&close_button),
+                    view()
+                        .flex_row()
+                        .gap(px(5.0))
+                        .flex_shrink_0()
+                        .child(
+                            selection_control(
+                                palette,
+                                i18n.t("file-list-select-all"),
+                                SELECT_ALL,
+                                compact,
+                                move || list.select_visible(true),
+                            )
+                            .element_ref(&select_all)
+                            .test_id("rton-files-select-all")
+                            .disabled(move || {
+                                state.busy.get() || list.filtered.with(Vec::is_empty)
+                            }),
+                        )
+                        .child(
+                            selection_control(
+                                palette,
+                                i18n.t("file-list-select-none"),
+                                SELECT_NONE,
+                                compact,
+                                move || list.select_visible(false),
+                            )
+                            .test_id("rton-files-select-none")
+                            .disabled(move || state.busy.get() || no_visible_selection()),
+                        ),
                 ),
         )
         .child(
@@ -708,7 +840,7 @@ fn toolbar(
                 .flex_row()
                 .gap(px(5.0))
                 .children(BatchExportMode::ALL.into_iter().map(move |mode| {
-                    control(
+                    file_button(
                         palette,
                         mode.label(),
                         mode == BatchExportMode::Rton,
@@ -717,9 +849,6 @@ fn toolbar(
                     .test_id(&format!("rton-files-export-{}", mode.extension()))
                     .flex_1()
                     .min_w(px(0.0))
-                    .px(px(3.0))
-                    .h(px(34.0))
-                    .rounded(px(11.0))
                     .disabled(move || {
                         state.busy.get() || state.file_selection.with(HashSet::is_empty)
                     })
@@ -734,20 +863,82 @@ fn selection_control(
     compact: bool,
     action: impl Fn() + 'static,
 ) -> View {
-    button(title.clone(), action)
+    file_button_base(palette, title.clone(), false, action)
+        .px(px(10.0))
+        .style_when(move || compact, |style| style.w(px(42.0)))
+        .child(icon(path, palette.ink, 14.0))
+        .child((!compact).then(|| label(title, 11.0, 750, palette.ink).line_height(px(11.0))))
+}
+
+fn file_button(
+    palette: Palette,
+    title: &'static str,
+    primary: bool,
+    action: impl Fn() + 'static,
+) -> View {
+    file_button_base(palette, title.to_owned(), primary, action).child(
+        label(
+            title,
+            11.0,
+            if primary { 650 } else { 750 },
+            if primary { 0xffffff } else { palette.ink },
+        )
+        .line_height(px(11.0)),
+    )
+}
+
+fn file_button_base(
+    palette: Palette,
+    title: String,
+    primary: bool,
+    action: impl Fn() + 'static,
+) -> View {
+    button(title, action)
         .focusable(true)
         .flex_shrink_0()
         .h(px(34.0))
-        .min_w(px(if compact { 40.0 } else { 0.0 }))
-        .px(px(8.0))
-        .gap(px(5.0))
-        .rounded(px(11.0))
+        .px(px(11.0))
+        .gap(px(6.0))
+        .rounded(px(14.0))
         .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.surface))
-        .hover(move |style| style.bg(rgb(palette.control_hover)))
-        .child(icon(path, palette.muted, 14.0))
-        .child((!compact).then(|| label(title, 11.0, 700, palette.ink)))
+        .border_color(if primary {
+            rgb(0x52d4c5)
+        } else if palette.dark {
+            rgb(0x646669).alpha(0.314)
+        } else {
+            rgb(palette.border).alpha(0.922)
+        })
+        .bg(rgb(if primary { 0x50d3c5 } else { palette.control }))
+        .style_when(
+            move || primary,
+            move |style| {
+                style.shadow([BoxShadow {
+                    offset_y: px(8.0),
+                    blur: px(24.0),
+                    color: rgb(palette.accent).alpha(0.28).into(),
+                    ..Default::default()
+                }])
+            },
+        )
+        .disabled_style(|style| style.opacity(0.46).cursor(Cursor::Default))
+        .focus_visible(move |style| {
+            let ring = if palette.dark {
+                rgb(0x62e0d3).alpha(0.40)
+            } else {
+                rgb(palette.accent).alpha(0.28)
+            };
+            style
+                .outline(px(2.0))
+                .outline_offset(px(1.0))
+                .outline_color(ring)
+        })
+        .hover(move |style| {
+            style.bg(rgb(if primary {
+                palette.accent
+            } else {
+                palette.control_hover
+            }))
+        })
 }
 
 fn selection_summary(list: List, palette: Palette, i18n: I18n) -> impl IntoElement {
@@ -769,51 +960,104 @@ fn selection_summary(list: List, palette: Palette, i18n: I18n) -> impl IntoEleme
                 ],
             )
         };
-        label(summary, 11.0, 520, palette.muted).test_id("rton-files-selection")
+        label(summary, 11.0, 400, palette.muted)
+            .line_height(px(16.5))
+            .test_id("rton-files-selection")
     })
 }
 
 fn search(list: List, palette: Palette, i18n: I18n) -> View {
+    let hint = i18n.t("file-list-search-placeholder");
     let composing = signal(false);
+    let focused = signal(false);
+    let focus_ink = if palette.dark {
+        palette.accent
+    } else {
+        palette.accent_text
+    };
+    let frame = element_ref();
+    frame.on_focus_in(move || focused.set(true));
+    frame.on_focus_out(move || focused.set(false));
     card(palette, 14.0)
-        .bg(rgb(palette.control))
+        .test_id("rton-file-search-frame")
+        .element_ref(&frame)
+        .relative()
+        .bg(rgb(if palette.dark {
+            palette.control
+        } else {
+            palette.card
+        }))
+        .border_color(move || {
+            rgb(if focused.get() {
+                focus_ink
+            } else {
+                palette.border
+            })
+        })
+        .style_when(
+            move || focused.get(),
+            move |style| {
+                style.shadow([BoxShadow {
+                    spread: px(1.0),
+                    color: rgb(focus_ink).into(),
+                    ..Default::default()
+                }])
+            },
+        )
         .flex_row()
         .items_center()
         .flex_shrink_0()
         .h(px(38.0))
-        .pl(px(9.0))
-        .pr(px(4.0))
-        .child(icon(SEARCH, palette.faint, 15.0))
+        .px(px(10.0))
         .child(
-            field(
-                palette,
-                i18n.t("file-list-search-placeholder"),
-                list.panel.query,
-            )
-            .test_id("rton-file-search")
-            .flex_1()
-            .min_w(px(0.0))
-            .border_color(rgba(0))
-            .bg(rgba(0))
-            // Native inputs get their own key events before raw workspace
-            // capture on both Web and native hosts.
-            .on_composition_change(move |event: &Composition| composing.set(event.composing))
-            .on_key_press(move |key: &str| {
-                if key == "Escape" && !composing.get_untracked() {
-                    list.state.files_open.set(false);
-                }
-            })
-            .disabled(move || list.items.with(Vec::is_empty)),
+            view()
+                .absolute()
+                .top(px(6.0))
+                .left(px(8.0))
+                .pointer_events(PointerEvents::None)
+                .child(icon(SEARCH, palette.faint, 16.0)),
+        )
+        .child(
+            input()
+                .label(hint.clone())
+                .placeholder(hint)
+                .placeholder_color(rgb(palette.faint))
+                .value(move || list.panel.query.get())
+                .on_change(move |text: &str| list.panel.query.set(text.to_owned()))
+                .test_id("rton-file-search")
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(20.0))
+                .px(px(30.0))
+                .bg(rgba(0))
+                .text_color(rgb(palette.ink))
+                .text_size(px(13.0))
+                .disabled_style(|style| style.opacity(0.46))
+                // Native inputs get their own key events before raw workspace
+                // capture on both Web and native hosts.
+                .on_composition_change(move |event: &Composition| composing.set(event.composing))
+                .on_key_press(move |key: &str| {
+                    if key == "Escape" && !composing.get_untracked() {
+                        list.state.files_open.set(false);
+                    }
+                })
+                .disabled(move || list.items.with(Vec::is_empty)),
         )
         .child(when(
             move || list.panel.query.with(|value| !value.is_empty()),
             move || {
-                remove_button(
-                    palette,
-                    i18n.t("file-list-clear-search"),
-                    "rton-file-search-clear",
-                    move || list.panel.query.set(String::new()),
-                )
+                button(i18n.t("file-list-clear-search"), move || {
+                    list.panel.query.set(String::new())
+                })
+                .test_id("rton-file-search-clear")
+                .absolute()
+                .right(px(5.0))
+                .top(px(4.0))
+                .focusable(true)
+                .size(px(26.0))
+                .rounded(px(8.0))
+                .hover(move |style| style.bg(rgb(palette.accent_soft)))
+                .child(label("×", 13.0, 400, palette.muted))
             },
         ))
 }
@@ -847,7 +1091,7 @@ fn batch_status(state: RtonWorkspace, palette: Palette, i18n: I18n) -> impl Into
                     ),
             )
         } else {
-            state.status.get().map(|(status, error)| {
+            state.file_list_feedback().map(|(status, error)| {
                 view().flex_shrink_0().child(
                     label(
                         status,
@@ -883,74 +1127,88 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
             let collapse_path = path.clone();
             let shape_path = path.clone();
             let removal_path = path.clone();
-            row_shell(depth)
-                .test_id("rton-file-folder")
-                .child(
-                    button(path.clone(), move || {
-                        list.panel.toggle_folder(&collapse_path)
-                    })
-                    .test_id("rton-file-collapse")
-                    .focusable(true)
-                    .flex_shrink_0()
-                    .w(px(20.0))
-                    .h(px(26.0))
-                    .rounded(px(4.0))
-                    .hover(move |style| style.bg(rgb(palette.control_hover)))
-                    .child(dynamic(move || {
-                        let collapsed = list
-                            .panel
-                            .collapsed
-                            .with(|paths| paths.contains(&shape_path));
-                        icon(
-                            if collapsed {
-                                CHEVRON_RIGHT
-                            } else {
-                                CHEVRON_DOWN
+            let expanded = computed(move || {
+                list.panel
+                    .collapsed
+                    .with(|paths| !paths.contains(&shape_path))
+            });
+            let disclosure = element_ref();
+            row_shell(depth).child(
+                view()
+                    .test_id("rton-file-folder")
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex_row()
+                    .items_center()
+                    .h(px(46.0))
+                    .gap(px(8.0))
+                    .px(px(8.0))
+                    .rounded(px(10.0))
+                    .hover(move |style| style.bg(rgb(palette.accent_soft)))
+                    .child(
+                        button(path.clone(), move || {
+                            disclosure.focus();
+                            list.panel.toggle_folder(&collapse_path)
+                        })
+                        .test_id("rton-file-collapse")
+                        .element_ref(&disclosure)
+                        .accessibility_state(move || AccessibilityState {
+                            expanded: Some(expanded.get()),
+                            ..Default::default()
+                        })
+                        .focusable(true)
+                        .flex_shrink_0()
+                        .size(px(18.0))
+                        .rounded(px(4.0))
+                        .child(folder_triangle(palette.faint, expanded)),
+                    )
+                    .child(check_slot(
+                        16.0,
+                        checkbox(
+                            state,
+                            palette,
+                            i18n,
+                            &path,
+                            checked,
+                            "rton-file-subtree-select",
+                            move || {
+                                state.select_files(
+                                    list.folder_keys(&selection_path, false),
+                                    checked != Checked::True,
+                                );
                             },
-                            palette.muted,
+                        ),
+                    ))
+                    .child(
+                        label(name, 12.0, 650, palette.muted)
+                            .flex_1()
+                            .font_family(MONO_FONT_FAMILY)
+                            .line_height(px(18.0))
+                            .truncate(),
+                    )
+                    .child(
+                        label(
+                            i18n.t_args("file-list-file-count", &[("count", count.to_string())]),
                             12.0,
+                            500,
+                            palette.faint,
                         )
-                    })),
-                )
-                .child(checkbox(
-                    state,
-                    palette,
-                    i18n,
-                    &path,
-                    checked,
-                    "rton-file-subtree-select",
-                    move || {
-                        state.select_files(
-                            list.folder_keys(&selection_path, false),
-                            checked != Checked::True,
-                        );
-                    },
-                ))
-                .child(
-                    label(name, 12.0, 650, palette.ink)
-                        .flex_1()
-                        .number_of_lines(1),
-                )
-                .child(
-                    label(
-                        i18n.t_args("file-list-file-count", &[("count", count.to_string())]),
-                        11.0,
-                        500,
-                        palette.muted,
+                        .truncate(),
                     )
-                    .number_of_lines(1),
-                )
-                .child(
-                    remove_button(
-                        palette,
-                        i18n.t("title-remove-path"),
-                        "rton-file-remove",
-                        move || {
-                            state.remove_files(list.folder_keys(&removal_path, true), i18n);
-                        },
-                    )
-                    .disabled(move || state.busy.get()),
-                )
+                    .child(
+                        remove_button(
+                            palette,
+                            i18n.t("title-remove-path"),
+                            "rton-file-remove",
+                            move || {
+                                state.remove_files(list.folder_keys(&removal_path, true), i18n);
+                            },
+                        )
+                        .size(px(20.0))
+                        .rounded(px(4.0))
+                        .disabled(move || state.busy.get()),
+                    ),
+            )
         }
         Row::File {
             item,
@@ -959,11 +1217,6 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
             selected,
         } => {
             let key = item.key;
-            let title = if item.dirty {
-                format!("{name} *")
-            } else {
-                name.clone()
-            };
             row_shell(depth).child(
                 card(palette, 10.0)
                     .bg(rgb(if item.active {
@@ -971,49 +1224,92 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
                     } else {
                         palette.control
                     }))
-                    .hover(move |style| style.bg(rgb(palette.accent_soft)))
+                    .border_color(if item.active {
+                        rgb(palette.accent).alpha(0.46)
+                    } else {
+                        rgb(palette.border)
+                    })
+                    .hover(move |style| {
+                        style
+                            .bg(rgb(palette.accent_soft))
+                            .border_color(rgb(palette.faint))
+                    })
                     .flex_row()
                     .items_center()
                     .flex_1()
                     .min_w(px(0.0))
                     .h(px(48.0))
-                    .gap(px(7.0))
-                    .pl(px(8.0))
                     .test_id("rton-file-row")
-                    .child(checkbox(
-                        state,
-                        palette,
-                        i18n,
-                        &item.path,
-                        if selected {
-                            Checked::True
-                        } else {
-                            Checked::False
-                        },
-                        "rton-file-select",
-                        move || {
-                            state.select_files(vec![key], !selected);
-                        },
+                    .child(check_slot(
+                        32.0,
+                        checkbox(
+                            state,
+                            palette,
+                            i18n,
+                            &item.path,
+                            if selected {
+                                Checked::True
+                            } else {
+                                Checked::False
+                            },
+                            "rton-file-select",
+                            move || {
+                                state.select_files(vec![key], !selected);
+                            },
+                        ),
                     ))
                     .child(
-                        button(name, move || {
+                        button(name.clone(), move || {
                             list.panel.cursor.set(Some(file_row_key(key)));
                             state.open_list_item(key, i18n);
                         })
                         .test_id("rton-file-open-row")
+                        .accessibility_description(item.path.clone())
+                        .tooltip(
+                            tooltip()
+                                .placement(Placement::Bottom)
+                                .offset(Points(8.0))
+                                .margin(Points(8.0))
+                                .delay(450.0)
+                                .disabled(move || state.busy.get())
+                                .child(file_path_hint(item.path, palette)),
+                        )
                         .focusable(true)
                         .flex_1()
                         .min_w(px(0.0))
                         .justify_start()
                         .h(px(44.0))
+                        .px(px(10.0))
                         .disabled(move || state.busy.get())
                         .child(
                             view()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .child(label(title, 13.0, 650, palette.ink).number_of_lines(1))
+                                .gap(px(4.0))
                                 .child(
-                                    label(item.detail, 11.0, 500, palette.muted).number_of_lines(1),
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(
+                                            label(name, 13.0, 650, palette.ink)
+                                                .test_id("rton-file-name")
+                                                // Give the text its actual lane width before
+                                                // deciding whether it needs an ellipsis.
+                                                .flex_shrink(1.0)
+                                                .line_height(px(19.5))
+                                                .truncate(),
+                                        )
+                                        .child(item.dirty.then(|| {
+                                            label("*", 11.0, 700, palette.warning)
+                                                .test_id("rton-file-dirty-mark")
+                                                .flex_shrink_0()
+                                        })),
+                                )
+                                .child(
+                                    label(item.detail, 12.0, 400, palette.muted)
+                                        .line_height(px(18.0))
+                                        .truncate(),
                                 ),
                         ),
                     )
@@ -1026,6 +1322,8 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
                                 state.remove_files(vec![key], i18n);
                             },
                         )
+                        .size(px(24.0))
+                        .mr(px(4.0))
                         .disabled(move || state.busy.get()),
                     ),
             )
@@ -1033,16 +1331,43 @@ fn row_view(list: List, row: Row, palette: Palette, i18n: I18n) -> View {
     }
 }
 
+fn file_path_hint(path: String, palette: Palette) -> View {
+    card(palette, 8.0)
+        .max_w(|| px((window().width.0 - 16.0).clamp(0.0, 360.0)))
+        .px(px(10.0))
+        .py(px(7.0))
+        .shadow_sm()
+        .child(label(path, 12.0, 450, palette.ink).line_height(px(17.4)))
+}
+
 fn row_shell(depth: usize) -> View {
     view()
         .flex_row()
-        .items_center()
+        .items_start()
         .w_full()
         .min_w(px(0.0))
         .h(px(ROW_HEIGHT))
-        .gap(px(6.0))
-        .pl(px(8.0 + depth.min(7) as f32 * 14.0))
-        .pr(px(8.0))
+        .pl(px(depth.min(7) as f32 * 14.0))
+}
+
+fn folder_triangle(ink: u32, expanded: Memo<bool>) -> Svg {
+    let markup = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M1.5 0l5 4-5 4z" fill="#{ink:06x}"/></svg>"##,
+    );
+    svg(ImageSrc::svg_markup(&markup))
+        .size(px(8.0))
+        .flex_shrink_0()
+        .rotate(move || deg(if expanded.get() { 90.0 } else { 0.0 }))
+}
+
+fn check_slot(width: f32, content: CheckboxElement) -> View {
+    view()
+        .w(px(width))
+        .h(px(16.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(content)
 }
 
 fn checkbox(
@@ -1063,22 +1388,26 @@ fn checkbox(
         .test_id(id)
         .items_center()
         .justify_center()
-        .w(px(16.0))
-        .h(px(16.0))
+        .w(px(14.0))
+        .h(px(14.0))
         .flex_shrink_0()
         .rounded(px(4.0))
         .border_1()
-        .border_color(rgb(palette.border))
+        .border_color(rgb(match (checked, palette.dark) {
+            (Checked::False, true) => 0x858585,
+            (Checked::False, false) => 0x767676,
+            _ => palette.accent,
+        }))
         .bg(rgb(if checked == Checked::False {
-            palette.surface
+            if palette.dark { 0x3b3b3b } else { 0xffffff }
         } else {
-            palette.accent_soft
+            palette.accent
         }))
         .disabled(move || state.busy.get())
         .indicator(view().child(match checked {
             Checked::False => None,
-            Checked::Mixed => Some(label("−", 12.0, 700, palette.accent_text)),
-            Checked::True => Some(label("✓", 12.0, 700, palette.accent_text)),
+            Checked::Mixed => Some(label("−", 12.0, 700, 0x062d2a)),
+            Checked::True => Some(label("✓", 12.0, 700, 0x062d2a)),
         }))
 }
 
@@ -1097,98 +1426,6 @@ fn remove_button(
         .rounded(px(6.0))
         .hover(move |style| style.bg(rgb(palette.control_hover)))
         .child(icon(CLOSE, palette.muted, 12.0))
-}
-
-fn confirm_removal(list: List, palette: Palette, i18n: I18n) -> impl IntoElement {
-    let state = list.state;
-    let name = state.pending_file_removal.with_untracked(|pending| {
-        list.items.with_untracked(|items| {
-            items
-                .iter()
-                .find(|item| {
-                    item.dirty
-                        && pending
-                            .as_ref()
-                            .is_some_and(|keys| keys.contains(&item.key))
-                })
-                .map(|item| item.path.clone())
-                .unwrap_or_default()
-        })
-    });
-    let title = i18n.t("unsaved-changes-title");
-    let cancel = element_ref();
-    let confirm = element_ref();
-    let confirm_focused = signal(false);
-    nsh_core::element::modal()
-        .test_id("rton-files-remove-confirm")
-        .role(AccessibilityRole::AlertDialog)
-        .label(title.clone())
-        .animation(ModalAnimation::None)
-        .close_on_escape(true)
-        .on_cancel(move || state.pending_file_removal.set(None))
-        .on_open(move || cancel.focus())
-        .pointer_events(PointerEvents::Auto)
-        .bg(rgba(0x00000066))
-        .items_center()
-        .justify_center()
-        .px(px(12.0))
-        .child(
-            card(palette, 20.0)
-                .w_full()
-                .max_w(px(420.0))
-                .p(px(20.0))
-                .gap(px(10.0))
-                .capture_keys(KeyCapture::keys(
-                    ["tab", "shift+tab"]
-                        .into_iter()
-                        .filter_map(|key| Keystroke::parse_with(key, false).ok()),
-                ))
-                .on_key_down(move |event: &KeyEvent| {
-                    if event.key.as_str() == "Tab" {
-                        if confirm_focused.get_untracked() {
-                            cancel.focus();
-                        } else {
-                            confirm.focus();
-                        }
-                    }
-                })
-                .child(label(title, 16.0, 720, palette.ink))
-                .child(label(
-                    i18n.t_args("unsaved-changes-description", &[("name", name)]),
-                    13.0,
-                    550,
-                    palette.muted,
-                ))
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(6.0))
-                        .justify_end()
-                        .child(
-                            control(
-                                palette,
-                                i18n.t("unsaved-changes-cancel"),
-                                false,
-                                move || state.pending_file_removal.set(None),
-                            )
-                            .test_id("rton-files-remove-cancel")
-                            .element_ref(&cancel)
-                            .on_focus(move || confirm_focused.set(false)),
-                        )
-                        .child(
-                            control(
-                                palette,
-                                i18n.t("unsaved-changes-discard"),
-                                true,
-                                move || state.confirm_remove_files(i18n),
-                            )
-                            .test_id("rton-files-remove-discard")
-                            .element_ref(&confirm)
-                            .on_focus(move || confirm_focused.set(true)),
-                        ),
-                ),
-        )
 }
 
 #[cfg(test)]
@@ -1245,6 +1482,37 @@ mod tests {
         assert!(matches_query(&file, "world/"));
         assert!(matches_query(&file, "unopened"));
         assert!(!matches_query(&file, "rton"));
+    }
+
+    #[test]
+    fn compact_drawer_counts_only_visible_rows_and_clamps_long_lists() {
+        let children = [
+            item(1, "Root/Child/a.json", "JSON"),
+            item(2, "Root/Child/b.json", "JSON"),
+            item(3, "Root/other.toml", "TOML"),
+            item(4, "top.json", "JSON"),
+        ];
+        let unselected = HashSet::new();
+        let expanded = HashSet::new();
+        let rows = tree_rows(&children, &unselected, &expanded);
+        assert_eq!(compact_height(&rows, &expanded), 556.5);
+        assert_eq!(
+            compact_height(&rows, &HashSet::from(["Root/Child".into()])),
+            448.5
+        );
+        assert_eq!(
+            compact_height(&rows, &HashSet::from(["Root".into(), "Root/Child".into()])),
+            340.5
+        );
+        assert_eq!(compact_height(&[], &expanded), 276.5);
+
+        let many = (0..100)
+            .map(|id| item(id, &format!("file-{id}.json"), "JSON"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            compact_height(&tree_rows(&many, &unselected, &expanded), &expanded),
+            640.0
+        );
     }
 
     #[test]

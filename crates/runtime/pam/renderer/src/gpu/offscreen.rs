@@ -280,6 +280,7 @@ async fn request_export_gpu(
                 .using_resolution(adapter.limits()),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
+            default_queue: Default::default(),
             trace: wgpu::Trace::Off,
         })
         .await?;
@@ -363,6 +364,7 @@ impl ReadbackTarget {
             format: EXPORT_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -383,7 +385,7 @@ struct PendingReadback {
     slot: usize,
     receiver: oneshot::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
     #[cfg(not(target_arch = "wasm32"))]
-    submission: wgpu::SubmissionIndex,
+    submission: Option<wgpu::SubmissionIndex>,
 }
 
 fn begin_readback(
@@ -470,7 +472,7 @@ async fn wait_readback(
             return Err(RendererError::GpuTimeout("reading an animation frame"));
         }
         match device.poll(wgpu::PollType::Wait {
-            submission_index: Some(readback.submission.clone()),
+            submission_index: readback.submission.clone(),
             timeout: Some(Duration::from_millis(50)),
         }) {
             Ok(_) | Err(wgpu::PollError::Timeout) => {}
@@ -573,6 +575,7 @@ mod stage {
                         wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
                     experimental_features: wgpu::ExperimentalFeatures::disabled(),
                     memory_hints: wgpu::MemoryHints::MemoryUsage,
+                    default_queue: Default::default(),
                     trace: wgpu::Trace::Off,
                 }))?;
             let renderer = GpuRenderer::new(&device, &queue, FORMAT);

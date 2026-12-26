@@ -1,31 +1,31 @@
 //! Whole-file reads, saves and picker handles for ordinary documents.
 //! Large archives use their own range-based or streaming paths.
-use std::{future::Future, sync::Arc};
+use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use nsh_core::prelude::*;
 use toolkit_handoff::ToolFile;
 
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn pick_files(
     accept: &'static str,
     multiple: bool,
 ) -> impl Future<Output = Result<Vec<SelectedFile>, String>> + 'static {
     // Open the browser picker synchronously, in the original user gesture.
-    #[cfg(target_arch = "wasm32")]
     let selection = crate::browser_files::pick_selection(accept, false, multiple);
-    #[cfg(not(target_arch = "wasm32"))]
-    let selection = {
-        let _ = accept;
-        pick_paths(nsh_core::file_dialog::OpenDialog::files().multiple(multiple))
-    };
-    async move {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let pick = selection?;
-            Ok(pick.await)
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        selection.await.map(Option::unwrap_or_default)
+    async move { Ok(selection?.await) }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn pick_files(
+    _accept: &'static str,
+    multiple: bool,
+) -> Result<Vec<SelectedFile>, String> {
+    let dialog = FileDialog::new();
+    if multiple {
+        dialog.open_files().await
+    } else {
+        Ok(dialog.open_file().await?.into_iter().collect())
     }
 }
 
@@ -77,10 +77,7 @@ impl Input {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn choose_directory(title: &str) -> Result<Option<std::path::PathBuf>, String> {
-    let dialog = nsh_core::file_dialog::OpenDialog::folders().title(title);
-    Ok(pick_paths(dialog)
-        .await?
-        .and_then(|paths| paths.into_iter().next()))
+    FileDialog::new().title(title).open_folder().await
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -123,12 +120,11 @@ pub async fn save_file(
     extensions: &[&str],
     data: Arc<[u8]>,
 ) -> Result<bool, String> {
-    use nsh_core::file_dialog::{FileFilter, SaveDialog};
-    let mut dialog = SaveDialog::new().file_name(name);
+    let mut dialog = FileDialog::new().file_name(name);
     if !extensions.is_empty() {
         dialog = dialog.filter(FileFilter::new(title, extensions.iter().copied()));
     }
-    let Some(path) = pick_save_path(dialog).await? else {
+    let Some(path) = dialog.save_file().await? else {
         return Ok(false);
     };
     blocking(move || std::fs::write(path, &data))

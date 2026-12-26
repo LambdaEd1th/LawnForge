@@ -107,14 +107,12 @@ impl EditMenu {
             };
             context_menu()
                 .open(move || Some(self.open.get() && self.active.get()))
+                // Desktop's shield must receive both buttons. Otherwise the
+                // popup consumes a secondary press before it reaches us.
+                .close_on_press_outside(!desktop)
                 .trigger(view().size(px(1.0)).pointer_events(PointerEvents::None))
                 .on_open_change(move |event: &ContextMenuEvents| {
                     if let ContextMenuEvents::OpenChange(false, reason) = event {
-                        // On desktop the backdrop finishes this gesture. Do
-                        // not unmount it before a right-click is delivered.
-                        if desktop && *reason == OpenChangeReason::PressOutside {
-                            return;
-                        }
                         self.open.set(false);
                         if matches!(
                             reason,

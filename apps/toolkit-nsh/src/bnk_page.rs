@@ -3,28 +3,34 @@ use std::{collections::BTreeMap, sync::Arc};
 use bnk_archive::{BankChunk, HierarchyKind};
 use bnk_tool::model::*;
 use nsh_base::editor;
-use nsh_core::{keymap::Keystroke, prelude::*};
+use nsh_core::{element::ImageSrc, keymap::Keystroke, prelude::*};
+
+mod records;
 
 use crate::{
     bnk_workspace::{Tab, Workspace},
     file_io::{Tone, with_drop},
     ui::editor::editor_styles,
-    ui::workspace::{self as ui, DOWNLOAD, FILE, FOLDER, SHIELD},
+    ui::workspace::{self as ui, DOWNLOAD},
     ui::{
-        Palette, button, card, dialog::dialog_layer, form::input_field, icon, label,
-        list::live_rows,
+        Palette, button, card, dialog::dialog_layer, form::input_field, icon, icon_with_stroke,
+        label, list::live_rows,
     },
 };
 
-const BANK: &str = "M3 8l9-5 9 5H3Zm2 2v8m5-8v8m4-8v8m5-8v8M3 20h18";
-const CHUNKS: &str = "m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5";
-const TREE: &str = "M10 3h4v4h-4zM12 7v6m-7 3v-3h14v3M3 16h4v4H3zm14 0h4v4h-4z";
+const BANK: &str = "M4 7h16v13H4V7M8 7V4h8v3M8 11h8M8 15h5";
+const CHUNKS: &str = "M4 4h7v7H4V4M13 4h7v7h-7V4M4 13h7v7H4v-7M13 13h7v7h-7v-7";
+const TREE: &str = "M12 4v5M6 14v-2h12v2M4 14h4v6H4v-6M10 14h4v6h-4v-6M16 14h4v6h-4v-6";
 const AUDIO: &str =
-    "M9 18V5l12-2v13m-12 2a3 3 0 1 0-6 0 3 3 0 0 0 6 0Zm12-2a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z";
-const WARNING: &str = "M12 4 3 20h18L12 4Zm0 6v4m0 3h.01";
-const PLAY: &str = "m8 5 12 7-12 7V5Z";
+    "M9 18V5l10-2v13M9 9l10-2M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6M16 19a3 3 0 1 0 0-6 3 3 0 0 0 0 6";
+const VERSION: &str = "M12 3a9 9 0 1 0 9 9M12 7v5l3 2";
+const OPEN_BNK: &str = "M3 7h5l2 2h11v10H3V7M3 7V5h6l2 2";
+const WARNING: &str = "M12 3 2 21h20L12 3M12 9v5M12 17h.01";
+const APPLY: &str = "m5 12 4 4L19 6M4 4h16v16H4V4";
+const PLAY: &str = "m8 5 11 7-11 7V5";
 const CHECK: &str = "m4 12 5 5 11-11";
-const REPLACE: &str = "M4 7h16l-4-4m4 14H4l4 4";
+const SAVE_WEM: &str = "M12 3v12m7-5 5 5 5-5M4 20h16";
+const REPLACE: &str = "M20 7h-7a4 4 0 0 0-4 4v1m8-8 3 3-3 3M4 17h7a4 4 0 0 0 4-4v-1M7 20l-3-3 3-3";
 const NEXT: &str = "m9 6 6 6-6 6";
 const SECTIONS: [BrowserSection; 4] = [
     BrowserSection::Overview,
@@ -33,9 +39,34 @@ const SECTIONS: [BrowserSection; 4] = [
     BrowserSection::Media,
 ];
 
-pub(super) fn page(state: Workspace, palette: Palette, width: f32, height: Memo<f32>) -> View {
-    let page = ui::drawer_frame(width, if width <= 480.0 { 5.0 } else { 10.0 }, state.drawer)
-        .pt(px(4.0))
+pub(super) fn page(
+    state: Workspace,
+    palette: Palette,
+    width: f32,
+    viewport: f32,
+    height: Memo<f32>,
+) -> View {
+    let drawer_origin = ui::drawer_margin(viewport);
+    let inset = if width <= 480.0 {
+        5.0
+    } else if width <= 720.0 {
+        6.0
+    } else {
+        10.0
+    };
+    let narrow = viewport <= 720.0;
+    let page = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .gap(px(if narrow { 7.0 } else { 10.0 }))
+        .element_ref(&state.drawer.content_ref())
+        .pl(move || state.drawer.content_padding(width, inset, drawer_origin))
+        .pr(px(inset))
+        .pt(px(if narrow { 2.0 } else { 4.0 }))
+        // The narrow shell already leaves a bottom safe margin outside the
+        // tool; only one more pixel belongs to the BNK host.
+        .pb(px(if narrow { 6.0 } else { 10.0 }))
         .capture_keys(KeyCapture::keys(
             ["ctrl+s", "cmd+s", "ctrl+o", "cmd+o"]
                 .into_iter()
@@ -57,23 +88,23 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32, height: Memo<
                 }
             }
         })
-        .child(when(
-            move || state.tabs.with(|tabs| !tabs.is_empty()),
-            move || tabs(state, palette, width),
-        ))
+        .child(tabs(state, palette, width))
         .child(
             ui::workspace_card(palette, state.io, "拖放一个或多个 BNK 以打开")
+                .test_id("bnk-document-frame")
+                .rounded(px(16.0))
+                .shadow(ui::document_shadow(palette.dark))
                 .child(dynamic(move || match state.active.get() {
                     Some(tab) => document(state, tab, palette, width, height),
-                    None => empty(state, palette),
+                    None => empty(state, palette, viewport),
                 }))
-                .child(status(state, palette, width <= 720.0)),
+                .child(status(state, palette, width <= 700.0)),
         )
         .child(
             view()
                 .absolute()
                 .inset_0()
-                .left(px(if width > 720.0 { -12.0 } else { 0.0 }))
+                .left(px(drawer_origin))
                 .pointer_events(PointerEvents::None)
                 .child(
                     state
@@ -90,34 +121,36 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32, height: Memo<
 }
 
 fn drawer(state: Workspace, palette: Palette) -> View {
+    let blocked = move || state.io.busy.get() || state.active.get().is_none();
+    let dirty = move || state.active.get().is_some_and(|tab| tab.dirty.get());
     view()
+        .test_id("bnk-drawer-actions")
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
         .gap(px(8.0))
-        .child(ui::panel_heading(palette, "SOUNDBANK", "BNK Archive", BANK))
         .child(
-            ui::action(palette, "打开 BNK", Some(FOLDER), true, move || {
+            drawer_button(palette, "打开 BNK", OPEN_BNK, true, move || {
                 state.choose()
             })
+            .test_id("bnk-drawer-open")
             .disabled(move || state.io.busy.get()),
         )
         .child(
-            ui::action(
-                palette,
-                "校验当前 BNK",
-                Some(SHIELD),
-                false,
-                move || {
-                    if let Some(tab) = state.active.get_untracked() {
-                        state.validate(tab);
-                    }
-                },
-            )
-            .disabled(move || state.io.busy.get() || state.active.get().is_none()),
+            drawer_button(palette, "校验当前 BNK", CHECK, false, move || {
+                if let Some(tab) = state.active.get_untracked() {
+                    state.validate(tab);
+                }
+            })
+            .test_id("bnk-drawer-validate")
+            .disabled(blocked),
         )
         .child(
-            ui::action(
+            drawer_button(
                 palette,
                 "重建并另存当前 BNK",
-                Some(DOWNLOAD),
+                DOWNLOAD,
                 false,
                 move || {
                     if let Some(tab) = state.active.get_untracked() {
@@ -125,9 +158,97 @@ fn drawer(state: Workspace, palette: Palette) -> View {
                     }
                 },
             )
-            .disabled(move || state.io.busy.get() || state.active.get().is_none()),
+            .test_id("bnk-drawer-save")
+            .disabled(blocked)
+            .border_color(move || {
+                if dirty() {
+                    rgb(mixed(palette.border, palette.warning, 40))
+                } else {
+                    rgba(0)
+                }
+            })
+            .child(when(dirty, move || {
+                view()
+                    .absolute()
+                    .top(px(6.0))
+                    .right(px(6.0))
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(palette.card))
+                    .bg(rgb(palette.warning))
+            })),
         )
-        .child(note(palette, "实验性 · 请保留原文件备份"))
+        .child(
+            card(palette, 999.0)
+                .test_id("bnk-experiment")
+                .role(AccessibilityRole::Group)
+                .label("BNK Archive 目前是实验性功能")
+                .h(px(28.0))
+                .pl(px(7.0))
+                .pr(px(10.0))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .border_color(rgb(mixed(palette.border, palette.warning, 35)))
+                .bg(rgb(mixed(palette.surface, palette.warning, 10)))
+                .child(
+                    view()
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(palette.warning).alpha(0.18))
+                        .child(label("!", 10.0, 850, palette.warning).line_height(px(10.0))),
+                )
+                .child(
+                    label("实验性", 8.0, 850, palette.warning)
+                        .letter_spacing(px(0.72))
+                        .number_of_lines(1),
+                ),
+        )
+}
+
+fn drawer_button(
+    palette: Palette,
+    title: &'static str,
+    path: &'static str,
+    primary: bool,
+    action: impl Fn() + 'static,
+) -> View {
+    let ink = if primary { 0x17181a } else { palette.muted };
+    button(title, action)
+        .relative()
+        .focusable(true)
+        .flex_shrink_0()
+        .h(px(36.0))
+        .px(px(10.0))
+        .gap(px(6.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgba(0))
+        .when(primary, |v| {
+            v.bg(rgb(palette.accent))
+                .shadow([shadow(8.0, 22.0, 0.0, (palette.accent << 8) | 0x33)])
+        })
+        .hover(move |style| {
+            style.bg(rgb(if primary {
+                palette.accent
+            } else {
+                palette.accent_soft
+            }))
+        })
+        .disabled_style(|style| style.opacity(0.35))
+        .child(glyph(path, ink, 17.0))
+        .child(
+            label(title, 11.0, 650, ink)
+                .line_height(px(11.0))
+                .number_of_lines(1),
+        )
 }
 
 fn status(state: Workspace, palette: Palette, compact: bool) -> View {
@@ -135,7 +256,7 @@ fn status(state: Workspace, palette: Palette, compact: bool) -> View {
         .absolute()
         .left(px(10.0))
         .right(px(10.0))
-        .bottom(px(9.0))
+        .bottom(px(if compact { 10.0 } else { 14.0 }))
         .items_center()
         .pointer_events(PointerEvents::None)
         .z_index(5)
@@ -146,14 +267,20 @@ fn status(state: Workspace, palette: Palette, compact: bool) -> View {
                     Tone::Warning => (palette.warning, AccessibilityRole::Summary),
                     Tone::Error => (palette.error, AccessibilityRole::Alert),
                 };
-                card(palette, 12.0)
+                card(palette, 14.0)
+                    .test_id("bnk-status-card")
                     .when(compact, |v| v.w_full())
-                    .max_w(px(520.0))
-                    .p(px(7.0))
-                    .px(px(11.0))
-                    .bg(rgb(palette.card))
+                    .when(!compact, |v| v.max_w(px(520.0)))
+                    .min_h(px(34.0))
+                    .px(px(12.0))
+                    .py(px(7.0))
+                    .justify_center()
+                    .bg(rgb(palette.card).alpha(0.94))
+                    .backdrop_blur(px(22.0))
+                    .backdrop_saturate(1.5)
+                    .shadow(raised_shadow(palette))
                     .child(
-                        label(message, 11.0, 540, color)
+                        label(message, 11.0, 400, color)
                             .role(role)
                             .test_id("bnk-status"),
                     )
@@ -174,7 +301,7 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                         width,
                         tab.doc.with(|doc| doc.name.clone()),
                         state.active.get() == Some(tab),
-                        tab.dirty.get(),
+                        tab.dirty.get().then_some(ui::TabChange::Edited),
                         move || state.activate(tab),
                         move || state.close_request(tab),
                     )
@@ -187,98 +314,183 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                 .disabled(move || state.io.busy.get()),
         )
     })
+    .mx(px(2.0))
 }
 
-fn empty(state: Workspace, palette: Palette) -> View {
+fn empty(state: Workspace, palette: Palette, viewport: f32) -> View {
+    let size = (viewport * 0.04).clamp(25.0, 36.0);
     view()
         .flex_1()
         .min_h(px(0.0))
         .justify_center()
         .items_center()
-        .p(px(12.0))
+        .px(px(17.0))
+        .py(px(8.0))
         .child(
             scroll().w_full().max_h(percentage(1.0)).child(
                 view()
+                    .test_id("bnk-empty")
+                    .w_full()
+                    .max_w(px(520.0))
+                    .self_center()
                     .items_center()
-                    .justify_center()
-                    .gap(px(11.0))
-                    .p(px(12.0))
-                    .child(ui::badge(palette, BANK, 65.0))
-                    .child(ui::kicker(palette, "EXPERIMENTAL SOUNDBANK WORKSPACE"))
-                    .child(label("打开 Wwise BNK", 23.0, 730, palette.ink).text_center())
+                    .gap(px(10.0))
+                    .child(
+                        card(palette, 21.0)
+                            .test_id("bnk-empty-mark")
+                            .w(px(62.0))
+                            .h(px(62.0))
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .border_color(rgb(mixed(palette.border, palette.warning, 28)))
+                            .bg(rgb(mixed(palette.surface, palette.warning, 9)))
+                            .shadow([shadow(18.0, 48.0, 0.0, (palette.warning << 8) | 0x1f)])
+                            .child(glyph(BANK, palette.warning, 28.0)),
+                    )
+                    .child(
+                        label(
+                            "EXPERIMENTAL SOUNDBANK WORKSPACE",
+                            8.0,
+                            850,
+                            palette.warning,
+                        )
+                        .line_height(px(10.0))
+                        .letter_spacing(px(1.28))
+                        .text_center()
+                        .test_id("bnk-empty-kicker"),
+                    )
+                    .child(
+                        label("打开 Wwise BNK", size, 600, palette.ink)
+                            .line_height(px((size * 1.4).round()))
+                            .letter_spacing(px(-size * 0.04))
+                            .text_center()
+                            .test_id("bnk-empty-heading"),
+                    )
                     .child(
                         label(
                             "浏览并编辑 BKHD、版本化 HIRC 结构和内嵌 WEM，再重建为新的 SoundBank。",
-                            12.0,
-                            525,
+                            11.0,
+                            400,
                             palette.muted,
                         )
                         .text_center()
-                        .max_w(px(500.0)),
+                        .line_height(px(18.15))
+                        .max_w(px(460.0))
+                        .test_id("bnk-empty-description"),
                     )
-                    .child(note(
-                        palette,
-                        "请保留原文件备份 · 部分插件私有数据只能保留，尚不能进行语义编辑。",
-                    ))
                     .child(
-                        ui::action(palette, "选择 BNK", Some(FOLDER), true, move || {
-                            state.choose()
-                        })
-                        .test_id("bnk-open")
-                        .disabled(move || state.io.busy.get()),
+                        card(palette, 14.0)
+                            .test_id("bnk-empty-warning")
+                            .max_w(px(430.0))
+                            .px(px(11.0))
+                            .py(px(8.0))
+                            .border_color(rgb(mixed(palette.border, palette.warning, 25)))
+                            .bg(rgb(mixed(palette.surface, palette.warning, 6)))
+                            .flex_row()
+                            .items_center()
+                            .gap(px(9.0))
+                            .child(glyph(WARNING, palette.warning, 17.0))
+                            .child(
+                                view()
+                                    .min_w(px(0.0))
+                                    .gap(px(2.0))
+                                    .child(
+                                        label("请保留原文件备份", 9.0, 700, palette.warning)
+                                            .line_height(px(13.0)),
+                                    )
+                                    .child(
+                                        label(
+                                            "部分插件私有数据只能保留，尚不能进行语义编辑。",
+                                            8.0,
+                                            400,
+                                            palette.muted,
+                                        )
+                                        .line_height(px(11.0)),
+                                    ),
+                            ),
                     )
-                    .child(label(
-                        "也可以把一个或多个 .bnk 文件拖到这里",
-                        10.0,
-                        530,
-                        palette.faint,
-                    )),
+                    .child(
+                        button("选择 BNK", move || state.choose())
+                            .test_id("bnk-open")
+                            .focusable(true)
+                            .h(px(39.0))
+                            .px(px(16.0))
+                            .mt(px(2.0))
+                            .rounded(px(13.0))
+                            .gap(px(7.0))
+                            .bg(rgb(palette.accent))
+                            .shadow([shadow(8.0, 22.0, 0.0, (palette.accent << 8) | 0x33)])
+                            .disabled(move || state.io.busy.get())
+                            .disabled_style(|s| s.opacity(0.5))
+                            .child(glyph(OPEN_BNK, 0x17181a, 17.0))
+                            .child(label("选择 BNK", 11.0, 760, 0x17181a)),
+                    )
+                    .child(
+                        label(
+                            "也可以把一个或多个 .bnk 文件拖到这里",
+                            8.0,
+                            400,
+                            palette.faint,
+                        )
+                        .line_height(px(11.0))
+                        .text_center()
+                        .test_id("bnk-empty-hint"),
+                    ),
             ),
         )
 }
 
 fn document(state: Workspace, tab: Tab, palette: Palette, width: f32, height: Memo<f32>) -> View {
-    let compact = width <= 720.0;
-    let medium = width <= 1006.0;
+    let compact = width <= 700.0;
+    let medium = width <= 980.0 && !compact;
+    let panes = view().min_h(px(0.0)).gap(px(9.0)).test_id("bnk-panes");
     let content = view()
+        .test_id("bnk-document")
         .when(!compact, |v| v.flex_1())
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .p(px(if compact { 7.0 } else { 12.0 }))
-        .gap(px(8.0))
+        .p(px(if compact { 7.0 } else { 11.0 }))
+        .gap(px(if compact { 7.0 } else { 9.0 }))
         .child(dynamic(move || banner(&tab.doc.get(), palette, compact)))
-        .child(dynamic(move || metrics(&tab.doc.get(), palette, compact)))
-        .child(if medium {
-            let panes = view()
-                .min_h(px(0.0))
-                .gap(px(9.0))
-                .when(!compact, |v| v.flex_1());
-            let browser_row = view()
-                .gap(px(9.0))
-                .min_h(px(0.0))
-                .when(!compact, |v| v.flex_row().flex_grow(1.0))
+        .child(dynamic(move || metrics(&tab.doc.get(), palette, width)))
+        .child(if compact {
+            panes
                 .child(navigation(tab, palette, width))
-                .child(browser(tab, palette, compact).when(compact, |v| {
-                    v.h(move || px((height.get() * 0.58).clamp(360.0, 640.0)))
-                        .flex_shrink_0()
-                }));
-            panes.child(browser_row).child(
-                inspector(state, tab, palette, compact, !compact).when(!compact, |v| {
-                    v.h(move || px((height.get() * 0.29).clamp(195.0, 294.0)))
-                }),
-            )
-        } else {
-            view()
-                .flex_row()
-                .gap(px(9.0))
-                .flex_1()
-                .min_h(px(0.0))
-                .child(navigation(tab, palette, width))
-                .child(browser(tab, palette, false))
                 .child(
-                    inspector(state, tab, palette, false, false)
-                        .w(px((width * 0.29).clamp(270.0, 450.0)))
+                    browser(tab, palette, width)
+                        .h(move || px((height.get() * 0.58).max(360.0)))
                         .flex_shrink_0(),
+                )
+                .child(inspector(state, tab, palette, true, false).min_h(px(240.0)))
+        } else {
+            let (cols, rows) = if medium {
+                (
+                    "minmax(170px, 0.62fr) minmax(300px, 1.38fr)",
+                    "minmax(0px, 1fr) minmax(160px, 0.58fr)",
+                )
+            } else {
+                (
+                    "minmax(190px, 0.68fr) minmax(340px, 1.65fr) minmax(270px, 0.98fr)",
+                    "minmax(0px, 1fr)",
+                )
+            };
+            panes
+                .flex_1()
+                .grid()
+                .grid_template_columns(SharedString::from(cols))
+                .grid_template_rows(SharedString::from(rows))
+                .child(
+                    navigation(tab, palette, width)
+                        .col_start(1i16)
+                        .row_start(1i16),
+                )
+                .child(browser(tab, palette, width).col_start(2i16).row_start(1i16))
+                .child(
+                    inspector(state, tab, palette, false, medium)
+                        .col_start(if medium { 1i16 } else { 3 })
+                        .col_end(if medium { 3i16 } else { 4 })
+                        .row_start(if medium { 2i16 } else { 1 }),
                 )
         });
     if compact {
@@ -291,51 +503,134 @@ fn document(state: Workspace, tab: Tab, palette: Palette, width: f32, height: Me
     }
 }
 
-fn banner(doc: &BankDocument, palette: Palette, compact: bool) -> View {
-    let color = if doc.parse_mode == ParseMode::Strict {
-        palette.accent_text
-    } else {
-        palette.warning
-    };
-    card(palette, 14.0).flex_row().items_center().gap(px(8.0))
-        .bg(rgba((palette.warning << 8) | 0x18))
-        .border_color(rgba((palette.warning << 8) | 0x51))
-        .flex_shrink_0().p(px(8.0))
-        .child(view().w(px(33.0)).h(px(33.0)).flex_shrink_0().rounded(px(11.0))
-            .items_center().justify_center().bg(rgba((palette.warning << 8) | 0x24))
-            .child(icon(WARNING, palette.warning, 16.0)))
-        .child(view().flex_1().min_w(px(0.0)).gap(px(3.0))
-            .child(label("BNK Archive 目前是实验性功能", 11.0, 680, palette.ink))
-            .child((!compact).then(|| label("编辑后会完整重建 BNK，而不是原位修改。未知块会保留；保存前仍请备份并校验游戏内行为。", 10.0, 525, palette.muted))))
-        .child(view().rounded(px(8.0)).px(px(7.0)).py(px(4.0)).flex_shrink_0()
-            .bg(rgba((color << 8) | 0x23))
-            .child(label(doc.parse_mode.label(), 9.0, 720, color).test_id("bnk-parse-mode")))
+fn mixed(base: u32, tint: u32, percent: u32) -> u32 {
+    [0, 8, 16].into_iter().fold(0, |out, shift| {
+        let a = (base >> shift) & 255;
+        let b = (tint >> shift) & 255;
+        out | (((a * (100 - percent) + b * percent + 50) / 100) << shift)
+    })
 }
 
-fn metrics(doc: &BankDocument, palette: Palette, compact: bool) -> View {
+fn shadow(y: f32, blur: f32, spread: f32, ink: u32) -> BoxShadow {
+    BoxShadow {
+        offset_y: px(y),
+        blur: px(blur),
+        spread: px(spread),
+        color: rgba(ink).into(),
+        ..Default::default()
+    }
+}
+
+fn control_shadow(palette: Palette) -> [BoxShadow; 2] {
+    let [edge, contact, _] = ui::document_shadow(palette.dark);
+    [edge, contact]
+}
+
+fn raised_shadow(palette: Palette) -> [BoxShadow; 3] {
+    let [edge, _] = control_shadow(palette);
+    let (near, far) = if palette.dark {
+        (0x00000059, 0x00000073)
+    } else {
+        (0x141a261a, 0x141a2638)
+    };
+    [
+        edge,
+        shadow(4.0, 8.0, -2.0, near),
+        shadow(16.0, 32.0, -10.0, far),
+    ]
+}
+
+fn glyph(path: &str, color: u32, size: f32) -> Svg {
+    icon_with_stroke(path, color, size, 2.0)
+}
+
+fn banner(doc: &BankDocument, palette: Palette, compact: bool) -> View {
+    let (color, bg) = if doc.parse_mode == ParseMode::Strict {
+        (palette.accent_text, rgb(palette.accent_soft))
+    } else {
+        (palette.warning, rgb(palette.warning).alpha(0.13))
+    };
+    card(palette, 17.0)
+        .test_id("bnk-banner")
+        .min_h(px(54.0))
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .bg(rgb(mixed(palette.surface, palette.warning, 7)))
+        .border_color(rgb(mixed(palette.border, palette.warning, 27)))
+        .shadow(control_shadow(palette))
+        .flex_shrink_0()
+        .px(px(10.0))
+        .py(px(8.0))
+        .child(
+            view().w(px(34.0)).h(px(34.0)).flex_shrink_0().rounded(px(11.0))
+                .items_center().justify_center().bg(rgb(palette.warning).alpha(0.14))
+                .child(glyph(WARNING, palette.warning, 17.0)),
+        )
+        .child(
+            view().flex_1().min_w(px(0.0)).gap(px(2.0))
+                .child(label("BNK Archive 目前是实验性功能", 11.0, 820, palette.ink))
+                .child((!compact).then(|| label("编辑后会完整重建 BNK，而不是原位修改。未知块会保留；保存前仍请备份并校验游戏内行为。", 9.0, 400, palette.muted).line_height(px(13.05)))),
+        )
+        .child(
+            view().rounded(px(999.0)).px(px(8.0)).py(px(5.0)).flex_shrink_0()
+                .bg(bg)
+                .child(label(doc.parse_mode.label(), 8.0, 800, color).test_id("bnk-parse-mode")),
+        )
+}
+
+fn metrics(doc: &BankDocument, palette: Palette, width: f32) -> View {
+    let phone = width <= 480.0;
+    let size = if phone { 29.0 } else { 33.0 };
     let values = [
-        ("Wwise 版本", doc.bank.version().number().to_string(), FILE),
+        (
+            "Wwise 版本",
+            doc.bank.version().number().to_string(),
+            VERSION,
+        ),
         ("数据块", doc.chunks.len().to_string(), CHUNKS),
         ("HIRC 对象", doc.hierarchy.len().to_string(), TREE),
         ("内嵌 WEM", doc.media.len().to_string(), AUDIO),
     ];
-    let row = |start: usize, end: usize| {
-        view()
-            .flex_row()
-            .gap(px(8.0))
-            .children(values[start..end].iter().map(|(name, value, glyph)| {
-                ui::metric(palette, name, value.clone(), Some(glyph), false)
-            }))
-    };
-    if compact {
-        view()
-            .gap(px(7.0))
-            .flex_shrink_0()
-            .child(row(0, 2))
-            .child(row(2, 4))
-    } else {
-        row(0, 4).flex_shrink_0()
-    }
+    view()
+        .test_id("bnk-metrics")
+        .grid()
+        .grid_cols(if width <= 700.0 { 2 } else { 4 })
+        .gap(px(8.0))
+        .flex_shrink_0()
+        .children(values.into_iter().map(|(name, value, path)| {
+            card(palette, 17.0)
+                .test_id("bnk-metric")
+                .bg(rgb(palette.surface).alpha(0.88))
+                .shadow(control_shadow(palette))
+                .min_h(px(if phone { 51.0 } else { 58.0 }))
+                .px(px(if phone { 8.0 } else { 11.0 }))
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    view()
+                        .w(px(size))
+                        .h(px(size))
+                        .rounded(px(11.0))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(palette.accent_soft))
+                        .child(glyph(path, palette.accent_text, 17.0)),
+                )
+                .child(
+                    view()
+                        .min_w(px(0.0))
+                        .gap(px(3.0))
+                        .child(
+                            label(name, 8.0, 720, palette.muted)
+                                .letter_spacing(px(0.32))
+                                .number_of_lines(1),
+                        )
+                        .child(label(value, 14.0, 800, palette.ink).number_of_lines(1)),
+                )
+        }))
 }
 
 fn section_icon(section: BrowserSection) -> &'static str {
@@ -348,8 +643,9 @@ fn section_icon(section: BrowserSection) -> &'static str {
 }
 
 fn panel(palette: Palette) -> View {
-    card(palette, 18.0)
-        .bg(rgb(palette.surface))
+    card(palette, 20.0)
+        .bg(rgb(palette.surface).alpha(0.91))
+        .shadow(control_shadow(palette))
         .min_h(px(0.0))
         .min_w(px(0.0))
         .overflow_hidden()
@@ -357,18 +653,19 @@ fn panel(palette: Palette) -> View {
 
 fn heading(palette: Palette, eyebrow: &'static str, title: &'static str) -> View {
     view()
+        .h(px(55.0))
+        .justify_center()
         .gap(px(3.0))
         .px(px(12.0))
-        .py(px(10.0))
         .flex_shrink_0()
         .border_b_1()
         .border_color(rgb(palette.border))
-        .child(ui::kicker(palette, eyebrow))
-        .child(label(title, 14.0, 710, palette.ink))
+        .child(label(eyebrow, 8.0, 850, palette.accent_text).letter_spacing(px(1.28)))
+        .child(label(title, 13.0, 800, palette.ink).number_of_lines(1))
 }
 
 fn navigation(tab: Tab, palette: Palette, width: f32) -> View {
-    let compact = width <= 720.0;
+    let compact = width <= 700.0;
     let entries = move |sections: &[BrowserSection]| {
         sections
             .iter()
@@ -376,7 +673,12 @@ fn navigation(tab: Tab, palette: Palette, width: f32) -> View {
             .map(|section| {
                 dynamic(move || {
                     let selected = tab.section.get() == section;
-                    let glyph = section_icon(section);
+                    let path = section_icon(section);
+                    let ink = if selected {
+                        palette.accent_text
+                    } else {
+                        palette.muted
+                    };
                     let count = tab.doc.with(|doc| match section {
                         BrowserSection::Overview => "SoundBank 信息".into(),
                         BrowserSection::Chunks => format!("{} 项", doc.chunks.len()),
@@ -390,17 +692,23 @@ fn navigation(tab: Tab, palette: Palette, width: f32) -> View {
                         .min_w(px(0.0))
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
-                        .px(px(6.0))
-                        .h(px(if compact { 35.0 } else { 46.0 }))
-                        .when(compact, |v| v.flex_grow(1.0).justify_center())
+                        .gap(px(9.0))
+                        .px(px(if compact { 5.0 } else { 8.0 }))
+                        .h(px(47.0))
+                        .when(compact, |v| v.justify_center())
                         .when(!compact, |v| v.justify_start().w_full())
-                        .rounded(px(9.0))
-                        .bg(rgb(if selected {
-                            palette.accent_soft
+                        .rounded(px(14.0))
+                        .border_1()
+                        .border_color(if selected {
+                            rgb(mixed(palette.border, palette.accent, 25))
                         } else {
-                            palette.surface
-                        }))
+                            rgba(0x00000000)
+                        })
+                        .bg(if selected {
+                            rgb(palette.accent_soft)
+                        } else {
+                            rgba(0x00000000)
+                        })
                         .hover(move |style| {
                             style.bg(rgb(if selected {
                                 palette.accent_soft
@@ -413,84 +721,109 @@ fn navigation(tab: Tab, palette: Palette, width: f32) -> View {
                             ..Default::default()
                         })
                         .child(
-                            icon(
-                                glyph,
-                                if selected {
-                                    palette.accent_text
+                            view()
+                                .w(px(30.0))
+                                .h(px(30.0))
+                                .rounded(px(10.0))
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .bg(if selected {
+                                    rgb(palette.accent).alpha(0.14)
                                 } else {
-                                    palette.muted
-                                },
-                                14.0,
-                            )
-                            .flex_shrink_0(),
+                                    rgb(palette.control)
+                                })
+                                .child(glyph(path, ink, 17.0)),
                         )
                         .child(
                             view()
                                 .min_w(px(0.0))
+                                .gap(px(2.0))
                                 .when(!compact, |v| v.flex_1())
-                                .child(
-                                    label(section.label(), 11.0, 670, palette.ink)
-                                        .number_of_lines(1),
-                                )
-                                .child((!compact).then(|| label(count, 10.0, 530, palette.muted))),
+                                .child(label(section.label(), 10.0, 780, ink).number_of_lines(1))
+                                .child((!compact).then(|| {
+                                    label(count, 8.0, 400, palette.faint).number_of_lines(1)
+                                })),
                         )
-                        .child((!compact).then(|| icon(NEXT, palette.faint, 11.0)))
+                        .child((!compact).then(|| glyph(NEXT, palette.faint, 13.0)))
                 })
             })
             .collect::<Vec<_>>()
     };
+    let panel = panel(palette).test_id("bnk-navigation");
     if compact {
-        let row =
-            |items: &[BrowserSection]| view().flex_row().gap(px(4.0)).children(entries(items));
-        panel(palette)
-            .p(px(4.0))
-            .gap(px(4.0))
-            .flex_shrink_0()
-            .child(row(if width <= 480.0 {
-                &SECTIONS[..2]
-            } else {
-                &SECTIONS[..]
-            }))
-            .child((width <= 480.0).then(|| row(&SECTIONS[2..])))
+        panel.flex_shrink_0().child(
+            view()
+                .grid()
+                .p(px(7.0))
+                .gap(px(4.0))
+                .grid_cols(if width <= 480.0 { 2 } else { 4 })
+                .children(entries(&SECTIONS)),
+        )
     } else {
-        panel(palette)
-            .w(px((width * 0.18).clamp(170.0, 240.0)))
-            .flex_shrink_0()
+        panel
             .child(heading(palette, "BANK", "结构"))
             .child(
                 scroll()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(view().p(px(6.0)).gap(px(4.0)).children(entries(&SECTIONS))),
+                    .child(view().w_full().p(px(7.0)).children(entries(&SECTIONS))),
             )
             .child(dynamic(move || {
                 let doc = tab.doc.get();
-                card(palette, 11.0)
-                    .m(px(7.0))
-                    .p(px(7.0))
-                    .gap(px(4.0))
-                    .child(ui::kicker(palette, "BKHD"))
-                    .child(label(doc.name.clone(), 11.0, 675, palette.ink).number_of_lines(1))
+                view()
+                    .test_id("bnk-bank-identity")
+                    .flex_row()
+                    .flex_shrink_0()
+                    .min_w(px(0.0))
+                    .items_center()
+                    .gap(px(9.0))
+                    .px(px(10.0))
+                    .py(px(9.0))
+                    .border_t_1()
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(palette.control).alpha(0.72))
                     .child(
-                        label(
-                            format!(
-                                "ID {} · {}",
-                                doc.bank.header.id,
-                                format_bytes(doc.source_bytes.len())
+                        view()
+                            .w(px(36.0))
+                            .h(px(30.0))
+                            .rounded(px(10.0))
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(mixed(palette.surface, palette.warning, 11)))
+                            .child(
+                                label("BKHD", 8.0, 900, palette.warning).font_family("monospace"),
                             ),
-                            10.0,
-                            530,
-                            palette.muted,
-                        )
-                        .number_of_lines(1),
+                    )
+                    .child(
+                        view()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                label(doc.name.clone(), 9.0, 700, palette.ink).number_of_lines(1),
+                            )
+                            .child(
+                                label(
+                                    format!(
+                                        "ID {} · {}",
+                                        doc.bank.header.id,
+                                        format_bytes(doc.source_bytes.len())
+                                    ),
+                                    8.0,
+                                    400,
+                                    palette.faint,
+                                )
+                                .number_of_lines(1),
+                            ),
                     )
             }))
     }
 }
 
-fn browser(tab: Tab, palette: Palette, compact: bool) -> View {
+fn browser(tab: Tab, palette: Palette, width: f32) -> View {
     panel(palette)
-        .when(!compact, |v| v.flex_1())
+        .when(width > 700.0, |v| v.flex_1())
         .test_id("bnk-browser")
         .child(dynamic(move || {
             let section = tab.section.get();
@@ -506,195 +839,9 @@ fn browser(tab: Tab, palette: Palette, compact: bool) -> View {
                             .child(dynamic(move || overview(&tab.doc.get(), palette))),
                     )
             } else {
-                browser_list(tab, section, palette, compact)
+                records::list(tab, section, palette, width <= 480.0)
             }
         }))
-}
-
-fn browser_list(tab: Tab, section: BrowserSection, palette: Palette, compact: bool) -> View {
-    let found = computed(move || {
-        visible_rows(
-            &tab.doc.get(),
-            section,
-            &tab.query.get(),
-            tab.sort.get(),
-            tab.page.get(),
-        )
-    });
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .child(heading(palette, "BROWSER", section.label()))
-        .child(
-            view()
-                .px(px(9.0))
-                .py(px(6.0))
-                .gap(px(6.0))
-                .flex_shrink_0()
-                .when(!compact, |v| v.flex_row().items_center())
-                .child(
-                    input_field(
-                        palette,
-                        "搜索 ID、类型或块…",
-                        tab.query,
-                        move || tab.page.set(0),
-                    )
-                    .flex_1()
-                    .test_id("bnk-search"),
-                )
-                .child(
-                    view().flex_row().gap(px(4.0)).children(
-                        [
-                            ("名称", BrowserSortKey::Name),
-                            ("类型", BrowserSortKey::Type),
-                            ("大小", BrowserSortKey::Size),
-                        ]
-                        .map(|(name, key)| {
-                            button(name, move || {
-                                batch(|| {
-                                    tab.sort.update(|sort| *sort = sort.toggled(key));
-                                    tab.page.set(0);
-                                })
-                            })
-                            .h(px(30.0))
-                            .px(px(6.0))
-                            .rounded(px(7.0))
-                            .bg(rgb(palette.card))
-                            .focusable(true)
-                            .child(dynamic(move || {
-                                label(
-                                    format!("{name} {}", tab.sort.get().indicator(key)),
-                                    10.0,
-                                    650,
-                                    palette.muted,
-                                )
-                            }))
-                        }),
-                    ),
-                ),
-        )
-        .child(when(
-            move || found.with(|(rows, _)| !rows.is_empty()),
-            move || {
-                live_rows(
-                    move || found.with(|(rows, _)| rows.len()),
-                    44.0,
-                    move |i| {
-                        found
-                            .with(|(rows, _)| rows.get(i).cloned())
-                            .map_or_else(view, |row| browser_row(tab, palette, row, compact))
-                    },
-                )
-            },
-        ))
-        .child(when(
-            move || found.with(|(rows, _)| rows.is_empty()),
-            move || {
-                view()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.0))
-                    .p(px(8.0))
-                    .child(ui::badge(palette, FILE, 35.0))
-                    .child(label("没有匹配项", 13.0, 695, palette.ink))
-                    .child(label(
-                        "尝试清除搜索文本或切换分类。",
-                        11.0,
-                        530,
-                        palette.muted,
-                    ))
-            },
-        ))
-        .child(when(
-            move || found.with(|(_, total)| *total > ROW_PAGE_SIZE),
-            move || {
-                let count = move || found.with(|(_, total)| total.div_ceil(ROW_PAGE_SIZE));
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(5.0))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .border_t_1()
-                    .border_color(rgb(palette.border))
-                    .child(
-                        ui::action(palette, "上一页", None, false, move || {
-                            tab.page.update(|page| *page = page.saturating_sub(1))
-                        })
-                        .disabled(move || tab.page.get() == 0),
-                    )
-                    .child(dynamic(move || {
-                        label(
-                            format!(
-                                "第 {} / {} 页 · {} 项",
-                                tab.page.get() + 1,
-                                count(),
-                                found.with(|(_, total)| *total)
-                            ),
-                            10.0,
-                            590,
-                            palette.muted,
-                        )
-                    }))
-                    .child(
-                        ui::action(palette, "下一页", None, false, move || {
-                            tab.page.update(|page| *page += 1)
-                        })
-                        .disabled(move || tab.page.get() + 1 >= count()),
-                    )
-            },
-        ))
-}
-
-fn browser_row(tab: Tab, palette: Palette, row: RowModel, compact: bool) -> View {
-    let selection = row.selection;
-    let glyph = match row.glyph {
-        "audio" => AUDIO,
-        "hierarchy" => TREE,
-        _ => CHUNKS,
-    };
-    button(row.title.clone(), move || tab.selection.set(selection))
-        .test_id("bnk-row")
-        .focusable(true)
-        .w_full()
-        .min_w(px(0.0))
-        .h(px(44.0))
-        .flex_row()
-        .items_center()
-        .justify_start()
-        .px(px(10.0))
-        .gap(px(8.0))
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .bg(move || {
-            rgb(if tab.selection.get() == selection {
-                palette.accent_soft
-            } else {
-                palette.surface
-            })
-        })
-        .hover(move |style| style.bg(rgb(palette.control)))
-        .child(ui::badge(palette, glyph, 28.0))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap(px(2.0))
-                .child(label(row.title, 11.0, 670, palette.ink).number_of_lines(1))
-                .child(
-                    label(
-                        format!("{} · {}", row.type_label, row.detail),
-                        10.0,
-                        530,
-                        palette.muted,
-                    )
-                    .number_of_lines(1),
-                ),
-        )
-        .child((!compact).then(|| label(row.meta, 10.0, 565, palette.muted).flex_shrink_0()))
 }
 
 fn overview(doc: &BankDocument, palette: Palette) -> View {
@@ -706,37 +853,46 @@ fn overview(doc: &BankDocument, palette: Palette) -> View {
     }
     view()
         .p(px(9.0))
-        .gap(px(8.0))
-        .child(properties(
-            palette,
-            "SoundBank header",
-            [
-                ("文件", doc.name.clone()),
-                ("Bank ID", doc.bank.header.id.to_string()),
-                ("语言", doc.bank.header.language.to_string()),
-                ("Wwise 版本", doc.bank.version().number().to_string()),
-                ("源文件大小", format_bytes(doc.source_bytes.len())),
-                ("解析策略", doc.parse_mode.label().into()),
-            ],
-        ))
+        .gap(px(9.0))
         .child(
-            section_card(palette, "HIRC composition").child(if kinds.is_empty() {
-                label("该 SoundBank 不包含 HIRC 对象。", 11.0, 530, palette.muted).into_element()
-            } else {
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .children(kinds.into_iter().take(12).map(|(kind, count)| {
-                        card(palette, 7.0).px(px(6.0)).py(px(4.0)).child(label(
-                            format!("{count} {kind}"),
-                            10.0,
-                            575,
-                            palette.ink,
-                        ))
-                    }))
-                    .into_element()
-            }),
+            properties(
+                palette,
+                "SoundBank header",
+                [
+                    ("文件", doc.name.clone()),
+                    ("Bank ID", doc.bank.header.id.to_string()),
+                    ("语言", doc.bank.header.language.to_string()),
+                    ("Wwise 版本", doc.bank.version().number().to_string()),
+                    ("源文件大小", format_bytes(doc.source_bytes.len())),
+                    ("解析策略", doc.parse_mode.label().into()),
+                ],
+            )
+            .p(px(11.0))
+            .test_id("bnk-overview-header"),
+        )
+        .child(
+            section_card(palette, "HIRC composition")
+                .p(px(11.0))
+                .child(if kinds.is_empty() {
+                    label("该 SoundBank 不包含 HIRC 对象。", 9.0, 400, palette.muted).into_element()
+                } else {
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(5.0))
+                        .children(kinds.into_iter().take(12).map(|(kind, count)| {
+                            card(palette, 8.0)
+                                .bg(rgb(palette.surface))
+                                .flex_row()
+                                .items_center()
+                                .gap(px(5.0))
+                                .px(px(7.0))
+                                .py(px(5.0))
+                                .child(label(count.to_string(), 8.0, 700, palette.accent_text))
+                                .child(label(kind, 8.0, 400, palette.muted))
+                        }))
+                        .into_element()
+                }),
         )
         .child(doc.strict_error.as_ref().map(|error| {
             section_card(palette, "严格解析没有通过")
@@ -788,10 +944,12 @@ fn inspector(state: Workspace, tab: Tab, palette: Palette, compact: bool, split:
 }
 
 fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) -> View {
-    let content = view().p(px(9.0)).gap(px(8.0));
+    let content = view()
+        .p(px(9.0))
+        .gap(px(9.0))
+        .when(split, |v| v.grid().grid_cols(2).items_start());
     match tab.selection.get() {
         BankSelection::Overview => content
-            .when(split, |v| v.flex_row().items_start())
             // Keep the form mounted when a submission updates the bank.
             .child(dynamic(move || {
                 let doc = tab.doc.get();
@@ -808,16 +966,25 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) 
                         ("解析模式", doc.parse_mode.label().into()),
                     ],
                 )
-                .when(split, |v| v.flex_1())
             }))
-            .child(header_editor(state, tab, palette).when(split, |v| v.flex_1())),
+            .child(header_editor(state, tab, palette))
+            .child(
+                card(palette, 13.0)
+                    .test_id("bnk-header-note")
+                    .px(px(10.0)).py(px(9.0))
+                    .bg(rgb(palette.accent_soft))
+                    .border_color(rgb(mixed(palette.border, palette.accent, 18)))
+                    .child(label(
+                        "BKHD 更改会进入当前标签的待保存状态；版本和 Header 扩展暂不允许从 GUI 修改。",
+                        8.0, 400, palette.muted,
+                    ).line_height(px(12.0))),
+            ),
         BankSelection::Chunk(index) => {
             let doc = tab.doc.get();
             let Some(summary) = doc.chunks.get(index) else {
                 return content.child(missing(palette));
             };
             content
-                .when(split, |v| v.flex_row().items_start())
                 .child(
                     properties(
                         palette,
@@ -827,10 +994,9 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) 
                             ("顺序", format!("#{}", index + 1)),
                             ("内容", summary.detail.clone()),
                         ],
-                    )
-                    .when(split, |v| v.flex_1()),
+                    ),
                 )
-                .child(chunk_content(&doc.bank.chunks[index], palette).when(split, |v| v.flex_1()))
+                .child(chunk_content(&doc.bank.chunks[index], palette))
         }
         BankSelection::Hierarchy {
             chunk_index,
@@ -841,7 +1007,6 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) 
                 return content.child(missing(palette));
             };
             content
-                .when(split, |v| v.flex_row().items_start())
                 .child(
                     properties(
                         palette,
@@ -853,7 +1018,7 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) 
                             ("摘要", hierarchy_object_detail(object, doc.bank.version())),
                         ],
                     )
-                    .when(split, |v| v.flex_1()),
+                    .test_id("bnk-hirc-properties"),
                 )
                 .child(
                     hirc_editor(
@@ -862,8 +1027,7 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) 
                         palette,
                         (chunk_index, object_index),
                         hierarchy_json(object),
-                    )
-                    .when(split, |v| v.flex_grow(1.8)),
+                    ),
                 )
         }
         BankSelection::Media {
@@ -879,7 +1043,6 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) 
                 return content.child(missing(palette));
             };
             content
-                .when(split, |v| v.flex_row().items_start())
                 .child(
                     properties(
                         palette,
@@ -899,9 +1062,10 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) 
                             ),
                         ],
                     )
-                    .when(split, |v| v.flex_1()),
+                    .test_id("bnk-media-properties"),
                 )
-                .child(media_actions(state, tab, palette, media).when(split, |v| v.flex_1()))
+                .child(media_actions(state, tab, palette, media))
+                .child(media_note(palette).when(!split, |v| v.mb(px(9.0))))
         }
     }
 }
@@ -909,45 +1073,56 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette, split: bool) 
 fn header_editor(state: Workspace, tab: Tab, palette: Palette) -> View {
     let field = |name, value, test| {
         view()
-            .flex_row()
+            .grid()
+            .grid_template_columns(SharedString::from("minmax(90px, 0.8fr) minmax(0px, 1.2fr)"))
             .items_center()
-            .gap(px(6.0))
-            .child(label(name, 10.0, 575, palette.muted).flex_1())
+            .gap(px(9.0))
+            .child(label(name, 9.0, 400, palette.muted))
             .child(
                 input_field(palette, name, value, || {})
                     .keyboard_type(KeyboardType::Number)
                     .submit_behavior(SubmitBehavior::Submit)
                     .on_submit(move |_: &str| state.edit_header(tab))
                     .text_right()
-                    .w(percentage(0.55))
-                    .flex_shrink_0()
-                    .h(px(37.0))
+                    .bg(rgb(palette.card))
+                    .border_color(rgb(palette.faint))
+                    .rounded(px(12.0))
+                    .h(px(40.0))
+                    .px(px(20.0))
+                    .text_size(px(9.0))
                     .test_id(test)
                     .disabled(move || state.io.busy.get()),
             )
     };
     section_card(palette, "Editable BKHD")
-        .bg(rgba((palette.accent_soft << 8) | 0x53))
-        .border_color(rgba((palette.accent << 8) | 0x45))
-        .gap(px(7.0))
+        .test_id("bnk-header-editor")
+        .bg(rgb(mixed(palette.control, palette.accent, 5)))
+        .border_color(rgb(mixed(palette.border, palette.accent, 22)))
+        .gap(px(8.0))
+        .child(view().h(px(0.0)).flex_shrink_0())
         .child(field("Bank ID", tab.bank_id, "bnk-bank-id"))
         .child(field("语言 / Language ID", tab.language, "bnk-language"))
         .child(
-            ui::action(
-                palette,
-                "应用 BKHD 更改",
-                Some(CHECK),
-                true,
-                move || state.edit_header(tab),
-            )
-            .disabled(move || state.io.busy.get()),
+            button("应用 BKHD 更改", move || state.edit_header(tab))
+                .test_id("bnk-header-apply")
+                .focusable(true)
+                .h(px(34.0))
+                .rounded(px(11.0))
+                .border_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.control))
+                .hover(move |s| {
+                    s.bg(rgb(palette.accent_soft)).border_color(rgb(mixed(
+                        palette.border,
+                        palette.accent,
+                        28,
+                    )))
+                })
+                .disabled(move || state.io.busy.get())
+                .disabled_style(|s| s.opacity(0.45))
+                .child(glyph(APPLY, palette.muted, 17.0))
+                .child(label("应用 BKHD 更改", 11.0, 760, palette.ink)),
         )
-        .child(label(
-            "BKHD 更改会进入当前标签的待保存状态；版本和 Header 扩展暂不允许从 GUI 修改。",
-            10.0,
-            525,
-            palette.muted,
-        ))
 }
 
 fn hirc_editor(
@@ -961,6 +1136,7 @@ fn hirc_editor(
     let baseline = initial.clone();
     let version = signal(0_u32);
     section_card(palette, "Version-aware structure")
+        .test_id("bnk-hirc-section")
         .child(dynamic(move || {
             // Do not track draft edits here. Remount only on a deliberate Reset
             // or after the underlying selected object changes.
@@ -972,13 +1148,16 @@ fn hirc_editor(
             let baseline = baseline.clone();
             view()
                 .w_full()
-                .h(px(225.0))
+                .h(px(88.0))
                 .min_w(px(0.0))
-                .rounded(px(8.0))
+                .rounded(px(12.0))
                 .overflow_hidden()
+                .bg(rgb(palette.card))
                 .border_1()
-                .border_color(rgb(palette.border))
+                .border_color(rgb(palette.faint))
+                .p(px(4.0))
                 .test_id("bnk-hirc-editor")
+                .focusable(false)
                 .child(
                     editor()
                         .default_value(SharedString::from(start.to_string()))
@@ -988,8 +1167,8 @@ fn hirc_editor(
                         .line_numbers(false)
                         .folding(false)
                         .indent_guides(false)
-                        .font_size(Points(11.0))
-                        .line_height(Points(17.0))
+                        .font_size(Points(8.0))
+                        .line_height(Points(12.0))
                         .read_only(move || state.io.busy.get())
                         .styles(editor_styles(palette))
                         .on_change(move |text: &SharedString| {
@@ -1006,20 +1185,23 @@ fn hirc_editor(
         }))
         .child(
             view()
+                .test_id("bnk-hirc-actions")
                 .flex_row()
                 .flex_wrap()
-                .gap(px(5.0))
+                .justify_end()
+                .gap(px(6.0))
                 .child(
-                    ui::action(palette, "重置", None, false, move || {
+                    hirc_action(palette, "重置", false, move || {
                         tab.hirc_drafts.update(|drafts| {
                             drafts.remove(&key);
                         });
                         version.update(|count| *count = count.wrapping_add(1));
                     })
+                    .test_id("bnk-hirc-reset")
                     .disabled(move || state.io.busy.get()),
                 )
                 .child(
-                    ui::action(palette, "应用 JSON", Some(CHECK), true, move || {
+                    hirc_action(palette, "应用 JSON", true, move || {
                         let draft = tab
                             .hirc_drafts
                             .with_untracked(|drafts| drafts.get(&key).cloned());
@@ -1030,49 +1212,177 @@ fn hirc_editor(
                             draft.as_deref().unwrap_or(&initial),
                         );
                     })
+                    .test_id("bnk-hirc-apply")
                     .disabled(move || state.io.busy.get()),
                 ),
         )
-        .child(label(
-            "对象会先反序列化并通过 bnk-archive 结构校验，成功后才进入待保存状态。",
-            10.0,
-            525,
-            palette.muted,
-        ))
+        .child(
+            label(
+                "对象会先反序列化并通过 bnk-archive 结构校验，成功后才进入待保存状态。",
+                8.0,
+                400,
+                palette.faint,
+            )
+            .test_id("bnk-hirc-note")
+            .line_height(px(11.6))
+            .mt(px(-1.0)),
+        )
+}
+
+fn hirc_action(
+    palette: Palette,
+    title: &'static str,
+    primary: bool,
+    action: impl Fn() + 'static,
+) -> View {
+    let ink = if primary { 0x17181a } else { palette.muted };
+    button(title, action)
+        .focusable(true)
+        .h(px(34.0))
+        .px(px(11.0))
+        .gap(px(7.0))
+        .rounded(px(11.0))
+        .border_1()
+        .border_color(if primary {
+            rgba(0)
+        } else {
+            rgb(palette.border)
+        })
+        .bg(rgb(if primary {
+            palette.accent
+        } else {
+            palette.control
+        }))
+        .when(primary, |v| {
+            v.shadow([shadow(8.0, 22.0, 0.0, (palette.accent << 8) | 0x33)])
+                .child(glyph(APPLY, ink, 17.0))
+        })
+        .hover(|s| s.opacity(0.9))
+        .disabled_style(|s| s.opacity(0.45))
+        .child(label(title, 11.0, 760, ink).line_height(px(14.0)))
 }
 
 fn media_actions(state: Workspace, tab: Tab, palette: Palette, media: &MediaSummary) -> View {
     let disabled = media.data_chunk.is_none() || media.size == 0;
-    let blocked = move || disabled || state.io.busy.get();
+    let blocked = computed(move || disabled || state.io.busy.get());
     let (open, save, replace) = (media.clone(), media.clone(), media.clone());
     view()
+        .test_id("bnk-media-actions")
+        .min_w(px(0.0))
         .gap(px(6.0))
         .child(
-            ui::action(
+            media_action(
                 palette,
                 "在 WEM Audio 中打开",
-                Some(PLAY),
+                PLAY,
                 true,
+                blocked,
                 move || state.open_media(tab, open.clone()),
             )
-            .disabled(blocked),
+            .test_id("bnk-media-open"),
         )
         .child(
-            ui::action(palette, "提取 WEM", Some(DOWNLOAD), false, move || {
+            media_action(palette, "提取 WEM", SAVE_WEM, false, blocked, move || {
                 state.export_media(tab, save.clone())
             })
-            .disabled(blocked),
+            .test_id("bnk-media-export"),
         )
         .child(
-            ui::action(palette, "替换 WEM", Some(REPLACE), false, move || {
+            media_action(palette, "替换 WEM", REPLACE, false, blocked, move || {
                 state.replace_media(tab, replace.clone())
             })
-            .disabled(blocked),
+            .test_id("bnk-media-replace"),
         )
-        .child(note(
-            palette,
-            "替换时仅重建该 DIDX/DATA 对，并采用 16 字节 WEM 对齐；其他块和媒体顺序保持不变。",
-        ))
+}
+
+fn media_action(
+    palette: Palette,
+    title: &'static str,
+    path: &'static str,
+    primary: bool,
+    blocked: Memo<bool>,
+    action: impl Fn() + 'static,
+) -> View {
+    let ink = if primary { 0x17181a } else { palette.muted };
+    let background = rgb(if primary {
+        palette.accent
+    } else {
+        palette.control
+    });
+    let border = if primary {
+        rgba(0)
+    } else {
+        rgb(palette.border)
+    };
+    let hover_ink = move || {
+        rgb(if blocked.get() {
+            ink
+        } else {
+            palette.accent_text
+        })
+    };
+    // One vector, themed by the same NSH group state as its text.
+    let icon = ImageSrc::svg_markup(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+    ));
+    button(title, action)
+        .focusable(true)
+        .group()
+        .w_full()
+        .h(px(36.0))
+        .px(px(6.0))
+        .gap(px(7.0))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(border)
+        .bg(background)
+        .when(primary, |v| {
+            v.shadow([shadow(8.0, 22.0, 0.0, (palette.accent << 8) | 0x33)])
+        })
+        .hover(move |style| {
+            style.bg(rgb(palette.accent_soft)).border_color(rgb(mixed(
+                palette.border,
+                palette.accent,
+                28,
+            )))
+        })
+        .disabled(move || blocked.get())
+        .disabled_style(move |style| style.opacity(0.36).bg(background).border_color(border))
+        .child(
+            svg(icon)
+                .test_id("bnk-media-action-icon")
+                .w(px(17.0))
+                .h(px(17.0))
+                .flex_shrink_0()
+                .text_color(rgb(ink))
+                .group_hover(move |style| style.text_color(hover_ink)),
+        )
+        .child(
+            label(title, 11.0, 760, ink)
+                .line_height(px(14.0))
+                .number_of_lines(1)
+                .group_hover(move |style| style.text_color(hover_ink)),
+        )
+}
+
+fn media_note(palette: Palette) -> View {
+    card(palette, 13.0)
+        .test_id("bnk-media-notice")
+        .px(px(10.0))
+        .py(px(9.0))
+        .bg(rgb(palette.accent_soft))
+        .border_color(rgb(mixed(palette.border, palette.accent, 18)))
+        .child(
+            label(
+                "替换时仅重建该 DIDX/DATA 对，并采用 16 字节 WEM 对齐；其他块和媒体顺序保持不变。",
+                8.0,
+                400,
+                palette.muted,
+            )
+            .test_id("bnk-media-notice-text")
+            .w_full()
+            .line_height(px(12.0)),
+        )
 }
 
 fn chunk_content(chunk: &BankChunk, palette: Palette) -> View {
@@ -1160,11 +1470,16 @@ fn chunk_content(chunk: &BankChunk, palette: Palette) -> View {
 }
 
 fn section_card(palette: Palette, title: &'static str) -> View {
-    card(palette, 11.0)
+    card(palette, 15.0)
+        .bg(rgb(palette.control).alpha(0.65))
         .min_w(px(0.0))
-        .p(px(8.0))
-        .gap(px(4.0))
-        .child(ui::kicker(palette, title))
+        .p(px(10.0))
+        .gap(px(8.0))
+        .child(
+            label(title.to_ascii_uppercase(), 8.0, 850, palette.accent_text)
+                .letter_spacing(px(1.04))
+                .line_height(px(10.0)),
+        )
 }
 
 fn properties(
@@ -1172,11 +1487,35 @@ fn properties(
     title: &'static str,
     facts: impl IntoIterator<Item = (&'static str, String)>,
 ) -> View {
-    section_card(palette, title).children(
-        facts
-            .into_iter()
-            .map(|(key, value)| ui::fact(palette, key, value)),
-    )
+    let mut facts = facts.into_iter().peekable();
+    let rows = std::iter::from_fn(move || {
+        let (key, value) = facts.next()?;
+        let separator = facts.peek().is_some();
+        Some(
+            view()
+                .grid()
+                .grid_template_columns(SharedString::from(
+                    "minmax(72px, 0.65fr) minmax(0px, 1.35fr)",
+                ))
+                .gap(px(10.0))
+                .py(px(5.0))
+                .when(separator, |v| {
+                    v.border_b_1().border_color(rgb(palette.border).alpha(0.68))
+                })
+                .child(
+                    label(key, 9.0, 400, palette.faint)
+                        .line_height(px(11.0))
+                        .number_of_lines(1),
+                )
+                .child(
+                    label(value, 9.0, 700, palette.ink)
+                        .line_height(px(11.0))
+                        .text_right()
+                        .number_of_lines(1),
+                ),
+        )
+    });
+    section_card(palette, title).child(view().gap(px(2.0)).children(rows))
 }
 
 fn note(palette: Palette, text: &'static str) -> View {
@@ -1193,7 +1532,7 @@ fn missing(palette: Palette) -> View {
     note(palette, "所选条目已经不存在。")
 }
 
-fn discard(state: Workspace, tab: Tab, palette: Palette) -> Modal {
+fn discard(state: Workspace, tab: Tab, palette: Palette) -> Dialog {
     dialog_layer("未保存的修改", move || state.discard.set(None)).child(
         card(palette, 18.0)
             .w_full()

@@ -7,19 +7,20 @@ use nsh_base::{
     ContextMenuElement, ContextMenuEvents, SelectItem, SelectValue, ToggleElement, TreeEntry,
     TreeItem, context_menu, menu_item, menu_separator, toggle as nsh_toggle, tree,
 };
-use nsh_core::{keymap::Keystroke, prelude::*};
+use nsh_core::{LiveRegion, StyleKey, StyleValue, element::Style, keymap::Keystroke, prelude::*};
 use pak_archive::PakEntryKind;
 use pak_tool::model as pak;
 use rsb_tool::view_model::BrowserSortKey;
 
 use crate::{
-    file_io::with_drop,
+    file_io::{Tone, with_drop},
     ui::workspace::{self as ui, ARCHIVE, CODE, DOWNLOAD, FILE, FOLDER, SETTINGS, SHIELD},
     ui::{
         Palette, button, card,
         form::{input_field, select_field},
         icon, label,
-        list::{live_rows, row_layout},
+        list::live_rows,
+        mix,
         tree::{FOCUS_CLASS, NODE_LIMIT, bounded_items},
     },
 };
@@ -43,46 +44,19 @@ const DELETE: &str = "M4 6h16m-13 0 1 14h8l1-14m-8 0V3h6v3";
 const LINK: &str =
     "M10 14l4-4m-6 6-2 2a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0m2 6a3 3 0 0 0 4 0l5-5a3 3 0 0 0-4-4l-2 2";
 const SEARCH: &str = "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 4 6 6";
-const ROW_HEIGHT: f32 = 43.0;
+const ARCHIVE_MONO: &str = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+const INCOMPLETE: &str = "当前只加载了部分分卷；浏览可用，但读取相关文件时可能失败。";
+const WARNING: &str = "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0ZM12 9v4m0 4h.01";
 
 pub(crate) fn page(state: Workspace, palette: Palette, width: f32) -> View {
-    let drop_hint = match state.kind {
-        Kind::Pak => "松开以打开 PAK / TV ZIP",
-        Kind::Dzip => "松开以打开 DZip 归档和分卷",
+    let drop_hint = move || match state.kind {
+        Kind::Pak => "拖放一个或多个 PAK 以打开",
+        Kind::Dzip if state.active.get().is_some() => "拖放 DZip 归档或要添加的文件",
+        Kind::Dzip => "拖放 DZip 主文件及其分卷",
     };
-    let narrow_frame = width <= 720.0;
-    let loaded = move || state.active.with(Option::is_some);
-    let page = ui::drawer_frame(width, 10.0, state.drawer)
-        .pt(move || {
-            px(if !loaded() {
-                3.0
-            } else if narrow_frame {
-                2.0
-            } else {
-                5.0
-            })
-        })
-        .gap(move || px(if loaded() && !narrow_frame { 10.0 } else { 9.0 }))
-        .pl(move || {
-            let rest = if narrow_frame && loaded() {
-                2.0
-            } else if width < 720.0 {
-                8.0
-            } else {
-                10.0
-            };
-            state.drawer.content_padding(width, rest, -12.0)
-        })
-        .pr(move || {
-            px(if loaded() {
-                if narrow_frame { 2.0 } else { 10.0 }
-            } else if width < 720.0 {
-                8.0
-            } else {
-                12.0
-            })
-        })
-        .pb(move || px(if loaded() && narrow_frame { 0.0 } else { 10.0 }))
+    let viewport = untracked(window).width.0;
+    let drawer_origin = ui::drawer_margin(viewport);
+    let page = ui::document_frame(width, viewport, state.drawer)
         .capture_keys(KeyCapture::keys(
             ["ctrl+s", "cmd+s", "ctrl+o", "cmd+o"]
                 .into_iter()
@@ -106,32 +80,23 @@ pub(crate) fn page(state: Workspace, palette: Palette, width: f32) -> View {
         })
         .child(tabs(state, palette, width))
         .child(
-            ui::workspace_card(palette, state.io, drop_hint)
+            ui::document_card(palette, state.io, drop_hint)
                 .test_id("archive-workspace-card")
-                .rounded(px(18.0))
                 .child(dynamic(move || match state.active.get() {
-                    Some(tab) => document(state, tab, palette, width),
-                    None => empty(state, palette, width),
+                    Some(tab) => document(state, tab, palette),
+                    None => empty(state, palette, viewport),
                 }))
-                .child(dynamic(move || {
-                    ui::status(state.io, palette)
-                        .test_id("archive-status")
-                        .when(loaded(), |status| {
-                            status
-                                .absolute()
-                                .left(px(10.0))
-                                .right(px(2.0))
-                                .bottom(px(12.0))
-                                .pointer_events(PointerEvents::None)
-                                .when(state.kind == Kind::Dzip, |v| v.items_end())
-                        })
-                })),
+                .child(archive_notice(state, palette))
+                .child(when(
+                    move || state.processing.get(),
+                    move || archive_busy(state.kind, palette),
+                )),
         )
         .child(
             view()
                 .absolute()
                 .inset_0()
-                .left(px(if width > 720.0 { -12.0 } else { 0.0 }))
+                .left(px(drawer_origin))
                 .pointer_events(PointerEvents::None)
                 .child(
                     state
@@ -143,15 +108,128 @@ pub(crate) fn page(state: Workspace, palette: Palette, width: f32) -> View {
             state
                 .dialog
                 .get()
-                .map(|dialog| forms::dialog(state, dialog, palette, width))
+                .map(|dialog| forms::dialog(state, dialog, palette, untracked(window).width.0))
         }));
     with_drop(page, state.kind.test_id(), state.io, move |files| {
         state.drop_files(files)
     })
 }
 
+fn archive_notice(state: Workspace, palette: Palette) -> View {
+    let pak = state.kind == Kind::Pak;
+    let inset = if pak { 22.0 } else { 14.0 };
+    view()
+        .test_id("archive-status")
+        .absolute()
+        .left(px(inset))
+        .right(px(inset))
+        .bottom(px(if pak { 13.0 } else { 14.0 }))
+        .z_index(if pak { 25 } else { 35 })
+        .pointer_events(PointerEvents::None)
+        .when(!pak, |notice| notice.items_end())
+        .child(dynamic(move || {
+            let status = state.io.status.get();
+            let idle = status.is_none();
+            status
+                .or_else(|| {
+                    state.active.get().is_none().then(|| {
+                        let prompt = if pak {
+                            "打开或拖入一个 PAK 归档"
+                        } else {
+                            "打开、拖入或新建一个 DZip 归档"
+                        };
+                        (prompt.to_owned(), Tone::Normal)
+                    })
+                })
+                .map(|(message, tone)| {
+                    let color = match tone {
+                        Tone::Normal if idle || state.processing.get() => palette.muted,
+                        Tone::Normal => palette.accent_text,
+                        Tone::Warning => palette.warning,
+                        Tone::Error => palette.error,
+                    };
+                    view()
+                        .test_id(if idle {
+                            "archive-idle-status"
+                        } else {
+                            "archive-status-message"
+                        })
+                        .justify_center()
+                        .min_h(px(30.0))
+                        .min_w(px(0.0))
+                        .when(pak, |notice| notice.w_full().backdrop_blur(px(18.0)))
+                        .when(!pak, |notice| {
+                            let [edge, contact, _] = ui::document_shadow(palette.dark);
+                            notice.max_w(px(520.0)).shadow([edge, contact])
+                        })
+                        .role(if tone == Tone::Error {
+                            AccessibilityRole::Alert
+                        } else {
+                            AccessibilityRole::Summary
+                        })
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .child(label(message, 11.0, 400, color).number_of_lines(2))
+                })
+        }))
+}
+
+fn archive_busy(kind: Kind, palette: Palette) -> View {
+    let pak = kind == Kind::Pak;
+    let size = if pak { 7.0 } else { 18.0 };
+    let accent = palette.accent;
+    let indicator = view()
+        .test_id("archive-busy-spinner")
+        .size(px(size))
+        .rounded_full()
+        .border(px(2.0))
+        .border_color(rgba((accent << 8) | 0x3d))
+        .border_t_color(rgb(accent))
+        .flex_shrink_0()
+        .when(!reduce_motion(), |ring| {
+            ring.animation(KeyframeAnimation::new(Keyframes::Spin).duration(700.0))
+        });
+    view()
+        .test_id("archive-busy-presentation")
+        .absolute()
+        .z_index(if pak { 40 } else { 45 })
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .role(AccessibilityRole::Summary)
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .when(pak, |pill| {
+            let [edge, contact, _] = ui::document_shadow(palette.dark);
+            pill.right(px(20.0))
+                .top(px(15.0))
+                .py(px(7.0))
+                .px(px(10.0))
+                .gap(px(8.0))
+                .rounded_full()
+                .border_1()
+                .border_color(rgba((accent << 8) | 0x52))
+                .bg(rgb(palette.card))
+                .shadow([edge, contact])
+                .pointer_events(PointerEvents::None)
+        })
+        .when(!pak, |veil| {
+            veil.inset_0()
+                .gap(px(10.0))
+                .bg(rgba((palette.background << 8) | 0xa8))
+                .backdrop_blur(px(4.0))
+                .on_press(|| {})
+        })
+        .child(indicator)
+        .child(if pak {
+            label("正在处理归档…", 9.0, 400, palette.accent_text)
+                .line_height(px(archive_text_metrics().detail))
+        } else {
+            label("正在处理 DZip…", 11.0, 700, palette.ink)
+        })
+}
+
 fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
-    ui::tab_row(palette, |row| {
+    use crate::ui::document_tabs;
+    let contents = |row: View| {
         row.child(each(
             state.tabs,
             |tab| tab.id,
@@ -164,7 +242,7 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                             width,
                             doc.name.clone(),
                             state.active.get() == Some(tab),
-                            doc.dirty,
+                            doc.dirty.then_some(ui::TabChange::Edited),
                             move || state.activate(tab),
                             move || state.close_request(tab),
                         )
@@ -182,7 +260,13 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                 .test_id("archive-open-tab")
                 .disabled(move || state.io.busy.get()),
         )
-    })
+    };
+    // The legacy CSS has a 34px list plus its 1px rail border.
+    document_tabs::strip(palette).h(px(35.0)).child(
+        document_tabs::scroll("打开的文件")
+            .h(px(34.0))
+            .child(contents(document_tabs::list())),
+    )
 }
 
 fn drawer(state: Workspace, palette: Palette) -> View {
@@ -535,15 +619,52 @@ fn drawer_toggle(
         )
 }
 
-fn empty(state: Workspace, palette: Palette, width: f32) -> View {
-    let (eyebrow, title, description, open, hint, status) = match state.kind {
+fn archive_mark(palette: Palette, pak: bool) -> View {
+    let (size, radius, glyph, icon_size) = if pak {
+        (72.0, 23.0, "M4 4h16v4H4z M5 8h14v12H5z M9 12h6", 33.0)
+    } else {
+        (62.0, 21.0, "M4 7h16v13H4z M3 3h18v4H3z M9 11h6", 29.0)
+    };
+    view()
+        .test_id("archive-empty-mark")
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+        .rounded(px(radius))
+        .border_1()
+        .border_color(rgb(mix(palette.border, palette.accent, 32)))
+        .bg(rgb(palette.accent_soft))
+        .when(pak, |mark| {
+            let glow = if palette.dark {
+                "radial-gradient(circle at 35% 30%, #2a5350, #204240)"
+            } else {
+                "radial-gradient(circle at 35% 30%, #cce8e2, #e2f8f5)"
+            };
+            let key = StyleKey::BackgroundImage;
+            mark.border_color(rgba((palette.accent << 8) | 0x4d))
+                .inline_style(
+                    Style::default().with(
+                        key,
+                        key.parse_value(StyleValue::Str(glow))
+                            .expect("PAK highlight"),
+                    ),
+                )
+        })
+        .items_center()
+        .justify_center()
+        .mb(px(if pak { 16.0 } else { 13.0 }))
+        .child(icon(glyph, palette.accent_text, icon_size))
+}
+
+fn empty(state: Workspace, palette: Palette, viewport: f32) -> View {
+    let pak = state.kind == Kind::Pak;
+    let (eyebrow, title, description, open, hint) = match state.kind {
         Kind::Pak => (
             "POPCAP ARCHIVE WORKSPACE",
             "打开 PopCap PAK",
             "浏览 PC XOR、Plain、Xbox 360 与 TV ZIP 归档，编辑文件后以校验过的格式重新保存。",
             "选择 PAK",
             "也可以把一个或多个 .pak / TV ZIP 文件拖到这里",
-            "打开或拖入一个 PAK 归档",
         ),
         Kind::Dzip => (
             "DZIP ARCHIVE",
@@ -551,102 +672,225 @@ fn empty(state: Workspace, palette: Palette, width: f32) -> View {
             "选择主 .dz/.dzip 与所有数字分卷；文件只在本地解析和重建。",
             "选择归档与分卷",
             "支持 DZ · Zlib · BZip · LZMA · Copy · Zero",
-            "打开、拖入或新建一个 DZip 归档",
         ),
     };
-    let pak = state.kind == Kind::Pak;
-    let cta_ink = 0x052d34;
-    let picker = button(open, move || state.choose())
+    let title_size = if pak {
+        (viewport * 0.03).clamp(20.0, 30.0)
+    } else {
+        18.0
+    };
+    let action = |caption: &'static str, glyph, ink, primary| {
+        button(caption, move || {
+            if primary {
+                state.choose();
+            } else {
+                state.blank();
+            }
+        })
+        .test_id(if primary {
+            "archive-open"
+        } else {
+            "archive-new"
+        })
         .h(px(38.0))
         .px(px(if pak { 17.0 } else { 14.0 }))
         .rounded(px(12.0))
         .border_1()
-        .border_color(rgba((palette.accent << 8) | 0xb3))
-        .bg(rgb(palette.accent))
-        .when(pak, |view| {
-            view.bg_linear_to_br()
-                .gradient_from(rgb(0x54d4c6))
+        .border_color(rgb(palette.border))
+        .bg(rgba((palette.strong_surface() << 8) | 0xc2))
+        .when(primary, |v| {
+            v.border_color(rgba((palette.accent << 8) | if pak { 0xa3 } else { 0xb3 }))
+                .bg(rgb(palette.accent))
+        })
+        .when(pak, |v| {
+            v.bg_linear_to_br()
+                .gradient_from(rgb(mix(0xffffff, palette.accent, 84)))
                 .gradient_to(rgb(palette.accent_text))
         })
         .focusable(true)
         .hover(|style| style.opacity(0.88))
         .disabled_style(|style| style.opacity(0.45))
         .disabled(move || state.io.busy.get())
-        .test_id("archive-open")
-        .child(icon(FOLDER, cta_ink, 16.0))
-        .child(label(open, if pak { 11.0 } else { 10.0 }, 800, cta_ink));
-    view()
-        .relative()
-        .flex_1()
-        .min_h(px(0.0))
-        .p(px(16.0))
-        .gap(px(if pak { 9.0 } else { 8.0 }))
-        .items_center()
-        .justify_center()
-        .child(
-            ui::badge(palette, ARCHIVE, if pak { 72.0 } else { 62.0 })
-                .mb(px(if pak { 7.0 } else { 5.0 }))
-                .border_1()
-                .border_color(rgba((palette.accent << 8) | 0x56)),
-        )
-        .child(ui::kicker(palette, eyebrow).font_family("monospace"))
+        .child(icon(glyph, ink, 16.0))
         .child(
             label(
-                title,
-                if pak {
-                    (width * 0.03).clamp(20.0, 30.0)
-                } else {
-                    18.0
-                },
-                720,
-                palette.ink,
+                caption,
+                if pak { 11.0 } else { 10.0 },
+                if pak { 800 } else { 700 },
+                ink,
             )
-            .text_center(),
+            .number_of_lines(1),
         )
-        .child(
-            label(description, 11.0, 400, palette.muted)
-                .line_height(px(18.7))
-                .text_center()
-                .max_w(px(if pak { 560.0 } else { 460.0 })),
+    };
+    let picker = if pak {
+        action(open, ui::OPEN_FOLDER, 0x052d34, true)
+    } else {
+        action(
+            open,
+            "M3 7h6l2 2h10l-2 10H5z M5 7V4h5l2 2h6v3",
+            0x052c34,
+            true,
         )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .justify_center()
-                .mt(px(if pak { 11.0 } else { 8.0 }))
-                .gap(px(8.0))
-                .child(picker)
-                .child((!pak).then(|| {
-                    ui::action(palette, "新建归档", Some(NEW), false, move || {
-                        state.blank();
+    };
+    ui::centered_landing(
+        view()
+            .p(px(if pak { 30.0 } else { 24.0 }))
+            .child(archive_mark(palette, pak))
+            .child(
+                label(
+                    eyebrow,
+                    9.0,
+                    if pak { 700 } else { 750 },
+                    palette.accent_text,
+                )
+                .font_family(ARCHIVE_MONO)
+                .line_height(px(if pak { 10.0 } else { 9.0 }))
+                .letter_spacing(px(1.44)),
+            )
+            .child(
+                label(title, title_size, 600, palette.ink)
+                    .mt(px(if pak { 9.0 } else { 8.0 }))
+                    .mb(px(8.0))
+                    .line_height(px((title_size * 1.4).round()))
+                    .text_center(),
+            )
+            .child(
+                label(description, 11.0, 400, palette.muted)
+                    .line_height(px(18.7))
+                    .text_center()
+                    .w_full()
+                    .max_w(px(if pak { 560.0 } else { 460.0 })),
+            )
+            .child(
+                view()
+                    .test_id("archive-empty-actions")
+                    .when(pak || viewport > 560.0, |row| {
+                        row.flex_row().flex_wrap().justify_center()
                     })
-                    .h(px(38.0))
-                    .px(px(14.0))
-                    .rounded(px(12.0))
-                    .test_id("archive-new")
-                    .disabled(move || state.io.busy.get())
-                })),
-        )
-        .child(
-            label(hint, 9.0, if pak { 400 } else { 650 }, palette.faint)
-                .when(!pak, |text| text.font_family("monospace"))
-                .text_center(),
-        )
-        .child(when(
-            move || state.io.status.with(Option::is_none),
-            move || {
-                label(status, 11.0, 400, palette.muted)
-                    .absolute()
-                    .bottom(px(19.0))
-                    .when(pak, |text| text.left(px(22.0)))
-                    .when(!pak, |text| text.right(px(14.0)))
-                    .test_id("archive-idle-status")
-            },
-        ))
+                    .mt(px(if pak { 20.0 } else { 16.0 }))
+                    .gap(px(8.0))
+                    .child(picker)
+                    .child((!pak).then(|| action("新建归档", NEW, palette.muted, false))),
+            )
+            .child(
+                label(hint, 9.0, if pak { 400 } else { 650 }, palette.faint)
+                    .mt(px(if pak { 11.0 } else { 15.0 }))
+                    .line_height(px(if pak { 13.0 } else { 12.6 }))
+                    .when(!pak, |text| text.font_family(ARCHIVE_MONO))
+                    .text_center(),
+            ),
+    )
 }
 
-fn document(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {
+#[derive(Clone, Copy)]
+struct ArchiveRows {
+    data: Memo<Arc<Vec<Row>>>,
+    visible: Memo<usize>,
+}
+
+impl ArchiveRows {
+    fn new(tab: Tab) -> Self {
+        let data = computed(move || {
+            tab.doc.with(|doc| {
+                Arc::new(
+                    doc.catalog
+                        .rows(&tab.directory.get(), &tab.query.get(), tab.sort.get()),
+                )
+            })
+        });
+        Self {
+            data,
+            visible: computed(move || data.with(|rows| rows.len()).min(tab.limit.get())),
+        }
+    }
+
+    fn more(self) -> usize {
+        self.data
+            .with(|rows| rows.len())
+            .saturating_sub(self.visible.get())
+    }
+}
+
+fn table_row_height(kind: Kind) -> f32 {
+    if kind == Kind::Pak { 46.0 } else { 43.0 }
+}
+
+fn table_toolbar_height(kind: Kind, viewport: f32) -> f32 {
+    match kind {
+        Kind::Pak => 47.0,
+        Kind::Dzip if viewport <= 860.0 => 81.0,
+        Kind::Dzip => 53.0,
+    }
+}
+
+fn table_head_height(kind: Kind) -> f32 {
+    if kind == Kind::Pak { 34.0 } else { 31.0 }
+}
+
+fn table_inset(kind: Kind) -> f32 {
+    if kind == Kind::Pak { 5.0 } else { 4.0 }
+}
+
+fn dzip_list_height(viewport: f32, rows: ArchiveRows) -> f32 {
+    let length = rows.visible.get();
+    let items = if length == 0 {
+        180.0
+    } else {
+        length as f32 * table_row_height(Kind::Dzip)
+    };
+    table_toolbar_height(Kind::Dzip, viewport)
+        + table_head_height(Kind::Dzip)
+        + 2.0
+        + 2.0 * table_inset(Kind::Dzip)
+        + items
+        + if rows.more() > 0 { 32.0 } else { 0.0 }
+}
+
+#[derive(Clone, Copy)]
+struct ArchiveTextMetrics {
+    dzip_summary: f32,
+    detail: f32,
+}
+
+fn archive_text_metrics() -> ArchiveTextMetrics {
+    const NATIVE: ArchiveTextMetrics = ArchiveTextMetrics {
+        dzip_summary: 52.0,
+        detail: 13.0,
+    };
+    #[cfg(target_arch = "wasm32")]
+    {
+        thread_local! {
+            static METRICS: std::cell::OnceCell<ArchiveTextMetrics> = const { std::cell::OnceCell::new() };
+        }
+
+        fn measure() -> Option<ArchiveTextMetrics> {
+            let [file, number, detail] = crate::ui::typography::measure_lines([
+                ("文件", 10, 400),
+                ("2", 13, 700),
+                ("数据块", 9, 400),
+            ])?;
+            Some(ArchiveTextMetrics {
+                dzip_summary: 20.0 + (file + number + 2.0).max(31.0),
+                detail,
+            })
+        }
+
+        METRICS.with(|metrics| {
+            if let Some(metrics) = metrics.get() {
+                return *metrics;
+            }
+            if let Some(value) = measure() {
+                let _ = metrics.set(value);
+                return value;
+            }
+            NATIVE
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    NATIVE
+}
+
+fn document(state: Workspace, tab: Tab, palette: Palette) -> View {
     let kind = state.kind;
     // These are legacy viewport media queries; only the tracks themselves
     // depend on the space left by the sidebar or a docked tool drawer.
@@ -655,6 +899,12 @@ fn document(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {
         move || state.tree.get() && viewport > if kind == Kind::Pak { 680.0 } else { 860.0 };
     let show_inspector =
         move || state.inspector.get() && viewport > if kind == Kind::Pak { 980.0 } else { 860.0 };
+    let rows = ArchiveRows::new(tab);
+    let inspector_height = signal(0.0_f32);
+    let incomplete = move || {
+        tab.doc
+            .with(|doc| matches!(&doc.data, Data::Dzip(draft) if !draft.complete))
+    };
     let padding = match kind {
         Kind::Pak if viewport <= 680.0 => 8.0,
         Kind::Pak => 12.0,
@@ -672,19 +922,24 @@ fn document(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {
                 dynamic(move || tab.doc.with(|doc| summary(doc, palette, kind, viewport)))
             }),
         )
-        .child(dynamic(move || {
-            tab.doc.with(|doc| {
-                matches!(&doc.data, Data::Dzip(draft) if !draft.complete).then(|| {
-                    label(
-                        "当前只加载了部分分卷；浏览可用，但读取相关文件时可能失败。",
-                        11.0,
-                        620,
-                        palette.warning,
-                    )
-                    .test_id("archive-volume-warning")
-                    .number_of_lines(2)
-                })
-            })
+        .child(when(incomplete, move || {
+            card(palette, 11.0)
+                .test_id("archive-volume-warning")
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .min_h(px(32.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .gap(px(8.0))
+                .bg(rgba(0x8d61172b))
+                .border_color(rgb(if palette.dark { 0x716143 } else { 0xe1d1ae }))
+                .child(icon(WARNING, 0xe8bd6d, 15.0).flex_shrink_0())
+                .child(
+                    label(INCOMPLETE, 11.0, 400, 0xe8bd6d)
+                        .flex_1()
+                        .min_w(px(0.0)),
+                )
         }))
         .child(
             view()
@@ -699,13 +954,37 @@ fn document(state: Workspace, tab: Tab, palette: Palette, width: f32) -> View {
                         state.inspector.get(),
                     ))
                 })
-                .flex_1()
+                .when(kind == Kind::Pak, |board| board.flex_1())
+                .when(kind == Kind::Dzip, |board| {
+                    // Legacy DZip lays out the complete archive in its auto
+                    // track. An incomplete set puts the warning in that
+                    // track instead, so the browser then uses the fill track.
+                    board
+                        .flex_grow(move || if incomplete() { 1.0_f32 } else { 0.0 })
+                        .flex_shrink(1.0)
+                        .h(move || {
+                            if incomplete() {
+                                return Length::Auto;
+                            }
+                            let mut preferred = dzip_list_height(viewport, rows);
+                            if show_tree() {
+                                let folders = tab.doc.with(|doc| doc.catalog.directories.len());
+                                preferred = preferred.max(55.0 + (folders + 1) as f32 * 31.0);
+                            }
+                            if show_inspector() {
+                                preferred = preferred.max(inspector_height.get());
+                            }
+                            Length::from(px(preferred))
+                        })
+                })
                 .min_h(px(0.0))
                 .min_w(px(0.0))
                 .gap(px(9.0))
                 .child(when(show_tree, move || directory_tree(state, tab, palette)))
-                .child(file_table(state, tab, palette, width, viewport))
-                .child(when(show_inspector, move || inspector(state, tab, palette))),
+                .child(file_table(state, tab, palette, viewport, rows))
+                .child(when(show_inspector, move || {
+                    inspector(state, tab, palette, inspector_height)
+                })),
         )
 }
 
@@ -796,7 +1075,11 @@ fn summary_metric(
     let badge_size = px(if pak { 34.0 } else { 31.0 });
     card(palette, if pak { 16.0 } else { 14.0 })
         .test_id("archive-summary-card")
-        .h(px(if pak { 54.0 } else { 52.0 }))
+        .h(px(if pak {
+            54.0
+        } else {
+            archive_text_metrics().dzip_summary
+        }))
         .bg(rgb(palette.surface))
         .px(px(if pak { 12.0 } else { 11.0 }))
         .flex_row()
@@ -840,6 +1123,8 @@ fn summary_metric(
 }
 
 fn directory_tree(state: Workspace, tab: Tab, palette: Palette) -> View {
+    let pak = state.kind == Kind::Pak;
+    let row_height = directory_row_height(state.kind);
     let directories = computed(move || {
         tab.doc
             .with(|doc| Arc::new(doc.catalog.directories.iter().cloned().collect::<Vec<_>>()))
@@ -859,28 +1144,44 @@ fn directory_tree(state: Workspace, tab: Tab, palette: Palette) -> View {
             });
         }
     });
-    card(palette, 14.0)
+    card(palette, if pak { 17.0 } else { 15.0 })
         .bg(rgb(palette.surface))
         .min_h(px(0.0))
         .overflow_hidden()
         .test_id("archive-directories")
-        .child(panel_title(palette, "目录", TREE).child(dynamic(move || {
-            label(
-                directories.with(|paths| paths.len()).to_string(),
-                10.0,
-                550,
-                palette.faint,
-            )
-        })))
+        .child(
+            panel_title(state.kind, palette, "目录", TREE).child(dynamic(move || {
+                let count = directories.with(|paths| paths.len()).to_string();
+                let text = label(count, 9.0, 700, palette.faint);
+                if pak {
+                    return text
+                        .font_family(ARCHIVE_MONO)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight(400))
+                        .into_element();
+                }
+                view()
+                    .test_id("archive-directory-count")
+                    .h(px(17.0))
+                    .px(px(7.0))
+                    .rounded_full()
+                    .bg(rgb(palette.control))
+                    .items_center()
+                    .justify_center()
+                    .child(text)
+                    .into_element()
+            })),
+        )
         .child(dynamic(move || {
             let Some((items, folders)) = items.get() else {
                 return view()
                     .flex_1()
                     .min_h(px(0.0))
+                    .p(px(7.0))
                     .child(directory_button(state, tab, palette, String::new(), false))
                     .child(live_rows(
                         move || directories.with(|dirs| dirs.len()),
-                        29.0,
+                        row_height,
                         move |row| {
                             directories
                                 .with(|dirs| dirs.get(row).cloned())
@@ -895,6 +1196,7 @@ fn directory_tree(state: Workspace, tab: Tab, palette: Palette) -> View {
             tree()
                 .items(items)
                 .item_class(FOCUS_CLASS)
+                .list_style(|style| style.p(px(7.0)))
                 .test_id("archive-native-tree")
                 .accessibility_label("归档目录")
                 .flex_1()
@@ -981,26 +1283,14 @@ fn styled_archive_tree_row(
     entry: &TreeEntry,
 ) -> View {
     let path = entry.id.to_string();
-    let active = path.clone();
-    let depth = entry.depth.saturating_sub(1).min(5) as f32;
     view()
-        .h(px(29.0))
-        .mx(px(5.0))
-        .pl(px(3.0 + 11.0 * depth))
-        .pr(px(6.0))
-        .flex_row()
-        .items_center()
-        .rounded(px(8.0))
-        .bg(move || {
-            rgb(if tab.directory.with(|directory| *directory == active) {
-                palette.accent_soft
-            } else {
-                palette.surface
-            })
-        })
-        .child(if entry.folder {
+        .test_id("archive-directory-painted-row")
+        .h(px(directory_row_height(state.kind)))
+        .relative()
+        .app_class("group")
+        .child(directory_button(state, tab, palette, path.clone(), true))
+        .child(entry.folder.then(|| {
             let toggle = path.clone();
-            let expanded = path.clone();
             button("切换目录展开", move || {
                 collapsed.update(|closed| {
                     if !closed.remove(&toggle) {
@@ -1009,13 +1299,19 @@ fn styled_archive_tree_row(
                 });
             })
             .test_id("archive-directory-toggle")
-            .w(px(18.0))
-            .h(px(25.0))
+            .absolute()
+            .right(px(5.0))
+            .top(px(4.0))
+            .w(px(23.0))
+            .h(px(23.0))
+            .rounded(px(6.0))
+            .bg(rgb(palette.control_hover))
+            .app_class("opacity-0 group-hover:opacity-100 focus-visible:opacity-100")
             .flex_shrink_0()
             .focusable(true)
             .child(dynamic(move || {
                 icon(
-                    if collapsed.with(|closed| closed.contains(&expanded)) {
+                    if collapsed.with(|closed| closed.contains(&path)) {
                         TREE_RIGHT
                     } else {
                         TREE_DOWN
@@ -1024,10 +1320,11 @@ fn styled_archive_tree_row(
                     11.0,
                 )
             }))
-        } else {
-            view().w(px(18.0)).flex_shrink_0()
-        })
-        .child(directory_button(state, tab, palette, path, true))
+        }))
+}
+
+fn directory_row_height(kind: Kind) -> f32 {
+    if kind == Kind::Pak { 32.0 } else { 31.0 }
 }
 
 fn directory_button(
@@ -1042,90 +1339,185 @@ fn directory_button(
     } else {
         leaf(&path).to_owned()
     };
-    let depth = path.bytes().filter(|byte| *byte == b'/').count().min(5) as f32;
+    let is_root = path.is_empty();
+    let pak = state.kind == Kind::Pak;
+    let depth = if is_root {
+        0
+    } else {
+        path.bytes().filter(|byte| *byte == b'/').count().min(31) + 1
+    };
+    let indent = if pak {
+        10.0 * depth as f32
+    } else {
+        12.0 * depth.saturating_sub(1) as f32
+    };
     let active = path.clone();
-    let glyph = if path.is_empty() { ARCHIVE } else { FOLDER };
+    let picked = move || tab.directory.with(|dir| *dir == active);
+    let selection = picked.clone();
+    let hovered = picked.clone();
+    let outline = picked.clone();
+    let glyph_pick = picked.clone();
+    let glyph = if is_root { ARCHIVE } else { FOLDER };
+    let selected_fill = if pak {
+        if palette.dark { 0x203838 } else { 0xeafaf8 }
+    } else {
+        palette.accent_soft
+    };
     button(name.clone(), move || tab.navigate(state.kind, path.clone()))
-        .when(!native, |v| {
-            v.role(AccessibilityRole::TreeItem)
-                .mx(px(5.0))
-                .pr(px(6.0))
-                .pl(px(9.0 + 11.0 * depth))
-        })
-        .when(native, |v| v.flex_1().min_w(px(0.0)))
+        .when(!native, |v| v.role(AccessibilityRole::TreeItem))
+        .min_w(px(0.0))
         .focusable(true)
-        .h(px(29.0))
-        .rounded(px(8.0))
-        .gap(px(6.0))
+        .h(px(directory_row_height(state.kind)))
+        .rounded(px(9.0))
+        .px(px(8.0))
+        .pl(px(8.0 + indent))
+        .gap(px(if pak { 8.0 } else { 7.0 }))
         .flex_shrink_0()
         .justify_start()
-        .bg(move || {
-            rgb(if tab.directory.with(|dir| *dir == active) {
-                palette.accent_soft
-            } else {
-                palette.surface
+        .when(pak, |row| {
+            row.border_1().border_color(move || {
+                rgba(if outline() {
+                    (palette.accent << 8) | 0x57
+                } else {
+                    0
+                })
             })
         })
-        .child(icon(glyph, palette.accent_text, 13.0))
-        .child(label(name, 11.0, 570, palette.ink).number_of_lines(1))
+        .bg(move || {
+            if selection() {
+                rgb(selected_fill)
+            } else {
+                rgba(0)
+            }
+        })
+        .hover(move |style| {
+            style.bg(move || {
+                rgb(if !pak || hovered() {
+                    selected_fill
+                } else {
+                    palette.control_hover
+                })
+            })
+        })
+        .child(
+            view()
+                .test_id("archive-tree-glyph")
+                .w(px(if pak { 14.0 } else { 18.0 }))
+                .h(px(14.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(dynamic(move || {
+                    icon(
+                        glyph,
+                        if glyph_pick() {
+                            palette.accent_text
+                        } else {
+                            palette.muted
+                        },
+                        14.0,
+                    )
+                })),
+        )
+        .child(dynamic(move || {
+            label(
+                name.clone(),
+                10.0,
+                if pak { 400 } else { 650 },
+                if picked() {
+                    palette.accent_text
+                } else {
+                    palette.muted
+                },
+            )
+            .number_of_lines(1)
+        }))
 }
 
-fn panel_title(palette: Palette, caption: &'static str, glyph: &'static str) -> View {
+fn panel_title(kind: Kind, palette: Palette, caption: &'static str, glyph: &'static str) -> View {
+    let pak = kind == Kind::Pak;
     view()
+        .test_id("archive-panel-heading")
         .flex_row()
         .items_center()
-        .gap(px(6.0))
-        .h(px(34.0))
-        .px(px(9.0))
+        .gap(px(if pak { 8.0 } else { 7.0 }))
+        .h(px(if pak { 43.0 } else { 39.0 }))
+        .px(px(if pak { 13.0 } else { 11.0 }))
         .flex_shrink_0()
         .border_b_1()
         .border_color(rgb(palette.border))
-        .child(icon(glyph, palette.accent_text, 13.0))
-        .child(label(caption, 11.0, 680, palette.ink).flex_1())
+        .child(icon(
+            glyph,
+            if pak {
+                palette.accent_text
+            } else {
+                palette.muted
+            },
+            15.0,
+        ))
+        .child(
+            label(
+                caption,
+                11.0,
+                700,
+                if pak { palette.ink } else { palette.muted },
+            )
+            .flex_1(),
+        )
 }
 
-fn file_table(state: Workspace, tab: Tab, palette: Palette, width: f32, viewport: f32) -> View {
-    let rows = computed(move || {
-        tab.doc.with(|doc| {
-            Arc::new(
-                doc.catalog
-                    .rows(&tab.directory.get(), &tab.query.get(), tab.sort.get()),
-            )
-        })
-    });
-    let length = computed(move || rows.with(|rows| rows.len()).min(tab.limit.get()));
-    let pak = state.kind == Kind::Pak;
-    let show_details = if pak {
-        viewport > 680.0
-    } else {
-        width > 1020.0
-    };
-    let show_columns = pak || width > 650.0;
+fn file_table(
+    state: Workspace,
+    tab: Tab,
+    palette: Palette,
+    viewport: f32,
+    rows: ArchiveRows,
+) -> View {
+    let kind = state.kind;
+    let pak = kind == Kind::Pak;
     let stacked = !pak && viewport <= 860.0;
     let search_width = if pak {
         if viewport <= 680.0 { 116.0 } else { 190.0 }
     } else {
         (viewport * 0.22).clamp(120.0, 220.0)
     };
+    let row_height = table_row_height(kind);
+    let inset = table_inset(kind);
     let list_height = signal(0.0_f32);
-    let blank_height = move || (list_height.get() - length.get() as f32 * ROW_HEIGHT).max(0.0);
-    card(palette, 14.0)
+    let list_width = signal(0.0_f32);
+    let horizontal = move || !pak && list_width.with(|width| *width > 0.0 && *width < 650.0);
+    let entries = move || {
+        live_rows(rows.visible, row_height, move |position| {
+            rows.data
+                .with(|items| items.get(position).cloned())
+                .map_or_else(view, |row| file_row(state, tab, palette, row, viewport))
+        })
+        .test_id("archive-entry-list")
+    };
+    let blank_height =
+        move || (list_height.get() - rows.visible.get() as f32 * row_height).max(0.0);
+    card(palette, if pak { 17.0 } else { 15.0 })
         .test_id("archive-file-table")
-        .bg(rgb(palette.surface))
+        .bg(if pak {
+            // Legacy PAK mixes surface-strong 88% with the page surface.
+            rgb(if palette.dark { 0x1d1e21 } else { 0xfefefe })
+        } else {
+            rgb(if palette.dark {
+                palette.control
+            } else {
+                palette.card
+            })
+            .alpha(0.60)
+        })
         .min_h(px(0.0))
         .min_w(px(0.0))
         .flex_1()
         .overflow_hidden()
         .child(
             view()
+                .test_id("archive-list-toolbar")
                 .when(!stacked, |v| v.flex_row().items_center())
-                .h(px(if pak {
-                    47.0
-                } else if stacked {
-                    81.0
-                } else {
-                    53.0
-                }))
+                .h(px(table_toolbar_height(kind, viewport)))
                 .gap(px(if pak {
                     12.0
                 } else if stacked {
@@ -1141,17 +1533,28 @@ fn file_table(state: Workspace, tab: Tab, palette: Palette, width: f32, viewport
                     11.0
                 }))
                 .pr(px(if pak { 10.0 } else { 8.0 }))
-                .when(stacked, |v| v.py(px(5.0)))
+                .when(stacked, |v| v.py(px(6.0)))
                 .border_b_1()
                 .border_color(rgb(palette.border))
                 .flex_shrink_0()
                 .child(breadcrumb(state, tab, palette, stacked))
                 .child(
                     card(palette, 10.0)
+                        .test_id("archive-search")
                         .h(px(if pak { 31.0 } else { 42.0 }))
+                        .flex_shrink_0()
                         .flex_row()
                         .items_center()
-                        .pl(px(8.0))
+                        .px(px(9.0))
+                        .gap(px(if pak { 7.0 } else { 6.0 }))
+                        .bg(rgb(if pak {
+                            palette.background
+                        } else {
+                            palette.control
+                        }))
+                        .focus_within(move |style| {
+                            style.border_color(rgba((palette.accent << 8) | 0x8c))
+                        })
                         .when(!stacked, |field| field.w(px(search_width)))
                         .when(pak && viewport > 680.0, |field| {
                             field.max_w(percentage(0.35)).min_w(px(104.0))
@@ -1163,72 +1566,76 @@ fn file_table(state: Workspace, tab: Tab, palette: Palette, width: f32, viewport
                                 tab.selection.set(None);
                             })
                             .h_full()
+                            .border(px(0.0))
+                            .p_0()
                             .text_size(px(10.0))
-                            .bg(rgb(palette.card))
-                            .border_color(rgb(palette.card))
-                            .flex_1()
-                            .test_id("archive-search"),
+                            .bg(rgba(0x00000000))
+                            .flex_1(),
                         ),
                 ),
         )
-        .child(table_header(
-            state.kind,
-            tab,
-            palette,
-            show_columns,
-            show_details,
-        ))
+        .child(table_header(kind, tab, palette, viewport))
         .child(
-            view()
-                .flex_1()
-                .min_h(px(0.0))
-                .relative()
-                .on_layout(move |bounds: &Bounds<Points>| {
-                    list_height.set(bounds.size.height.0);
-                })
-                .child(when(
-                    move || length.get() > 0,
-                    move || {
-                        live_rows(length, ROW_HEIGHT, move |position| {
-                            rows.with(|items| items.get(position).cloned()).map_or_else(
-                                view,
-                                |row| {
-                                    file_row(state, tab, palette, row, show_columns, show_details)
-                                },
-                            )
-                        })
-                        .test_id("archive-entry-list")
-                    },
-                ))
-                // The blank area is a sibling of the rows, not an ancestor.
-                // NSH then never sees a row's held finger on both triggers.
-                .child(when(
-                    move || blank_height() > 0.5,
-                    move || {
-                        archive_menu(state, tab, palette, None, false)
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .h(move || px(blank_height()))
-                            .trigger(
-                                view()
-                                    .w_full()
-                                    .h_full()
-                                    .focusable(true)
-                                    .role(AccessibilityRole::Group)
-                                    .label("归档操作")
-                                    .test_id("archive-list-blank")
-                                    .child(when(
-                                        move || length.get() == 0,
-                                        move || empty_file_list(state.kind, tab, palette),
-                                    )),
-                            )
-                    },
-                )),
+            view().flex_1().min_h(px(0.0)).p(px(inset)).child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .relative()
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        list_height.set(bounds.size.height.0);
+                        list_width.set(bounds.size.width.0);
+                    })
+                    .child(when(
+                        move || rows.visible.get() > 0,
+                        move || {
+                            when(horizontal, move || {
+                                // Let the original 650px metadata tracks
+                                // pan without giving up the vertical virtual list.
+                                scroll()
+                                    .horizontal()
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .test_id("archive-entry-pan")
+                                    .child(
+                                        view()
+                                            .w(px(650.0))
+                                            .h(move || px(list_height.get()))
+                                            .child(entries()),
+                                    )
+                            })
+                            .otherwise(entries)
+                        },
+                    ))
+                    // The blank area is a sibling of the rows, not an ancestor.
+                    // NSH then never sees a row's held finger on both triggers.
+                    .child(when(
+                        move || blank_height() > 0.5,
+                        move || {
+                            archive_menu(state, tab, palette, None, false)
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(move || px(blank_height()))
+                                .trigger(
+                                    view()
+                                        .w_full()
+                                        .h_full()
+                                        .focusable(true)
+                                        .role(AccessibilityRole::Group)
+                                        .label("归档操作")
+                                        .test_id("archive-list-blank")
+                                        .child(when(
+                                            move || rows.visible.get() == 0,
+                                            move || empty_file_list(state.kind, tab, palette),
+                                        )),
+                                )
+                        },
+                    )),
+            ),
         )
         .child(when(
-            move || length.get() < rows.with(|rows| rows.len()),
+            move || rows.more() > 0,
             move || {
                 button("再显示更多项目", move || {
                     tab.limit.update(|limit| *limit += state.kind.page_size())
@@ -1237,8 +1644,8 @@ fn file_table(state: Workspace, tab: Tab, palette: Palette, width: f32, viewport
                 .focusable(true)
                 .flex_shrink_0()
                 .child(dynamic(move || {
-                    let shown = length.get();
-                    let total = rows.with(|rows| rows.len());
+                    let shown = rows.visible.get();
+                    let total = rows.data.with(|rows| rows.len());
                     label(
                         format!(
                             "再显示 {} 项 · {shown} / {total}",
@@ -1272,7 +1679,7 @@ fn empty_file_list(kind: Kind, tab: Tab, palette: Palette) -> View {
             };
             view()
                 .items_center()
-                .gap(px(5.0))
+                .gap(px(4.0))
                 .child(icon(glyph, palette.muted, 24.0))
                 .child(label(title, 12.0, 620, palette.muted))
                 .child(label(hint, 10.0, 500, palette.faint))
@@ -1305,11 +1712,17 @@ fn breadcrumb(state: Workspace, tab: Tab, palette: Palette, stacked: bool) -> Sc
                         tab.navigate(state.kind, String::new())
                     })
                     .focusable(true)
-                    .h_full()
+                    .h(px(21.0))
                     .flex_shrink_0()
-                    .gap(px(4.0))
-                    .child(icon(ARCHIVE, palette.accent_text, 13.0))
-                    .child(label(name, 11.0, 630, palette.ink)),
+                    .gap(px(5.0))
+                    .px(px(5.0))
+                    .rounded(px(7.0))
+                    .when(dir.is_empty(), |button| {
+                        button.bg(rgb(palette.control_hover))
+                    })
+                    .hover(move |style| style.bg(rgb(palette.control_hover)))
+                    .child(icon(ARCHIVE, palette.muted, 13.0))
+                    .child(label(name, 10.0, 400, palette.ink)),
                 )
                 .children(ancestors.into_iter().map(move |(name, path)| {
                     view()
@@ -1322,128 +1735,195 @@ fn breadcrumb(state: Workspace, tab: Tab, palette: Palette, stacked: bool) -> Sc
                         .child(
                             button(name.clone(), move || tab.navigate(state.kind, path.clone()))
                                 .focusable(true)
-                                .h_full()
-                                .child(label(name, 11.0, 570, palette.ink)),
+                                .h(px(21.0))
+                                .px(px(5.0))
+                                .rounded(px(7.0))
+                                .hover(move |style| style.bg(rgb(palette.control_hover)))
+                                .child(label(name, 10.0, 400, palette.ink)),
                         )
                 }))
         }))
 }
 
-fn table_header(kind: Kind, tab: Tab, palette: Palette, columns: bool, details: bool) -> View {
-    row_layout(palette, 30.0)
+fn table_tracks(kind: Kind, viewport: f32) -> &'static str {
+    match kind {
+        Kind::Pak if viewport <= 680.0 => "minmax(150px, 1fr) 70px 75px",
+        Kind::Pak => "minmax(170px, 1fr) 86px 92px minmax(76px, 0.42fr)",
+        Kind::Dzip => "minmax(210px, 1fr) 82px 82px 72px 52px",
+    }
+}
+
+fn table_cells(kind: Kind, viewport: f32) -> View {
+    view()
+        .grid()
+        .grid_template_columns(SharedString::from(table_tracks(kind, viewport)))
+        .items_center()
+        .w_full()
+        .when(kind == Kind::Dzip, |row| row.min_w(px(650.0)))
+}
+
+fn table_header(kind: Kind, tab: Tab, palette: Palette, viewport: f32) -> View {
+    let size = if kind == Kind::Pak { 8.0 } else { 9.0 };
+    table_cells(kind, viewport)
+        .test_id("archive-table-head")
+        .h(px(table_head_height(kind)))
+        .px(px(if kind == Kind::Pak { 11.0 } else { 9.0 }))
         .flex_shrink_0()
-        .bg(rgb(palette.control))
-        .child(
-            sort_header(palette, tab, "名称", BrowserSortKey::Name)
-                .flex_1()
-                .min_w(px(0.0)),
-        )
+        .border_b_1()
+        .border_color(rgb(palette.border))
+        .child(sort_header(
+            palette,
+            tab,
+            "名称",
+            BrowserSortKey::Name,
+            size,
+            false,
+        ))
         .children(
-            columns_for(kind, columns, details)
-                .into_iter()
-                .map(|(title, key, width)| {
+            columns_for(kind, viewport)
+                .iter()
+                .copied()
+                .map(|(title, key)| {
                     key.map_or_else(
-                        || view().child(label(title, 10.0, 630, palette.muted)),
-                        |key| sort_header(palette, tab, title, key),
+                        || {
+                            view().child(
+                                label(title, size, 700, palette.faint)
+                                    .letter_spacing(px(0.4))
+                                    .when(kind == Kind::Dzip, |text| text.text_right()),
+                            )
+                        },
+                        |key| {
+                            sort_header(
+                                palette,
+                                tab,
+                                title,
+                                key,
+                                size,
+                                key == BrowserSortKey::Size || kind == Kind::Dzip,
+                            )
+                        },
                     )
-                    .w(px(width))
-                    .flex_shrink_0()
                 }),
         )
 }
 
-fn sort_header(palette: Palette, tab: Tab, title: &'static str, key: BrowserSortKey) -> View {
+fn sort_header(
+    palette: Palette,
+    tab: Tab,
+    title: &'static str,
+    key: BrowserSortKey,
+    size: f32,
+    right: bool,
+) -> View {
     button(title, move || {
         tab.sort.update(|sort| *sort = sort.toggled(key))
     })
-    .h(px(27.0))
+    .h_full()
+    .min_w(px(0.0))
     .focusable(true)
-    .justify_start()
+    .when(right, |v| v.justify_end())
+    .when(!right, |v| v.justify_start())
+    .focus_visible(move |s| {
+        s.rounded(px(6.0))
+            .outline(px(2.0))
+            .outline_offset(px(2.0))
+            .outline_color(rgba((palette.accent << 8) | 0x85))
+    })
     .child(dynamic(move || {
+        let sort = tab.sort.get();
         label(
-            format!("{title}  {}", tab.sort.get().indicator(key)),
-            10.0,
-            630,
-            palette.muted,
+            if sort.key == key {
+                format!("{title}  {}", sort.indicator(key))
+            } else {
+                title.to_owned()
+            },
+            size,
+            700,
+            if sort.key == key {
+                palette.accent_text
+            } else {
+                palette.faint
+            },
         )
+        .letter_spacing(px(0.4))
     }))
 }
 
-fn columns_for(
-    kind: Kind,
-    columns: bool,
-    detail: bool,
-) -> Vec<(&'static str, Option<BrowserSortKey>, f32)> {
+fn columns_for(kind: Kind, viewport: f32) -> &'static [(&'static str, Option<BrowserSortKey>)] {
     use BrowserSortKey::{Size, Type};
-    if !columns {
-        return Vec::new();
-    }
     match kind {
-        Kind::Pak => {
-            let mut cols = vec![("类型", Some(Type), 72.0), ("大小", Some(Size), 74.0)];
-            if detail {
-                cols.push(("属性", None, 108.0));
-            }
-            cols
-        }
-        Kind::Dzip => {
-            let mut cols = vec![
-                ("原始", Some(Size), 67.0),
-                ("压缩", None, 64.0),
-                ("算法", Some(Type), 62.0),
-            ];
-            if detail {
-                cols.push(("分卷", None, 47.0));
-            }
-            cols
-        }
+        Kind::Pak if viewport <= 680.0 => &[("类型", Some(Type)), ("大小", Some(Size))],
+        Kind::Pak => &[("类型", Some(Type)), ("大小", Some(Size)), ("属性", None)],
+        Kind::Dzip => &[
+            ("原始", Some(Size)),
+            ("压缩", None),
+            ("算法", Some(Type)),
+            ("分卷", None),
+        ],
     }
 }
 
-fn file_row(
-    state: Workspace,
-    tab: Tab,
-    palette: Palette,
-    row: Row,
-    columns: bool,
-    details: bool,
-) -> View {
+fn file_row(state: Workspace, tab: Tab, palette: Palette, row: Row, viewport: f32) -> View {
     let selected = row.target.clone();
     let styled = selected.clone();
     let pressed = selected.clone();
     let keyboard = selected.clone();
     let name = row.name().to_owned();
     let is_folder = row.kind == PakEntryKind::Directory;
-    let values = if !columns {
-        Vec::new()
-    } else if state.kind == Kind::Pak {
+    let pak = state.kind == Kind::Pak;
+    let row_height = table_row_height(state.kind);
+    let values = if pak {
         let mut cells = vec![
             pak::kind_label(row.kind).to_owned(),
             pak::format_bytes(row.size),
         ];
-        if details {
+        if viewport > 680.0 {
             cells.push(row.detail.clone());
         }
         cells
     } else {
-        let mut cells = vec![
+        vec![
             ui::units(row.size),
             row.packed.map_or_else(|| "—".into(), ui::units),
-            row.compression.map_or("—", compression_label).to_owned(),
-        ];
-        if details {
-            cells.push(
-                row.volume
-                    .map_or_else(|| "—".into(), |volume| volume.to_string()),
-            );
-        }
-        cells
+            row.compression
+                .map_or(if is_folder { "目录" } else { "—" }, compression_label)
+                .to_owned(),
+            row.volume
+                .map_or_else(|| "—".into(), |volume| volume.to_string()),
+        ]
     };
-    let trigger = row_layout(palette, ROW_HEIGHT)
+    let marked = move || tab.selection.with(|v| v.as_ref() == Some(&styled));
+    let border_selected = marked.clone();
+    let ink_selected = marked.clone();
+    let hover_selected = marked.clone();
+    let selected_fill = rgb(if pak {
+        // Legacy PAK mixes accent-soft 72% with surface-strong.
+        if palette.dark { 0x203838 } else { 0xeafaf8 }
+    } else {
+        palette.accent_soft
+    });
+    let hover_fill = if pak {
+        // Legacy PAK mixes control-hover 88% with accent-soft.
+        rgb(if palette.dark { 0x262c2e } else { 0xe8eced })
+    } else {
+        rgb(palette.control).alpha(0.78)
+    };
+    let trigger = table_cells(state.kind, viewport)
+        .h(px(row_height))
+        .px(px(if pak { 6.0 } else { 5.0 }))
+        .rounded(px(if pak { 11.0 } else { 10.0 }))
+        .border_1()
+        .border_color(move || {
+            if border_selected() {
+                rgb(palette.accent).alpha(if pak { 0.34 } else { 0.28 })
+            } else {
+                rgba(0)
+            }
+        })
         .label(name.clone())
         .role(AccessibilityRole::Button)
         .focusable(true)
-        .cursor(Cursor::Pointer)
+        .cursor(Cursor::Default)
         .test_id(if is_folder {
             "archive-directory-row"
         } else {
@@ -1453,14 +1933,33 @@ fn file_row(
             selected: tab.selection.with(|v| v.as_ref() == Some(&selected)),
             ..Default::default()
         })
-        .bg(move || {
-            rgb(if tab.selection.with(|v| v.as_ref() == Some(&styled)) {
-                palette.accent_soft
+        .bg(move || if marked() { selected_fill } else { rgba(0) })
+        .text_color(move || {
+            rgb(if ink_selected() {
+                palette.ink
             } else {
-                palette.surface
+                palette.muted
             })
         })
-        .hover(move |style| style.bg(rgb(palette.accent_soft)))
+        .hover(move |style| {
+            let hover_ink = hover_selected.clone();
+            // A chosen row retains its accent fill while the mouse is over it.
+            style
+                .bg(move || {
+                    if hover_selected() {
+                        selected_fill
+                    } else {
+                        hover_fill
+                    }
+                })
+                .text_color(move || {
+                    rgb(if pak || hover_ink() {
+                        palette.ink
+                    } else {
+                        palette.muted
+                    })
+                })
+        })
         .on_press(move |event: &PressEvent| {
             let already_selected = tab
                 .selection
@@ -1478,46 +1977,59 @@ fn file_row(
         .child(
             view()
                 .min_w(px(0.0))
-                .flex_1()
                 .flex_row()
                 .items_center()
-                .gap(px(7.0))
-                .child(ui::badge(palette, entry_icon(row.kind), 27.0))
+                .gap(px(9.0))
+                .child(table_row_badge(pak, row.kind, palette))
                 .child(
                     view()
                         .min_w(px(0.0))
                         .flex_1()
-                        .gap(px(1.0))
-                        .child(label(name, 11.0, 630, palette.ink).number_of_lines(1))
-                        .child(
-                            label(
-                                if is_folder {
-                                    row.detail.clone()
-                                } else {
-                                    row.path.clone()
-                                },
-                                9.0,
-                                520,
-                                palette.muted,
-                            )
-                            .number_of_lines(1),
-                        ),
+                        .gap(px(if pak { 3.0 } else { 2.0 }))
+                        .child(table_row_text(name, 10.0, 700).test_id("archive-row-name"))
+                        .child(label(row.path.clone(), 8.0, 400, palette.faint).number_of_lines(1)),
                 ),
         )
-        .children(
-            values
-                .into_iter()
-                .zip(columns_for(state.kind, columns, details))
-                .map(|(value, (_, _, width))| {
-                    label(value, 10.0, 560, palette.muted)
-                        .w(px(width))
-                        .flex_shrink_0()
-                        .number_of_lines(1)
-                }),
-        );
+        .children(values.into_iter().enumerate().map(move |(index, value)| {
+            table_row_text(value, 9.0, if pak { 400 } else { 650 })
+                .when(!pak, |text| text.text_right().font_family(ARCHIVE_MONO))
+                .when(!pak && index == 2, |text| {
+                    text.text_color(rgb(palette.accent_text))
+                })
+        }));
     view()
-        .h(px(ROW_HEIGHT))
+        .h(px(row_height))
         .child(archive_menu(state, tab, palette, Some(row.target), is_folder).trigger(trigger))
+}
+
+fn table_row_text(value: String, size: f32, weight: u16) -> Text {
+    text(value)
+        .text_size(px(size))
+        .line_height(px(size * 1.35))
+        .font_weight(FontWeight(weight))
+        .min_w(px(0.0))
+        .number_of_lines(1)
+}
+
+fn table_row_badge(pak: bool, kind: PakEntryKind, palette: Palette) -> View {
+    let (fill, ink) = match (pak, kind) {
+        (false, PakEntryKind::Directory) => (rgb(0xa87520).alpha(0.18), 0xe6bd6e),
+        (true, PakEntryKind::File) => (rgb(palette.control), palette.muted),
+        (true, PakEntryKind::Symlink) => (
+            rgb(if palette.dark { 0x2c3f4f } else { 0xebf6ff }),
+            if palette.dark { 0x6dbeff } else { 0x0075b1 },
+        ),
+        _ => (rgb(palette.accent_soft), palette.accent_text),
+    };
+    view()
+        .test_id("archive-row-icon")
+        .size(px(if pak { 28.0 } else { 27.0 }))
+        .flex_shrink_0()
+        .rounded(px(9.0))
+        .bg(fill)
+        .items_center()
+        .justify_center()
+        .child(icon(entry_icon(kind), ink, if pak { 14.0 } else { 15.0 }))
 }
 
 fn archive_menu(
@@ -1640,16 +2152,26 @@ fn entry_icon(kind: PakEntryKind) -> &'static str {
     }
 }
 
-fn inspector(state: Workspace, tab: Tab, palette: Palette) -> View {
-    card(palette, 14.0)
+fn inspector(state: Workspace, tab: Tab, palette: Palette, preferred_height: Signal<f32>) -> View {
+    let dzip = state.kind == Kind::Dzip;
+    let heading = if dzip { 39.0 } else { 43.0 };
+    card(palette, if dzip { 15.0 } else { 17.0 })
         .bg(rgb(palette.surface))
         .min_h(px(0.0))
         .test_id("archive-inspector")
-        .child(panel_title(palette, "属性", PANELS))
+        .child(panel_title(state.kind, palette, "属性", PANELS))
         .child(scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
             let selection = tab.selection.get();
             tab.doc
                 .with(|doc| inspector_body(state, tab, doc, selection, palette))
+                .when(dzip, |body| {
+                    body.on_layout(move |bounds: &Bounds<Points>| {
+                        let height = bounds.size.height.0 + heading + 2.0;
+                        if preferred_height.get_untracked() != height {
+                            preferred_height.set(height);
+                        }
+                    })
+                })
         })))
 }
 
@@ -1660,6 +2182,9 @@ fn inspector_body(
     selection: Option<Target>,
     palette: Palette,
 ) -> View {
+    if let Data::Dzip(draft) = &doc.data {
+        return dzip_inspector_body(state, tab, palette, doc, draft, selection);
+    }
     let body = view().p(px(10.0)).gap(px(7.0));
     if let Some(target) = selection {
         match &target {
@@ -1725,60 +2250,7 @@ fn inspector_body(
                             ));
                         }
                     }
-                    Data::Dzip(draft) => {
-                        if let Some(entry) = draft.entry(id) {
-                            let codec = entry.compression.name().to_owned();
-                            let volume = entry.volume.to_string();
-                            return body
-                                .child(hero(
-                                    palette,
-                                    FILE,
-                                    leaf(&entry.path),
-                                    format!(
-                                        "条目 #{}",
-                                        entry.source_id.map_or(id as usize, |id| id + 1)
-                                    ),
-                                ))
-                                .child(ui::fact(palette, "路径", entry.path.clone()))
-                                .child(ui::fact(palette, "原始大小", ui::units(entry.size)))
-                                .child(ui::fact(
-                                    palette,
-                                    "压缩大小",
-                                    entry.packed_size.map_or_else(|| "—".into(), ui::units),
-                                ))
-                                .child(ui::fact(
-                                    palette,
-                                    "数据块",
-                                    entry.segments.as_ref().map_or(1, Vec::len).to_string(),
-                                ))
-                                .child(select_field(
-                                    palette,
-                                    "压缩算法",
-                                    move || codec.clone(),
-                                    forms::compression_options(),
-                                    move |value| {
-                                        state.dzip_entry(tab, id, parse_compression(&value), None);
-                                    },
-                                ))
-                                .child(select_field(
-                                    palette,
-                                    "分卷",
-                                    move || volume.clone(),
-                                    (0..draft.options.volumes)
-                                        .map(|volume| {
-                                            SelectItem::new(
-                                                volume.to_string(),
-                                                format!("Volume {volume}"),
-                                            )
-                                        })
-                                        .collect(),
-                                    move |value| {
-                                        state.dzip_entry(tab, id, None, value.parse().ok())
-                                    },
-                                ))
-                                .child(edit_actions(state, tab, target, palette, true));
-                        }
-                    }
+                    Data::Dzip(_) => unreachable!("DZip uses its own inspector layout"),
                 }
             }
         }
@@ -1804,42 +2276,194 @@ fn inspector_body(
                 false,
                 move || state.validate(tab),
             )),
-        Data::Dzip(draft) => body
-            .child(overview(
-                palette,
-                &doc.name,
-                if draft.opened() {
-                    "已打开的 DZip 归档"
-                } else {
-                    "新建 DZip 归档"
-                }
-                .into(),
-            ))
-            .child(ui::fact(palette, "文件", draft.entries.len().to_string()))
-            .child(ui::fact(palette, "数据块", draft.chunks.to_string()))
-            .child(ui::fact(palette, "源大小", ui::units(draft.source_size)))
-            .child(ui::fact(
-                palette,
-                "默认算法",
-                compression_label(draft.options.compression).into(),
-            ))
-            .child(ui::fact(
-                palette,
-                "对齐",
-                if draft.options.alignment == 0 {
-                    "无".into()
-                } else {
-                    format!("{} B", draft.options.alignment)
-                },
-            ))
-            .child(ui::action(
-                palette,
-                "归档设置",
-                Some(SETTINGS),
-                false,
-                move || state.show(Dialog::Properties(tab)),
-            )),
+        Data::Dzip(_) => unreachable!("DZip uses its own inspector layout"),
     }
+}
+
+fn dzip_facts<const N: usize>(palette: Palette, rows: [(&'static str, String); N]) -> View {
+    let height = archive_text_metrics().detail + 15.0;
+    view().pb(px(10.0)).children(rows.map(|(key, value)| {
+        view()
+            .h(px(height))
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .border_b_1()
+            .border_color(rgba((palette.border << 8) | 0xb3))
+            .child(
+                label(key, 9.0, 400, palette.faint)
+                    .w(px(68.0))
+                    .flex_shrink_0(),
+            )
+            .child(
+                label(value, 9.0, 400, palette.muted)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_right()
+                    .number_of_lines(1),
+            )
+    }))
+}
+
+fn dzip_inspector_body(
+    state: Workspace,
+    tab: Tab,
+    palette: Palette,
+    doc: &Document,
+    draft: &model::DzipDraft,
+    selection: Option<Target>,
+) -> View {
+    let selected_hero = |glyph, title: &str, detail: String| {
+        view()
+            .h(px(62.0))
+            .px(px(13.0))
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(ui::badge(palette, glyph, 36.0))
+            .child(
+                view()
+                    .min_w(px(0.0))
+                    .gap(px(3.0))
+                    .child(label(title.to_owned(), 12.0, 700, palette.ink).number_of_lines(1))
+                    .child(label(detail, 9.0, 400, palette.faint).number_of_lines(1)),
+            )
+    };
+    let actions = |target: &Target, is_file| {
+        edit_actions(state, tab, target.clone(), palette, is_file)
+            .px(px(13.0))
+            .pt(px(3.0))
+            .pb(px(13.0))
+    };
+    match selection.as_ref() {
+        Some(target @ Target::Directory(path)) => {
+            return view()
+                .child(selected_hero(FOLDER, leaf(path), "目录".into()))
+                .child(
+                    dzip_facts(
+                        palette,
+                        [
+                            ("路径", path.clone()),
+                            ("文件", doc.catalog.entries_in(path).to_string()),
+                        ],
+                    )
+                    .px(px(13.0)),
+                )
+                .child(actions(target, false));
+        }
+        Some(target @ Target::Entry(id)) => {
+            let id = *id;
+            if let Some(entry) = draft.entry(id) {
+                let codec = entry.compression.name().to_owned();
+                let volume = entry.volume.to_string();
+                return view()
+                    .child(selected_hero(
+                        FILE,
+                        leaf(&entry.path),
+                        format!("条目 #{}", entry.source_id.map_or(id as usize, |id| id + 1)),
+                    ))
+                    .child(
+                        dzip_facts(
+                            palette,
+                            [
+                                ("路径", entry.path.clone()),
+                                ("原始大小", ui::units(entry.size)),
+                                (
+                                    "压缩大小",
+                                    entry.packed_size.map_or_else(|| "—".into(), ui::units),
+                                ),
+                                (
+                                    "数据块",
+                                    entry.segments.as_ref().map_or(1, Vec::len).to_string(),
+                                ),
+                            ],
+                        )
+                        .px(px(13.0)),
+                    )
+                    .child(
+                        select_field(
+                            palette,
+                            "压缩算法",
+                            move || codec.clone(),
+                            forms::compression_options(),
+                            move |value| state.dzip_entry(tab, id, parse_compression(&value), None),
+                        )
+                        .px(px(13.0))
+                        .pb(px(10.0)),
+                    )
+                    .child(
+                        select_field(
+                            palette,
+                            "分卷",
+                            move || volume.clone(),
+                            (0..draft.options.volumes)
+                                .map(|v| SelectItem::new(v.to_string(), format!("Volume {v}")))
+                                .collect(),
+                            move |value| state.dzip_entry(tab, id, None, value.parse().ok()),
+                        )
+                        .px(px(13.0))
+                        .pb(px(10.0)),
+                    )
+                    .child(actions(target, true));
+            }
+        }
+        None => {}
+    }
+    view()
+        .pt(px(18.0))
+        .pb(px(26.0))
+        .px(px(26.0))
+        .child(
+            view()
+                .items_center()
+                .child(ui::badge(palette, ARCHIVE, 36.0).mb(px(12.0)))
+                .child(
+                    label(doc.name.clone(), 12.0, 700, palette.ink)
+                        .line_height(px(15.0))
+                        .number_of_lines(1),
+                )
+                .child(
+                    label(
+                        if draft.opened() {
+                            "已打开的 DZip 归档"
+                        } else {
+                            "新建 DZip 归档"
+                        },
+                        9.0,
+                        400,
+                        palette.faint,
+                    )
+                    .line_height(px(archive_text_metrics().detail))
+                    .mt(px(3.0))
+                    .number_of_lines(1),
+                ),
+        )
+        .child(dzip_facts(
+            palette,
+            [
+                ("文件", draft.entries.len().to_string()),
+                ("数据块", draft.chunks.to_string()),
+                ("源大小", ui::units(draft.source_size)),
+                (
+                    "默认算法",
+                    compression_label(draft.options.compression).into(),
+                ),
+                (
+                    "对齐",
+                    if draft.options.alignment == 0 {
+                        "无".into()
+                    } else {
+                        format!("{} B", draft.options.alignment)
+                    },
+                ),
+            ],
+        ))
+        .child(
+            ui::action(palette, "归档设置", Some(SETTINGS), false, move || {
+                state.show(Dialog::Properties(tab))
+            })
+            .h(px(33.0)),
+        )
 }
 
 fn overview(palette: Palette, title: &str, description: String) -> View {
@@ -1883,21 +2507,25 @@ fn edit_actions(
         _ => None,
     };
     let busy = move || state.io.busy.get();
+    let actions_height = if state.kind == Kind::Dzip { 33.0 } else { 34.0 };
     let extract = ui::action(palette, "提取", Some(DOWNLOAD), false, move || {
         state.extract(tab, Some(extract.clone()))
     })
+    .h(px(actions_height))
     .flex_1()
     .min_w(px(0.0))
     .disabled(busy);
     let rename = ui::action(palette, "重命名", Some(PENCIL), false, move || {
         state.ask_edit(tab, rename.clone(), false)
     })
+    .h(px(actions_height))
     .flex_1()
     .min_w(px(0.0))
     .disabled(busy);
     let delete = ui::action(palette, "删除", Some(DELETE), false, move || {
         state.ask_edit(tab, target.clone(), true)
     })
+    .h(px(actions_height))
     .flex_1()
     .min_w(px(0.0))
     .disabled(busy);
@@ -1906,6 +2534,7 @@ fn edit_actions(
         let replace = ui::action(palette, "替换", Some(REPLACE), false, move || {
             state.replace(tab, id)
         })
+        .h(px(actions_height))
         .flex_1()
         .min_w(px(0.0))
         .disabled(busy);

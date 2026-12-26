@@ -307,6 +307,7 @@ async fn create_runtime(
                 .using_resolution(adapter.limits()),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
+            default_queue: Default::default(),
             trace: wgpu::Trace::Off,
         })
         .await?;
@@ -315,7 +316,7 @@ async fn create_runtime(
         .formats
         .iter()
         .copied()
-        .find(wgpu::TextureFormat::is_srgb)
+        .find(wgpu::TextureFormat::has_srgb_suffix)
         .or_else(|| capabilities.formats.first().copied())
         .ok_or(RendererError::NoAdapter)?;
     let render_format = srgb_view_format(surface_format).ok_or_else(|| {

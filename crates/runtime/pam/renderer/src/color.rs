@@ -26,7 +26,7 @@ pub(crate) fn wgpu_color_from_srgb8(rgb: [u8; 3]) -> wgpu::Color {
 #[cfg(any(test, all(target_arch = "wasm32", feature = "web-host")))]
 pub(crate) fn srgb_view_format(format: wgpu::TextureFormat) -> Option<wgpu::TextureFormat> {
     let format = format.add_srgb_suffix();
-    format.is_srgb().then_some(format)
+    format.has_srgb_suffix().then_some(format)
 }
 
 #[cfg(test)]

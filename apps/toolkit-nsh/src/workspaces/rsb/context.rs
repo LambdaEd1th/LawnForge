@@ -175,7 +175,7 @@ pub(super) fn row(tab: RsbTab, palette: Palette, target: RowSelection, trigger: 
 pub(super) fn packet_list(
     tab: RsbTab,
     palette: Palette,
-    list: VirtualList,
+    list: List,
     rows_height: impl Fn() -> f32 + Copy + 'static,
 ) -> View {
     let viewport_height = signal(0.0_f32);

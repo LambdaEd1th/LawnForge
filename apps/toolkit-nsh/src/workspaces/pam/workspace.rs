@@ -47,6 +47,12 @@ impl PartialEq for PamTab {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum CloseTarget {
+    Tab(PamTab),
+    All,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ResourceSheet {
     Images,
@@ -67,7 +73,8 @@ pub(crate) struct PamWorkspace {
     owner: Owner,
     pub(super) tabs: Signal<Vec<PamTab>>,
     pub(super) active: Signal<Option<PamTab>>,
-    pub(super) pending_close: Signal<Option<PamTab>>,
+    pub(super) pending_close: Signal<Option<CloseTarget>>,
+    pub(super) clear_trigger: ElementRef,
     next_id: Signal<u64>,
     pub(super) busy: Memo<bool>,
     file_busy: Signal<bool>,
@@ -113,6 +120,7 @@ impl PamWorkspace {
             tabs,
             active: signal(None),
             pending_close: signal(None),
+            clear_trigger: element_ref(),
             next_id: signal(1),
             busy: computed(move || file_busy.get() || export.with(Option::is_some)),
             file_busy,
@@ -321,7 +329,7 @@ impl PamWorkspace {
 
     pub(super) fn request_close(self, tab: PamTab) {
         if tab.model.with(EditorTab::is_dirty) {
-            self.pending_close.set(Some(tab));
+            self.pending_close.set(Some(CloseTarget::Tab(tab)));
         } else {
             self.close(tab);
         }
@@ -344,6 +352,71 @@ impl PamWorkspace {
         });
         // Dispose the model after its last tab/stage bindings have unmounted.
         after_answer(move || tab.owner.dispose());
+    }
+
+    pub(super) fn request_clear(self) {
+        if self.busy.get_untracked() || self.tabs.with_untracked(Vec::is_empty) {
+            return;
+        }
+        if self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .any(|tab| tab.model.with_untracked(EditorTab::is_dirty))
+        }) {
+            self.pending_close.set(Some(CloseTarget::All));
+        } else {
+            self.clear_tabs();
+        }
+    }
+
+    pub(super) fn cancel_close(self, target: CloseTarget) {
+        if self.pending_close.get_untracked() != Some(target) {
+            return;
+        }
+        if target != CloseTarget::All {
+            self.pending_close.set(None);
+            return;
+        }
+        // Keep the guard active throughout this key dispatch. The workspace
+        // also handles Escape, but must not close the drawer on the same key.
+        self.owner.run(move || {
+            after_answer(move || {
+                if self.pending_close.get_untracked() != Some(target) {
+                    return;
+                }
+                self.pending_close.set(None);
+                after_answer(move || {
+                    if self.drawer.open.get_untracked()
+                        && self.pending_close.get_untracked().is_none()
+                    {
+                        self.clear_trigger.focus();
+                    }
+                });
+            });
+        });
+    }
+
+    pub(super) fn confirm_close(self, target: CloseTarget) {
+        if self.pending_close.get_untracked() == Some(target) {
+            match target {
+                CloseTarget::Tab(tab) => self.close(tab),
+                CloseTarget::All => self.clear_tabs(),
+            }
+        }
+    }
+
+    fn clear_tabs(self) {
+        let tabs = self.tabs.get_untracked();
+        batch(|| {
+            self.pending_close.set(None);
+            self.switch_to(None, false);
+            self.tabs.set(Vec::new());
+            self.status.set(None);
+        });
+        after_answer(move || {
+            for tab in tabs {
+                tab.owner.dispose();
+            }
+        });
     }
 
     fn error(self, error: String) {
@@ -369,20 +442,21 @@ impl PamWorkspace {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use nsh_core::file_dialog::{FileFilter, OpenDialog};
-            let dialog = if directory {
-                OpenDialog::folders()
+            let dialog = FileDialog::new();
+            let pick = if directory {
+                dialog.open_folders()
             } else {
-                OpenDialog::files()
+                dialog
+                    .filter(FileFilter::new(
+                        "PAM / JSON / YAML / TOML / PNG",
+                        PAM_EXTENSIONS.iter().copied(),
+                    ))
+                    .open_files()
             };
-            let pick = pick_paths(dialog.multiple(true).filter(FileFilter::new(
-                "PAM / JSON / YAML / TOML / PNG",
-                PAM_EXTENSIONS.iter().copied(),
-            )));
             self.task(async move {
                 let result = match pick.await {
-                    Ok(Some(paths)) => read_native(paths).await,
-                    Ok(None) => Ok(None),
+                    Ok(paths) if paths.is_empty() => Ok(None),
+                    Ok(paths) => read_native(paths).await,
                     Err(error) => Err(error),
                 };
                 self.loaded(result);
@@ -922,14 +996,17 @@ async fn read_native(paths: Vec<std::path::PathBuf>) -> Result<Option<LoadedPam>
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn save_bytes(name: &str, images: bool, bytes: Arc<[u8]>) -> Result<bool, String> {
-    use nsh_core::file_dialog::{FileFilter, SaveDialog};
-
     let filter = if images {
         FileFilter::new("PNG ZIP", ["zip"])
     } else {
         FileFilter::new("PAM", ["pam"])
     };
-    let Some(path) = pick_save_path(SaveDialog::new().file_name(name).filter(filter)).await? else {
+    let Some(path) = FileDialog::new()
+        .file_name(name)
+        .filter(filter)
+        .save_file()
+        .await?
+    else {
         return Ok(false);
     };
     blocking(move || std::fs::write(path, bytes))

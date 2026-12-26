@@ -61,8 +61,7 @@ pub struct RtonAsciiRun {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedStringPayload {
-    pub(crate) text: String,
     pub(crate) length: Option<u128>,
     pub(crate) byte_length: u128,
-    pub(crate) end_offset: usize,
+    pub(crate) range: std::ops::Range<usize>,
 }

@@ -116,7 +116,8 @@ function controls(page) {
 
 async function inputShell(field) {
   return field.evaluate(node => {
-    const input = node.matches('input') ? node : node.querySelector('input');
+    const selector = 'input, textarea';
+    const input = node.matches(selector) ? node : node.querySelector(selector);
     const shell = input.parentElement;
     return {
       height: shell.getBoundingClientRect().height,
@@ -135,8 +136,45 @@ async function inspectorGeometry(ui) {
     await field.waitFor();
     assert.deepEqual(await inputShell(field), { height: 40, radius: '12px' }, `${name} uses legacy text-field geometry`);
   }
-  assert.equal((await ui.instance.boundingBox()).height, 32, 'native instance Select keeps its compact height');
-  assert.deepEqual(await inputShell(ui.text('pam-frame-range-begin')), { height: 40, radius: '13px' }, 'transport range retains its own style');
+  // Measured from the same expanded v6 sections in the Dioxus inspector.
+  // Check cumulative offsets: a small label or grid gap error repeats in every row.
+  // Opening PAM closes the docked navigation, animating the whole content
+  // frame. Do not compare a moving panel with a child from a later frame.
+  await ui.properties.page().waitForFunction(() => {
+    const panel = document.querySelector('[data-testid="pam-properties-panel"]')?.getBoundingClientRect();
+    const right = innerWidth - (innerWidth > 1200 ? 22 : innerWidth > 720 ? 10 : 6);
+    return panel && panel.right === right && [292, 260, 300].includes(panel.width);
+  });
+  const panel = await ui.properties.boundingBox();
+  const sheet = panel.width === 300;
+  const inset = panel.width === 292 ? 15 : 13;
+  const surface = await ui.properties.evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.backgroundColor, style.boxShadow];
+  });
+  assert.equal(surface[0], 'rgb(31, 32, 35)');
+  if (sheet) {
+    assert.match(surface[1], /-12px 0px 36px/);
+    const close = await ui.id('pam-close-properties').boundingBox();
+    assert.deepEqual([close.width, close.height], [36, 36]);
+  } else assert.equal(surface[1], 'none');
+  for (const [name, y] of [['Document', 43], ['Sprite', 152], ['Instance', 286], ['Frame', 685],
+    ['Frame events / advanced editing', 817]]) {
+    const box = await ui.properties.getByRole('button', { name, exact: true }).boundingBox();
+    assert.ok(Math.abs(box.y - panel.y - y) <= 1, name + ' header offset: expected ' + y + ', got ' + (box.y - panel.y));
+    assert.equal(box.x - panel.x, inset, name + ' section inset');
+    assert.equal(box.height, 39);
+  }
+  const select = await ui.instance.boundingBox();
+  assert.deepEqual([select.x - panel.x, select.width, select.height], [inset, panel.width - 2 * inset, 32]);
+  assert.ok(Math.abs(select.y - panel.y - 342) <= 1, 'native instance Select placement');
+  assert.equal(await ui.id('pam-instance-select').evaluate(node => getComputedStyle(node).borderRadius), '11px');
+  for (const [first, second] of [['pam-sprite-name', 'pam-sprite-fps'],
+    ['pam-instance-transform-a', 'pam-instance-transform-b'], ['pam-instance-red', 'pam-instance-green']]) {
+    const [a, b] = await Promise.all([first, second].map(name => ui.id(name).boundingBox()));
+    assert.equal(b.x - a.x - a.width, 10, first + ' column gap');
+  }
+  assert.deepEqual(await inputShell(ui.text('pam-frame-range-begin')), { height: 40, radius: '12px' }, 'range uses the same field shell as the reference');
 }
 
 const stageCanvas = ui => ui.id('pam-stage').locator('canvas[data-renderer="pam-wgpu"]');
@@ -147,6 +185,67 @@ async function sameStageCanvas(ui, initial, action) {
   assert.equal(await canvas.count(), 1, `${action}: the stage owns one renderer canvas`);
   assert.ok(await canvas.evaluate((current, original) => current === original, initial),
     `${action}: keep the actual WGPU canvas, even if its NSH host remounts`);
+}
+
+async function workspaceGeometry(page, ui, initial) {
+  const nav = ui.id('toolkit-nav-toggle');
+  const sidebar = ui.id('toolkit-sidebar');
+  const initialNav = await nav.getAttribute('aria-expanded');
+  const handle = ui.id('pam-workspace').getByTestId('tool-drawer-handle');
+  const drawer = ui.id('tool-drawer-panel').filter({ visible: true });
+  const geometry = async (stageX, stageWidth, propertiesX, propertiesWidth) => {
+    await page.waitForFunction(expected => {
+      const r = key => document.querySelector(`[data-testid="pam-${key}"]`)?.getBoundingClientRect();
+      const stage = r('stage'), properties = r('properties-panel'), heading = r('stage-heading');
+      const near = (actual, value) => Math.abs(actual - value) <= 1;
+      return stage && heading &&
+        near(stage.left, expected.stageX) && near(stage.width, expected.stageWidth) &&
+        near(stage.top, 215) && near(stage.height, 535) && near(heading.top, 181) && near(heading.height, 34) &&
+        (!expected.propertiesWidth ? !properties
+          : properties && near(properties.left, expected.propertiesX) && near(properties.width, expected.propertiesWidth) &&
+            near(properties.top, 180) && near(properties.height, 758));
+    }, { stageX, stageWidth, propertiesX, propertiesWidth });
+    await sameStageCanvas(ui, initial, 'retaining the stage across workspace layout changes');
+  };
+
+  if (initialNav === 'true') await nav.click();
+  await sidebar.waitFor({ state: 'hidden' });
+  await geometry(23, 1092, 1126, 292);
+  await handle.click();
+  await drawer.waitFor();
+  await geometry(347, 768, 1126, 292);
+  await drawer.getByTestId('tool-drawer-close').click();
+  await drawer.waitFor({ state: 'hidden' });
+
+  await nav.click();
+  await sidebar.waitFor();
+  await geometry(291, 824, 1126, 292);
+  await handle.click();
+  await drawer.waitFor();
+  await geometry(615, 500, 1126, 292);
+  await drawer.getByTestId('tool-drawer-close').click();
+  await drawer.waitFor({ state: 'hidden' });
+
+  await page.setViewportSize({ width: 780, height: 960 });
+  await sidebar.waitFor({ state: 'hidden' });
+  await geometry(11, 758, 0, 0);
+  await ui.id('pam-properties-toggle').click();
+  await geometry(11, 758, 470, 300);
+  await inspectorGeometry(ui);
+  await ui.id('pam-close-properties').click();
+  await ui.properties.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 781, height: 960 });
+  await geometry(11, 491, 511, 260);
+  await inspectorGeometry(ui);
+  await ui.id('pam-properties-toggle').waitFor({ state: 'hidden' });
+
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await geometry(291, 824, 1126, 292);
+  if (initialNav === 'false') {
+    await nav.click();
+    await sidebar.waitFor({ state: 'hidden' });
+    await geometry(23, 1092, 1126, 292);
+  }
 }
 
 async function stageSettings(page, ui, engine) {
@@ -219,6 +318,7 @@ async function v6(page, engine) {
   await ui.properties.waitFor();
   await inspectorGeometry(ui);
   const initialCanvas = await stageSettings(page, ui, engine);
+  await workspaceGeometry(page, ui, initialCanvas);
   const sectionNames = ['Document', 'Sprite', 'Instance', 'Frame', 'Frame events / advanced editing'];
   const positions = await Promise.all(sectionNames.map(async name => {
     const summary = ui.properties.getByRole('button', { name, exact: true });
@@ -235,6 +335,8 @@ async function v6(page, engine) {
 
   await frame(2, 5);
   await ui.advanced();
+  assert.deepEqual(await inputShell(source), { height: 210, radius: '12px' }, 'advanced frame editor field');
+  assert.equal((await id('pam-apply-frame-source').boundingBox()).height, 29);
   await page.waitForFunction(() => {
     const root = window.document.querySelector('[data-testid="pam-frame-source-input"]');
     const value = (root?.matches('textarea') ? root : root?.querySelector('textarea'))?.value;

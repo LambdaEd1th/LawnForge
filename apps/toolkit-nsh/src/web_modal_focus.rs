@@ -8,6 +8,24 @@ pub(crate) struct TabScope {
     keydown: Closure<dyn FnMut(KeyboardEvent)>,
 }
 
+/// Deliver a web key dismissal inside the modal's NSH owner. When the
+/// modal unmounts, the document listener and the waiting task go with it.
+pub(crate) fn scoped_dismiss(selector: &'static str, dismiss: impl FnOnce() + 'static) {
+    use nsh_core::prelude::{spawn, stored};
+    let (notify, keys) = futures_channel::oneshot::channel();
+    drop(spawn(async move {
+        if keys.await.is_ok() {
+            dismiss();
+        }
+    }));
+    let notify = std::cell::RefCell::new(Some(notify));
+    stored(install_with_dismiss(selector, move || {
+        if let Some(notify) = notify.borrow_mut().take() {
+            let _ = notify.send(());
+        }
+    }));
+}
+
 pub(crate) fn install_with_dismiss(
     selector: &'static str,
     dismiss: impl Fn() + 'static,
@@ -91,6 +109,12 @@ fn install_impl(selector: &'static str, dismiss: Option<Box<dyn Fn()>>) -> Optio
             })
             .collect();
         if stops.is_empty() {
+            // An empty resource sheet focuses its panel. Until controls
+            // appear, Tab in either direction must stay on that panel.
+            if active.is_same_node(Some(&panel)) {
+                event.prevent_default();
+                event.stop_propagation();
+            }
             return;
         }
         let index = stops.iter().position(|el| el.is_same_node(Some(&active)));

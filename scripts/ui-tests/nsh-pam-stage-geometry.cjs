@@ -206,9 +206,62 @@ async function exercise(page, engine) {
   assert.deepEqual(await stage.boundingBox(), compact, 'the compact drawer overlays the responsive stage');
 }
 
+async function emptyStage(browser, width, theme, scale) {
+  const page = await browser.newPage({ locale: 'en-US', colorScheme: theme, deviceScaleFactor: scale,
+    viewport: { width, height: width < 500 ? 844 : 960 }, reducedMotion: 'reduce' });
+  try {
+    await page.addInitScript(theme => {
+      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
+      localStorage.setItem('ed1ths-pvz-toolkit-appearance', theme);
+    }, theme);
+    await page.goto(url);
+    const id = name => page.getByTestId(name);
+    const nav = id('toolkit-nav-toggle');
+    await nav.waitFor();
+    if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
+    await id('toolkit-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
+    const stage = id('pam-stage');
+    await stage.getByTestId('pam-empty-checkerboard').waitFor();
+    // Read the Canvas itself, not the composited stage (which also has a
+    // drawer grip, text and shadows). Coordinates are physical pixels.
+    await page.waitForFunction(() => {
+      const host = document.querySelector('[data-testid="pam-empty-checkerboard"]');
+      const c = host instanceof HTMLCanvasElement ? host : host?.querySelector('canvas');
+      return c?.width > 100 && c?.height > 100 && c.getContext('2d').getImageData(2, 2, 1, 1).data[3] === 255;
+    });
+    const { pixels, size, css, stageSize } = await stage.evaluate(el => {
+      const host = el.querySelector('[data-testid="pam-empty-checkerboard"]');
+      const c = host instanceof HTMLCanvasElement ? host : host.querySelector('canvas');
+      const ctx = c.getContext('2d');
+      const bounds = e => [e.getBoundingClientRect().width, e.getBoundingClientRect().height];
+      return { size: [c.width, c.height], css: bounds(c), stageSize: bounds(el),
+        pixels: [[2,2],[9,2],[10,2],[19,2],[20,2],[2,9],[2,10],[12,12],[22,12],
+          [c.width-3, c.height-3]].map(([x,y]) => [x,y,[...ctx.getImageData(x,y,1,1).data]]) };
+    });
+    near(css, stageSize, 1, 'checkerboard fills the stage behind its inset content');
+    near(size, css.map(n => n * scale), 1, 'checkerboard backing store follows the screen scale');
+    const [base, alternate] = theme === 'dark' ? [[24,27,32],[33,35,39]] : [[250,250,250],[244,244,244]];
+    for (const [x,y,rgba] of pixels) {
+      const rgb = ((Math.floor(x/10) + Math.floor(y/10)) % 2) ? alternate : base;
+      assert.deepEqual(rgba, [...rgb, 255], `${theme} ${scale}× checker tile at physical (${x}, ${y})`);
+    }
+    const badge = stage.getByTestId('pam-empty-stage-icon');
+    const load = stage.getByTestId('pam-load-folder');
+    assert.deepEqual(await badge.evaluate(el => [el.offsetWidth, el.offsetHeight, getComputedStyle(el).borderRadius]),
+      [56, 56, '20px']);
+    const primary = await load.evaluate(el => ({ w: el.offsetWidth, h: el.offsetHeight, bg: getComputedStyle(el).backgroundColor }));
+    near([primary.w, primary.h], [93, 42], 1, 'legacy English Load button');
+    assert.equal(primary.bg, 'rgb(80, 211, 197)');
+    assert.equal(await stage.getByTestId('pam-empty-formats').isVisible(), width > 640);
+  } finally { await page.close(); }
+}
+
 async function check(engine, options) {
   const browser = await engine.launch(options);
   try {
+    for (const [width, theme, scale] of [[390,'light',1],[390,'dark',2],[1440,'dark',1],[1440,'light',2]]) {
+      await emptyStage(browser, width, theme, scale);
+    }
     const page = await browser.newPage({
       locale: 'zh-CN', colorScheme: 'dark', viewport: { width: 1440, height: 960 }, deviceScaleFactor: 2,
     });

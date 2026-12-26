@@ -57,14 +57,14 @@ jobs:
 
       - name: Check production dependency tree
         run: |
-          if grep -Ei '^name = "(dioxus|tao|wry|webkit2gtk)(-|")' Cargo.lock; then
+          if grep -Ei '^name = "(bincode|dioxus|tao|wry|webkit2gtk)(-|")' Cargo.lock; then
             exit 1
           fi
           for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
             x86_64-pc-windows-msvc aarch64-pc-windows-msvc wasm32-unknown-unknown; do
             cargo +stable tree --locked --target "$target" --edges normal,build --prefix none --format '{p}' > "tree-$target.txt"
             grep -q '^toolkit-nsh ' "tree-$target.txt"
-            if grep -Ei '^(dioxus|tao|wry|webkit2gtk)([-[:space:]]|$)' "tree-$target.txt"; then
+            if grep -Ei '^(bincode|dioxus|tao|wry|webkit2gtk)([-[:space:]]|$)' "tree-$target.txt"; then
               exit 1
             fi
           done
@@ -150,5 +150,6 @@ jobs:
 
       - name: Test the packaged site under its Pages path
         run: |
+          python3 -B scripts/ui-tests/test-nsh-web-loader.py
           node --test scripts/ui-tests/web-test-config.test.cjs
           bash scripts/ui-tests/test-nsh-web.sh all --dist "$WEB_DIST"

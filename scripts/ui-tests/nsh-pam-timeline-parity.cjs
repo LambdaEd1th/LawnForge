@@ -1,0 +1,253 @@
+// Use the bundled 165-frame Sunflower PAM for both versions. Set
+// LEGACY_UI_TEST_URL to check the same interactions on the Dioxus reference.
+const assert = require('node:assert/strict');
+const { mkdir } = require('node:fs/promises');
+const { resolve } = require('node:path');
+const { chromium, webkit } = require('playwright');
+const { loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
+
+const legacyUrl = process.env.LEGACY_UI_TEST_URL;
+const url = process.env.UI_TEST_URL || (!legacyUrl ? 'http://127.0.0.1:8099/' : undefined);
+const screenshots = process.env.NSH_SCREENSHOT_DIR;
+const frames = 165;
+const accent = 'rgb(51, 204, 187)';
+const none = 'rgba(0, 0, 0, 0)';
+const near = (a, b, message) => assert.ok(Math.abs(a - b) <= 0.5, `${message}: expected ${b}, got ${a}`);
+
+function paint(node) {
+  const css = getComputedStyle(node);
+  const border = getComputedStyle(node.querySelector(':scope > .nsh-border') || node);
+  const { x, y, width, height } = node.getBoundingClientRect();
+  return { x, y, width, height, background: css.backgroundColor, shadow: css.boxShadow,
+    radius: [css.borderTopLeftRadius, css.borderTopRightRadius, css.borderBottomRightRadius, css.borderBottomLeftRadius],
+    stroke: border.borderTopColor, widths: [border.borderTopWidth, border.borderRightWidth, border.borderBottomWidth, border.borderLeftWidth],
+  };
+}
+
+function numberPaint(node) {
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  let glyph;
+  while ((glyph = walker.nextNode()) && !glyph.data.match(/\d/)) {}
+  const css = getComputedStyle(glyph?.parentElement || node);
+  return { color: css.color, font: css.fontSize, weight: css.fontWeight, variant: css.fontVariantNumeric };
+}
+
+async function mount(page, address, legacy, fixture) {
+  const nav = legacy ? page.locator('.tk-appbar button').first() : page.getByTestId('toolkit-nav-toggle');
+  const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : page.getByTestId('toolkit-sidebar');
+  const button = sidebar.getByRole('button', { name: 'PAM Editor', exact: true });
+  await page.goto(address);
+  await nav.waitFor();
+  if (!await button.isVisible()) await nav.click();
+  await button.click();
+  if (await sidebar.isVisible()) await nav.click();
+  await sidebar.waitFor({ state: 'hidden' });
+  await openLoadedFixture(page, legacy, 'pam', fixture);
+  const host = legacy ? page.locator('.tk-tool-slot--active') : page.getByTestId('pam-workspace');
+  const rail = legacy ? host.locator('.pam-editor-frame-rail') : host.getByTestId('pam-timeline');
+  const frame = n => legacy ? rail.locator('.pam-editor-frame').nth(n - 1) : rail.getByTestId(`pam-timeline-frame-${n}`);
+  const part = (n, old, modern) => legacy ? frame(n).locator(old) : frame(n).getByTestId(modern);
+  const heading = legacy ? host.locator('.pam-timeline-heading') : host.getByTestId('pam-timeline-heading');
+  return { host, rail, frame, heading, cell: n => part(n, '.pam-frame-cell', 'pam-frame-cell'),
+    number: n => part(n, '.pam-frame-number', 'pam-frame-number-area'),
+    ink: n => part(n, '.pam-frame-number', 'pam-frame-number-ink'),
+    key: n => part(n, '.pam-keyframe-dot', `pam-frame-keyframe-${n}`),
+    event: n => part(n, '.pam-frame-event', `pam-frame-event-${n}`),
+  };
+}
+
+async function playbackMenu(page, host, legacy, width, dark, settle) {
+  const get = (css, id) => legacy ? host.locator(css) : page.getByTestId('pam-' + id);
+  const trigger = get('.pam-playback-settings > summary', 'playback-settings');
+  const panel = get('.pam-playback-settings .pam-playback-options', 'playback-options');
+  const range = await get('.pam-range-control input:first-child', 'frame-range-begin').evaluate(paint);
+  assert.deepEqual([range.width, range.height, range.radius[0]], [54, 40, '12px']);
+  assert.equal(range.stroke, 'rgb(138, 142, 148)');
+  await trigger.click();
+  await panel.waitFor();
+  await page.mouse.move(2, 2);
+  await settle();
+  const [anchor, box, fps, speed, loop, reverse] = await Promise.all([
+    trigger, panel, get('.pam-speed-group input', 'playback-fps'),
+    get('.pam-speed-group .pam-select', 'speed-select'),
+    get('.pam-toggle-group .pam-switch:first-child', 'loop-toggle'),
+    get('.pam-toggle-group .pam-switch:nth-child(2)', 'reverse-toggle'),
+  ].map(loc => loc.evaluate(paint)));
+  assert.equal(anchor.background, dark ? 'rgb(32, 66, 64)' : 'rgb(226, 248, 245)');
+  assert.equal(box.background, dark ? 'rgb(31, 32, 35)' : 'rgb(255, 255, 255)');
+  assert.deepEqual([box.width, box.height, box.radius[0]], [254, 258, '12px']);
+  assert.match(box.shadow, /0px 8px 30px/);
+  near(box.x + box.width, anchor.x + anchor.width, 'playback panel right edge');
+  near(anchor.y - box.y - box.height, 12, 'playback panel trigger clearance');
+  assert.deepEqual([fps.width, fps.height, fps.radius[0]], [58, 40, '12px']);
+  assert.equal(fps.stroke, range.stroke, 'FPS and frame range use the same number input border');
+  near(fps.y - box.y, 13, 'playback panel top inset');
+  assert.deepEqual([speed.height, speed.radius[0]], [32, '11px']);
+  near(loop.y - fps.y - fps.height, 12, 'speed and toggle group gap');
+  near(reverse.y - loop.y - loop.height, 10, 'switch gap');
+  near(loop.height, 28, 'switch height');
+  near(loop.x + loop.width, box.x + box.width - 13, 'switch end inset');
+  if (width <= 720) near(loop.width, 228, 'compact switches fill the panel');
+}
+
+async function check(engine, browser, address, legacy, fixture, width, height, theme) {
+  const name = `${engine}-${legacy ? 'Dioxus' : 'NSH'}-pam-timeline-${width}-${theme}`;
+  const page = await browser.newPage({ viewport: { width, height }, locale: 'en-US', colorScheme: theme, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(15000);
+  try {
+    await page.addInitScript(theme => {
+      localStorage.setItem('ed1ths-pvz-toolkit-appearance', theme);
+      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
+      localStorage.setItem('pam-editor-settings-v2', JSON.stringify({ theme, locale: 'EnUs', autoplay: false }));
+    }, theme);
+    const ui = await mount(page, address, legacy, fixture);
+    const dark = theme === 'dark';
+    const base = dark ? 'rgb(31, 32, 35)' : 'rgb(239, 240, 241)';
+    const muted = dark ? 'rgb(165, 168, 173)' : 'rgb(90, 94, 100)';
+    const activeDiamond = dark ? 'rgb(108, 248, 230)' : 'rgb(0, 126, 114)';
+    const soft = dark ? 'rgb(32, 66, 64)' : 'rgb(226, 248, 245)';
+    const warning = dark ? 'rgb(217, 164, 65)' : 'rgb(165, 105, 0)';
+    const settle = () => page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    const capture = stage => screenshots && page.screenshot({ path: resolve(screenshots, `${name}-${stage}.png`) });
+    const active = n => ui.frame(n).and(page.locator('[aria-pressed="true"]')).waitFor();
+    const ink = (n, color, weight = '400') => ui.ink(n).evaluate(numberPaint).then(result =>
+      assert.deepEqual(result, { color, font: '9px', weight, variant: 'tabular-nums' }));
+    async function selected(n) {
+      await active(n);
+      await settle();
+      const [header, cell, key] = await Promise.all([ui.number(n), ui.cell(n), ui.key(n)].map(locator => locator.evaluate(paint)));
+      assert.deepEqual(header.radius, ['4px', '4px', '0px', '0px']);
+      assert.equal(header.background, accent);
+      assert.equal(cell.background, soft);
+      assert.equal(cell.stroke, accent);
+      assert.ok(cell.shadow.includes(accent) && cell.shadow.includes('2px 0px 0px 0px') && cell.shadow.includes('inset'),
+        `selected cell uses the left inset stroke, got ${cell.shadow}`);
+      assert.equal(key.background, activeDiamond);
+      await ink(n, 'rgb(255, 255, 255)', '700');
+    }
+    async function marker(n) {
+      const [box, event] = await Promise.all([ui.cell(n), ui.event(n)].map(locator => locator.evaluate(paint)));
+      assert.equal(event.background, warning);
+      assert.deepEqual([event.width, event.height], [3, 3]);
+      near(event.x - box.x, 17, 'event marker horizontal inset');
+      near(event.y - box.y, 4, 'event marker vertical inset');
+    }
+
+    await active(1);
+    await page.mouse.move(2, 2);
+    await selected(1);
+    await marker(1);
+    const insert = ui.heading.getByRole('button', { name: 'Insert hold frame', exact: true });
+    const remove = ui.heading.getByRole('button', { name: 'Delete frame', exact: true });
+    const [heading, plus, trash] = await Promise.all([ui.heading, insert, remove].map(l => l.evaluate(paint)));
+    assert.equal(heading.height, 37);
+    assert.equal(await ui.heading.getByText('Keyframe', { exact: true }).isVisible(), width > 480);
+    near(trash.x - plus.x - plus.width, width > 480 ? 4 : 1, 'timeline command gap');
+    near(heading.x + heading.width - trash.x - trash.width, 10, 'timeline command end inset');
+    for (const item of [plus, trash]) {
+      assert.deepEqual([item.width, item.height, item.radius[0]], [26, 26, '8px']);
+      assert.equal(item.background, base);
+      assert.notEqual(item.shadow, 'none');
+      near(item.y - heading.y, 5, 'timeline command top inset');
+    }
+    const glyph = await remove.evaluate(async node => {
+      const icon = node.querySelector('svg, img');
+      const xml = icon instanceof HTMLImageElement ? await (await fetch(icon.src)).text() : icon.outerHTML;
+      return { width: icon.getBoundingClientRect().width, xml };
+    });
+    assert.equal(glyph.width, 14);
+    assert.match(glyph.xml, /M3 6h18/, 'delete uses the bin lid, not a minus sign');
+    await insert.hover();
+    await settle();
+    const hover = await insert.evaluate(paint);
+    near(hover.y, plus.y - 1, 'timeline command hover lift');
+    assert.equal(hover.background, dark ? 'rgb(39, 41, 43)' : 'rgb(233, 234, 236)');
+    await page.mouse.move(2, 2);
+    await settle();
+    const [rail, first, second, firstCell, secondCell, number, key] = await Promise.all([
+      ui.rail, ui.frame(1), ui.frame(2), ui.cell(1), ui.cell(2), ui.number(1), ui.key(5),
+    ].map(locator => locator.evaluate(paint)));
+    assert.deepEqual([first.width, first.height], [24, 45]);
+    assert.deepEqual([number.width, number.height, firstCell.width, firstCell.height], [24, 23, 24, 22]);
+    near(first.x - rail.x, 8, 'track starts after its 8px gutter');
+    near(second.x - first.x, 24, 'button pitch');
+    assert.deepEqual(firstCell.radius, ['4px', '0px', '0px', '4px']);
+    assert.deepEqual(firstCell.widths, ['1px', '1px', '1px', '1px']);
+    assert.deepEqual(secondCell.widths, ['1px', '1px', '1px', '0px']);
+    assert.equal(secondCell.background, base);
+    assert.equal(key.background, muted);
+    near(key.width, Math.sqrt(50), '5px keyframe square is rotated 45 degrees');
+    near(key.height, Math.sqrt(50), 'rotated keyframe height');
+    await ink(2, none);
+    await ink(5, 'rgb(138, 142, 148)');
+    assert.equal(await ui.event(2).count(), 0, 'an unmarked keyframe does not get an event dot');
+    await capture('start');
+
+    // The frame body reacts to the whole button, including its number strip.
+    for (const y of [10, 31]) {
+      await page.mouse.move(second.x + second.width / 2, second.y + y);
+      await settle();
+      assert.equal((await ui.cell(2).evaluate(paint)).background, soft);
+      assert.equal(await ui.frame(2).getAttribute('aria-pressed'), 'false');
+    }
+    await page.mouse.move(2, 2);
+    await settle();
+    assert.equal((await ui.cell(2).evaluate(paint)).background, base);
+    await ui.frame(2).click();
+    await selected(2);
+    assert.equal(await ui.frame(1).getAttribute('aria-pressed'), 'false');
+    await capture('selected');
+
+    const railNode = await ui.rail.elementHandle();
+    try {
+      await page.mouse.move(rail.x + 50, rail.y + 33);
+      await page.mouse.wheel(12000, 0);
+      await page.waitForFunction(node => node.scrollLeft >= node.scrollWidth - node.clientWidth - 1, railNode);
+      assert.equal(await railNode.evaluate(node => node.scrollWidth), frames * 24 + 16);
+      const last = await ui.cell(frames).evaluate(paint);
+      assert.deepEqual(last.radius, ['0px', '4px', '4px', '0px']);
+      near(rail.x + rail.width - last.x - last.width, 8, 'track ends at its 8px gutter');
+      await ui.frame(frames).click();
+      await selected(frames);
+      await marker(frames);
+      await capture('end');
+      if (!legacy) {
+        assert.ok(await ui.rail.evaluate((element, original) => element === original, railNode), 'scrolling reuses the native rail');
+        assert.ok(await ui.rail.locator('[data-testid^="pam-timeline-frame-"]').count() < frames, 'the rail still virtualizes offscreen frames');
+      }
+    } finally {
+      await railNode.dispose();
+    }
+    await playbackMenu(page, ui.host, legacy, width, dark, settle);
+    await capture('playback');
+    console.log(`${name}: 165-frame paint, key/event marks, whole-button hover, selection and both scroll ends passed`);
+  } catch (error) {
+    if (screenshots) await page.screenshot({ path: resolve(screenshots, `${name}-failure.png`) }).catch(() => {});
+    throw new Error(`${name}: ${error.message}`, { cause: error });
+  } finally {
+    await page.close();
+  }
+}
+
+(async () => {
+  if (screenshots) await mkdir(screenshots, { recursive: true });
+  const fixture = (await loadedFixtures(__dirname)).get('pam');
+  for (const engine of [chromium, webkit]) {
+    if (process.env.NSH_TEST_BROWSER && engine.name() !== process.env.NSH_TEST_BROWSER) continue;
+    const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
+      ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
+    try {
+      for (const [address, legacy] of [[legacyUrl, true], [url, false]]) {
+        if (!address) continue;
+        for (const [width, height] of [[1440, 960], [390, 844]]) {
+          for (const theme of ['dark', 'light']) await check(engine.name(), browser, address, legacy, fixture, width, height, theme);
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,12 +1,20 @@
 import { expect, open, test } from "nsh/test";
 import { platform } from "process";
 
+async function createRtonDocument(app, format: "json" | "yaml") {
+  const option = "id:rton-new-" + format;
+  await app.press("id:rton-new-menu");
+  await app.waitFor(option);
+  await app.press(option);
+}
+
 async function selectRtonMode(app, title: "RTON" | "JSON" | "YAML" | "TOML") {
   const panel = "id:tool-drawer-panel";
   const wasOpen = app.shows(panel);
   if (!wasOpen) await app.press("id:tool-drawer-handle");
   await app.waitFor(panel);
   await app.press("id:rton-mode-select");
+  await app.waitFor("id:rton-mode-option-pill");
   // The RTON Export button shares the "RTON" label with a Select option.
   // Choose via the focused list, not by searching the whole drawer for text.
   await app.keyboard.press("home");
@@ -46,7 +54,7 @@ test("opens the About and settings pages on the native desktop", async () => {
   await app.setViewport(1440, 960);
   await app.press("id:toolkit-nav-about");
   await app.waitFor("id:toolkit-about");
-  expect(app.texts()).toContain("Native Shell 0.7.0");
+  expect(app.texts()).toContain("Native Shell 0.11.0");
   await app.press("id:toolkit-settings-open");
   await app.waitFor("id:toolkit-settings-language");
   await app.waitFor("id:toolkit-settings-update");
@@ -64,6 +72,30 @@ test("opens the About and settings pages on the native desktop", async () => {
   await app.waitFor("id:toolkit-settings");
   await app.press("id:toolkit-settings-close");
   await app.waitFor("id:toolkit-settings", { state: "gone" });
+});
+
+test("keeps tablet workspaces edge to edge under the floating navigation", async () => {
+  const app = await open(".");
+  const fillsViewport = width => {
+    const content = app.layout("id:toolkit-content");
+    const bar = app.layout("id:toolkit-topbar");
+    return content && bar && Math.abs(content.x) < 1 && Math.abs(content.width - width) < 1
+      && Math.abs(bar.x - 12) < 1 && Math.abs(bar.width - (width - 24)) < 1;
+  };
+  await app.setViewport(850, 960);
+  await app.waitUntil(() => fillsViewport(850));
+  await app.press("id:toolkit-nav-toggle");
+  await app.waitFor("id:toolkit-nav-rsb-patch");
+  await app.waitUntil(() => fillsViewport(850));
+  await app.press("id:toolkit-nav-rsb-patch");
+  for (const width of [721, 1024, 1200, 720]) {
+    await app.setViewport(width, 960);
+    await app.waitUntil(() => {
+      const board = app.layout("id:rsb-patch-board");
+      return fillsViewport(width) && board && Math.abs(board.x - 2) < 1
+        && Math.abs(board.width - (width - 4)) < 1;
+    });
+  }
 });
 
 test("edits Particle and REANIM documents on the native desktop", async () => {
@@ -271,6 +303,7 @@ test("mounts the PAM WGPU stage and edits frames", async () => {
   expect(app.texts()).toContain("1/2");
   await app.waitFor("id:pam-gpu-ready", { timeout: 20_000 });
   await app.press("id:pam-playback-settings");
+  await app.waitFor("id:pam-speed-select");
   await app.press("id:pam-speed-select");
   await app.press("label:2x");
   expect(app.value("id:pam-playback-fps")).toBe("60");
@@ -280,9 +313,11 @@ test("mounts the PAM WGPU stage and edits frames", async () => {
   await app.press("id:pam-insert-frame");
   await app.waitFor("text:2/3");
   await app.press("id:pam-playback-settings");
+  await app.waitFor("id:pam-playback-fps");
   await app.clear("id:pam-playback-fps");
+  await app.waitUntil(() => app.value("id:pam-playback-fps") === "");
   await app.type("id:pam-playback-fps", "4");
-  await app.keyboard.press("enter");
+  await app.submit("id:pam-playback-fps");
   expect(app.value("id:pam-playback-fps")).toBe("4");
   await app.press("id:pam-playback-settings");
   await app.press(app.shows("label:Previous frame") ? "label:Previous frame" : "label:上一帧");
@@ -418,6 +453,47 @@ test("keeps PAM export dimensions and presets separate from native document edit
   expect(app.value(height)).toBe("480");
 });
 
+test("clears PAM tabs only after confirming unsaved work on the native desktop", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1440, 960);
+  await app.press("PAM Editor");
+  await app.press("id:pam-new");
+  await app.press("id:pam-insert-frame");
+  await app.waitFor("text:2/2");
+  await app.press("id:pam-new");
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:pam-clear-tabs");
+  await app.waitFor("id:pam-close-confirmation");
+  await app.press("id:pam-close-cancel");
+  await app.waitFor("id:pam-close-confirmation", { state: "gone" });
+  await app.press("id:tool-drawer-close");
+  await app.press("id:pam-tab-1");
+  await app.waitFor("text:2/2");
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:pam-clear-tabs");
+  await app.press("id:pam-close-discard");
+  await app.waitFor("id:pam-tab-1", { state: "gone" });
+  expect(app.shows("id:pam-tab-2")).toBe(false);
+  expect(app.shows("id:pam-stage-heading")).toBe(false);
+  await app.waitFor("id:pam-drawer-document");
+  expect(app.texts().some(text => text === "No animation" || text === "未加载动画")).toBe(true);
+  await app.press("id:tool-drawer-close");
+  await app.press("id:pam-new");
+  await app.waitFor("id:pam-tab-3");
+  await app.waitFor("text:1/1");
+  await app.setViewport(390, 844);
+  await app.press("id:tool-drawer-handle");
+  await app.press("id:pam-clear-tabs");
+  await app.waitFor("id:pam-close-cancel");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:pam-close-confirmation", { state: "gone" });
+  await app.waitFor("id:tool-drawer-panel");
+  await app.keyboard.press("enter"); // focus returns to Clear in the still-open drawer
+  await app.waitFor("id:pam-close-discard");
+  await app.press("id:pam-close-discard");
+  await app.waitFor("id:pam-tab-3", { state: "gone" });
+});
+
 test("opens PAM resource sheets and activates the main timeline on the native desktop", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
@@ -497,8 +573,9 @@ test("remembers the PAM playback speed across native app instances", async () =>
     await app.setViewport(1440, 960);
     await app.press("PAM Editor");
     await app.press("id:pam-new");
+    await app.waitFor("id:pam-gpu-ready", { timeout: 20_000 });
     await app.press("id:pam-playback-settings");
-    await app.waitFor("id:pam-playback-options");
+    await app.waitFor("id:pam-playback-fps");
     return app;
   };
   const fps = "id:pam-playback-fps";
@@ -506,10 +583,16 @@ test("remembers the PAM playback speed across native app instances", async () =>
   const app = await launchPam();
   await app.press(keep);
   await app.clear(fps);
+  await app.waitUntil(() => app.value(fps) === "");
   await app.type(fps, "8");
-  await app.keyboard.press("enter");
+  await app.submit(fps);
   await app.waitUntil(() => app.value(fps) === "8");
 
+  // End the first AppKit session, including its popover, before the next
+  // instance takes keyboard focus and reads the saved preferences.
+  await app.press("id:pam-playback-settings");
+  await app.waitFor(fps, { state: "gone" });
+  app.dispose();
   const reopened = await launchPam();
   expect(reopened.value(fps)).toBe("8");
   await reopened.press(keep);
@@ -519,8 +602,7 @@ test("keeps the native RTON code editor and undo history on navigation", async (
   const app = await open(".");
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-yaml");
+  await createRtonDocument(app, "yaml");
   await app.waitFor("id:rton-code-editor-1");
   await app.type("id:rton-code-editor-1", "abc中文");
   await app.waitFor("text:abc中文");
@@ -543,8 +625,7 @@ test("cancels and discards a dirty RTON tab from the native unsaved dialog", asy
   const content = "value: keep this until discarded";
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-yaml");
+  await createRtonDocument(app, "yaml");
   await app.type(editor, content);
   await app.waitUntil(() => app.value(editor) === content);
   const close = app.shows("label:Close tab untitled-1.yaml")
@@ -586,8 +667,7 @@ appKitTest("preserves the RTON caret through AppKit marked text and cancellation
 
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-yaml");
+  await createRtonDocument(app, "yaml");
   await app.press("id:tool-drawer-handle");
   await app.type(editor, original);
   await app.waitFor("text:" + original);
@@ -595,17 +675,19 @@ appKitTest("preserves the RTON caret through AppKit marked text and cancellation
   await caret(column);
 
   await app.compose(editor, "ni");
-  await app.waitFor("text:ni");
+  // NSH renders marked text inline, while the committed value stays unchanged.
+  await app.waitFor("text:" + left + "ni" + right);
   await caret(column);
   expect(app.value(editor)).toBe(original);
   await app.compose(editor, "你好");
-  await app.waitFor("text:你好");
-  await app.waitFor("text:ni", { state: "gone" });
+  await app.waitFor("text:" + left + "你好" + right);
+  await app.waitFor("text:" + left + "ni" + right, { state: "gone" });
   await caret(column);
   expect(app.value(editor)).toBe(original);
 
   await app.compose(editor, "");
-  await app.waitFor("text:你好", { state: "gone" });
+  await app.waitFor("text:" + original);
+  await app.waitFor("text:" + left + "你好" + right, { state: "gone" });
   await caret(column);
   expect(app.value(editor)).toBe(original);
   // The driver ends marked text by cancellation. Type committed text at
@@ -641,8 +723,7 @@ test("creates a default RTON tab using the preferred mode and then the active mo
   await app.waitFor("id:rton-code-editor-1");
   expect(app.texts()).toContain("untitled-1.yaml");
 
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-json");
+  await createRtonDocument(app, "json");
   await app.waitFor("id:rton-code-editor-2");
   await app.press("id:rton-new");
   await app.waitFor("id:rton-code-editor-3");
@@ -654,8 +735,7 @@ test("reorders RTON tabs on the native desktop without switching documents", asy
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
   for (const [index, text] of ["sunflower", "peashooter", "wallnut"].entries()) {
-    await app.press("id:rton-new-menu");
-    await app.press("id:rton-new-yaml");
+    await createRtonDocument(app, "yaml");
     await app.type("id:rton-code-editor-" + (index + 1), text);
     await app.waitFor("text:" + text);
   }
@@ -670,13 +750,15 @@ test("shows RTON Inspector properties and expands a branch on native desktop", a
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-json");
+  await createRtonDocument(app, "json");
   await app.type("id:rton-code-editor-1", '{"nested":{"leaf":"inside"}}');
   await app.press("id:tool-drawer-handle");
   await app.press(app.texts().includes("Validate") ? "Validate" : "校验");
   await app.waitFor("id:rton-inspector-properties");
   expect(app.shows("id:rton-index-panel")).toBe(false);
+  await app.waitFor("id:rton-inspector-properties-header");
+  await app.waitFor("id:rton-inspector-property-name");
+  await app.waitFor("id:rton-inspector-stat-nodes");
   await app.press("id:rton-inspector-properties-tab");
   await app.keyboard.press("right");
   await app.waitFor("id:rton-index-panel");
@@ -695,8 +777,7 @@ test("jumps from an RTON Inspector match to native editor source", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-json");
+  await createRtonDocument(app, "json");
   await app.type("id:rton-code-editor-1", '{\n  "🌻": 0, "needle": "sunflower"\n}');
   await app.press("id:tool-drawer-handle");
   await app.press(app.texts().includes("Validate") ? "Validate" : "校验");
@@ -720,8 +801,7 @@ test("edits binary RTON bytes and undoes on the native desktop", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-yaml");
+  await createRtonDocument(app, "yaml");
   await app.type("id:rton-code-editor-1", "name: example");
   await selectRtonMode(app, "RTON");
   await app.waitFor(rtonHexByte(0));
@@ -741,20 +821,20 @@ test("jumps from an RTON Inspector match to native binary bytes", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-json");
+  await createRtonDocument(app, "json");
   await app.type("id:rton-code-editor-1", '{"nested":{"leaf":true}}');
   await selectRtonMode(app, "RTON");
   await app.waitFor("id:rton-hex-grid");
   await app.press("id:tool-drawer-handle");
   await app.press("id:rton-inspector");
   await app.press("id:rton-inspector-index-tab");
-  await app.waitFor("id:rton-index-count");
+  await app.waitFor("id:rton-index-rows");
   await app.type("id:rton-index-search", "leaf");
   await app.waitFor("id:rton-index-match");
   await app.press("id:rton-index-match");
   // Standard RTON places the nested `true` tag at byte 0x17 in this fixture.
-  await app.waitFor("text:/^00000017 · 01 · /");
+  await app.waitFor("text:Offset 00000017");
+  await app.waitFor("text:Value 0x01");
   expect(app.shows("id:rton-inspector-sheet")).toBe(true);
   // Moving backward from the focused match reaches the preceding Clear button.
   await app.keyboard.press("shift+tab");
@@ -768,15 +848,15 @@ test("jumps from an RTON Inspector match to native binary bytes", async () => {
   await app.keyboard.press("0");
   await app.keyboard.press("0");
   await app.press(byte);
-  await app.waitFor("text:/^00000017 · 00 · /");
+  await app.waitFor("text:Offset 00000017");
+  await app.waitFor("text:Value 0x00");
 });
 
 test("keeps native RTON mode clear with the encrypted output option", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-json");
+  await createRtonDocument(app, "json");
   await app.type("id:rton-code-editor-1", '{"value":"visible-in-both-modes"}');
   await app.press("id:tool-drawer-handle");
   await app.press("id:rton-encrypted");
@@ -803,8 +883,7 @@ test("protects a dirty document removed from the native RTON file list", async (
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-json");
+  await createRtonDocument(app, "json");
   await app.type("id:rton-code-editor-1", '{"value":"kept-until-confirmed"}');
   await app.press("id:tool-drawer-handle");
   await app.press(app.texts().includes("File List") ? "File List" : "文件列表");

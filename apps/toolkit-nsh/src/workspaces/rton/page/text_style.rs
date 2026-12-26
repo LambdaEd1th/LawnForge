@@ -8,11 +8,6 @@ use nsh_core::{
 
 use crate::ui::Palette;
 
-pub(super) const FONT_FAMILY: &str = concat!(
-    "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, ",
-    "\"Liberation Mono\", \"Courier New\", monospace",
-);
-
 const GUTTER: f32 = 76.0;
 const TEXT_LEFT: f32 = 12.0;
 const TEXT_RIGHT: f32 = 18.0;

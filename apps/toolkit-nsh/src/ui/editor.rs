@@ -18,7 +18,7 @@ struct EditorScrollTargets {
     horizontal: Signal<Option<NodeRef>>,
 }
 
-/// NSH 0.7's Editor does not expose its scroll refs. Its built-in scrollbar
+/// NSH's Editor does not expose its scroll refs. Its built-in scrollbar
 /// source supplies the actual nodes; the decoration inherits the Editor's
 /// context where NSH mounts it. Other scroll views keep transient indicators.
 pub(crate) fn install_scrollbars() {
@@ -54,7 +54,9 @@ fn ScrollDecoration(props: ScrollDecorationProps) -> impl IntoElement {
         } else {
             editor.vertical
         };
-        slot.set(Some(target));
+        // Publish only after NSH has mounted the scroll node. If the editor
+        // disappears during this commit, its owner cancels the callback.
+        after_answer(move || slot.set(Some(target)));
         cleanup(move || {
             if slot.try_get() == Some(Some(target)) {
                 slot.set(None);

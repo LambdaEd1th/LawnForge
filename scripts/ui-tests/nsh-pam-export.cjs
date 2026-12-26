@@ -336,14 +336,70 @@ async function exercise(page) {
   let cancelledDownloads = 0;
   const observeDownload = () => cancelledDownloads++;
   page.on('download', observeDownload);
-  await page.evaluate(() => { window.pamWorkers.holdNext = true; });
-  await id('pam-export-png').click();
-  await page.waitForFunction(() => window.pamWorkers.records.some(record => record.requestHeld));
-  const cancel = id('pam-export-cancel-drawer').and(page.locator(':visible'))
-    .or(id('pam-export-cancel').and(page.locator(':visible')));
-  if (await id('pam-export-cancel-drawer').isVisible()) await id('pam-export-cancel-drawer').click();
-  else await cancel.first().click();
-  await page.waitForFunction(() => window.pamWorkers.records.some(record => record.requestHeld && record.terminated));
+  const cancelHeldExport = async compact => {
+    await open();
+    const navigation = id('toolkit-nav-toggle');
+    const navBox = await navigation.boundingBox();
+    const navExpanded = await navigation.getAttribute('aria-expanded');
+    const requestStart = await page.evaluate(() => {
+      window.pamWorkers.holdNext = true;
+      return window.pamWorkers.records.length;
+    });
+    await id('pam-export-png').click();
+    await page.waitForFunction(start => window.pamWorkers.records.slice(start).some(record => record.requestHeld), requestStart);
+    const modal = page.getByRole('dialog', { name: 'Png', exact: true });
+    const panel = modal.getByTestId('pam-export-progress');
+    const cancel = modal.getByRole('button', { name: 'Cancel', exact: true });
+    const focusedCancel = cancel.and(page.locator(':focus'));
+    await focusedCancel.waitFor();
+    await page.waitForFunction(() => {
+      const action = document.querySelector('[data-testid="pam-export-progress-cancel"]');
+      const style = action && getComputedStyle(action);
+      return style?.outlineWidth === '2px' && style.outlineOffset === '2px'
+        && style.outlineColor === 'rgb(51, 204, 187)';
+    });
+    assert.equal(await modal.getAttribute('aria-modal'), 'true');
+    assert.equal(await modal.getAttribute('aria-busy'), 'true');
+    await modal.getByText('Exporting...', { exact: true }).waitFor();
+    const { width, height } = page.viewportSize();
+    const expected = compact ? [0, height - 164, width, 164] : [(width - 420) / 2, (height - 164) / 2, 420, 164];
+    await page.waitForFunction(target => {
+      const r = document.querySelector('[data-testid="pam-export-progress"]')?.getBoundingClientRect();
+      return r && [r.x, r.y, r.width, r.height].every((n, i) => Math.abs(n - target[i]) <= 1);
+    }, expected);
+    assert.equal(await panel.evaluate(node => getComputedStyle(node).borderRadius), '28px');
+    const track = modal.getByRole('progressbar');
+    const bar = track.getByTestId('pam-export-progress-fill');
+    const trackBox = await track.boundingBox();
+    // Entrance scales the real 8px track until the final fractional frame.
+    assert.ok(Math.abs(trackBox.height - 8) <= 0.05);
+    assert.ok(Math.abs((await bar.boundingBox()).width - trackBox.width * 0.34) <= 1);
+    if (!await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+      const initialX = (await bar.boundingBox()).x;
+      await page.waitForFunction(x => {
+        const fill = document.querySelector('[data-testid="pam-export-progress-fill"]');
+        return fill && Math.abs(fill.getBoundingClientRect().x - x) >= 5;
+      }, initialX);
+    }
+    await page.keyboard.press('Tab');
+    await focusedCancel.waitFor();
+    await page.keyboard.press('Escape');
+    assert.ok(await modal.isVisible(), 'Escape does not silently cancel an export');
+    await page.mouse.click(navBox.x + navBox.width / 2, navBox.y + navBox.height / 2);
+    assert.equal(await navigation.getAttribute('aria-expanded'), navExpanded, 'background toolbar stays inert');
+    if (compact) await cancel.press('Enter');
+    else await cancel.click();
+    await modal.waitFor({ state: 'hidden' });
+    await page.waitForFunction(start => window.pamWorkers.records.slice(start)
+      .some(record => record.requestHeld && record.terminated), requestStart);
+    await drawer.waitFor();
+  };
+  await cancelHeldExport(false);
+  await close();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await cancelHeldExport(true);
+  await close();
+  await page.setViewportSize({ width: 1440, height: 960 });
   assert.equal(cancelledDownloads, 0, 'cancelled render did not download');
   page.off('download', observeDownload);
 

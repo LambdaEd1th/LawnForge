@@ -190,6 +190,132 @@ async function readPngBytes(page, bytes) {
   }, encoded);
 }
 
+async function emptyAndArchiveDrawer(page, engine) {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await setup(page);
+  const { id, pick, tab } = controls(page);
+  const nav = id('toolkit-nav-toggle');
+  if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
+  // Compact drawers are portaled to screen level; the handle stays in RSB.
+  const panel = id('tool-drawer-panel');
+  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
+  const near = (actual, expected, label, tolerance = 2) => {
+    assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: expected ${expected}px, got ${actual}px`);
+  };
+  const box = async locator => {
+    const result = await locator.boundingBox();
+    assert.ok(result, `${locator} has a visible box`);
+    return result;
+  };
+  const height = (bounds, size, label) => near(bounds.height, size, label, 0.5);
+  const bottom = bounds => bounds.y + bounds.height;
+  const right = bounds => bounds.x + bounds.width;
+  const openDrawer = async () => {
+    await drawer.click();
+    await panel.waitFor();
+    await page.waitForFunction(async () => {
+      const panel = document.querySelector('[data-testid="tool-drawer-panel"]');
+      const workspace = document.querySelector('[data-testid="rsb-workspace"]');
+      if (!panel || !workspace) return false;
+      const start = panel.getBoundingClientRect().x;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const end = panel.getBoundingClientRect().x;
+      return Math.abs(end - start) < 0.1 && Math.abs(end - workspace.getBoundingClientRect().x - 12) < 0.5;
+    });
+  };
+  const closeDrawer = async () => {
+    await panel.getByTestId('tool-drawer-close').click();
+    await panel.waitFor({ state: 'hidden' });
+  };
+  const controlsRow = async () => {
+    const [body, open, save, saveAs] = await Promise.all([
+      box(panel), box(id('rsb-drawer-open')), box(id('rsb-save')), box(id('rsb-save-as')),
+    ]);
+    near(open.x - body.x, 17, 'keyboard-accessible drawer begins at the legacy inset');
+    near(open.y - body.y, 69, 'drawer starts directly after its shared header');
+    height(open, 36, 'open action height');
+    height(save, 36, 'save action height');
+    height(saveAs, 36, 'Save As action height');
+    near(save.x - right(open), 5, 'open and save share an action row');
+    near(saveAs.x - right(save), 5, 'save and Save As share an action row');
+    near(saveAs.y, open.y, 'file actions align vertically');
+    return open;
+  };
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+    await id('rsb-empty').waitFor();
+    await page.waitForFunction(phone => {
+      const open = document.querySelector('[data-testid="rsb-open"]');
+      return open && (phone ? open.getBoundingClientRect().width < 40 : open.getBoundingClientRect().width > 60);
+    }, width === 390);
+    const [card, mark, title, caption, open, formats] = await Promise.all([
+      box(id('rsb-workspace-card')), box(id('rsb-empty-mark')), box(id('rsb-empty-title')),
+      box(id('rsb-empty-caption')), box(id('rsb-open')), box(id('rsb-empty-formats')),
+    ]);
+    near(mark.width, 58, 'legacy RSB empty badge width', 0.5);
+    height(mark, 58, 'legacy RSB empty badge height');
+    height(title, 24, 'empty title line height');
+    near(title.y - bottom(mark), 16, 'empty title spacing');
+    near(caption.y - bottom(title), 10, 'empty caption spacing');
+    near(open.y - bottom(caption), 14, 'empty button spacing');
+    near(formats.y - bottom(open), 14, 'empty format chips spacing');
+    height(formats, 30, 'shared legacy format chip height');
+    height(open, 36, 'empty Open button height');
+    near(open.width, width === 390 ? 36 : 71, 'compact Open omits only its visible caption', 4);
+    near(mark.x + mark.width / 2, card.x + card.width / 2, 'empty hero horizontal center');
+    near((mark.y + bottom(formats)) / 2, card.y + card.height / 2, 'empty hero vertical center');
+    assert.equal(await id('rsb-open').getAttribute('aria-label'), '打开');
+    await openDrawer();
+    const top = await controlsRow();
+    assert.ok(await id('rsb-save').isDisabled() && await id('rsb-save-as').isDisabled());
+    assert.equal(await id('rsb-add-packet').count(), 0, 'empty tool surface has no packet operations');
+    if (width > 460) {
+      await id('rsb-drawer-document').getByText('未打开归档', { exact: true }).waitFor();
+      const badge = await box(id('rsb-drawer-document'));
+      height(badge, 34, 'legacy empty document pill height');
+      near(badge.x, top.x, 'empty document pill starts the second row');
+      near(badge.y - bottom(top), 8, 'empty document pill row gap');
+    } else {
+      assert.equal(await id('rsb-drawer-document').count(), 0, 'compact drawer omits the pill');
+    }
+    if (screenshots) {
+      fs.mkdirSync(screenshots, { recursive: true });
+      await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-empty-drawer-${width}.png`) });
+    }
+    await closeDrawer();
+  }
+
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.waitForFunction(() => document.querySelector('[data-testid="rsb-open"]')?.getBoundingClientRect().width > 60);
+  await openDrawer();
+  await pick(id('rsb-drawer-open'), fixture);
+  const filename = path.basename(fixture);
+  await tab(filename).waitFor();
+  await id('rsb-file-browser').waitFor();
+  await panel.waitFor({ state: 'hidden' });
+  await openDrawer();
+  await controlsRow();
+  await id('rsb-drawer-document').getByText(filename, { exact: true }).waitFor();
+  assert.ok(await id('rsb-save').isDisabled() && await id('rsb-save-as').isEnabled());
+  const divider = id('rsb-drawer-divider');
+  assert.equal(await divider.count(), 2);
+  const [pill, first, add, second, extract] = await Promise.all([
+    box(id('rsb-drawer-document')), box(divider.first()), box(id('rsb-add-packet')),
+    box(divider.last()), box(id('rsb-packet-extract')),
+  ]);
+  height(first, 9, 'legacy divider plus vertical relief');
+  near(first.y - bottom(pill), 8, 'first divider follows the loaded pill');
+  near(add.y - bottom(first), 8, 'packet actions follow the first divider');
+  near(extract.y - bottom(second), 8, 'selection actions follow the second divider');
+  assert.ok(await id('rsb-replace-packet').isDisabled(), 'empty selection cannot replace a packet');
+  if (screenshots) {
+    await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-loaded-drawer-1440.png`) });
+  }
+  await closeDrawer();
+  console.log(`${engine}: RSB empty hero, open picker, loaded and compact drawer geometry passed`);
+}
+
 async function sortResources(page, engine) {
   await setup(page);
   const { id, button, search, ready, pick } = controls(page);
@@ -497,6 +623,186 @@ async function interactions(page, engine) {
   console.log(engine, 'list + grid, matching clicks, open-with Select, recursive ZIP, cancel and physical file location: OK');
 }
 
+async function resourceEditorLayout(page, engine) {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await setup(page);
+  const { id, button, dialog, ready, pick, select } = controls(page);
+  const part = name => id(`rsb-resource-editor-${name}`);
+  const close = part('close');
+  const body = part('body');
+  const box = async locator => {
+    const result = await locator.boundingBox();
+    assert.ok(result, `${locator} has a layout box`);
+    return result;
+  };
+  const near = (actual, expected, label, tolerance = 1) => {
+    assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: expected ${expected}, observed ${actual}`);
+  };
+  const bottom = bounds => bounds.y + bounds.height;
+  const right = bounds => bounds.x + bounds.width;
+  const resourceId = dialog.getByRole('textbox', { name: '资源 ID', exact: true });
+  const opened = async () => {
+    await dialog.waitFor();
+    await page.waitForFunction(() => document.activeElement?.dataset.testid === 'rsb-resource-editor-close');
+  };
+  const closed = () => dialog.waitFor({ state: 'hidden' });
+  await pick(id('rsb-open'), fixture);
+  await id('rsb-show-resources').click();
+  await ready();
+  await select('LEAF');
+
+  // Reference the legacy HTML's intrinsic line heights instead of baking in
+  // one browser/OS's CJK metrics. This intentionally does not read NSH state.
+  const legacy = await page.evaluate(() => {
+    const sample = document.createElement('div');
+    sample.style.cssText = 'position:fixed;visibility:hidden;width:max-content;white-space:nowrap;line-height:normal';
+    sample.style.fontFamily = '"Roboto Flex", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans", "Liberation Sans", Arial, sans-serif';
+    const field = Object.assign(document.createElement('div'), { textContent: '资源 ID' });
+    field.style.fontSize = '12px';
+    const prose = Object.assign(document.createElement('div'), { textContent: '写入清单来源' });
+    prose.style.fontSize = '16px';
+    const check = document.createElement('label');
+    check.style.cssText = 'display:flex;align-items:center;font-size:12px';
+    const input = Object.assign(document.createElement('input'), { type: 'checkbox' });
+    input.style.font = 'inherit';
+    check.append(input, '这是父图集');
+    sample.append(field, prose, check);
+    document.body.append(sample);
+    const result = { field: field.offsetHeight, prose: prose.offsetHeight, check: check.offsetHeight };
+    sample.remove();
+    return result;
+  });
+  const fieldDelta = legacy.field - 17;
+  const proseDelta = legacy.prose - 22;
+  const checkDelta = legacy.check - 19;
+  const desktopEdit = 749 + 7 * fieldDelta + proseDelta;
+
+  await button('编辑定义').click();
+  await opened();
+  await page.keyboard.press('Shift+Tab');
+  // A browser can hand reverse Tab to its own chrome when focus is on the
+  // first modal action (legacy does this too); it must never activate the page below.
+  assert.ok(await dialog.evaluate(el => document.activeElement === document.body || el.contains(document.activeElement)));
+  await close.focus();
+  await opened();
+  await page.keyboard.press('Tab');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '资源 ID');
+  await page.keyboard.press('Shift+Tab');
+  await opened();
+  await resourceId.fill('UNCOMMITTED');
+  await close.click();
+  await closed();
+  await button('编辑定义').click();
+  await opened();
+  assert.equal(await resourceId.inputValue(), 'LEAF');
+  await page.mouse.click(2, 2);
+  assert.equal(await dialog.isVisible(), true, 'clicking the visual scrim does not discard the draft');
+  assert.equal(await part('context').textContent(), 'LEAF');
+  const disclosure = part('source');
+  assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
+  await disclosure.click();
+  await part('source-path').waitFor();
+  assert.equal(await disclosure.getAttribute('aria-expanded'), 'true');
+  await disclosure.click();
+  await part('source-path').waitFor({ state: 'hidden' });
+
+  // The old resource editor changes columns at exactly 540px, independent of
+  // how much horizontal room the underlying workspace/drawer has available.
+  for (const [width, height, panelHeight] of [[1440, 960, desktopEdit], [541, 960, desktopEdit], [540, 960, 928], [390, 844, 812]]) {
+    await page.setViewportSize({ width, height });
+    const panelWidth = Math.min(700, width - 24);
+    const layout = await page.waitForFunction(({ panelWidth, phone }) => {
+      const retry = () => {
+        delete window.__rsbEditorLayoutProbe;
+        return false;
+      };
+      // The new portal can coexist with a retiring one for a layout frame.
+      const panels = document.querySelectorAll('[data-testid="rsb-resource-editor"]');
+      if (panels.length !== 1) return retry();
+      const [panel] = panels;
+      const [first, second] = panel.querySelectorAll('[data-testid="rsb-resource-editor-field"]');
+      if (!first || !second || panel.getBoundingClientRect().width !== panelWidth) return retry();
+      const a = first.getBoundingClientRect(), b = second.getBoundingClientRect();
+      if (phone ? Math.abs(a.x - b.x) > 1 || b.y <= a.y : Math.abs(a.y - b.y) > 1 || b.x <= a.x) return retry();
+      const previous = window.__rsbEditorLayoutProbe;
+      if (previous?.panel !== panel || previous.width !== panelWidth) {
+        window.__rsbEditorLayoutProbe = { panel, width: panelWidth, frames: 1 };
+        return false;
+      }
+      if (++previous.frames < 4) return false;
+      delete window.__rsbEditorLayoutProbe;
+      const box = el => el.getBoundingClientRect().toJSON();
+      const part = name => box(panel.querySelector(`[data-testid="rsb-resource-editor-${name}"]`));
+      return {
+        panel: box(panel), header: part('header'), dismiss: part('close'), content: part('body'),
+        footer: part('footer'), cancel: part('cancel'), apply: part('apply'),
+        source: part('source'), scrollHeight: panel.querySelector('[data-testid="rsb-resource-editor-body"]').scrollHeight,
+        fields: Array.from(panel.querySelectorAll('[data-testid="rsb-resource-editor-field"]'), box),
+        radius: getComputedStyle(panel).borderTopLeftRadius,
+      };
+    }, { panelWidth, phone: width <= 540 });
+    const { panel, header, dismiss, content, footer, cancel, apply, source, scrollHeight, fields, radius } = await layout.jsonValue();
+    await layout.dispose();
+    assert.equal(fields.length, 13, 'child resource shows the eight definitions, atlas checkbox and four coordinates');
+    const [first, second] = fields;
+    near(panel.width, panelWidth, 'editor width');
+    near(panel.x, (width - panelWidth) / 2, 'centered editor');
+    near(panel.height, panelHeight, 'legacy editor height', width <= 540 ? 1 : 4);
+    near(panel.y + panel.height / 2, height / 2, 'editor vertical center');
+    near(header.height, 62, 'pinned header');
+    near(footer.height, 60, 'pinned footer');
+    near(dismiss.width, 30, 'close width');
+    near(dismiss.height, 40, 'close height');
+    near(cancel.height, 40, 'footer action height');
+    near(apply.x - right(cancel), 8, 'footer action gap');
+    near(content.y, bottom(header), 'scroll viewport starts at header');
+    near(bottom(content), footer.y, 'scroll viewport ends at footer');
+    near(first.x, panel.x + 19, 'form horizontal inset');
+    near(first.height, 45 + legacy.field, 'field row uses the local browser normal line height');
+    near(source.height, legacy.prose, 'manifest disclosure uses the same original normal line height');
+    near(width <= 540 ? second.y - bottom(first) : second.x - right(first), 12, 'field grid gap');
+    if (width <= 540) {
+      near(fields[8].height, legacy.check, 'checkbox retains its native reference height in a single-column row');
+      near(scrollHeight, (width === 390 ? 1043 : 1026) + 12 * fieldDelta + checkDelta + proseDelta,
+        'measured text spacing translates to the natural scrolling range');
+    }
+    assert.equal(radius, '28px');
+  }
+
+  const [headerBefore, footerBefore, firstBefore] = await Promise.all([box(part('header')), box(part('footer')), box(part('field').first())]);
+  await body.hover();
+  await page.mouse.wheel(0, 1250);
+  await page.waitForFunction(previous => document.querySelector('[data-testid="rsb-resource-editor-field"]')
+    .getBoundingClientRect().y < previous - 100, firstBefore.y);
+  near((await box(part('header'))).y, headerBefore.y, 'header remains pinned during a real wheel scroll');
+  near((await box(part('footer'))).y, footerBefore.y, 'footer remains pinned during a real wheel scroll');
+  const last = await box(part('field').last());
+  assert.ok(last.y >= bottom(headerBefore) && bottom(last) <= footerBefore.y, 'last crop field is visible inside the modal viewport');
+  await page.keyboard.press('Escape');
+  await closed();
+  assert.equal(await id('rsb-unsaved').count(), 0);
+
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await select('LEAF');
+  for (const [action, caption, height, commit] of [
+    ['替换内容', '替换资源内容', 226.5, '应用修改'],
+    ['新增定义', '新增资源定义', 638.5 + 4 * fieldDelta + checkDelta + proseDelta, '应用修改'],
+    ['删除定义', '删除资源定义', 244.5 + proseDelta, '确认删除定义'],
+  ]) {
+    await button(action).click();
+    await opened();
+    await dialog.getByText(caption, { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: commit, exact: true }).waitFor();
+    near((await box(dialog)).height, height, `${caption} legacy height`, 4);
+    if (action === '删除定义') await dialog.getByText('确定删除 LEAF 的资源定义吗？', { exact: true }).waitFor();
+    else await id('rsb-pick-replacement').waitFor();
+    await part('cancel').click();
+    await closed();
+  }
+  assert.equal(await id('rsb-unsaved').count(), 0, 'modal dismissal never applies a mutation');
+  console.log(engine, 'resource editor layout, 540px breakpoint, pinned scroll, close/focus and variants: OK');
+}
+
 async function small(page, engine) {
   await setup(page);
   const { id, button, tab, dialog, search, ready, pick, select, rename, save, download } = controls(page);
@@ -587,7 +893,13 @@ async function small(page, engine) {
   await button('编辑定义').click();
   await dialog.getByRole('textbox', { name: '资源 ID', exact: true }).waitFor();
   await button('取消').click();
+  await dialog.waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 1440, height: 960 });
+  // The Web host defers resize by a frame. Wait for the desktop tab rail
+  // before clicking +, which moves when the compact tabs grow to full size.
+  await page.waitForFunction(() => document.querySelector(
+    '[data-testid="rsb-workspace"] [data-testid="document-tab-frame"]'
+  )?.getBoundingClientRect().width > 200);
   await pick(id('rsb-new-tab'), {
     name: 'rsb-should-not-log-file.rsb', mimeType: 'application/octet-stream', buffer: Buffer.from('not RSB'),
   });
@@ -970,6 +1282,7 @@ async function fileNavigation(page, engine) {
   // A texture wider than the inspector's thumbnail cap proves that PNG export
   // actually decodes the source at full size instead of saving its thumbnail.
   await page.setViewportSize({ width: 1440, height: 960 });
+  await id('rsb-file-tree').waitFor();
   await pick(id('rsb-new-tab'), widePtxFixture);
   await tree('rsb-tree-packet', /^Preview_Wide$/i).click();
   await files(/^wide\.ptx$/i).click();
@@ -1452,6 +1765,11 @@ async function textureViewer(page, engine) {
   await page.addInitScript(() => {
     const send = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, ...transfer) {
+      if (message?.request?.kind === 'preview' && message.request.payload?.spec?.max_dimension === 512
+          && window.rsbHoldThumbnail) {
+        // Exercise opening a texture before its inspector poster can finish.
+        return;
+      }
       if (message?.request?.kind === 'preview' && message.request.payload?.spec?.max_dimension === 2048) {
         const mode = window.rsbPreviewMode;
         window.rsbPreviewMode = null;
@@ -1487,8 +1805,17 @@ async function textureViewer(page, engine) {
   const image = id('rsb-image-preview');
   const loading = id('rsb-preview-loading');
   const zoom = id('rsb-preview-zoom');
+  const header = id('rsb-preview-header');
+  const footer = id('rsb-preview-footer');
+  const topbar = id('toolkit-topbar');
+  const scrim = id('rsb-preview-scrim');
+  const spinner = id('rsb-preview-spinner');
+  const promote = id('rsb-preview-loading-badge');
+  const copy = button('复制纹理到剪贴板');
+  const exportPng = button('导出原始尺寸 PNG');
   const fit = button('使纹理适应预览窗口');
   const actual = button('以实际尺寸显示纹理');
+  const zoomOut = button('缩小纹理');
   const thumb = id('rsb-physical-ptx-thumbnail');
   const decodePixels = async (locator, expected) => {
     await locator.waitFor();
@@ -1506,6 +1833,23 @@ async function textureViewer(page, engine) {
   const near = (value, expected, tolerance = 1) => {
     assert.ok(Math.abs(value - expected) <= tolerance, `${value} is not within ${tolerance} of ${expected}`);
   };
+  const checkImagePlane = async mode => {
+    const { assetWidth, assetHeight, bounds, stageBounds } = await image.evaluate(node => {
+      const img = node instanceof HTMLImageElement ? node : node.querySelector('img');
+      return {
+        assetWidth: img.naturalWidth, assetHeight: img.naturalHeight,
+        bounds: node.getBoundingClientRect().toJSON(),
+        stageBounds: document.querySelector('[data-testid="rsb-preview-canvas"]').getBoundingClientRect().toJSON(),
+      };
+    });
+    const expectedWidth = mode === 'fit' ? stageBounds.width - 48 : assetWidth * mode;
+    // The 1024×4 fixture is only 1.25 CSS px tall when fit on a phone.
+    // Read the transformed bounds, not the integer layout box.
+    near(bounds.width, expectedWidth, 0.02);
+    near(bounds.height, assetHeight * expectedWidth / assetWidth, 0.02);
+    near(bounds.x + bounds.width / 2, stageBounds.x + stageBounds.width / 2, 0.02);
+    near(bounds.y + bounds.height / 2, stageBounds.y + stageBounds.height / 2, 0.02);
+  };
 
   await pick(id('rsb-open'), widePtxFixture);
   await page.getByRole('row', { name: 'Preview_Wide', exact: true }).dblclick();
@@ -1516,15 +1860,38 @@ async function textureViewer(page, engine) {
   await loading.getByText('正在加载高分辨率预览').waitFor();
   await decodePixels(image, 512);
   await dialog.getByText('1024 × 4 · RGBA 8888', { exact: true }).waitFor();
+  await promote.waitFor();
+  await footer.waitFor();
+  near(await spinner.evaluate(el => el.offsetWidth), 14);
+  near((await promote.boundingBox()).height, 32);
+  assert.equal(await promote.evaluate(el => parseFloat(getComputedStyle(el).borderTopLeftRadius)), 999);
+  assert.equal(await copy.count(), 0, 'only ready previews display the original-image copy action');
+  await exportPng.waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await zoom.getByText('63%', { exact: true }).waitFor();
+  await checkImagePlane('fit');
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await zoom.getByText('178%', { exact: true }).waitFor();
+  // Viewer fit reacts immediately, but the shell's toolbar animates to its
+  // new height. Let it settle before testing the aligned scrim boundary.
+  await page.waitForFunction(() => {
+    const bar = document.querySelector('[data-testid="toolkit-topbar"]')?.getBoundingClientRect();
+    const shade = document.querySelector('[data-testid="rsb-preview-scrim"]')?.getBoundingClientRect();
+    return bar && shade && Math.abs(bar.bottom - shade.y) <= 1;
+  });
   await page.waitForFunction(() => window.rsbResumePreview);
   await page.evaluate(() => window.rsbResumePreview());
   await decodePixels(image, 1024);
   await loading.waitFor({ state: 'hidden' });
+  await copy.waitFor();
   const full = await dialog.boundingBox();
   const canvas = await stage.boundingBox();
   near(full.width, 960);
   near(full.height, 720);
+  const topbarBounds = await topbar.boundingBox();
+  near((await scrim.boundingBox()).y, topbarBounds.y + topbarBounds.height);
   near((await image.boundingBox()).width, canvas.width - 48);
+  await checkImagePlane('fit');
   assert.equal(await fit.getAttribute('aria-pressed'), 'true');
   if (screenshots) {
     fs.mkdirSync(screenshots, { recursive: true });
@@ -1535,6 +1902,7 @@ async function textureViewer(page, engine) {
   await zoom.getByText('100%', { exact: true }).waitFor();
   const atActual = await image.boundingBox();
   near(atActual.width, 1024);
+  await checkImagePlane(1);
   const x = canvas.x + canvas.width * 0.28;
   const y = canvas.y + canvas.height / 2;
   const anchor = (x - atActual.x) / atActual.width;
@@ -1593,11 +1961,47 @@ async function textureViewer(page, engine) {
     }
   }
   await fit.click();
-  near((await image.boundingBox()).width, (await stage.boundingBox()).width - 48);
+  await zoom.getByText('31%', { exact: true }).waitFor();
+  await checkImagePlane('fit');
+  for (let i = 0; i < 11 && !await zoomOut.isDisabled(); i++) await zoomOut.click();
+  await zoom.getByText('5%', { exact: true }).waitFor();
+  await checkImagePlane(0.05);
+  await fit.click();
+  await zoom.getByText('31%', { exact: true }).waitFor();
   assert.deepEqual(await readPng(page, await download(button('导出原始尺寸 PNG'), 'wide.png')), {
     size: [1024, 4], pixel: [20, 40, 60, 255],
   });
-  await close();
+
+  // On a short phone the underlying toolbar and the centered preview overlap.
+  // Only the paint/hit region is clipped: the dialog keeps its fit coordinates.
+  await page.setViewportSize({ width: 390, height: 460 });
+  await page.waitForFunction(() => {
+    const find = name => document.querySelector(`[data-testid="${name}"]`);
+    const panel = find('rsb-preview-dialog')?.getBoundingClientRect();
+    const bar = find('toolkit-topbar')?.getBoundingClientRect();
+    const shade = find('rsb-preview-scrim')?.getBoundingClientRect();
+    if (!panel || !bar || !shade || panel.width !== 370 || panel.height !== 440) return false;
+    const x = panel.x + panel.width / 2;
+    const above = document.elementFromPoint(x, bar.bottom - 3);
+    const below = document.elementFromPoint(x, bar.bottom + 6);
+    return Math.abs(panel.y - 10) <= 1 && panel.y < bar.bottom
+      && Math.abs(shade.y - bar.bottom) <= 1
+      && !!above?.closest('[data-testid="rsb-preview-backdrop"]')
+      && !!below?.closest('[data-testid="rsb-preview-dialog"]');
+  });
+  const compactPanel = await dialog.boundingBox();
+  near(compactPanel.y, 10);
+  near(compactPanel.height, 440);
+  near((await image.boundingBox()).width, (await stage.boundingBox()).width - 48);
+  const gear = await id('toolkit-settings-open').boundingBox();
+  const gearX = gear.x + gear.width / 2, gearY = gear.y + gear.height / 2;
+  assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)
+    ?.closest('[data-testid="rsb-preview-backdrop"]')?.dataset.testid, { x: gearX, y: gearY }),
+  'rsb-preview-backdrop', 'the visible toolbar is still blocked by the modal');
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-preview-short-overlap.png`) });
+  await page.mouse.click(gearX, gearY);
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await id('toolkit-settings').isVisible(), false, 'backdrop dismisses only the viewer, not the underlying Settings button');
 
   // Detach the panel with a task in flight; its result must not open it again.
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -1613,8 +2017,20 @@ async function textureViewer(page, engine) {
 
   await page.evaluate(() => { window.rsbPreviewMode = 'error'; });
   await button('放大预览').click();
-  await id('rsb-preview-error').getByText(/Fixture decode failed/).waitFor();
-  await close();
+  const error = id('rsb-preview-error');
+  await error.getByText(/Fixture decode failed/).waitFor();
+  await error.getByText('无法预览此纹理', { exact: true }).waitFor();
+  await page.getByRole('alertdialog', { name: '纹理预览失败', exact: true }).waitFor();
+  const dismiss = error.getByRole('button', { name: '关闭', exact: true });
+  const errorBox = await error.boundingBox(), dismissBox = await dismiss.boundingBox();
+  near(errorBox.height, 718);
+  near(dismissBox.height, 30);
+  near(dismissBox.x + dismissBox.width / 2, errorBox.x + errorBox.width / 2);
+  assert.equal(await header.count() + await footer.count() + await stage.count(), 0,
+    'failed previews replace the viewer chrome rather than placing an error on the checkerboard');
+  await page.waitForFunction(() => document.activeElement?.dataset.testid === 'rsb-preview-error-dismiss');
+  await dismiss.click();
+  await dialog.waitFor({ state: 'hidden' });
 
   await id('rsb-show-resources').click();
   await ready();
@@ -1629,6 +2045,33 @@ async function textureViewer(page, engine) {
   const cropped = await readPng(page, await download(exportItem, 'leaf.png'));
   assert.deepEqual(cropped, { size: [2, 2], pixel: [20, 40, 60, 255] });
   await close();
+
+  // A fresh archive excludes a cached thumbnail from the cold-load scenario.
+  await id('rsb-show-files').click();
+  await pick(id('rsb-new-tab'), {
+    name: 'cold-preview.rsb', mimeType: 'application/octet-stream', buffer: fs.readFileSync(widePtxFixture),
+  });
+  await page.getByRole('row', { name: 'Preview_Wide', exact: true }).dblclick();
+  const coldEntry = page.getByRole('row', { name: /^wide\.ptx$/i });
+  await page.evaluate(() => { window.rsbHoldThumbnail = true; window.rsbPreviewMode = 'hold'; });
+  await coldEntry.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '预览', exact: true }).click();
+  await page.waitForFunction(() => window.rsbResumePreview);
+  await header.getByText('正在准备纹理预览', { exact: true }).waitFor();
+  await header.getByText('后台解码不会阻塞界面', { exact: true }).waitFor();
+  await loading.getByText('正在解码 PTX', { exact: true }).waitFor();
+  await loading.getByText('可以随时关闭或切换文件', { exact: true }).waitFor();
+  assert.equal(await footer.count() + await copy.count() + await exportPng.count(), 0);
+  near(await spinner.evaluate(el => el.offsetHeight), 24);
+  near((await header.boundingBox()).height, 47);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => {
+    const dialog = document.querySelector('[data-testid="rsb-preview-dialog"]')?.getBoundingClientRect();
+    const heading = document.querySelector('[data-testid="rsb-preview-header"]')?.getBoundingClientRect();
+    return dialog?.width === 370 && heading?.height === 43;
+  });
+  await id('rsb-preview-close').click();
+  await dialog.waitFor({ state: 'hidden' });
   console.log(engine, 'RSB texture fit/actual, anchored wheel, pan, double click, compact original PNG, loading/cancel/error and resource PNG: OK');
 }
 
@@ -2276,6 +2719,14 @@ async function check(engine, files, byteLengths) {
       await run(page => physicalFiles(page, engine.name()));
       return;
     }
+    if (scope === 'drawer-layout') {
+      await run(page => emptyAndArchiveDrawer(page, engine.name()));
+      return;
+    }
+    if (scope === 'editor-layout') {
+      await run(page => resourceEditorLayout(page, engine.name()));
+      return;
+    }
     if (scope === 'navigation') {
       await run(page => fileNavigation(page, engine.name()));
       return;
@@ -2310,6 +2761,8 @@ async function check(engine, files, byteLengths) {
       return;
     }
     if (scope !== 'large') {
+      await run(page => emptyAndArchiveDrawer(page, engine.name()));
+      await run(page => resourceEditorLayout(page, engine.name()));
       await run(page => small(page, engine.name()));
       await run(page => sortResources(page, engine.name()));
       await run(page => interactions(page, engine.name()));
@@ -2330,7 +2783,7 @@ async function check(engine, files, byteLengths) {
 }
 
 (async () => {
-  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'navigation', 'packets', 'contents', 'menus-scroll', 'viewer', 'images', 'zip-worker', 'zip-split', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
+  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'drawer-layout', 'editor-layout', 'navigation', 'packets', 'contents', 'menus-scroll', 'viewer', 'images', 'zip-worker', 'zip-split', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
   if (scope !== 'real') assert.ok(fs.existsSync(fixture), `Generate the RSB edit fixture first: ${fixture}`);
   const realFiles = [process.env.RSB_REAL_FIRST, process.env.RSB_REAL_SECOND];
   if (scope === 'real') {

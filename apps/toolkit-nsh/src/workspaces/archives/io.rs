@@ -74,12 +74,10 @@ pub(super) async fn open_dzip(files: Vec<Input>) -> Result<Document, String> {
 pub(super) async fn save_pak(name: &str, archive: Arc<PakArchive>) -> Result<bool, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use nsh_core::file_dialog::{FileFilter, SaveDialog};
-
-        let dialog = SaveDialog::new()
+        let dialog = FileDialog::new()
             .file_name(name)
             .filter(FileFilter::new("PopCap PAK", ["pak", "zip"]));
-        let Some(path) = pick_save_path(dialog).await? else {
+        let Some(path) = dialog.save_file().await? else {
             return Ok(false);
         };
         blocking(move || {

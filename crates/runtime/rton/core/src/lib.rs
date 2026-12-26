@@ -32,10 +32,10 @@ pub use rton::{
     hex_to_bytes, open_encrypted_rton_hex, wrap_rton_hex,
 };
 pub use rton_inspector::{
-    RtonAsciiRun, RtonPayloadInfo, RtonStringInfo, RtonStringMode, RtonStringTables, RtonTagInfo,
-    RtonVarintInfo, format_inspector_offset, inspect_ascii_run, inspect_rton_payload,
-    inspect_rton_string_info, inspect_special_region, locate_rton_value_offset,
-    maybe_collect_string_tables, read_rton_varint, rton_tag_info,
+    RtonAsciiRun, RtonPayloadInfo, RtonStringInfo, RtonStringInspection, RtonStringMode,
+    RtonStringTableIndex, RtonStringTables, RtonTagInfo, RtonVarintInfo, format_inspector_offset,
+    inspect_ascii_run, inspect_rton_payload, inspect_rton_string_info, inspect_special_region,
+    locate_rton_value_offset, maybe_collect_string_tables, read_rton_varint, rton_tag_info,
 };
 pub use scalar_edit::{edit_value_at_path, parse_scalar_edit, scalar_edit_text};
 pub use surface_search::{

@@ -2,18 +2,18 @@
 set -euo pipefail
 
 # Pin the build tool itself, not a moving installer URL.
-version=0.7.0
+version=0.11.0
 if [[ $# != 3 ]]; then
   echo "usage: $0 <linux|macos|windows> <x86_64|arm64> <tool-directory>" >&2
   exit 2
 fi
 case "$1-$2" in
-  linux-x86_64) sha=d281bfa3d93d84e9831e1a97dfdb63104329fcc87a0a48c78db5aeabb00c0073 ;;
-  linux-arm64) sha=8392ec026bd32d1554b22f5ae8b574abcb746b502bc6ac93bcdca1436fdbbffc ;;
-  macos-x86_64) sha=d05bece7a99a043c6463d1ba28a923e188fb539110514fde9da6775c6b269dab ;;
-  macos-arm64) sha=5b2e5385e09a65ed63b178a8dd9cef03a9dcab204d2efc942300e0c5baea3853 ;;
-  windows-x86_64) sha=1c6ef86afe754198209fd452625f20f32077ecfca3a4431f960a411b0e51d8f3 ;;
-  windows-arm64) sha=dbbc3063c71f2b5762a4c65bbcbe6a855f6adf4aa56ccc4479b0b96c5fcfa4e8 ;;
+  linux-x86_64) sha=518c8536ce9c4bbcf47b5827af70404027a2bb7d287c05f1537d0dbbdd4dc287 ;;
+  linux-arm64) sha=c2b75bdb91ee7eb65af74b26f2a74f7e446e73c6675ef7db9666caea1b7040de ;;
+  macos-x86_64) sha=dea350654299c81bfbaf2bfbad4a9bbc870e565da49b327f8e489cd38c0370b2 ;;
+  macos-arm64) sha=0a226c02f5fed9f2259394f8aabd0ffb5bbdbdf226711ea4be429639ca91761c ;;
+  windows-x86_64) sha=3872f4cb9644823488c3324f5f98fb683cda577813d0f3163d3d110a228822f6 ;;
+  windows-arm64) sha=425ea7ea32e07f5eeb23071ad9d3536fe89c641dca3e382cf2bea0f8783706ed ;;
   *) echo "Unsupported NSH build host: $1-$2" >&2; exit 2 ;;
 esac
 platform="$1"

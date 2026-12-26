@@ -72,7 +72,7 @@ pub fn App() -> impl IntoElement {
             element::desktop::{set_quit_mode, window},
         };
 
-        // NSH 0.7's desktop host is invisible. Keep one real window and
+        // NSH's desktop host is invisible. Keep one real window and
         // retain the standalone app's close-to-quit behavior.
         set_quit_mode(QuitMode::LastWindowClosed);
         window()

@@ -284,7 +284,7 @@ async function check(engine) {
     for (const [width, docked, panelTop] of [[721, false, 136], [1023, false, 136], [1024, true, 88]]) {
       await page.setViewportSize({ width, height: 960 });
       await page.waitForFunction(expected => document.querySelector('[data-testid="toolkit-content"]')
-        ?.getBoundingClientRect().width === expected, width - 24);
+        ?.getBoundingClientRect().width === expected, width);
       await pak.click();
       await panel.waitFor();
       await checkPanelPaint(panel, { width: 320, top: panelTop, bottom: 936, radius: 28 });

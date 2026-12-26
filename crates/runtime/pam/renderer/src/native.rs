@@ -117,6 +117,7 @@ impl NativeStageRenderer {
                 required_limits: wgpu::Limits::default(),
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
+                default_queue: Default::default(),
                 trace: wgpu::Trace::Off,
             }))?;
         let capabilities = surface.get_capabilities(&adapter);
@@ -124,7 +125,7 @@ impl NativeStageRenderer {
             .formats
             .iter()
             .copied()
-            .find(wgpu::TextureFormat::is_srgb)
+            .find(wgpu::TextureFormat::has_srgb_suffix)
             .or_else(|| capabilities.formats.first().copied())
             .ok_or(RendererError::NoAdapter)?;
         let width = width.max(1);

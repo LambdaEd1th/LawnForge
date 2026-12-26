@@ -1,5 +1,8 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nsh_core::prelude::*;
+use nsh_core::{
+    element::{LinkedSignal, linked_signal},
+    prelude::*,
+};
 
 pub(crate) mod appearance_motion;
 pub(crate) mod controls;
@@ -10,7 +13,24 @@ pub(crate) mod form;
 pub(crate) mod list;
 pub(crate) mod select;
 pub(crate) mod tree;
+pub(crate) mod typography;
 pub(crate) mod workspace;
+pub(crate) use typography::{PortalText, portal_kicker};
+
+/// Keep an open surface painted through its exit. Only a real open-to-closed
+/// transition can start an exit; mounting closed or changing the motion
+/// preference must not bring a hidden surface back.
+pub(crate) fn animated_presence(
+    open: impl Fn() -> bool + 'static,
+    animate_exit: impl Fn() -> bool + 'static,
+) -> LinkedSignal<bool> {
+    let last = stored(false);
+    linked_signal(move || {
+        let shown = open();
+        let was_shown = last.replace(shown);
+        shown || (was_shown && animate_exit() && !reduce_motion())
+    })
+}
 
 /// Semantic colors matched to the legacy toolkit palette on each platform.
 #[derive(Clone, Copy)]
@@ -33,6 +53,16 @@ pub(crate) struct Palette {
 }
 
 impl Palette {
+    /// Legacy --tk-surface, distinct from the low-contrast container
+    /// surface in light mode.
+    pub(crate) fn tool_surface(self) -> u32 {
+        if self.dark { self.surface } else { self.card }
+    }
+
+    pub(crate) fn strong_surface(self) -> u32 {
+        if self.dark { self.control } else { self.card }
+    }
+
     pub(crate) fn current() -> Self {
         if dark() {
             Self {
@@ -74,6 +104,16 @@ impl Palette {
     }
 }
 
+/// sRGB mix, in the same units as the original theme's color-mix percentages.
+pub(crate) fn mix(base: u32, accent: u32, percent: u32) -> u32 {
+    let channel = |shift: u32| {
+        let a = (base >> shift) & 255;
+        let b = (accent >> shift) & 255;
+        (a * (100 - percent) + b * percent + 50) / 100
+    };
+    channel(16) << 16 | channel(8) << 8 | channel(0)
+}
+
 pub(crate) fn label(value: impl Into<SharedString>, size: f32, weight: u16, color: u32) -> Text {
     text(value.into())
         .text_color(rgb(color))
@@ -92,12 +132,17 @@ pub(crate) fn card(palette: Palette, radius: f32) -> View {
         .min_w(px(0.0))
 }
 
-pub(crate) fn island(palette: Palette) -> View {
-    card(palette, 28.0)
-        .bg(rgba((palette.card << 8) | 0xc2))
+/// The app bar and navigation rail stay mounted across appearance changes.
+pub(crate) fn island() -> View {
+    view()
+        .min_w(px(0.0))
+        .rounded(px(28.0))
+        .border_1()
+        .border_color(|| rgba(if dark() { 0xdddfe21f } else { 0xdddfe2e6 }))
+        .bg(|| rgba((Palette::current().card << 8) | 0xc2))
         .backdrop_blur(px(20.0))
         .backdrop_saturate(1.7)
-        .shadow_sm()
+        .style_with(|s| s.shadow(workspace::document_shadow(dark())))
 }
 
 pub(crate) fn button(label_text: impl Into<SharedString>, action: impl Fn() + 'static) -> View {

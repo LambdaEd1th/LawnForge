@@ -13,7 +13,7 @@ use crate::{
 
 use super::{Panel, filter_regex, thumbnail::thumbnail};
 
-const ROW_HEIGHT: f32 = 49.0;
+use super::ROW_HEIGHT;
 const IMAGE: &str = "M4 4h16v16H4ZM4 16l5-5 4 4 3-3 4 4M15 8h.01";
 const CHECK: &str = "m5 12 4 4L19 6";
 const CHECK_ALL: &str = "m3 12 4 4 8-8m-3 7 2 2 7-8";
@@ -75,7 +75,7 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .gap(px(9.0))
+        .gap(px(10.0))
         .child(
             input()
                 .test_id("pam-images-filter")
@@ -100,8 +100,8 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
                 .w_full()
                 .h(px(40.0))
                 .flex_shrink_0()
-                .px(px(11.0))
-                .rounded(px(14.0))
+                .px(px(12.0))
+                .rounded(px(12.0))
                 .border_1()
                 .border_color(move || {
                     rgb(if invalid() {
@@ -110,18 +110,18 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
                         palette.border
                     })
                 })
-                .bg(rgb(palette.control))
+                .bg(rgb(palette.card))
                 .text_color(rgb(palette.ink))
                 .text_size(px(11.0)),
         )
         .child(
-            virtual_list(
+            list(
                 move || filtered.with(|filter| filter.rows.len()),
                 move |position| {
                     let index = computed(move || {
                         filtered.with(|filter| filter.rows.get(position.index()).copied())
                     });
-                    view().h(px(ROW_HEIGHT)).child(dynamic(move || {
+                    view().h(px(ROW_HEIGHT)).pr(px(3.0)).child(dynamic(move || {
                         let index = index.get()?;
                         source.with(|source| {
                             source
@@ -183,22 +183,22 @@ fn bulk(
         "pam-images-select-none"
     })
     .focusable(true)
-    .h(px(29.0))
-    .min_w(px(29.0))
+    .h(px(30.0))
+    .min_w(px(36.0))
     .flex_shrink_0()
-    .px(px(7.0))
-    .gap(px(5.0))
-    .rounded(px(8.0))
+    .px(px(9.0))
+    .gap(px(7.0))
+    .rounded(px(10.0))
     .border_1()
     .border_color(rgb(palette.border))
     .bg(rgb(palette.control))
     .hover(move |style| style.bg(rgb(palette.control_hover)))
     .child(icon(
         if visible { CHECK_ALL } else { SQUARE },
-        palette.muted,
-        13.0,
+        palette.ink,
+        16.0,
     ))
-    .child((!compact).then(|| label(title, 10.0, 650, palette.ink).number_of_lines(1)))
+    .child((!compact).then(|| label(title, 11.0, 750, palette.ink).number_of_lines(1)))
 }
 
 fn row(state: PamWorkspace, palette: Palette, source: &Source, index: usize) -> Option<View> {
@@ -218,7 +218,7 @@ fn row(state: PamWorkspace, palette: Palette, source: &Source, index: usize) -> 
     Some(
         view()
             .test_id(&format!("pam-image-row-{index}"))
-            .h(px(48.0))
+            .h(px(ROW_HEIGHT))
             .min_w(px(0.0))
             .flex_row()
             .items_center()
@@ -227,7 +227,7 @@ fn row(state: PamWorkspace, palette: Palette, source: &Source, index: usize) -> 
             .rounded(px(15.0))
             .border_1()
             .border_color(rgba(0))
-            .bg(rgba((palette.surface << 8) | 0x94))
+            .bg(rgba((palette.control << 8) | 0x94))
             .hover(move |style| {
                 style
                     .bg(rgb(palette.accent_soft))

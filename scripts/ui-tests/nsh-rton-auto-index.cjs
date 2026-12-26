@@ -57,7 +57,7 @@ async function run(engine) {
     const toolbar = id('tool-drawer-panel').filter({ visible: true });
     const sheet = id('rton-inspector-sheet');
     const panel = id('rton-index-panel');
-    const count = panel.getByTestId('rton-index-count');
+    const tree = panel.getByTestId('rton-index-rows');
     const row = text => panel.getByTestId('rton-index-row').filter({ hasText: text });
     const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
     const hex = app.getByTestId('rton-hex-grid').filter({ visible: true });
@@ -88,9 +88,10 @@ async function run(engine) {
       await choose(first ? empty : toolbar.getByTestId('rton-open'), name, data);
       await id('rton-files').getByRole('button', { name, exact: true }).click();
       await tab(name).waitFor();
-      await id('rton-close-files').click();
+      await page.keyboard.press('Escape');
+      await id('rton-file-sheet').waitFor({ state: 'hidden' });
     };
-    const inspect = async (label = 'Inspector') => {
+    const inspect = async (label = 'Inspector sections') => {
       await openToolbar();
       await toolbar.getByRole('button', { name: label, exact: true }).click();
       await sheet.getByTestId('rton-inspector-index-tab').click();
@@ -98,12 +99,12 @@ async function run(engine) {
       await toolbar.waitFor({ state: 'hidden' });
     };
     const indexed = async marker => {
-      await count.waitFor();
+      await tree.waitFor();
       await row(marker).waitFor();
     };
     const emptyIndex = async () => {
       await panel.getByText('No RTON value', { exact: true }).waitFor();
-      assert.equal(await count.count(), 0);
+      assert.equal(await tree.count(), 0);
     };
     const completed = () => page.evaluate(() => window.inspectorGate.completed);
     const afterCompletion = async before => {

@@ -3,8 +3,10 @@
 
 use nsh_base::SelectItem;
 use nsh_core::prelude::*;
+use rsb_tool::domain::RowSelection;
 
 use super::{
+    page::{rsb_toolbar_button, rsb_toolbar_divider},
     resources::resource_select,
     session::{FileDialogMode, RsbTab, RsgDialog, RsgEditMode},
 };
@@ -16,107 +18,188 @@ use crate::ui::{
     label,
 };
 
-pub(super) fn drawer(tab: RsbTab, palette: Palette, show: Signal<bool>) -> View {
-    view()
-        .child(when(
-            move || tab.packet.with(Option::is_some),
-            move || file_tools(tab, palette, show),
-        ))
-        .child(when(
-            move || !tab.packet.with(Option::is_some),
-            move || {
-                let edit = |title, id, mode| {
-                    action(palette, title, move || {
-                        show.set(false);
-                        tab.open_rsg_dialog(mode);
-                    })
-                    .justify_start()
-                    .disabled(move || {
-                        tab.busy() || mode != RsgEditMode::Add && tab.selected_packet().is_none()
-                    })
-                    .test_id(id)
-                };
-                view()
-                    .gap(px(6.0))
-                    .child(edit("添加 RSG", "rsb-add-packet", RsgEditMode::Add))
-                    .child(
-                        action(palette, "替换 RSG", move || {
-                            show.set(false);
-                            tab.replace_selected_packet();
-                        })
-                        .justify_start()
-                        .disabled(move || tab.busy() || tab.selected_packet().is_none())
-                        .test_id("rsb-replace-packet"),
-                    )
-                    .child(edit("重命名 RSG", "rsb-rename-packet", RsgEditMode::Rename))
-                    .child(edit(
-                        "RSG 属性",
-                        "rsb-edit-packet-properties",
-                        RsgEditMode::Properties,
-                    ))
-                    .child(edit("删除 RSG", "rsb-delete-packet", RsgEditMode::Remove))
-            },
-        ))
-}
+const ADD: &str = "M5 12h14M12 5v14";
+const FOLDER_ADD: &str = "M3 6h7l2 2h9v11H3V6Zm9 5v5m-2.5-2.5h5";
+const FILE_ADD: &str = "M6 3h8l4 4v14H6V3Zm8 0v5h4m-6 2v7m-3-3.5h6";
+const REPLACE: &str = "m7 7-3 3 3 3M4 10h11a5 5 0 0 1 0 10";
+const RENAME: &str = "m4 20 4.5-1 10-10-3.5-3.5-10 10L4 20Zm9-12 3.5 3.5M4 4h7";
+const PROPERTIES: &str = "M4 6h10m4 0h2M4 12h2m4 0h10M4 18h7m4 0h5M14 4v4M6 10v4m5 2v4";
+const DELETE: &str = "M5 7h14M9 7V4h6v3m2 0-1 13H8L7 7m3 4v6m4-6v6";
+const EXTRACT: &str = "M12 3v12m0 0 5-5-5 5-5-5M4 19h16";
+const PNG: &str = "M4 5h16v14H4V5Zm0 11 5-5 4 4 3-3 4 4m-5-8h.01";
 
-fn file_tools(tab: RsbTab, palette: Palette, show: Signal<bool>) -> View {
-    let tool = |title, id, enabled: fn(RsbTab) -> bool, run: fn(RsbTab)| {
-        action(palette, title, move || {
+pub(super) fn drawer_actions(
+    tab: RsbTab,
+    palette: Palette,
+    show: Signal<bool>,
+    compact: bool,
+) -> Vec<View> {
+    let tool = |caption, title, glyph, id, enabled: fn(RsbTab) -> bool, run: fn(RsbTab)| {
+        rsb_toolbar_button(palette, caption, title, glyph, move || {
             show.set(false);
             run(tab);
         })
-        .justify_start()
         .test_id(id)
         .disabled(move || !enabled(tab))
     };
+    let edit = |caption, title, glyph, id, mode| {
+        rsb_toolbar_button(palette, caption, title, glyph, move || {
+            show.set(false);
+            tab.open_rsg_dialog(mode);
+        })
+        .disabled(move || tab.busy() || mode != RsgEditMode::Add && tab.selected_packet().is_none())
+        .test_id(id)
+    };
     let ready = |tab: RsbTab| !tab.busy();
-    view()
-        .gap(px(6.0))
-        .child(tool(
-            "新建文件夹",
-            "rsb-packet-new-folder",
-            ready,
-            |tab| tab.open_file_dialog(FileDialogMode::CreateDirectory),
-        ))
-        .child(tool(
-            "添加文件",
-            "rsb-packet-add-files",
-            ready,
-            RsbTab::add_packet_files,
-        ))
-        .child(tool(
-            "替换文件",
-            "rsb-packet-replace-file",
-            RsbTab::can_edit_packet_file,
-            RsbTab::replace_packet_file,
-        ))
-        .child(tool(
-            "提取",
-            "rsb-packet-extract",
-            RsbTab::can_edit_file_item,
-            RsbTab::extract_physical_selection,
-        ))
-        .child(tool(
-            "重命名",
-            "rsb-packet-rename-file",
-            RsbTab::can_edit_file_item,
-            |tab| tab.open_file_dialog(FileDialogMode::Rename),
-        ))
-        .child(tool(
-            "文件属性",
-            "rsb-packet-edit-file-properties",
-            RsbTab::can_edit_packet_file,
-            RsbTab::open_file_attributes,
-        ))
-        .child(tool(
-            "删除",
-            "rsb-packet-delete-file",
-            RsbTab::can_edit_file_item,
-            |tab| tab.open_file_dialog(FileDialogMode::Delete),
-        ))
+    let in_packet = tab.packet.with(Option::is_some);
+    let mut actions = vec![tool(
+        "上一级",
+        "工具栏上一级",
+        "m5 15 7-7 7 7",
+        "rsb-drawer-up",
+        |tab| !tab.busy() && tab.packet.with(Option::is_some),
+        RsbTab::up_file_directory,
+    )];
+    if in_packet {
+        actions.extend([
+            tool(
+                "新建文件夹",
+                "新建文件夹",
+                FOLDER_ADD,
+                "rsb-packet-new-folder",
+                ready,
+                |tab| tab.open_file_dialog(FileDialogMode::CreateDirectory),
+            ),
+            tool(
+                "添加文件",
+                "添加文件",
+                FILE_ADD,
+                "rsb-packet-add-files",
+                ready,
+                RsbTab::add_packet_files,
+            ),
+            tool(
+                "替换内容",
+                "替换文件",
+                REPLACE,
+                "rsb-packet-replace-file",
+                RsbTab::can_edit_packet_file,
+                RsbTab::replace_packet_file,
+            ),
+        ]);
+    } else {
+        actions.extend([
+            edit(
+                "添加 RSG",
+                "添加 RSG",
+                ADD,
+                "rsb-add-packet",
+                RsgEditMode::Add,
+            ),
+            tool(
+                if tab.selected_packet().is_some() {
+                    "替换 RSG"
+                } else {
+                    "替换内容"
+                },
+                "替换 RSG",
+                REPLACE,
+                "rsb-replace-packet",
+                |tab| !tab.busy() && tab.selected_packet().is_some(),
+                RsbTab::replace_selected_packet,
+            ),
+        ]);
+    }
+    if !compact {
+        actions.push(rsb_toolbar_divider(palette));
+    }
+    actions.push(tool(
+        "提取",
+        "工具栏提取",
+        EXTRACT,
+        "rsb-packet-extract",
+        |tab| !tab.busy() && tab.file_selection.with(Option::is_some),
+        RsbTab::extract_physical_selection,
+    ));
+    if in_packet {
+        actions.extend([
+            tool(
+                "重命名",
+                "重命名",
+                RENAME,
+                "rsb-packet-rename-file",
+                RsbTab::can_edit_file_item,
+                |tab| tab.open_file_dialog(FileDialogMode::Rename),
+            ),
+            tool(
+                "属性",
+                "文件属性",
+                PROPERTIES,
+                "rsb-packet-edit-file-properties",
+                RsbTab::can_edit_packet_file,
+                RsbTab::open_file_attributes,
+            ),
+            tool(
+                "删除",
+                "删除",
+                DELETE,
+                "rsb-packet-delete-file",
+                RsbTab::can_edit_file_item,
+                |tab| tab.open_file_dialog(FileDialogMode::Delete),
+            ),
+        ]);
+    } else {
+        actions.extend([
+            edit(
+                "重命名",
+                "重命名 RSG",
+                RENAME,
+                "rsb-rename-packet",
+                RsgEditMode::Rename,
+            ),
+            edit(
+                "属性",
+                "RSG 属性",
+                PROPERTIES,
+                "rsb-edit-packet-properties",
+                RsgEditMode::Properties,
+            ),
+            edit(
+                "删除",
+                "删除 RSG",
+                DELETE,
+                "rsb-delete-packet",
+                RsgEditMode::Remove,
+            ),
+        ]);
+    }
+    actions.push(tool(
+        "导出 PNG",
+        "工具栏导出 PNG",
+        PNG,
+        "rsb-drawer-export-png",
+        |tab| {
+            !tab.busy()
+                && tab.file_selection.with(|selection| match selection {
+                    Some(RowSelection::File(index)) => tab.packet.with(|packet| {
+                        packet
+                            .as_ref()
+                            .and_then(|packet| packet.files.get(*index))
+                            .is_some_and(|file| {
+                                file.path.rsplit_once('.').is_some_and(|(_, extension)| {
+                                    extension.eq_ignore_ascii_case("ptx")
+                                })
+                            })
+                    }),
+                    _ => false,
+                })
+        },
+        RsbTab::export_file_png,
+    ));
+    actions
 }
 
-pub(super) fn dialog(tab: RsbTab, palette: Palette, draft: RsgDialog) -> Modal {
+pub(super) fn dialog(tab: RsbTab, palette: Palette, draft: RsgDialog) -> Dialog {
     let mode = draft.mode;
     let (title, confirm) = match mode {
         RsgEditMode::Add => ("添加 RSG", "创建"),

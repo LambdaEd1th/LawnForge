@@ -2,7 +2,7 @@ use nsh_base::{
     ContextMenuEvents, EditorApi, EditorCommand, EditorContextMenuEvent, EditorSelection,
     OpenChangeReason, context_menu, menu_item, menu_separator,
 };
-use nsh_core::prelude::*;
+use nsh_core::{keymap::When, prelude::*};
 
 use crate::{
     i18n::RtonI18n as I18n,
@@ -13,6 +13,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) struct EditMenu {
     pub(super) editor_frame: ElementRef,
+    pub(super) editor_focused: Signal<bool>,
     visible: Memo<bool>,
     open: Signal<bool>,
     point: Signal<Point<Points>>,
@@ -21,9 +22,10 @@ pub(super) struct EditMenu {
 }
 
 impl EditMenu {
-    pub(super) fn new(visible: Memo<bool>) -> Self {
+    pub(super) fn new(visible: Memo<bool>, tab: RtonTab) -> Self {
         let menu = Self {
             editor_frame: element_ref(),
+            editor_focused: signal(false),
             visible,
             open: signal(false),
             point: signal(Point::default()),
@@ -33,6 +35,31 @@ impl EditMenu {
         effect(move || {
             if !visible.get() && menu.open.get_untracked() {
                 menu.open.set(false);
+            }
+        });
+        // NSH's menu now takes printable keys for typeahead even when an
+        // outside text field has focus. While the editor keeps the caret,
+        // send the first typed character through its normal undoable edit.
+        // Focus in the menu itself keeps NSH's typeahead and navigation.
+        effect(move || {
+            if menu.open.get() && menu.editor_focused.get() && visible.get() {
+                // NSH rebinds typeahead when focus leaves the popup. Install
+                // the editor binding after that commit: the newest one wins.
+                // This effect owns it, so moving into the menu releases it.
+                after_answer(move || {
+                    on_key_char(
+                        KeyOptions {
+                            when: When::Always,
+                            ..Default::default()
+                        },
+                        move |text| {
+                            if let Some(api) = tab.editor.api::<EditorApi>() {
+                                menu.open.set(false);
+                                api.insert(text.to_owned());
+                            }
+                        },
+                    );
+                });
             }
         });
         menu

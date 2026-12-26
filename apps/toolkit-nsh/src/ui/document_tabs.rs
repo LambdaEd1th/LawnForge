@@ -217,20 +217,29 @@ pub(crate) fn add_button(
         .flex_shrink_0()
         .focusable(true)
         .rounded(px(10.0))
-        .bg(rgba((palette.control << 8) | 0x94))
+        .bg(rgba((palette.strong_surface() << 8) | 0x94))
         .hover(move |style| style.bg(rgb(palette.accent_soft)))
         .focus_visible(move |style| style.bg(rgb(palette.accent_soft)))
         .child(icon_with_stroke(PLUS, palette.muted, 16.0, 2.0))
 }
 
-/// For tools that show a distinct warning beside the name of a dirty tab.
+/// A conversion or export that still needs to run. Unlike a warning badge
+/// on the save action, the original tabs use the same gold in both themes.
+pub(crate) fn pending_dot() -> View {
+    status_dot(0xf0bd55).test_id("document-tab-pending")
+}
+
 pub(crate) fn unsaved_dot(palette: Palette) -> View {
+    status_dot(palette.warning)
+}
+
+fn status_dot(color: u32) -> View {
     view()
         .w(px(6.0))
         .h(px(6.0))
         .flex_shrink_0()
         .rounded(px(3.0))
-        .bg(rgb(palette.warning))
+        .bg(rgb(color))
         .accessible(false)
         .pointer_events(PointerEvents::None)
 }

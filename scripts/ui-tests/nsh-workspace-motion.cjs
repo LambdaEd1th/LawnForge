@@ -74,7 +74,7 @@ async function exercise(page, compact, reduced) {
     const entering = await watch(page, { panel, scrim }, () => trigger.click());
     entrance(entering, compact ? 'y' : 'x', compact ? 1 : desktopDirection, reduced, panel);
     assert.equal(entering.some(frame => intermediate(frame.scrim)), !reduced, `${panel}: scrim entrance fade`);
-    const exiting = await watch(page, { panel, scrim }, () => id(dismiss).click(), true);
+    const exiting = await watch(page, { panel, scrim }, dismiss, true);
     assert.ok(!exiting.some(frame => intermediate(frame.panel) || intermediate(frame.scrim)),
       `${panel}: legacy context sheets dismiss without a fade-out`);
     await closeDrawer();
@@ -84,11 +84,12 @@ async function exercise(page, compact, reduced) {
   await openTool('PAM Editor');
   for (const [kind, direction] of [['images', -1], ['sprites', 1]]) {
     await sheet('pam', id(`pam-${kind}-open`), `pam-${kind}-sheet`, 'pam-resource-backdrop',
-      `pam-${kind}-close`, direction);
+      () => id(`pam-${kind}-close`).click(), direction);
   }
 
   await openTool('RTON Editor');
-  await sheet('rton', button(drawer, 'File List'), 'rton-file-sheet', 'rton-file-sheet-backdrop', 'rton-close-files', -1);
+  await sheet('rton', button(drawer, 'File List'), 'rton-file-sheet', 'rton-file-sheet-backdrop',
+    () => page.keyboard.press('Escape'), -1);
   await id('rton-new-menu').click();
   await id('rton-new-json').click();
   await id('rton-new-json').waitFor({ state: 'detached' });
@@ -97,7 +98,8 @@ async function exercise(page, compact, reduced) {
   await editor.click({ position: { x: 48, y: 13 } });
   await page.keyboard.press('End');
   await page.keyboard.insertText(' ');
-  await sheet('rton', id('rton-inspector'), 'rton-inspector-sheet', 'rton-inspector-backdrop', 'rton-close-index', 1);
+  await sheet('rton', id('rton-inspector'), 'rton-inspector-sheet', 'rton-inspector-backdrop',
+    () => id('rton-close-index').click(), 1);
 
   const dialog = { panel: 'rton-unsaved-dialog', layer: 'rton-unsaved-layer', tab: 'rton-tab-1' };
   const closeTab = button(id('rton-workspace'), 'Close tab untitled-1.json');

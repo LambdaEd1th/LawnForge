@@ -116,6 +116,77 @@ async function smf(page, h) {
   await h.capture('smf-narrow');
 }
 
+async function encodeWhileObservingOverlay(page, h, editor) {
+  const busy = h.id('compiled-busy');
+  assert.equal(await busy.count(), 0, 'idle documents do not retain a busy overlay');
+  const retainedEditor = await editor.elementHandle();
+  await page.evaluate(() => {
+    // Delay one real encode request without replacing the worker or faking
+    // its response. Fast machines otherwise finish before the veil paints.
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...options) {
+      if (message?.request?.kind !== 'encode') return post.call(this, message, ...options);
+      Worker.prototype.postMessage = post;
+      window.releaseCompiledEncode = () => post.call(this, message, ...options);
+    };
+  });
+  await h.id('compiled-process').click();
+  await page.waitForFunction(() => typeof window.releaseCompiledEncode === 'function');
+  try {
+    await busy.waitFor();
+    assert.equal(await busy.getAttribute('aria-live'), 'polite');
+    await busy.getByText('正在后台处理 Compiled Text…', { exact: true }).waitFor();
+    assert.ok(await h.id('compiled-process').isDisabled(), 'the held job disables the process action');
+    const paint = await busy.evaluate(node => {
+      const card = node.closest('[data-testid="compiled-document-card"]');
+      const ring = node.querySelector('[data-testid="compiled-busy-spinner"]');
+      const label = node.querySelector('[data-testid="compiled-busy-label"]');
+      const stroke = getComputedStyle(ring.querySelector(':scope > .nsh-border') || ring);
+      const css = getComputedStyle(node);
+      const text = getComputedStyle(label.querySelector('span') || label);
+      const viewport = node.getBoundingClientRect();
+      const outer = card.getBoundingClientRect();
+      const animation = ring.getAnimations()[0]?.effect?.getTiming();
+      const spinner = ring.getBoundingClientRect();
+      const caption = label.getBoundingClientRect();
+      // The renderer lays out these children directly. When the spinner is
+      // rotated, use its center and unrotated size to measure the real gap.
+      const spinnerCenter = spinner.x + spinner.width / 2;
+      return {
+        insets: [viewport.left - outer.left, viewport.top - outer.top,
+          outer.right - viewport.right, outer.bottom - viewport.bottom],
+        radius: css.borderRadius, backdrop: css.backdropFilter || css.webkitBackdropFilter,
+        fill: css.backgroundColor,
+        gap: caption.left - spinnerCenter - ring.offsetWidth / 2,
+        centerOffset: (spinnerCenter - ring.offsetWidth / 2 + caption.right - viewport.left - viewport.right) / 2,
+        text: [text.fontSize, text.fontWeight, text.color],
+        ring: [ring.offsetWidth, ring.offsetHeight, stroke.borderTopWidth, stroke.borderTopColor, stroke.borderRightColor],
+        animationDuration: animation?.duration, repeat: animation?.iterations === Infinity,
+        interceptsPointer: node.contains(document.elementFromPoint(viewport.x + 20, viewport.y + 20)),
+      };
+    });
+    assert.ok(paint.insets.every(inset => Math.abs(inset - 1) <= 1), `veil clips to the workspace border: ${paint.insets}`);
+    assert.deepEqual([paint.radius, paint.backdrop, paint.fill], ['24px', 'blur(7px)', 'rgba(26, 27, 29, 0.68)']);
+    assert.ok(Math.abs(paint.gap - 10) <= 1, `spinner and caption have the legacy 10px gap: ${paint.gap}`);
+    assert.ok(Math.abs(paint.centerOffset) <= 2, `busy content is horizontally centered: ${paint.centerOffset}`);
+    assert.deepEqual(paint.text, ['11px', '800', 'rgb(236, 238, 240)']);
+    assert.deepEqual(paint.ring, [15, 15, '2px', 'rgb(51, 204, 187)', 'rgb(48, 50, 53)']);
+    assert.equal(paint.animationDuration, 800);
+    assert.ok(paint.repeat && paint.interceptsPointer, 'the ring rotates while the veil intercepts document input');
+    await h.capture('compiled-busy');
+  } finally {
+    await page.evaluate(() => {
+      const release = window.releaseCompiledEncode;
+      delete window.releaseCompiledEncode;
+      release();
+    });
+  }
+  await busy.waitFor({ state: 'detached' });
+  await h.id('compiled-status').getByText('编码完成，可以导出编译文件。', { exact: true }).waitFor();
+  assert.ok(await editor.evaluate((node, previous) => node === previous, retainedEditor), 'the veil does not replace the editor');
+  await retainedEditor.dispose();
+}
+
 async function compiled(page, h) {
   await page.setViewportSize({ width: 1440, height: 960 });
   // A width sampled alone can be the previous desktop rail, before the
@@ -135,14 +206,13 @@ async function compiled(page, h) {
   const level = page.getByRole('slider', { name: 'zlib 压缩级别', exact: true });
   await level.press('ArrowLeft');
   assert.equal(await level.getAttribute('aria-valuenow'), '8');
-  await h.id('compiled-process').click();
-  await h.id('compiled-status').getByText('编码完成，可以导出编译文件。', { exact: true }).waitFor();
+  await encodeWhileObservingOverlay(page, h, text);
   const encoded = await h.download('compiled-save-encoded', 'sample.txt.compiled');
   assert.match(encoded.toString(), /^[A-Za-z0-9+/=]+\s*$/);
 
   await h.drop('compiled-workspace', 'sample.txt.compiled', encoded);
   await h.tab('sample.txt.compiled').waitFor();
-  await page.getByText('输入 Seed 后解码', { exact: true }).waitFor();
+  await page.getByText('文本尚未解锁', { exact: true }).waitFor();
   assert.equal(await seedField().inputValue(), '');
   await seedField().fill('incorrect-seed');
   await h.id('compiled-process').filter({ visible: true }).click();
@@ -158,8 +228,12 @@ async function compiled(page, h) {
   await h.route('Compiled Text');
   await decoded.waitFor();
   assert.equal(await decoded.evaluate(el => el.converterInstance), true);
-  await decoded.click({ position: { x: 25, y: 12 } });
+  await decoded.getByText('second line', { exact: true }).waitFor();
+  // Target the editor's input viewport, not its outer padding or a stale
+  // screen coordinate while the sidebar is still animating after the switch.
+  await decoded.locator('.nsh-scroll.nsh-oy').first().click({ position: { x: 30, y: 20 } });
   await page.keyboard.insertText('新增');
+  await decoded.filter({ hasText: /新增/ }).waitFor();
   await h.button('关闭 sample.txt.compiled').click();
   await h.button('放弃并关闭').waitFor();
   await h.button('取消').click();

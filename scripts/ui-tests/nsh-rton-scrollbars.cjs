@@ -94,7 +94,7 @@ async function check(browser) {
     });
     const files = page.getByTestId('rton-file-sheet');
     await files.getByRole('button', { name: 'scrollbars.yaml', exact: true }).click();
-    await files.getByTestId('rton-close-files').click();
+    await page.keyboard.press('Escape');
     await files.waitFor({ state: 'hidden' });
 
     const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');

@@ -53,6 +53,75 @@ async function checkResponsiveHome(page) {
   await page.setViewportSize({ width: 1440, height: 960 });
 }
 
+async function checkResponsiveAbout(page, capture) {
+  const nav = page.getByTestId('toolkit-nav-toggle');
+  const desktop = { width: 1440, height: 960 };
+  // Measure against the legacy content-container thresholds rather than broad
+  // browser media queries: 850px must still place Mission and Maintainer side by side.
+  for (const [width, viewportHeight, gutter, contentWidth, columns] of [
+    [1440, 960, 12, 1040, 3], [850, 960, 0, 806, 3],
+    [800, 960, 0, 756, 2], [390, 844, 0, 376, 1],
+  ]) {
+    await page.setViewportSize({ width, height: viewportHeight });
+    if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
+    const result = await page.waitForFunction(({ gutter, contentWidth, columns }) => {
+      const get = name => document.querySelector(`[data-testid="toolkit-about-${name}"]`);
+      const box = node => node?.getBoundingClientRect().toJSON();
+      const root = box(document.querySelector('[data-testid="toolkit-about"]'));
+      const content = box(get('content'));
+      const hero = box(get('hero'));
+      const mission = box(get('mission'));
+      const maintainer = box(get('maintainer-card'));
+      const stack = box(get('stack'));
+      const credits = box(get('credits'));
+      const formats = Array.from(document.querySelectorAll('[data-testid="toolkit-about-format"]'), box);
+      const badge = box(get('format-badge'));
+      const near = (a, b) => Math.abs(a - b) <= 1;
+      if (!root || !content || !hero || !mission || !maintainer || !stack || !credits || !badge || formats.length !== 14
+        || !near(root.x, gutter) || !near(content.width, contentWidth)) return false;
+      const settledGrid = columns === 3 ? near(mission.y, maintainer.y)
+        : columns === 2 ? near(maintainer.y, stack.y) && near(mission.bottom + 16, maintainer.y)
+        : near(mission.bottom + 16, maintainer.y) && near(maintainer.bottom + 16, stack.y);
+      if (!settledGrid) return false;
+      const card = get('mission');
+      const radius = parseFloat(getComputedStyle(card.querySelector(':scope > .nsh-border') ?? card).borderTopLeftRadius);
+      return { root, content, hero, mission, maintainer, stack, credits, formats, badge, radius };
+    }, { gutter, contentWidth, columns });
+    const { root, content, hero, mission, maintainer, stack, credits, formats, badge, radius } = await result.jsonValue();
+    await result.dispose();
+    const near = (actual, expected, description) => assert.ok(Math.abs(actual - expected) <= 1,
+      `${width}px ${description}: ${actual} vs ${expected}`);
+    near(root.width, width - gutter * 2, 'utility viewport width');
+    const viewport = await page.getByTestId('toolkit-content').boundingBox();
+    near(viewport.y, width <= 720 ? 82 : 88, 'content viewport origin');
+    near(viewport.y + viewport.height, viewportHeight - (width <= 720 ? 7 : 12), 'content bottom');
+    near(root.bottom, viewport.y + viewport.height, 'utility fills the content viewport');
+    near(content.x, (width - contentWidth) / 2, 'centered content');
+    near(hero.y, width <= 720 ? 90 : 110, 'hero top');
+    near(hero.bottom, mission.y, 'hero meets the first grid row');
+    near(radius, columns === 1 ? 21 : 16, 'outer panel radius');
+    near(badge.width, 44, 'format badge width');
+    near(badge.height, 38, 'format badge height');
+    assert.equal(formats.filter(tile => Math.abs(tile.y - formats[0].y) <= 1).length, columns === 1 ? 1 : 3);
+    if (columns === 3) {
+      near(mission.right + 16, maintainer.x, 'first row gap');
+      near(stack.right + 16, credits.x, 'second row gap');
+      near(credits.y, stack.y, 'legacy second row');
+      near(maintainer.height, mission.height, 'equal first row height');
+    } else if (columns === 2) {
+      near(mission.width, contentWidth, 'two-column mission span');
+      near(maintainer.right + 16, stack.x, 'two-column second row gap');
+      near(credits.width, contentWidth, 'two-column credits span');
+    } else {
+      near(maintainer.width, contentWidth, 'single-column maintainer');
+      near(stack.bottom + 16, credits.y, 'single-column final row');
+    }
+    await capture(`about-${width}`);
+  }
+  await page.setViewportSize(desktop);
+  await page.waitForFunction(() => document.querySelector('[data-testid="toolkit-about-content"]')?.offsetWidth === 1040);
+}
+
 async function check(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
     ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
@@ -97,6 +166,16 @@ async function check(engine) {
       await sidebar.getByRole('button', { name, exact: true }).click();
     };
     const popup = async (trigger, target) => {
+      await trigger.scrollIntoViewIfNeeded();
+      const node = await trigger.elementHandle();
+      try {
+        await page.waitForFunction(element => {
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return width && height && element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }, node);
+      } finally {
+        await node.dispose();
+      }
       const opening = context.waitForEvent('page', { timeout: 8_000 });
       await trigger.click();
       const newPage = await opening;
@@ -109,6 +188,18 @@ async function check(engine) {
       testId,
       { timeout: 5_000 },
     );
+    const hasFocusRing = async testId => {
+      const observed = await page.waitForFunction(testId => {
+        const node = document.querySelector(`[data-testid="${testId}"]`);
+        return node && [node, ...node.children].some(el => {
+          const style = getComputedStyle(el);
+          return testId === 'toolkit-log-viewer'
+            ? style.boxShadow.includes('51, 204, 187')
+            : style.outlineColor === 'rgb(51, 204, 187)' && style.outlineWidth === '2px' && style.outlineOffset === '2px';
+        });
+      }, testId, { timeout: 5_000 });
+      await observed.dispose();
+    };
     const near = (actual, expected, description) =>
       assert.ok(Math.abs(actual - expected) <= 1, `${description}: expected ${expected}, got ${actual}`);
     const settingsLayout = async (viewport, expectedWidth) => {
@@ -151,25 +242,76 @@ async function check(engine) {
     const about = id('toolkit-about');
     await about.waitFor();
     assert.equal(await about.getByTestId('toolkit-about-format').count(), 14);
-    assert.ok(await about.getByText('Native Shell 0.7.0', { exact: true }).isVisible());
+    assert.ok(await about.getByText('Native Shell 0.11.0', { exact: true }).isVisible());
+    assert.ok(await about.getByText('WGPU 31', { exact: true }).isVisible());
     await capture('about-desktop');
     await popup(id('toolkit-repository'), repository);
     await popup(about.getByRole('link', { name: 'Twinning', exact: true }), 'https://github.com/twinstar6980/Twinning');
+    await checkResponsiveAbout(page, capture);
 
     await id('toolkit-settings-open').click();
     await settings.waitFor();
     await focus('toolkit-settings-close');
     await settingsLayout({ width: 1440, height: 960 }, 448);
+    await hasFocusRing('toolkit-settings-close');
     assert.equal(await id('toolkit-settings-general').getAttribute('aria-selected'), 'true');
     assert.equal(await id('toolkit-appearance-system').getAttribute('aria-pressed'), 'true');
     await page.keyboard.press('Tab');
     await focus('toolkit-settings-general');
     await page.keyboard.press('ArrowRight');
     await focus('toolkit-settings-logs');
+    await hasFocusRing('toolkit-settings-logs');
     await id('toolkit-log-viewer').waitFor();
     await page.keyboard.press('ArrowLeft');
     await focus('toolkit-settings-general');
     await id('toolkit-settings-appearance').waitFor();
+
+    await page.keyboard.press('End');
+    await focus('toolkit-settings-logs');
+    await hasFocusRing('toolkit-settings-logs');
+    await page.keyboard.press('Space');
+    assert.equal(await id('toolkit-settings-logs').getAttribute('aria-selected'), 'true');
+    await page.keyboard.press('Home');
+    await focus('toolkit-settings-general');
+    await hasFocusRing('toolkit-settings-general');
+    await page.keyboard.press('Enter');
+    assert.equal(await id('toolkit-settings-general').getAttribute('aria-selected'), 'true');
+
+    const noCloseRing = async () => {
+      const unfocused = await page.waitForFunction(() => {
+        const close = document.querySelector('[data-testid="toolkit-settings-close"]');
+        return close && [close, ...close.children].every(el => {
+          const style = getComputedStyle(el);
+          return style.outlineColor !== 'rgb(51, 204, 187)' || style.outlineWidth !== '2px';
+        });
+      }, undefined, { timeout: 5_000 });
+      await unfocused.dispose();
+    };
+    await id('toolkit-settings-close').focus();
+    await id('toolkit-settings-logs').click();
+    await focus('toolkit-settings-logs');
+    await noCloseRing();
+    // Chromium follows the old native-button order. WebKit intentionally
+    // follows the selected NSH tab too, rather than going back to Close.
+    await page.keyboard.press('Tab');
+    await id('toolkit-log-viewer').locator('textarea:focus').waitFor();
+    await page.keyboard.press('Tab');
+    await focus('toolkit-logs-refresh');
+    await page.keyboard.press('Shift+Tab');
+    await id('toolkit-log-viewer').locator('textarea:focus').waitFor();
+    await page.keyboard.press('Shift+Tab');
+    await focus('toolkit-settings-logs');
+    await hasFocusRing('toolkit-settings-logs');
+    await id('toolkit-settings-general').click();
+    await focus('toolkit-settings-general');
+    // Repeat from the other focused tab, not only from the Close button.
+    await id('toolkit-settings-logs').click();
+    await focus('toolkit-settings-logs');
+    await id('toolkit-settings-general').click();
+    await focus('toolkit-settings-general');
+    await page.keyboard.press('Tab');
+    await id('toolkit-settings-language').getByRole('combobox').and(page.locator(':focus')).waitFor();
+
     await id('toolkit-settings-close').focus();
     await page.keyboard.press('Shift+Tab');
     await focus('toolkit-settings-update');
@@ -212,6 +354,11 @@ async function check(engine) {
     await logs.getByText(/Version 99\.1\.10/).first().waitFor();
     assert.match(await id('toolkit-log-summary').innerText(), /3\s+entries/);
     await capture('logs-desktop');
+    const logInput = logs.locator('textarea');
+    await logInput.focus();
+    await hasFocusRing('toolkit-log-viewer');
+    await page.keyboard.type('not a log entry');
+    assert.doesNotMatch(await logs.innerText(), /not a log entry/);
     await id('toolkit-logs-copy').click();
     await id('toolkit-logs-copy').filter({ hasText: 'Copied' }).waitFor();
     if (engine === chromium) {
@@ -222,11 +369,32 @@ async function check(engine) {
     await id('toolkit-logs-clear').click();
     await logs.getByText('No logs yet', { exact: true }).waitFor();
     assert.equal(await id('toolkit-logs-copy').isDisabled(), true);
-    await id('toolkit-settings-close').focus();
+    await logInput.focus();
+    await hasFocusRing('toolkit-log-viewer');
+    await page.keyboard.press('Tab');
+    await focus('toolkit-logs-refresh');
+    await page.keyboard.press('Tab');
+    await focus('toolkit-settings-close');
     await page.keyboard.press('Shift+Tab');
     await focus('toolkit-logs-refresh');
     await page.keyboard.press('Tab');
     await focus('toolkit-settings-close');
+
+    await page.setViewportSize({ width: 390, height: 460 });
+    const shortLogLayout = await page.waitForFunction(() => {
+      const box = suffix => document.querySelector(`[data-testid="toolkit-${suffix}"]`)?.getBoundingClientRect().toJSON();
+      const panel = box('settings');
+      const viewer = box('log-viewer');
+      const footer = box('logs-refresh');
+      return panel?.height === 428 && viewer?.width === 324 && footer?.bottom <= 424 && { panel, viewer, footer };
+    });
+    const { panel: shortPanel, viewer: shortViewer, footer: shortFooter } = await shortLogLayout.jsonValue();
+    await shortLogLayout.dispose();
+    near(shortViewer.y - shortPanel.y, 182, 'short window log viewer starts below both wrapped summary lines');
+    near(shortFooter.y - shortViewer.bottom, 21, 'short window pinned log actions');
+    const titleRuns = await id('toolkit-log-title').locator('.nsh-run').allTextContents();
+    assert.deepEqual(titleRuns.map(run => run.trim()), ['Application', 'logs']);
+    await capture('logs-short-mobile');
 
     await id('toolkit-settings-general').click();
     // Resizing an already open dialog should update its geometry without
@@ -240,6 +408,18 @@ async function check(engine) {
     const chinese = page.getByRole('option', { name: '中文', exact: true });
     await languages.click();
     await chinese.waitFor();
+    const languagePopup = page.getByRole('listbox');
+    const languageLayout = await page.waitForFunction(() => {
+      const trigger = document.querySelector('[data-testid="toolkit-settings-language"] [role="combobox"]')?.getBoundingClientRect();
+      const list = document.querySelector('[role="listbox"]')?.getBoundingClientRect();
+      return trigger && list && Math.abs(list.width + 2 - trigger.width) <= 1 && Math.abs(list.x - trigger.x - 1) <= 1;
+    });
+    await languageLayout.dispose();
+    const languageNames = (await languagePopup.getByRole('option').allTextContents())
+      .map(item => item.replace('✓', '').trim());
+    assert.deepEqual(languageNames,
+      ['English', 'Español', 'Français', 'Русский', '中文']);
+    await capture('settings-language-menu');
     await page.keyboard.press('Escape');
     await chinese.waitFor({ state: 'hidden' });
     assert.equal(await settings.isVisible(), true, 'Escape first closes the open language list');

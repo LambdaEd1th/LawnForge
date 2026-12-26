@@ -102,6 +102,7 @@ impl Workspace {
         }
         self.io.task(async move {
             let mut count = 0;
+            let mut preview_warning = false;
             let mut errors = Vec::new();
             for file in files {
                 let result: Result<_, String> = async {
@@ -123,6 +124,7 @@ impl Workspace {
                 .await;
                 match result {
                     Ok((document, playback)) => {
+                        preview_warning |= document.warning.is_some() || playback.is_err();
                         push_application_log(
                             "WEM",
                             "INFO",
@@ -142,7 +144,13 @@ impl Workspace {
                 self.io.busy.set(false);
                 let summary = format!("已打开 {count} 个音频。");
                 if errors.is_empty() {
-                    self.io.notice(summary, Tone::Normal);
+                    if preview_warning {
+                        self.io.notice(summary, Tone::Warning);
+                    } else if count == 1 {
+                        self.io.notice("音频已就绪，可以播放或转换。", Tone::Normal);
+                    } else {
+                        self.io.notice(summary, Tone::Normal);
+                    }
                 } else if count == 0 {
                     self.io.notice(errors.join("；"), Tone::Error);
                 } else {

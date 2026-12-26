@@ -12,6 +12,6 @@
     "test:nsh-shell": "node run-nsh-web.cjs nsh-shell"
   },
   "devDependencies": {
-    "playwright": "1.64.1"
+    "playwright": "1.66.1"
   }
 }

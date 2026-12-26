@@ -81,7 +81,7 @@ impl RtonWorkspace {
         let jobs = self.export_jobs();
         let total = jobs.len();
         if total == 0 {
-            self.notice(i18n.t("status-select-files-first"), true);
+            self.notice_batch(i18n.t("status-select-files-first"), true);
             return;
         }
         let options = self.options();
@@ -92,7 +92,7 @@ impl RtonWorkspace {
                 total,
                 mode,
             }));
-            self.notice(
+            self.notice_batch(
                 i18n.t_args(
                     "status-batch-converting",
                     &[
@@ -123,7 +123,7 @@ impl RtonWorkspace {
                                     &[("count", failed.to_string())],
                                 )
                             };
-                            self.notice(
+                            self.notice_batch(
                                 i18n.t_args(
                                     "status-batch-exported",
                                     &[
@@ -135,8 +135,8 @@ impl RtonWorkspace {
                                 false,
                             );
                         }
-                        Ok(None) => self.notice(i18n.t("status-export-cancelled"), false),
-                        Err(error) => self.notice(error, true),
+                        Ok(None) => self.notice_batch(i18n.t("status-export-cancelled"), false),
+                        Err(error) => self.notice_batch(error, true),
                     }
                 });
             })
@@ -154,7 +154,7 @@ impl RtonWorkspace {
             batch(|| {
                 self.batch_progress.set(None);
                 self.busy.set(false);
-                self.notice(i18n.t("status-export-cancelled"), false);
+                self.notice_batch(i18n.t("status-export-cancelled"), false);
             });
         }
     }

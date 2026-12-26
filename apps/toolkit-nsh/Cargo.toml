@@ -76,12 +76,14 @@ wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
     "css",
+    "AnalyserNode", "AudioContext", "AudioDestinationNode", "AudioNode", "AudioParam",
     "Blob", "BlobPropertyBag", "DataTransfer", "DataTransferItem", "DataTransferItemList", "Document",
     "DomRectList", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList",
     "FileSystemDirectoryEntry", "FileSystemDirectoryReader", "FileSystemEntry",
     "FileSystemFileEntry", "HtmlAnchorElement", "HtmlCanvasElement",
-    "ErrorEvent", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "MessageEvent", "MouseEvent", "Node", "NodeList",
-    "Storage", "Url", "Window", "Worker", "WorkerOptions", "WorkerType",
+    "DomException", "ErrorEvent", "GainNode", "HtmlAudioElement", "HtmlElement", "HtmlInputElement", "HtmlMediaElement",
+    "KeyboardEvent", "MediaElementAudioSourceNode", "MediaError", "MessageEvent", "MouseEvent", "Node", "NodeList",
+    "Navigator", "Storage", "Url", "Window", "Worker", "WorkerOptions", "WorkerType",
 ] }
 zip.workspace = true
 

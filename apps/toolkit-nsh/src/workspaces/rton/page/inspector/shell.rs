@@ -1,23 +1,19 @@
 use nsh_core::{keymap::Keystroke, prelude::*};
 
-use crate::{
-    sheet_motion::SheetMotion,
-    ui::{Palette, island},
-};
+use crate::{sheet_motion::SheetMotion, ui::Palette};
 
 pub(super) fn overlay(
     palette: Palette,
     (width, motion): (f32, SheetMotion),
-    title: String,
+    (title, close_label): (String, String),
     open: Signal<bool>,
-    first_tab: ElementRef,
     compact_height: impl Fn() -> f32 + 'static,
     body: impl IntoElement,
-) -> Modal {
+) -> Dialog {
     let compact = width <= 720.0;
     let [left, top] = crate::shell::drawer_workspace_origin(untracked(window).width.0, width);
     let dismiss = move || open.set(false);
-    let sheet = island(palette)
+    let sheet = view()
         .bind_motion(&motion.panel)
         .test_id("rton-inspector-sheet")
         .absolute()
@@ -25,7 +21,19 @@ pub(super) fn overlay(
         .bottom_0()
         .min_h(px(0.0))
         .overflow_hidden()
-        .bg(rgba((palette.card << 8) | 0xf0))
+        .rounded(px(28.0))
+        .border_1()
+        .border_color(rgb(0xdddfe2).alpha(if palette.dark { 0.12 } else { 0.90 }))
+        .bg(rgb(palette.card).alpha(0.72 * 0.94))
+        .shadow([BoxShadow {
+            offset_x: px(if compact { 0.0 } else { -24.0 }),
+            offset_y: px(if compact { -24.0 } else { 0.0 }),
+            blur: px(70.0),
+            color: rgb(0x0a221d)
+                .alpha(if compact { 0.20 } else { 0.18 })
+                .into(),
+            ..Default::default()
+        }])
         .backdrop_blur(px(30.0))
         .backdrop_saturate(1.45)
         .style_with(move |style| {
@@ -49,6 +57,7 @@ pub(super) fn overlay(
                 .self_center()
                 .w(px(38.0))
                 .h(px(4.0))
+                .mb(px(2.0))
                 .flex_shrink_0()
                 .rounded_full()
                 .bg(rgb(palette.faint))
@@ -64,22 +73,24 @@ pub(super) fn overlay(
         ))
         .close_on_escape(true)
         .on_cancel(dismiss)
-        .on_open(move || first_tab.focus())
         .child(
             view()
                 .absolute()
                 .left(px(left))
                 .right(px(if compact { 0.0 } else { 12.0 }))
                 .top(px(top))
-                .bottom(px(12.0))
+                .bottom(px(if compact { 7.0 } else { 12.0 }))
                 .child(
                     view()
                         .bind_motion(&motion.backdrop)
                         .test_id("rton-inspector-backdrop")
                         .absolute()
                         .inset_0()
-                        .bg(rgba(0x0c1a2338))
+                        .rounded(px(16.0))
+                        .bg(rgb(0x0c1a17).alpha(0.22))
                         .backdrop_blur(px(5.0))
+                        .role(AccessibilityRole::Button)
+                        .label(close_label)
                         .focusable(false)
                         .on_press(dismiss),
                 )
@@ -95,16 +106,18 @@ pub(super) fn keep_web_focus_inside() {
 #[cfg(target_arch = "wasm32")]
 mod web {
     use wasm_bindgen::{JsCast, closure::Closure};
-    use web_sys::{Document, HtmlElement, KeyboardEvent};
+    use web_sys::{Document, Element, HtmlElement, KeyboardEvent};
 
     pub(super) struct TabScope {
         document: Document,
         listener: Closure<dyn FnMut(KeyboardEvent)>,
+        focus_style: Option<Element>,
     }
 
     impl TabScope {
         pub(super) fn install() -> Option<Self> {
-            let document = web_sys::window()?.document()?;
+            let window = web_sys::window()?;
+            let document = window.document()?;
             let target = document.clone();
             let listener = Closure::new(move |event: KeyboardEvent| {
                 if event.key() != "Tab"
@@ -165,12 +178,42 @@ mod web {
                     true,
                 )
                 .ok()?;
-            Some(Self { document, listener })
+            // After a pointer opens the old sheet, Chromium paints the
+            // programmatically focused tab. WebKit does not, even though
+            // NSH's explicit focus call happens to match its pseudo-class.
+            // Keep NSH's modality handling for keyboard focus on every host.
+            let focus_style = (|| {
+                let ua = window.navigator().user_agent().ok()?;
+                if !ua.split_ascii_whitespace().any(|token| {
+                    token.starts_with("Chrome/")
+                        || token.starts_with("Chromium/")
+                        || token.starts_with("HeadlessChrome/")
+                }) {
+                    return None;
+                }
+                let head = document.query_selector("head").ok()??;
+                let style = document.create_element("style").ok()?;
+                style.set_text_content(Some(
+                    "[data-testid='rton-inspector-tabs'] [role='tab']:focus-visible {\
+                        outline: 2px solid #33ccbb; outline-offset: 2px;\
+                    }",
+                ));
+                head.append_child(&style).ok()?;
+                Some(style)
+            })();
+            Some(Self {
+                document,
+                listener,
+                focus_style,
+            })
         }
     }
 
     impl Drop for TabScope {
         fn drop(&mut self) {
+            if let Some(style) = self.focus_style.take() {
+                style.remove();
+            }
             let _ = self.document.remove_event_listener_with_callback_and_bool(
                 "keydown",
                 self.listener.as_ref().unchecked_ref(),

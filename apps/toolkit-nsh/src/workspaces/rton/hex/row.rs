@@ -1,11 +1,13 @@
 //! Rebind the byte data and selection on recycled NSH rows, not the views.
-use nsh_core::{
-    element::{Position, Rgba},
-    prelude::*,
-};
+use nsh_core::{element::Position, prelude::*};
 use rton_editor_core::{ByteDocument, ByteRead};
 
-use super::{ASCII, CELL, Grid, Lane, MAX_COLUMNS, OFFSET, ROW, Selection, ascii, mono_text};
+use super::{
+    ASCII_GAP, CELL_HEIGHT, Grid, HEX_GAP, LANE_GAP, Lane, MAX_COLUMNS, ROW, ROW_PADDING,
+    Selection, ascii,
+    colors::{self, Highlight, Hit},
+    hex_mono,
+};
 use crate::ui::Palette;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,51 +37,63 @@ impl RowBytes {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Highlight {
-    None,
-    Selected,
-    RangeCaret,
-}
-
 /// Equality is in row-local coordinates, so moving the caret does not notify
 /// cells of unaffected rows. A context-click can move the caret within a range.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct RowSelection {
     selected: Option<(usize, usize)>,
-    range_caret: Option<usize>,
+    caret: Option<usize>,
+    block: bool,
+    focused_lane: Option<Lane>,
     pending: Option<(usize, u8)>,
 }
 
 impl RowSelection {
-    fn project(row: RowBytes, len: usize, selection: Selection, pending: Option<u8>) -> Self {
+    fn project(
+        row: RowBytes,
+        len: usize,
+        selection: Selection,
+        pending: Option<u8>,
+        focused: bool,
+    ) -> Self {
         let range = selection.range(len);
         let row_end = row.base + row.count;
         let start = range.start.max(row.base);
         let end = range.end.min(row_end);
-        let caret = selection.caret;
+        let caret = (start..end)
+            .contains(&selection.caret)
+            .then(|| selection.caret - row.base);
         Self {
             selected: (start < end).then(|| (start - row.base, end - row.base)),
-            range_caret: (range.len() > 1 && (start..end).contains(&caret))
-                .then(|| caret - row.base),
-            pending: pending.and_then(|digit| {
-                (row.base..row_end)
-                    .contains(&caret)
-                    .then(|| (caret - row.base, digit))
-            }),
+            caret,
+            block: start < end && range.len() > 1,
+            focused_lane: (focused && caret.is_some()).then_some(selection.lane),
+            pending: caret.zip(pending),
         }
     }
 
     fn highlight(self, column: usize) -> Highlight {
-        if self.range_caret == Some(column) {
-            Highlight::RangeCaret
+        if self.caret == Some(column) {
+            if self.block {
+                Highlight::RangeCaret
+            } else {
+                Highlight::Caret
+            }
         } else if self
             .selected
             .is_some_and(|(start, end)| (start..end).contains(&column))
         {
-            Highlight::Selected
+            Highlight::Block
         } else {
             Highlight::None
+        }
+    }
+
+    fn focused_lane(self, column: usize) -> Option<Lane> {
+        if self.caret == Some(column) {
+            self.focused_lane
+        } else {
+            None
         }
     }
 
@@ -95,7 +109,8 @@ struct CellState {
     byte: Memo<Option<(usize, u8)>>,
     highlight: Memo<Highlight>,
     pending: Memo<Option<u8>>,
-    found: Memo<bool>,
+    focused_lane: Memo<Option<Lane>>,
+    hit: Memo<Hit>,
 }
 
 pub(super) fn line(grid: Grid, position: Position) -> View {
@@ -112,30 +127,34 @@ pub(super) fn line(grid: Grid, position: Position) -> View {
             grid.length.get(),
             grid.cursor.get(),
             grid.pending.get(),
+            grid.focused.get(),
         )
+    });
+    // The current hit only invalidates the rows it previously or newly
+    // intersects. Ordinary hit lookup stays bound to the search answer.
+    let current = computed(move || {
+        let row = bytes.get();
+        let (start, end) = grid.current_hit.get()?;
+        let start = start.max(row.base);
+        let end = end.min(row.base + row.count);
+        (start < end).then(|| (start - row.base, end - row.base))
     });
 
     view()
+        .test_id("rton-hex-row")
         .h(px(ROW))
-        .px(px(12.0))
+        .px(px(ROW_PADDING))
         .flex_row()
         .items_center()
-        .gap(px(9.0))
+        .gap(px(LANE_GAP))
         .bg(move || {
             if position.index().is_multiple_of(2) {
                 rgba(0)
             } else {
-                rgb(Palette::current().surface)
+                rgba((Palette::current().control << 8) | 0x5c)
             }
         })
-        .child(
-            mono_text(
-                move || SharedString::from(format!("{:08X}", address.get())),
-                || rgb(Palette::current().faint),
-                11.0,
-            )
-            .w(px(OFFSET)),
-        )
+        .child(offset_button(grid, address))
         // Only a change in the number of columns changes the view structure.
         .child(dynamic(move || {
             let columns = grid.columns.get();
@@ -147,22 +166,84 @@ pub(super) fn line(grid: Grid, position: Position) -> View {
                     byte,
                     highlight: computed(move || selection.get().highlight(column)),
                     pending: computed(move || selection.get().digit(column)),
-                    found: computed(move || {
-                        byte.get()
+                    focused_lane: computed(move || selection.get().focused_lane(column)),
+                    hit: computed(move || {
+                        if current.get().is_some_and(|(l, r)| (l..r).contains(&column)) {
+                            Hit::Current
+                        } else if byte
+                            .get()
                             .is_some_and(|(offset, _)| grid.find.contains(offset))
+                        {
+                            Hit::Match
+                        } else {
+                            Hit::None
+                        }
                     }),
                 };
-                hex.push(cell(grid, state, Lane::Hex));
-                ascii.push(cell(grid, state, Lane::Ascii));
+                hex.push(cell(grid, state, Lane::Hex, column));
+                ascii.push(cell(grid, state, Lane::Ascii, column));
             }
             [
-                view().flex_row().children(hex),
-                view().flex_row().children(ascii),
+                view()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .gap(px(HEX_GAP))
+                    .children(hex),
+                view()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .gap(px(ASCII_GAP))
+                    .children(ascii),
             ]
         }))
 }
 
-fn cell(grid: Grid, state: CellState, lane: Lane) -> View {
+fn offset_button(grid: Grid, address: Memo<usize>) -> View {
+    let title = move || {
+        SharedString::from(format!(
+            "{:0width$X}",
+            address.get(),
+            width = grid.digits.get()
+        ))
+    };
+    view()
+        .test_id("rton-hex-row-offset")
+        .role(AccessibilityRole::Button)
+        .label(move || SharedString::from(format!("Offset {}", title())))
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .w(move || px(grid.offset_width()))
+        .h(px(CELL_HEIGHT))
+        .flex_shrink_0()
+        .justify_center()
+        .border_1()
+        .border_color(rgba(0))
+        .rounded(px(4.0))
+        .group()
+        .hover(|style| {
+            style
+                .border_color(|| colors::strong_border(Palette::current()))
+                .bg(|| rgb(colors::surface_raised(Palette::current())))
+        })
+        .focus_visible(|style| {
+            style
+                .border_color(|| colors::strong_border(Palette::current()))
+                .bg(|| rgb(colors::surface_raised(Palette::current())))
+        })
+        .on_press(move || {
+            if !grid.menu.dismiss(grid.focus) {
+                grid.go(address.get_untracked(), Lane::Hex, false, false);
+                grid.focus.focus();
+            }
+        })
+        .child(
+            hex_mono(title, || rgb(Palette::current().faint))
+                .text_right()
+                .group_hover(|style| style.text_color(|| rgb(Palette::current().accent_text))),
+        )
+}
+
+fn cell(grid: Grid, state: CellState, lane: Lane, column: usize) -> View {
     let valid = computed(move || state.byte.get().is_some());
     let title = computed(move || {
         state
@@ -178,10 +259,23 @@ fn cell(grid: Grid, state: CellState, lane: Lane) -> View {
         if lane == Lane::Hex
             && let Some(digit) = state.pending.get()
         {
-            return SharedString::from(format!("{digit:X}_"));
+            return SharedString::from(format!("{digit:X}"));
         }
         title.get()
     };
+    let focused = move || state.focused_lane.get() == Some(lane);
+    let cell_paint = move |hovered| {
+        colors::cell(
+            Palette::current(),
+            lane,
+            state.highlight.get(),
+            state.hit.get(),
+            focused(),
+            hovered && valid.get(),
+        )
+    };
+    let paint = computed(move || cell_paint(false));
+    let hover = computed(move || cell_paint(true));
 
     view()
         .role(AccessibilityRole::Button)
@@ -206,34 +300,34 @@ fn cell(grid: Grid, state: CellState, lane: Lane) -> View {
         } else {
             "rton-ascii-byte"
         })
-        .w(px(if lane == Lane::Hex { CELL } else { ASCII }))
-        .h(px(20.0))
-        .rounded(px(3.0))
+        .w(px(grid.cell_width(lane, column)))
+        .h(px(CELL_HEIGHT))
+        .rounded(px(if lane == Lane::Hex { 4.0 } else { 3.0 }))
         .flex_shrink_0()
-        .bg(move || background(state, lane, false))
-        .hover(move |style| style.bg(move || background(state, lane, true)))
+        .group()
+        .bg(move || paint.get().fill)
+        .hover(move |style| style.bg(move || hover.get().fill))
+        .style_when(
+            move || focused() && state.hit.get() == Hit::None,
+            |style| style.outline(px(2.0)),
+        )
+        .outline_offset(px(1.0))
+        .outline_color(|| colors::focus_ring(Palette::current()))
         .when(lane == Lane::Hex, |cell| {
-            cell.inset_ring(move || {
-                px(if state.highlight.get() == Highlight::RangeCaret {
-                    1.0
-                } else {
-                    0.0
+            cell.border_1()
+                .border_color(move || paint.get().edge)
+                .hover(move |style| {
+                    style
+                        .bg(move || hover.get().fill)
+                        .border_color(move || hover.get().edge)
                 })
-            })
-            .inset_ring_color(|| {
-                let palette = Palette::current();
-                rgb(if palette.dark {
-                    palette.accent
-                } else {
-                    palette.accent_text
-                })
-            })
         })
         // A recycled cell resolves the offset at activation, not at creation.
         .on_press_down(move |event: &PressEvent| {
             if let Some((offset, _)) = state.byte.get_untracked()
                 && !grid.menu.dismiss(grid.focus)
             {
+                grid.pointer_selecting.set(true);
                 grid.go(offset, lane, event.modifiers.shift, false);
                 grid.focus.focus();
             }
@@ -250,7 +344,10 @@ fn cell(grid: Grid, state: CellState, lane: Lane) -> View {
             }
         })
         .on_mouse_enter(move |event: &MouseEvent| {
-            if event.pressed_button == Some(MouseButton::Left)
+            // A splitter/scrollbar drag may cross these cells. Only a
+            // primary press that was accepted by a byte extends the range.
+            if grid.pointer_selecting.get_untracked()
+                && event.pressed_button == Some(MouseButton::Left)
                 && let Some((offset, _)) = state.byte.get_untracked()
             {
                 grid.go(offset, lane, true, false);
@@ -263,43 +360,10 @@ fn cell(grid: Grid, state: CellState, lane: Lane) -> View {
                 grid.menu.show(grid, offset, lane, event.page_position);
             }
         })
-        .child(mono_text(
-            caption,
-            move || foreground(state.highlight.get(), lane),
-            12.0,
-        ))
-}
-
-fn background(state: CellState, lane: Lane, hovered: bool) -> Rgba {
-    let palette = Palette::current();
-    match state.highlight.get() {
-        Highlight::RangeCaret => rgb(if palette.dark {
-            palette.control
-        } else {
-            palette.card
-        })
-        .blend(rgb(palette.accent).alpha(if lane == Lane::Hex { 0.30 } else { 0.34 })),
-        Highlight::Selected => rgb(palette.accent_soft),
-        Highlight::None if hovered && state.byte.get().is_some() => rgb(palette.control_hover),
-        Highlight::None if state.found.get() => rgba((palette.warning << 8) | 0x30),
-        Highlight::None => rgba(0),
-    }
-}
-
-fn foreground(highlight: Highlight, lane: Lane) -> Rgba {
-    let palette = Palette::current();
-    if highlight == Highlight::None {
-        rgb(if lane == Lane::Hex {
-            palette.ink
-        } else {
-            palette.muted
-        })
-    } else if palette.dark {
-        rgb(palette.accent_text)
-    } else {
-        // Darken the original light-theme teal for small glyphs on mint.
-        rgb(palette.accent_text).blend(rgb(palette.ink).alpha(0.25))
-    }
+        .child(
+            hex_mono(caption, move || paint.get().ink)
+                .group_hover(move |style| style.text_color(move || hover.get().ink)),
+        )
 }
 
 #[cfg(test)]
@@ -327,23 +391,25 @@ mod tests {
                 document.len(),
                 selection,
                 digit,
+                true,
             )
         };
         let range = Selection::new(5, 2, Lane::Hex);
         let left = project(0, range, Some(0xd));
         assert_eq!(left.highlight(1), Highlight::None);
         assert_eq!(left.highlight(2), Highlight::RangeCaret);
-        assert_eq!(left.highlight(3), Highlight::Selected);
+        assert_eq!(left.highlight(3), Highlight::Block);
         assert_eq!(left.digit(2), Some(0xd));
+        assert!(left.focused_lane(2) == Some(Lane::Hex));
         let moved = range.context_target(4, Lane::Ascii, document.len());
         let right = project(1, moved, None);
         assert_eq!(right.highlight(0), Highlight::RangeCaret);
-        assert_eq!(right.highlight(1), Highlight::Selected);
+        assert_eq!(right.highlight(1), Highlight::Block);
         assert_eq!(right.highlight(2), Highlight::None);
         assert_eq!(project(2, range, Some(0xd)), project(2, moved, None));
         assert_eq!(project(2, moved, None), RowSelection::default());
         let last = project(2, Selection::new(99, 101, Lane::Ascii), None);
-        assert_eq!(last.highlight(1), Highlight::Selected);
+        assert_eq!(last.highlight(1), Highlight::Block);
         assert_eq!(last.highlight(2), Highlight::None);
     }
 }

@@ -71,7 +71,7 @@ async function controls(page) {
     await (await pending).setFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
     const list = id('rton-files');
     await list.getByRole('button', { name, exact: true }).click();
-    await id('rton-close-files').click();
+    await page.keyboard.press('Escape');
     await list.waitFor({ state: 'hidden' });
     await tab(name).waitFor();
   };
@@ -119,9 +119,9 @@ async function controls(page) {
     const sheet = await openInspector();
     const properties = sheet.getByTestId('rton-inspector-properties');
     await properties.getByTestId('rton-inspector-property-input').filter({ hasText: new RegExp(`^${clear} B$`) }).waitFor();
-    await properties.getByTestId('rton-inspector-property-output').filter({ hasText:
-      new RegExp(`^${wrapped} B · ${encoding} · Encrypted RTON$`),
-    }).waitFor();
+    const output = `${wrapped} B · ${encoding} · Encrypted RTON`;
+    await properties.getByTestId('rton-inspector-property-output')
+      .and(properties.locator(`[aria-label=${JSON.stringify(output)}]`)).waitFor();
     await sheet.getByTestId('rton-close-index').click();
     await sheet.waitFor({ state: 'hidden' });
   };
@@ -129,7 +129,7 @@ async function controls(page) {
     const sheet = await openInspector();
     await sheet.getByTestId('rton-inspector-index-tab').click();
     const panel = id('rton-index-panel');
-    await panel.getByTestId('rton-index-count').waitFor();
+    await panel.getByRole('textbox', { name: 'Search', exact: true, disabled: false }).waitFor();
     const search = panel.getByRole('textbox', { name: 'Search', exact: true });
     await search.fill(marker);
     const hit = panel.getByRole('button', { name: '$.marker', exact: true });
@@ -137,7 +137,8 @@ async function controls(page) {
     assert.ok(await search.evaluate(node => node === document.activeElement), 'opening Index does not retake focus from the encrypted search');
     await hit.click();
     const address = offset.toString(16).padStart(8, '0').toUpperCase();
-    await id('rton-hex-status').filter({ hasText: new RegExp(`${address} · ${hexValue(tag)}`) }).waitFor();
+    await id('rton-hex-summary-offset').filter({ hasText: `Offset ${address}` }).waitFor();
+    await id('rton-hex-summary-value').filter({ hasText: `Value 0x${hexValue(tag)}` }).waitFor();
     await byte(offset).waitFor();
     assert.ok(await sheet.isVisible(), 'encrypted Hex jump leaves Inspector open');
     assert.ok(await hit.evaluate(node => node === document.activeElement), 'focus stays on the selected encrypted result');

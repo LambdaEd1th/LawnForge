@@ -200,13 +200,44 @@ async function exercise(page, engine) {
   };
   const close = async (kind, escape = false) => {
     if (escape) await page.keyboard.press('Escape');
-    else await id(`pam-${kind}-close`).click();
+    else {
+      const backdrop = id(`pam-${kind}-close`);
+      const { width } = await backdrop.boundingBox();
+      // Use the exposed top corner opposite the sheet, also accessible
+      // above a tall compact sheet. The old UI has no in-header X.
+      await backdrop.click({ position: { x: kind === 'images' ? width - 6 : 6, y: 6 } });
+    }
     await sheet(kind).waitFor({ state: 'hidden' });
     await page.waitForFunction(id => {
       const target = document.querySelector(`[data-testid="${id}"]`);
       return target === document.activeElement || target?.contains(document.activeElement);
     }, `pam-${kind}-open`);
     await closeDrawer();
+  };
+  const resourceGeometry = async (kind, compact) => {
+    const panel = sheet(kind);
+    // The legacy entrance scales the whole sheet. Compare settled boxes,
+    // not fractional pixels partway through that animation.
+    await page.waitForFunction(kind => {
+      const p = document.querySelector(`[data-testid="pam-${kind}-sheet"]`);
+      return p && Math.abs(p.getBoundingClientRect().width - p.offsetWidth) < 0.01;
+    }, kind);
+    const [frame, track, a, b, lastAction] = await Promise.all([
+      panel, id(`pam-${kind}-list`), rows(kind).nth(0), rows(kind).nth(1),
+      id(kind === 'images' ? 'pam-images-select-none' : 'pam-sprites-default'),
+    ].map(node => node.boundingBox()));
+    const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 0.1,
+      `${label}: expected ${expected}px, got ${actual}px`);
+    near(a.height, 48, 'resource row');
+    near(b.y - a.y, 48, 'virtual slot pitch');
+    near(track.width - a.width, 3, 'right inset before the scrollbar');
+    near(lastAction.height, 30, 'bulk action');
+    assert.ok(Math.abs(frame.x + frame.width - 18 - lastAction.x - lastAction.width) <= 1,
+      'bulk actions anchor at the trailing edge');
+    if (compact) near(lastAction.width, 36, 'compact icon button');
+    const alpha = await panel.evaluate(node => Number(getComputedStyle(node).backgroundColor.match(/,\s*([\d.]+)\)$/)?.[1]));
+    assert.ok(Math.abs(alpha - 0.678) < 0.01, `Dioxus sheet glass opacity: ${alpha}`);
+    assert.equal(await panel.getByTestId(`pam-${kind}-close`).count(), 0);
   };
   const checkVisible = async (toggle, checked) => {
     await toggle.and(page.locator(`[aria-checked="${checked}"]`)).waitFor();
@@ -230,6 +261,7 @@ async function exercise(page, engine) {
   for (const kind of ['images', 'sprites']) {
     await open(kind);
     assert.equal(await rows(kind).count(), 0, 'a blank workspace can open an empty resource sheet');
+    await keyboardStaysIn(kind);
     await close(kind, true);
   }
   const doc = Buffer.from(JSON.stringify(fixture));
@@ -252,6 +284,7 @@ async function exercise(page, engine) {
   // Image names are shown normalized, but the filter matches the raw wire name.
   await open('images');
   await keyboardStaysIn('images');
+  await resourceGeometry('images', false);
   assert.ok((await sheet('images').boundingBox()).x < 1440 / 2);
   await id('pam-image-row-0').getByText('red_tile', { exact: true }).waitFor();
   await id('pam-image-row-0').getByText(/6\s*[x×]\s*6/).waitFor();
@@ -299,6 +332,7 @@ async function exercise(page, engine) {
   // the custom layer's original hidden state, not simply Select all.
   await open('sprites');
   const wideSprite = await sheet('sprites').boundingBox();
+  await resourceGeometry('sprites', false);
   assert.ok(wideSprite.x + wideSprite.width / 2 > 1440 / 2);
   await id('pam-sprite-row-main').getByText('MainSprite', { exact: true }).waitFor();
   await id('pam-sprite-row-1').getByText('2f', { exact: true }).waitFor();
@@ -390,6 +424,7 @@ async function exercise(page, engine) {
   await checkVisible(imageToggle(0), false);
   await imagesFilter.fill('');
   await id('pam-image-row-2').waitFor();
+  await resourceGeometry('images', true);
   await page.waitForFunction(() => Math.round(document.querySelector('[data-testid="pam-images-sheet"]')
     ?.getBoundingClientRect().height) === 285, null);
   assert.ok((await sheet('images').boundingBox()).height > compact.height,
@@ -401,7 +436,7 @@ async function exercise(page, engine) {
   assert.deepEqual(await stage.boundingBox(), before);
   await keyboardStaysIn('sprites');
   await snapshot('sprites-compact');
-  await close('sprites', true);
+  await close('sprites');
 }
 
 async function check(engine, launchOptions) {

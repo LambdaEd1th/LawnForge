@@ -3,7 +3,7 @@
   "id": "io.github.lambdaed1th.pvz-toolkit",
   "version": "0.2.0",
   "build": 1,
-  "nsh": "=0.7.0",
+  "nsh": "=0.11.0",
   "rust": ".",
   "root": "App",
   "window": { "defaultSize": { "width": 1440, "height": 900 } },

@@ -3,10 +3,10 @@ use nsh_core::prelude::*;
 use pam_editor_core::{FrameInfo, SpriteKey};
 use pam_tool::model::{EditorTab, Locale, active_sprite_mut};
 
-use super::{CHEVRON_DOWN, CHEVRON_RIGHT};
+use super::{command_style::hit_target, inspector_action, section_heading};
 use crate::{
     i18n::pam as tr,
-    ui::{Palette, button, icon, label},
+    ui::{Palette, label},
     workspaces::pam::workspace::PamWorkspace,
 };
 
@@ -30,7 +30,12 @@ impl FrameTarget {
     }
 }
 
-pub(super) fn section(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoElement {
+pub(super) fn section(
+    state: PamWorkspace,
+    palette: Palette,
+    locale: Locale,
+    inset: f32,
+) -> impl IntoElement {
     let target = computed(move || {
         let tab = state.active.get()?;
         let frame = tab.frame.get();
@@ -43,31 +48,8 @@ pub(super) fn section(state: PamWorkspace, palette: Palette, locale: Locale) -> 
             let title = tr(locale, "frame_source");
             collapsible()
                 .open(open)
-                .px(px(14.0))
-                .border_b_1()
-                .border_color(rgb(palette.border))
-                .child(
-                    button(title.clone(), move || open.update(|open| *open = !*open))
-                        .test_id("pam-frame-source-toggle")
-                        .justify_start()
-                        .h(px(39.0))
-                        .accessibility_state(move || AccessibilityState {
-                            expanded: Some(open.get()),
-                            ..Default::default()
-                        })
-                        .child(dynamic(move || {
-                            icon(
-                                if open.get() {
-                                    CHEVRON_DOWN
-                                } else {
-                                    CHEVRON_RIGHT
-                                },
-                                palette.muted,
-                                10.0,
-                            )
-                        }))
-                        .child(label(title, 11.0, 650, palette.ink)),
-                )
+                .px(px(inset))
+                .child(section_heading(palette, title, open).test_id("pam-frame-source-toggle"))
                 .content(each(
                     move || target.get().into_iter().collect::<Vec<_>>(),
                     |selection| *selection,
@@ -105,12 +87,9 @@ fn editor(
         .min_w(px(0.0))
         .gap(px(8.0))
         .pb(px(12.0))
-        .child(label(
-            tr(locale, "frame_source_hint"),
-            10.0,
-            500,
-            palette.muted,
-        ))
+        .child(
+            label(tr(locale, "frame_source_hint"), 10.0, 400, palette.faint).line_height(px(16.0)),
+        )
         .child(
             input()
                 .label(tr(locale, "frame_source"))
@@ -122,13 +101,14 @@ fn editor(
                 .h(px(210.0))
                 .min_w(px(0.0))
                 .p(px(8.0))
-                .rounded(px(9.0))
+                .rounded(px(12.0))
                 .border_1()
-                .border_color(rgb(palette.border))
+                .border_color(rgb(palette.faint))
                 .bg(rgb(palette.card))
                 .text_color(rgb(palette.ink))
                 .caret_color(rgb(palette.accent_text))
-                .font_family("monospace")
+                .font_family("ui-monospace, SFMono-Regular, monospace")
+                .line_height(px(16.0))
                 .text_size(px(10.0))
                 .on_focus(move || {
                     if state.playing.get_untracked() {
@@ -146,37 +126,33 @@ fn editor(
             })
         }))
         .child(
-            button(apply.clone(), move || {
-                if state.busy.get_untracked() || target.get_untracked() != Some(selection) {
-                    return;
-                }
-                match draft.with_untracked(|source| serde_json::from_str::<FrameInfo>(source)) {
-                    Err(failure) => {
-                        let message = failure.to_string();
-                        state.status.set(Some((message.clone(), true)));
-                        error.set(Some(message));
+            hit_target(
+                inspector_action(palette, apply, move || {
+                    if state.busy.get_untracked() || target.get_untracked() != Some(selection) {
+                        return;
                     }
-                    Ok(frame) => {
-                        clear_error(state, error);
-                        state.edit(move |model| {
-                            let result = apply_frame(model, selection, frame);
-                            if let Err(message) = &result {
-                                error.set(Some(message.clone()));
-                            }
-                            result
-                        });
+                    match draft.with_untracked(|source| serde_json::from_str::<FrameInfo>(source)) {
+                        Err(failure) => {
+                            let message = failure.to_string();
+                            state.status.set(Some((message.clone(), true)));
+                            error.set(Some(message));
+                        }
+                        Ok(frame) => {
+                            clear_error(state, error);
+                            state.edit(move |model| {
+                                let result = apply_frame(model, selection, frame);
+                                if let Err(message) = &result {
+                                    error.set(Some(message.clone()));
+                                }
+                                result
+                            });
+                        }
                     }
-                }
-            })
-            .test_id("pam-apply-frame-source")
-            .disabled(move || state.busy.get())
-            .h(px(32.0))
-            .px(px(9.0))
-            .rounded(px(9.0))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.accent_soft))
-            .child(label(apply, 11.0, 650, palette.accent_text)),
+                })
+                .test_id("pam-apply-frame-source")
+                .disabled(move || state.busy.get()),
+            )
+            .self_start(),
         )
 }
 

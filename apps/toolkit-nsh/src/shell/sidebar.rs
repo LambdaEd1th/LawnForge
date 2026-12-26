@@ -10,7 +10,7 @@ use crate::{
     navigation::AppRoute,
     settings,
     tool_registry::TOOLS,
-    ui::{Palette, appearance_motion},
+    ui::{Palette, animated_presence, appearance_motion, island},
 };
 
 pub(super) const DOCKED_WIDTH: f32 = 256.0;
@@ -60,12 +60,12 @@ impl Focus {
             self.dismiss(shell);
             return;
         }
-        shell.sidebar.set(Some(!open));
+        shell.sidebar.set(!open);
         if !open && compact {
             let offset = self.offset.get_untracked();
             self.owner.run(|| {
                 after_answer(move || {
-                    if shell.sidebar.get_untracked() == Some(true) {
+                    if shell.sidebar.get_untracked() {
                         self.rows[0].focus();
                         // Web/native focusing a pressable can scroll it into view,
                         // but opening the list keeps the user's previous scroll.
@@ -79,7 +79,7 @@ impl Focus {
     }
 
     pub(super) fn dismiss(self, shell: Shell) {
-        shell.sidebar.set(Some(false));
+        shell.sidebar.set(false);
         self.restore(shell);
     }
 
@@ -95,7 +95,7 @@ impl Focus {
     fn restore(self, shell: Shell) {
         self.owner.run(|| {
             after_answer(move || {
-                if shell.sidebar.get_untracked() == Some(false) {
+                if !shell.sidebar.get_untracked() {
                     self.trigger.focus();
                 }
             });
@@ -145,7 +145,7 @@ pub(super) fn backdrop(
 ) -> View {
     let focus = shell.nav_focus;
     let active = computed(move || open.get() && compact.get());
-    let visible = signal(active.get_untracked());
+    let visible = animated_presence(move || active.get(), || true);
     let opacity = animated_value(if active.get_untracked() { 1.0 } else { 0.0 });
     let previous = stored(active.get_untracked());
     effect(move || {
@@ -153,9 +153,7 @@ pub(super) fn backdrop(
         let changed = previous.replace(show) != show;
         if reduce_motion() {
             opacity.set(if show { 1.0 } else { 0.0 });
-            visible.set(show);
         } else if changed {
-            visible.set(true);
             let end = opacity.timing(if show { 1.0 } else { 0.0 }, BACKDROP_MS, Easing::EASE);
             if !show {
                 drop(spawn(async move {
@@ -224,7 +222,7 @@ pub(super) fn panel(
         }
     });
     let shown = open.get_untracked();
-    let visible = signal(shown);
+    let visible = animated_presence(move || open.get(), || true);
     let previous = stored(shown);
     let slide = animated_value(if shown { 0.0 } else { 1.0 });
     let opacity = animated_value(if shown { 1.0 } else { 0.0 });
@@ -239,9 +237,7 @@ pub(super) fn panel(
         if reduce_motion() {
             slide.set(x);
             opacity.set(alpha);
-            visible.set(show);
         } else if changed {
-            visible.set(true);
             let [x1, y1, x2, y2] = SLIDE_CURVE;
             let end = slide.timing(x, SLIDE_MS, Easing::Bezier(x1, y1, x2, y2));
             drop(opacity.timing(alpha, FADE_MS, Easing::EASE));
@@ -254,7 +250,7 @@ pub(super) fn panel(
             }
         }
     });
-    let panel = view()
+    let panel = island()
         .test_id("toolkit-sidebar")
         .element_ref(&focus.sidebar)
         .role(AccessibilityRole::Navigation)
@@ -279,16 +275,9 @@ pub(super) fn panel(
         .w(move || px(rail_width.get()))
         .min_h(px(0.0))
         .overflow_hidden()
-        .rounded(px(28.0))
         .px(px(10.0))
         .pt(px(14.0))
         .pb(px(11.0))
-        .border_1()
-        .border_color(|| rgb(Palette::current().border))
-        .bg(|| rgba((Palette::current().card << 8) | 0xc2))
-        .backdrop_blur(px(20.0))
-        .backdrop_saturate(1.7)
-        .shadow_sm()
         .capture_keys(move || {
             if open.get() && compact.get() && !shell.settings.visible.get() {
                 keys.clone()
@@ -334,7 +323,7 @@ fn group(shell: Shell, key: &'static str) -> View {
             700,
             || rgb(Palette::current().faint),
         )
-        .line_height(px(16.5))
+        .line_height(px(13.0))
         .letter_spacing(px(1.32))
         .px(px(12.0))
         .pb(px(6.0)),
@@ -377,6 +366,7 @@ fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize) -> Vie
     let title = move || SharedString::from(route_label(route, &I18n::new(shell.locale.get())));
     view()
         .test_id(&format!("toolkit-nav-{slug}"))
+        .group_named("nav-row")
         .element_ref(&focus.rows[index])
         .role(AccessibilityRole::Button)
         .label(title)
@@ -406,6 +396,10 @@ fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize) -> Vie
         .rounded(px(12.0))
         .px(px(10.0))
         .bg(background)
+        .transition()
+        .duration(160.0)
+        .ease_bezier(0.25, 0.1, 0.25, 1.0)
+        .style_when(reduce_motion, |s| s.transition_none())
         .hover(move |style| {
             style.bg(move || {
                 if active() {
@@ -421,10 +415,14 @@ fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize) -> Vie
                 .outline_color(|| rgb(Palette::current().accent))
                 .outline_offset(px(-2.0))
         })
-        .active(|style| style.opacity(0.85))
+        .active(|style| style.scale(0.985))
         .child(
             chrome_text(glyph, glyph_size, 700, color)
-                .font_family("monospace")
+                .font_family(if route == AppRoute::Rton {
+                    "monospace"
+                } else {
+                    "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+                })
                 .w(px(28.0))
                 .flex_shrink_0()
                 .text_center()
@@ -432,6 +430,19 @@ fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize) -> Vie
         )
         .child(
             chrome_text(title, 12.0, 600, color)
+                .transition_colors()
+                .duration(160.0)
+                .ease_bezier(0.25, 0.1, 0.25, 1.0)
+                .style_when(reduce_motion, |s| s.transition_none())
+                .group_hover_named("nav-row", move |s| {
+                    s.text_color(move || {
+                        if active() {
+                            color()
+                        } else {
+                            rgb(Palette::current().ink)
+                        }
+                    })
+                })
                 .flex_1()
                 .number_of_lines(1),
         )
@@ -455,13 +466,14 @@ fn exp_badge() -> View {
         .test_id("toolkit-nav-experimental")
         .rounded_full()
         .border_1()
-        .border_color(|| rgba((Palette::current().warning << 8) | 0x50))
+        .border_color(|| rgb(if dark() { 0x6d5c30 } else { 0xc1b69e }))
         .bg(|| rgba((Palette::current().warning << 8) | 0x14))
         .px(px(5.0))
         .py(px(3.0))
         .flex_shrink_0()
         .child(
             chrome_text("EXP", 7.0, 850, || rgb(Palette::current().warning))
+                .line_height(px(8.0))
                 .letter_spacing(px(0.42)),
         )
 }

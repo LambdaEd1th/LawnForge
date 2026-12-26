@@ -13,7 +13,7 @@ use newton_tool::model::{
     remove_record,
 };
 use nsh_core::{
-    element::{Stored, create_root, stored},
+    element::{LinkedSignal, Stored, create_root, linked_signal, stored},
     prelude::*,
 };
 use toolkit_handoff::ToolFile;
@@ -412,7 +412,7 @@ pub(super) struct Workspace {
     pub tabs: Signal<Vec<Tab>>,
     pub active: Signal<Option<Tab>>,
     pub discard: Signal<Option<Tab>>,
-    pub export_menu: Signal<bool>,
+    pub export_menu: LinkedSignal<bool>,
     owner: Owner,
     next: Signal<u64>,
 }
@@ -420,6 +420,7 @@ pub(super) struct Workspace {
 impl Workspace {
     pub fn new() -> Self {
         let tabs = signal(Vec::<Tab>::new());
+        let drawer = ToolDrawer::new();
         cleanup(move || {
             for tab in tabs.get_untracked() {
                 tab.owner.dispose();
@@ -427,11 +428,14 @@ impl Workspace {
         });
         Self {
             io: FileIo::new(),
-            drawer: ToolDrawer::new(),
+            drawer,
             tabs,
             active: signal(None),
             discard: signal(None),
-            export_menu: signal(false),
+            export_menu: linked_signal(move || {
+                drawer.open.get();
+                false
+            }),
             owner: Owner::current(),
             next: signal(1),
         }

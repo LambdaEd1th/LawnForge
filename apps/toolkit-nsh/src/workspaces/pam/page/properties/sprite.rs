@@ -7,7 +7,12 @@ use super::{
     property_field, tr,
 };
 
-pub(super) fn section(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoElement {
+pub(super) fn section(
+    state: PamWorkspace,
+    palette: Palette,
+    locale: Locale,
+    inset: f32,
+) -> impl IntoElement {
     let target = computed(move || {
         state.active.get().and_then(|tab| {
             tab.model.with(|model| {
@@ -23,9 +28,9 @@ pub(super) fn section(state: PamWorkspace, palette: Palette, locale: Locale) -> 
             let add = tr(locale, "add_sprite");
             properties_section(
                 palette,
+                inset,
                 tr(locale, "sprite_settings"),
                 view()
-                    .gap(px(8.0))
                     .child(dynamic(move || {
                         target.get().and_then(|(tab, key, named)| {
                             named.then(|| named_fields(state, palette, locale, tab, key))
@@ -34,13 +39,21 @@ pub(super) fn section(state: PamWorkspace, palette: Palette, locale: Locale) -> 
                     .child(
                         button(add.clone(), move || state.add_sprite())
                             .test_id("pam-add-sprite")
-                            .h(px(22.0))
+                            .group_named("pam-add-sprite")
+                            .self_start()
+                            .mt(px(10.0))
+                            .mb(px(3.0))
+                            .h(px(12.0))
                             .gap(px(5.0))
                             .justify_start()
                             .disabled(move || state.busy.get())
-                            .hover(|style| style.opacity(0.8))
+                            .active(|style| style.opacity(1.0))
                             .child(icon(PLUS, palette.accent_text, 12.0))
-                            .child(label(add, 10.0, 560, palette.accent_text)),
+                            .child(
+                                label(add, 10.0, 400, palette.accent_text)
+                                    .line_height(px(12.0))
+                                    .group_hover_named("pam-add-sprite", |s| s.underline()),
+                            ),
                     ),
             )
         },
@@ -62,7 +75,7 @@ fn named_fields(
     let fps = tr(locale, "sprite_fps");
     view()
         .flex_row()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(property_field(
             palette,
             name.clone(),

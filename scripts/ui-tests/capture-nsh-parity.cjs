@@ -4,6 +4,7 @@
 // NSH_TEST_BROWSER can limit a run to chromium or webkit.
 // NSH_PARITY_FIXTURES adds loaded views from build-nsh-fixtures.sh.
 // NSH_PARITY_LAYOUT can limit captures to a single theme/viewport pair.
+// NSH_PARITY_LOCALE selects the English (default) or Simplified Chinese shell.
 // NSH_PARITY_DRAWER_RATIO seeds the same saved handle position in both apps.
 // From scripts/ui-tests with Playwright and its browsers installed:
 // LEGACY_UI_TEST_URL=http://127.0.0.1:8181/ \
@@ -17,6 +18,11 @@ const { loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.
 
 const drawerRatioKey = 'ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1';
 const drawerRatio = process.env.NSH_PARITY_DRAWER_RATIO;
+const locale = process.env.NSH_PARITY_LOCALE || 'en-US';
+assert.ok(['en-US', 'zh-CN'].includes(locale), 'NSH_PARITY_LOCALE must be en-US or zh-CN');
+const labels = locale === 'zh-CN'
+  ? { libraries: '格式库', about: '关于', logs: '日志', closeMenu: '关闭菜单' }
+  : { libraries: 'Libraries', about: 'About', logs: 'Logs', closeMenu: 'Close menu' };
 
 const tools = [
   ['rsb', 'RSB Archive'],
@@ -26,13 +32,15 @@ const tools = [
   ['smf', 'SMF Container'],
   ['compiled-text', 'Compiled Text'],
   ['crypt-data', 'Crypt-Data'],
-  ['rton', 'RTON Editor'],
   ['pam', 'PAM Editor'],
   ['particle', 'Particle Editor'],
   ['reanim', 'REANIM Editor'],
   ['wem', 'WEM Audio'],
   ['bnk', 'BNK Archive'],
   ['newton', 'NEWTON Manifest'],
+  // Loading the legacy RTON stylesheet changes the document's inherited
+  // line-height. Capture it last so other tools keep their first-open layout.
+  ['rton', 'RTON Editor'],
 ];
 
 const layouts = [
@@ -49,7 +57,7 @@ function required(name) {
 
 async function record(browser, url, app, { name, viewport, colorScheme }, output, fixtures) {
   const context = await browser.newContext({
-    viewport, colorScheme, locale: 'en-US', deviceScaleFactor: 1, reducedMotion: 'reduce',
+    viewport, colorScheme, locale, deviceScaleFactor: 1, reducedMotion: 'reduce',
   });
   const errors = [];
   const failedAssets = [];
@@ -60,11 +68,11 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
     // profile images or other third-party network dependencies.
     await context.route('**/*', route => new URL(route.request().url()).origin === url.origin
       ? route.continue() : route.abort());
-    await context.addInitScript(({ appearance, drawerRatio, drawerRatioKey }) => {
-      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
+    await context.addInitScript(({ appearance, locale, drawerRatio, drawerRatioKey }) => {
+      localStorage.setItem('ed1ths-pvz-toolkit-locale', locale);
       localStorage.setItem('ed1ths-pvz-toolkit-appearance', appearance);
       if (drawerRatio !== undefined) localStorage.setItem(drawerRatioKey, drawerRatio);
-    }, { appearance: colorScheme, drawerRatio, drawerRatioKey });
+    }, { appearance: colorScheme, locale, drawerRatio, drawerRatioKey });
     const page = await context.newPage();
     page.on('pageerror', error => errors.push({ state: activeState, message: error.message }));
     const recordAssetFailure = (request, error) => {
@@ -140,6 +148,22 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
     await sidebar.waitFor();
     for (const [slug, label] of tools) assert.equal(await sideButton(slug, label).count(), 1, label);
     await shot('navigation');
+    // Capture the shell before any tool stylesheets or fixture logs are loaded.
+    await navigate(null, labels.libraries);
+    await shot('libraries');
+    await navigate(null, labels.about);
+    await shot('about');
+
+    await (legacy ? page.locator('.tk-settings-button') : id('toolkit-settings-open')).click();
+    const settings = legacy ? page.locator('.tk-settings-panel') : id('toolkit-settings');
+    await settings.waitFor();
+    await shot('settings');
+    await settings.getByRole('tab', { name: labels.logs, exact: true }).click();
+    await (legacy ? page.locator('.tk-settings-log-viewer') : id('toolkit-log-viewer')).waitFor();
+    await shot('logs');
+    await page.keyboard.press('Escape');
+    await settings.waitFor({ state: 'hidden' });
+
     for (const [slug, label] of tools) {
       await navigate(slug, label);
       if (legacy) await page.locator('.tk-tool-slot--active').waitFor();
@@ -149,27 +173,31 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
           return workspace && getComputedStyle(workspace).display === 'grid';
         });
       }
+      if (legacy && slug === 'rton') {
+        // Multiple legacy stylesheets set the initial icon size. A mounted
+        // editor alone does not mean the final component styles have loaded.
+        await page.waitForFunction(() =>
+          document.querySelector('.tk-tool-slot--active .empty-editor-icon')?.offsetWidth === 56);
+      }
+      if (slug === 'pam') {
+        // Before the first resize the 300x150 canvas shows the CSS fallback,
+        // which uses different tiles than the rendered preview.
+        await page.waitForFunction(legacy => {
+          const canvas = document.querySelector(legacy ? '.tk-tool-slot--active .pam-stage-canvas'
+            : 'canvas[data-testid="pam-empty-checkerboard"], [data-testid="pam-empty-checkerboard"] canvas');
+          return canvas?.clientWidth > 0 && canvas.width > 0
+            && (canvas.width !== 300 || canvas.height !== 150);
+        }, legacy);
+      }
       await shot(slug);
       if (fixtures) {
         activeState = slug + '-loaded';
-        const document = await openLoadedFixture(page, legacy, slug, fixtures.get(slug));
+        const document = await openLoadedFixture(page, legacy, slug, fixtures.get(slug), labels.closeMenu);
         await shot(activeState, document);
       }
     }
-    await navigate(null, 'Libraries');
-    await shot('libraries');
-    await navigate(null, 'About');
-    await shot('about');
-
-    await (legacy ? page.locator('.tk-settings-button') : id('toolkit-settings-open')).click();
-    const settings = legacy ? page.locator('.tk-settings-panel') : id('toolkit-settings');
-    await settings.waitFor();
-    await shot('settings');
-    await settings.getByRole('tab', { name: 'Logs', exact: true }).click();
-    await (legacy ? page.locator('.tk-settings-log-viewer') : id('toolkit-log-viewer')).waitFor();
-    await shot('logs');
     await writeFile(join(directory, 'capture.json'), JSON.stringify({
-      app, url: url.href, viewport, colorScheme, locale: 'en-US', pageErrors: errors, failedAssets, records,
+      app, url: url.href, viewport, colorScheme, locale, pageErrors: errors, failedAssets, records,
     }, null, 2) + '\n');
     // The baseline package is immutable and may have its own startup errors.
     // Keep its evidence and flag them; the port must have no page errors.

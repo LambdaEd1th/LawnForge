@@ -2,7 +2,7 @@ use nsh_core::{Checked, keymap::Keystroke, prelude::*};
 use pam_editor_core::FrameInfo;
 use pam_tool::model::{EditorTab, Locale};
 
-use super::{MINUS, PLUS, action};
+use super::{PLUS, editor_command, hit_target};
 use crate::{
     i18n::pam as tr,
     ui::{Palette, button, card, label},
@@ -13,6 +13,7 @@ const FRAME_WIDTH: f32 = 24.0;
 const NUMBER_HEIGHT: f32 = 23.0;
 const CELL_HEIGHT: f32 = 22.0;
 const RAIL_GUTTER: f32 = 8.0;
+const TRASH: &str = "M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2M10 11v6M14 11v6";
 
 pub(super) fn timeline(
     state: PamWorkspace,
@@ -38,7 +39,47 @@ pub(super) fn timeline(
             .map_or_else(|| fallback.clone(), SharedString::from)
     });
 
+    let commands = view()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(if narrow { 1.0 } else { 4.0 }))
+        .child(hit_target(
+            editor_command(
+                palette,
+                tr(locale, "add_frame"),
+                PLUS,
+                false,
+                true,
+                move || state.edit(|tab| tab.insert_frame(false)),
+            )
+            .size(px(26.0))
+            .min_w(px(26.0))
+            .test_id("pam-insert-frame")
+            .disabled(move || state.busy.get()),
+        ))
+        .child(hit_target(
+            editor_command(
+                palette,
+                tr(locale, "delete_frame"),
+                TRASH,
+                false,
+                true,
+                move || state.edit(EditorTab::delete_frame),
+            )
+            .size(px(26.0))
+            .min_w(px(26.0))
+            .test_id("pam-delete-frame")
+            .disabled(move || {
+                state.busy.get()
+                    || state
+                        .active
+                        .get()
+                        .is_none_or(|tab| tab.model.with(EditorTab::frame_count) <= 1)
+            }),
+        ));
     card(palette, 14.0)
+        .bg(rgb(super::editor_surface(palette)))
         .flex_shrink_0()
         .min_w(px(0.0))
         .test_id("pam-timeline-card")
@@ -46,10 +87,11 @@ pub(super) fn timeline(
         .label(tr(locale, "timeline"))
         .child(
             view()
+                .test_id("pam-timeline-heading")
                 .h(px(37.0))
                 .px(px(10.0))
                 .flex_row()
-                .gap(px(8.0))
+                .gap(px(10.0))
                 .items_center()
                 .border_b_1()
                 .border_color(rgb(palette.border))
@@ -58,7 +100,7 @@ pub(super) fn timeline(
                     text(move || name.get())
                         .test_id("pam-timeline-name")
                         .text_size(px(10.0))
-                        .text_color(rgb(palette.muted))
+                        .text_color(rgb(palette.faint))
                         .number_of_lines(1)
                         .min_w(px(0.0))
                         .flex_1()
@@ -71,42 +113,9 @@ pub(super) fn timeline(
                         .flex_shrink_0()
                         .gap(px(5.0))
                         .child(diamond().bg(rgb(palette.muted)))
-                        .child(label(tr(locale, "keyframe"), 9.0, 500, palette.muted))
+                        .child(label(tr(locale, "keyframe"), 9.0, 400, palette.faint))
                 }))
-                .child(
-                    action(
-                        palette,
-                        tr(locale, "add_frame"),
-                        PLUS,
-                        false,
-                        true,
-                        move || state.edit(|tab| tab.insert_frame(false)),
-                    )
-                    .size(px(26.0))
-                    .min_w(px(26.0))
-                    .test_id("pam-insert-frame")
-                    .disabled(move || state.busy.get()),
-                )
-                .child(
-                    action(
-                        palette,
-                        tr(locale, "delete_frame"),
-                        MINUS,
-                        false,
-                        true,
-                        move || state.edit(EditorTab::delete_frame),
-                    )
-                    .size(px(26.0))
-                    .min_w(px(26.0))
-                    .test_id("pam-delete-frame")
-                    .disabled(move || {
-                        state.busy.get()
-                            || state
-                                .active
-                                .get()
-                                .is_none_or(|tab| tab.model.with(EditorTab::frame_count) <= 1)
-                    }),
-                ),
+                .child(commands),
         )
         .child(dynamic(move || {
             state
@@ -116,7 +125,7 @@ pub(super) fn timeline(
         }))
 }
 
-fn rail(state: PamWorkspace, tab: PamTab, palette: Palette, locale: Locale) -> VirtualList {
+fn rail(state: PamWorkspace, tab: PamTab, palette: Palette, locale: Locale) -> List {
     let count = computed(move || tab.model.with(EditorTab::frame_count));
     let scroll = element_ref();
     let width = signal(0.0);
@@ -142,11 +151,11 @@ fn rail(state: PamWorkspace, tab: PamTab, palette: Palette, locale: Locale) -> V
         }
     });
 
-    virtual_list(
+    list(
         move || count.get(),
         move |item| {
             // The backend reuses a cell at new positions after scrolling.
-            dynamic(move || frame_button(state, tab, item.index(), palette, locale))
+            dynamic(move || frame_button(state, tab, item.index(), count, palette, locale))
         },
     )
     // A sibling may have the same frame count and viewport, but a different
@@ -254,11 +263,14 @@ fn frame_button(
     state: PamWorkspace,
     tab: PamTab,
     index: usize,
+    count: Memo<usize>,
     palette: Palette,
     locale: Locale,
 ) -> View {
     let number = index + 1;
     let selected = computed(move || tab.frame.get() == index);
+    let last = move || number == count.get();
+    let event_color = if palette.dark { 0xd9a441 } else { 0xa56900 };
     let marks = computed(move || {
         tab.model.with(|model| {
             model
@@ -298,6 +310,7 @@ fn frame_button(
     .accessibility_description(move || description.get())
     .tooltip(tooltip(palette, description))
     .focusable(true)
+    .group()
     .accessibility_state(move || AccessibilityState {
         pressed: Some(if selected.get() {
             Checked::True
@@ -309,6 +322,7 @@ fn frame_button(
     .flex_col()
     .w(px(FRAME_WIDTH))
     .h(px(NUMBER_HEIGHT + CELL_HEIGHT))
+    .rounded(px(16.0))
     .flex_shrink_0()
     .gap(px(0.0))
     .focus_visible(move |style| {
@@ -319,35 +333,35 @@ fn frame_button(
     })
     .child(
         view()
+            .test_id("pam-frame-number-area")
             .w_full()
             .h(px(NUMBER_HEIGHT))
             .items_center()
             .justify_center()
             .style_when(
                 move || selected.get(),
-                |style| style.bg(rgb(palette.accent)),
+                move |style| style.rounded_t(px(4.0)).bg(rgb(palette.accent)),
             )
             .child(
-                label(number.to_string(), 9.0, 650, palette.muted)
+                label(number.to_string(), 9.0, 400, palette.faint)
+                    .test_id("pam-frame-number-ink")
+                    .tabular_nums()
                     .number_of_lines(1)
-                    .opacity(move || {
-                        if selected.get() || number == 1 || number.is_multiple_of(5) {
-                            1.0_f32
+                    .text_color(move || {
+                        if selected.get() {
+                            rgb(0xffffff)
+                        } else if number == 1 || number.is_multiple_of(5) {
+                            rgb(palette.faint)
                         } else {
-                            0.0_f32
+                            rgba(0)
                         }
                     })
-                    .text_color(move || {
-                        rgb(if selected.get() {
-                            0x062d2a
-                        } else {
-                            palette.muted
-                        })
-                    }),
+                    .style_when(move || selected.get(), |s| s.font_weight(FontWeight(700))),
             ),
     )
     .child(
         view()
+            .test_id("pam-frame-cell")
             .w_full()
             .h(px(CELL_HEIGHT))
             .items_center()
@@ -356,6 +370,8 @@ fn frame_button(
             .border_b_1()
             .border_r_1()
             .when(index == 0, |view| view.border_l_1())
+            .style_when(move || index == 0 && !last(), |s| s.rounded_l(px(4.0)))
+            .style_when(last, |s| s.rounded_r(px(4.0)))
             .border_color(move || {
                 rgb(if selected.get() {
                     palette.accent
@@ -367,10 +383,21 @@ fn frame_button(
                 rgb(if selected.get() {
                     palette.accent_soft
                 } else {
-                    palette.surface
+                    palette.control
                 })
             })
-            .hover(move |style| style.bg(rgb(palette.accent_soft)))
+            .group_hover(move |style| style.bg(rgb(palette.accent_soft)))
+            .style_when(
+                move || selected.get(),
+                move |style| {
+                    style.shadow([BoxShadow {
+                        offset_x: px(2.0),
+                        inset: true,
+                        color: rgb(palette.accent).into(),
+                        ..Default::default()
+                    }])
+                },
+            )
             .child(when(
                 move || marks.with(|marks| marks.keyframe),
                 move || {
@@ -394,7 +421,7 @@ fn frame_button(
                         .top(px(3.0))
                         .size(px(3.0))
                         .rounded_full()
-                        .bg(rgb(palette.warning))
+                        .bg(rgb(event_color))
                         .test_id(&format!("pam-frame-event-{number}"))
                 },
             )),

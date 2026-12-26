@@ -6,26 +6,30 @@ use nsh_base::EditorCommand;
 use nsh_core::{keymap::Keystroke, prelude::*};
 use rton_editor_core::{ByteDocument, ByteRead};
 
-use crate::{
-    i18n::RtonI18n as I18n,
-    ui::{Palette, button, label},
-    workspaces::rton::workspace::RtonTab,
-};
+use crate::{i18n::RtonI18n as I18n, ui::Palette, workspaces::rton::workspace::RtonTab};
 
+mod colors;
 mod edit_menu;
 mod find;
+mod inspector;
 mod row;
+mod splitter;
+mod summary;
 use edit_menu::EditMenu;
 use find::Find;
 
-const CELL: f32 = 21.0;
-const ASCII: f32 = 9.0;
-const OFFSET: f32 = 62.0;
-const ROW: f32 = 24.0;
-const MAX_COLUMNS: usize = 32;
-const INSPECTOR: f32 = 310.0;
+const ROW: f32 = 28.0;
+const CELL_HEIGHT: f32 = 22.0;
+const HEX_GAP: f32 = 4.0;
+const ASCII_GAP: f32 = 1.0;
+const LANE_GAP: f32 = 12.0;
+const ROW_PADDING: f32 = 12.0;
+const MAX_COLUMNS: usize = 16;
+const COMPACT_COLUMNS: usize = 8;
+const COMPACT_WIDTH: f32 = 560.0;
+const MIN_SCROLL_WIDTH: f32 = 680.0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
     Hex,
     Ascii,
@@ -81,14 +85,44 @@ struct Grid {
     pending: Signal<Option<u8>>,
     insert: Signal<bool>,
     columns: Memo<usize>,
+    digits: Memo<usize>,
+    ch: f32,
     length: Memo<usize>,
+    focused: Signal<bool>,
+    pointer_selecting: Signal<bool>,
     focus: ElementRef,
     list: ElementRef,
     find: Find,
+    current_hit: Memo<Option<(usize, usize)>>,
     menu: EditMenu,
 }
 
 impl Grid {
+    fn offset_width(self) -> f32 {
+        ((self.digits.get() + 2) as f32 * self.ch).round()
+    }
+
+    fn glyph_slot(self, lane: Lane) -> f32 {
+        match lane {
+            Lane::Hex => 2.6 * self.ch,
+            Lane::Ascii => self.ch,
+        }
+    }
+
+    fn cell_width(self, lane: Lane, column: usize) -> f32 {
+        snapped_column(self.glyph_slot(lane), column)
+    }
+
+    fn content_width(self) -> f32 {
+        let columns = self.columns.get() as f32;
+        2.0 * ROW_PADDING
+            + self.offset_width()
+            + 2.0 * LANE_GAP
+            + (columns * self.glyph_slot(Lane::Hex)).round()
+            + (columns * self.glyph_slot(Lane::Ascii)).round()
+            + (columns - 1.0) * (HEX_GAP + ASCII_GAP)
+    }
+
     fn len(self) -> usize {
         self.length.get_untracked()
     }
@@ -190,7 +224,7 @@ impl Grid {
             .current
             .with_untracked(|doc| doc.as_ref()?.range_to_vec(span.start, span.end));
         if let Some(data) = data {
-            let write = set_clipboard(match cursor.lane {
+            let write = set_clipboard_text(match cursor.lane {
                 Lane::Hex => data
                     .iter()
                     .map(|byte| format!("{byte:02X}"))
@@ -210,7 +244,7 @@ impl Grid {
     fn paste(self) {
         let selection = self.cursor.get_untracked();
         let document = self.tab.hex.current.get_untracked();
-        let answer = clipboard_string();
+        let answer = clipboard_text();
         drop(spawn(async move {
             let text = answer.await;
             if self.cursor.get_untracked() != selection
@@ -363,37 +397,60 @@ fn keys() -> KeyCapture {
 pub(crate) fn surface(
     tab: RtonTab,
     width: Memo<f32>,
+    viewport: Memo<f32>,
     locale: Signal<&'static str>,
     search_open: Signal<bool>,
     active: Memo<bool>,
 ) -> View {
+    let editor_width = signal(0.0_f32);
     let table_width = signal(0.0_f32);
-    let inspector = computed(move || width.get() > 900.0);
+    let inspector_width = signal(splitter::DEFAULT_WIDTH);
     let columns = computed(move || {
-        let measured = table_width.get();
-        let available = if measured > 0.0 {
+        let measured = editor_width.get();
+        column_count(if measured > 0.0 {
             measured
         } else {
-            width.get() - if inspector.get() { INSPECTOR } else { 0.0 }
-        };
-        (((available - OFFSET - 54.0) / (CELL + ASCII)).floor() as usize).clamp(1, MAX_COLUMNS)
+            width.get()
+        })
     });
+    let length = computed(move || {
+        tab.hex
+            .current
+            .with(|doc| doc.as_ref().map_or(0, ByteDocument::len))
+    });
+    let has_bytes = computed(move || length.get() != 0);
+    let inspector = computed(move || has_bytes.get() && viewport.get() > 900.0);
+    let digits = computed(move || offset_digits(length.get()));
+    // The old layout is expressed in `ch`. Measure once for the surface,
+    // so all cached rows and the fixed header use the same font metrics.
+    // NSH rounds measured text widths up to whole points. Averaging a
+    // long metric sample keeps that rounding out of the per-digit width.
+    const METRIC_DIGITS: usize = 256;
+    let font = format!("400 12px {}", super::MONO_FONT_FAMILY);
+    let digit_width = measure_text(&font, &"0".repeat(METRIC_DIGITS)).0 / METRIC_DIGITS as f32;
+    let ch = if digit_width.is_finite() && digit_width > 1.0 {
+        digit_width
+    } else {
+        7.2
+    };
     let find = Find::new(search_open);
     find.bind(tab, active);
+    let cursor = signal(Selection::new(0, 0, Lane::Hex));
     let grid = Grid {
         tab,
-        cursor: signal(Selection::new(0, 0, Lane::Hex)),
+        cursor,
         pending: signal(None),
         insert: signal(false),
         columns,
-        length: computed(move || {
-            tab.hex
-                .current
-                .with(|doc| doc.as_ref().map_or(0, ByteDocument::len))
-        }),
+        digits,
+        ch,
+        length,
+        focused: signal(false),
+        pointer_selecting: signal(false),
         focus: element_ref(),
         list: element_ref(),
         find,
+        current_hit: computed(move || find.active_span(cursor.get().caret)),
         menu: EditMenu::new(active),
     };
     effect(move || {
@@ -402,21 +459,32 @@ pub(crate) fn surface(
         };
         // Consume even when this view is no longer active. A jump belongs to
         // the visit that produced it, not the next time the tab is selected.
-        tab.hex.jump_to.set(None);
-        if active.get_untracked() && offset < grid.len() {
-            // The Inspector stays open and owns focus during source jumps.
-            grid.go(offset, Lane::Hex, false, false);
-            grid.reveal(offset);
-        }
+        after_answer(move || {
+            if tab.hex.jump_to.get_untracked() != Some(offset) {
+                return;
+            }
+            tab.hex.jump_to.set(None);
+            if active.get_untracked() && offset < grid.len() {
+                // The Inspector stays open and owns focus during source jumps.
+                grid.go(offset, Lane::Hex, false, false);
+                grid.reveal(offset);
+            }
+        });
     });
     view()
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
         .test_id("rton-hex")
-        .child(dynamic(move || {
-            summary(grid, Palette::current(), I18n::new(locale.get()))
-        }))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            remember_width(editor_width, bounds.size.width.0);
+        })
+        .child(when(
+            move || has_bytes.get(),
+            move || {
+                dynamic(move || summary::view(grid, Palette::current(), I18n::new(locale.get())))
+            },
+        ))
         .child(
             view()
                 .test_id("rton-hex-body")
@@ -433,31 +501,80 @@ pub(crate) fn surface(
                         .relative()
                         .focusable(true)
                         .element_ref(&grid.focus)
+                        .on_focus(move || grid.focused.set(true))
+                        .on_blur(move || grid.focused.set(false))
+                        .on_mouse_up(move |_: &MouseEvent| grid.pointer_selecting.set(false))
+                        .on_mouse_leave(move |_: &MouseEvent| grid.pointer_selecting.set(false))
                         .capture_keys(keys())
                         .on_key_down(move |event: &KeyEvent| grid.key(event))
                         .role(AccessibilityRole::Group)
                         .label("Hex / ASCII")
                         .test_id("rton-hex-grid")
                         .on_layout(move |bounds: &Bounds<Points>| {
-                            let next = bounds.size.width.0;
-                            if (next - table_width.get_untracked()).abs() >= 0.5 {
-                                table_width.set(next);
-                            }
+                            remember_width(table_width, bounds.size.width.0);
                         })
-                        .child(dynamic(move || header(columns.get(), Palette::current())))
-                        .child(
-                            virtual_list(
-                                move || grid.length.get().div_ceil(columns.get()),
-                                move |pos| row::line(grid, pos),
-                            )
-                            .estimated_item_size(Points(ROW))
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .on_scroll(move |_: &ScrollEvent| {
-                                grid.menu.dismiss(grid.focus);
-                            })
-                            .element_ref(&grid.list),
-                        )
+                        .child(when(
+                            move || has_bytes.get(),
+                            move || dynamic(move || header(grid, Palette::current())),
+                        ))
+                        .child(when(
+                            move || has_bytes.get(),
+                            move || {
+                                // A fixed header, with the old horizontal byte
+                                // scroll extent below it. The list continues to
+                                // own vertical scrolling and recycle rows.
+                                scroll()
+                                    .horizontal()
+                                    .test_id("rton-hex-horizontal-scroll")
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .min_w(px(0.0))
+                                    .on_scroll(move |_: &ScrollEvent| {
+                                        grid.pointer_selecting.set(false);
+                                        grid.menu.dismiss(grid.focus);
+                                    })
+                                    .child(
+                                        list(
+                                            move || grid.length.get().div_ceil(columns.get()),
+                                            move |pos| row::line(grid, pos),
+                                        )
+                                        .test_id("rton-hex-vertical-scroll")
+                                        .estimated_item_size(px(ROW))
+                                        .w(move || {
+                                            px(table_width
+                                                .get()
+                                                .max(MIN_SCROLL_WIDTH)
+                                                .max(grid.content_width()))
+                                        })
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .on_scroll(move |_: &ScrollEvent| {
+                                            grid.pointer_selecting.set(false);
+                                            grid.menu.dismiss(grid.focus);
+                                        })
+                                        .element_ref(&grid.list),
+                                    )
+                            },
+                        ))
+                        .child(when(
+                            move || !has_bytes.get(),
+                            move || {
+                                view()
+                                    .test_id("rton-hex-empty")
+                                    .flex_1()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(move || rgba(if dark() { 0x08111bb8 } else { 0xf8fafcb8 }))
+                                    .child(hex_mono(
+                                        move || {
+                                            SharedString::from(
+                                                I18n::new(locale.get()).t("hex-empty"),
+                                            )
+                                        },
+                                        move || rgb(Palette::current().muted),
+                                    ))
+                            },
+                        ))
                         .child(grid.menu.backdrop(grid.focus))
                         .child(grid.menu.popup(grid, locale)),
                 )
@@ -465,33 +582,60 @@ pub(crate) fn surface(
                     move || inspector.get(),
                     move || {
                         dynamic(move || {
-                            inspect_byte(grid, Palette::current(), I18n::new(locale.get()))
+                            splitter::handle(
+                                inspector_width,
+                                Palette::current(),
+                                I18n::new(locale.get()),
+                            )
                         })
                     },
+                ))
+                .child(when(
+                    move || inspector.get(),
+                    move || inspector::panel(grid, inspector_width, locale),
                 )),
         )
         .child(when(
-            move || search_open.get() && active.get(),
+            move || has_bytes.get() && search_open.get() && active.get(),
             move || dynamic(move || find.panel(grid, Palette::current(), I18n::new(locale.get()))),
         ))
 }
 
-fn mono(value: impl Into<SharedString>, ink: u32, size: f32) -> Text {
-    mono_text(value.into(), rgb(ink), size)
+fn remember_width(width: Signal<f32>, next: f32) {
+    if next.is_finite() && next > 0.0 && (next - width.get_untracked()).abs() >= 0.5 {
+        width.set(next);
+    }
 }
 
-fn mono_text(
-    value: impl IntoReactive<SharedString>,
-    ink: impl IntoReactive<AdaptiveColor>,
-    size: f32,
-) -> Text {
+fn column_count(width: f32) -> usize {
+    if width.is_finite() && width <= COMPACT_WIDTH {
+        COMPACT_COLUMNS
+    } else {
+        MAX_COLUMNS
+    }
+}
+
+fn snapped_column(slot: f32, column: usize) -> f32 {
+    // NSH lays out whole-pixel boxes on Web. Snap the edges of successive
+    // `ch` slots, not every slot in isolation, so 16 bytes never drift away
+    // from the ASCII lane by a pixel fraction per column.
+    (slot * (column + 1) as f32).round() - (slot * column as f32).round()
+}
+
+fn offset_digits(length: usize) -> usize {
+    let max_offset = length.saturating_sub(1).max(1);
+    (max_offset.ilog10() as usize + 1)
+        .max(max_offset.ilog(16) as usize + 1)
+        .max(8)
+}
+
+fn hex_mono(value: impl IntoReactive<SharedString>, ink: impl IntoReactive<AdaptiveColor>) -> Text {
     text(value)
+        .font_family(super::MONO_FONT_FAMILY)
+        .font_weight(FontWeight(400))
+        .text_size(px(12.0))
+        .line_height(px(12.0))
         .text_color(ink)
-        .text_size(px(size))
-        .line_height(px(size * 1.35))
-        .font_weight(FontWeight(520))
-        .min_w(px(0.0))
-        .font_family("monospace")
         .number_of_lines(1)
 }
 
@@ -506,91 +650,44 @@ fn selected(grid: Grid) -> Option<(ByteDocument, usize, u8)> {
     Some((document, offset, byte))
 }
 
-fn summary(grid: Grid, palette: Palette, i18n: I18n) -> View {
-    let insert = grid.insert.get();
-    let selection = grid.cursor.get();
-    let selected_item = selected(grid);
-    let status = selected_item
-        .as_ref()
-        .map(|(doc, offset, byte)| {
-            if selection.anchor != selection.head {
-                let range = selection.range(doc.len());
-                i18n.t_args(
-                    "hex-selection",
-                    &[
-                        ("start", format!("{:08X}", range.start)),
-                        ("end", format!("{:08X}", range.end - 1)),
-                        ("count", range.len().to_string()),
-                    ],
-                )
-            } else {
-                format!(
-                    "{offset:08X} · {byte:02X} · {}",
-                    i18n.t_args(
-                        "hex-inspector-byte-count",
-                        &[("count", doc.len().to_string())]
-                    )
-                )
-            }
-        })
-        .unwrap_or_else(|| i18n.t("hex-empty"));
-    let mode = i18n.t(if insert {
-        "hex-insert"
-    } else {
-        "hex-overwrite"
-    });
+fn header(grid: Grid, palette: Palette) -> View {
+    let columns = grid.columns.get();
     view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .flex_shrink_0()
-        .h(px(31.0))
-        .gap(px(8.0))
-        .px(px(12.0))
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.surface))
-        .child(mono(status, palette.muted, 11.0).test_id("rton-hex-status"))
-        .child(
-            button(mode.clone(), move || {
-                grid.pending.set(None);
-                grid.insert.update(|mode| *mode = !*mode);
-                grid.focus.focus();
-            })
-            .focusable(true)
-            .test_id("rton-hex-mode")
-            .h(px(22.0))
-            .px(px(8.0))
-            .flex_shrink_0()
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(if insert {
-                palette.accent_soft
-            } else {
-                palette.control
-            }))
-            .child(mono(mode, palette.ink, 11.0)),
-        )
-}
-
-fn header(columns: usize, palette: Palette) -> View {
-    view()
+        .test_id("rton-hex-column-header")
         .flex_row()
         .items_center()
         .flex_shrink_0()
         .h(px(28.0))
-        .px(px(12.0))
-        .gap(px(9.0))
+        .px(px(ROW_PADDING))
+        .gap(px(LANE_GAP))
+        .bg(rgb(palette.control))
         .border_b_1()
         .border_color(rgb(palette.border))
-        .child(mono("OFFSET", palette.faint, 11.0).w(px(OFFSET)))
-        .child(view().flex_row().children((0..columns).map(|column| {
-            mono(format!("{column:02X}"), palette.faint, 11.0)
-                .w(px(CELL))
-                .text_center()
-        })))
-        .child(mono("ASCII", palette.faint, 11.0))
+        .child(
+            hex_mono("OFFSET", rgb(palette.faint))
+                .test_id("rton-hex-column-offset")
+                .w(move || px(grid.offset_width()))
+                .flex_shrink_0()
+                .text_right(),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_shrink_0()
+                .gap(px(HEX_GAP))
+                .children((0..columns).map(|column| {
+                    hex_mono(format!("{column:02X}"), rgb(palette.faint))
+                        .test_id("rton-hex-column-byte")
+                        .w(px(grid.cell_width(Lane::Hex, column)))
+                        .flex_shrink_0()
+                        .text_center()
+                })),
+        )
+        .child(
+            hex_mono("ASCII", rgb(palette.faint))
+                .test_id("rton-hex-column-ascii")
+                .flex_shrink_0(),
+        )
 }
 
 fn ascii(byte: u8) -> char {
@@ -601,88 +698,24 @@ fn ascii(byte: u8) -> char {
     }
 }
 
-fn inspect_byte(grid: Grid, palette: Palette, i18n: I18n) -> View {
-    let information = selected(grid).map(|(document, offset, byte)| {
-        let mut rows = vec![
-            ("hex-inspector-offset", format!("{offset:08X}")),
-            ("hex-inspector-byte", format!("0x{byte:02X}")),
-            ("hex-inspector-decimal", byte.to_string()),
-            ("hex-inspector-ascii", ascii(byte).to_string()),
-        ];
-        if let Some(region) = rton_editor_core::inspect_special_region(&document, offset) {
-            rows.push(("hex-inspector-region", region));
-        }
-        let tag = rton_editor_core::rton_tag_info(byte);
-        if let Some(tag) = tag {
-            rows.push(("hex-inspector-tag", format!("{} · 0x{byte:02X}", tag.name)));
-            rows.push(("hex-inspector-category", tag.category.to_owned()));
-        }
-        if let Some(payload) = rton_editor_core::inspect_rton_payload(&document, offset, byte, tag)
-        {
-            rows.push(("hex-inspector-payload-kind", payload.label));
-            rows.push(("hex-inspector-value", payload.value));
-            if let Some(bytes) = payload.bytes {
-                rows.push(("hex-inspector-bytes", bytes));
-            }
-            if let Some(range) = payload.range {
-                rows.push(("hex-inspector-range", range));
-            }
-        }
-        if let Some(data) = rton_editor_core::read_rton_varint(&document, offset) {
-            rows.push(("hex-inspector-unsigned", data.value));
-            rows.push(("hex-inspector-zigzag", data.zigzag));
-            rows.push(("hex-inspector-bytes", data.bytes));
-            rows.push((
-                "hex-inspector-next-offset",
-                rton_editor_core::format_inspector_offset(data.next_offset),
-            ));
-        }
-        if let Some(run) = rton_editor_core::inspect_ascii_run(&document, offset) {
-            rows.push(("hex-inspector-ascii-run", run.text));
-        }
-        rows
-    });
-    view()
-        .w(px(INSPECTOR))
-        .flex_shrink_0()
-        .min_h(px(0.0))
-        .bg(rgb(palette.surface))
-        .test_id("rton-hex-inspector")
-        .border_l_1()
-        .border_color(rgb(palette.border))
-        .child(
-            view()
-                .h(px(32.0))
-                .flex_shrink_0()
-                .justify_center()
-                .px(px(10.0))
-                .border_b_1()
-                .border_color(rgb(palette.border))
-                .child(label(i18n.t("hex-inspector-title"), 12.0, 700, palette.ink)),
-        )
-        .child(
-            scroll().flex_1().min_h(px(0.0)).child(
-                view().p(px(10.0)).gap(px(8.0)).children(
-                    information
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|(key, value)| {
-                            view()
-                                .flex_row()
-                                .justify_between()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(label(i18n.t(key), 11.0, 550, palette.muted).flex_shrink_0())
-                                .child(mono(value, palette.ink, 11.0))
-                        }),
-                ),
-            ),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_layout_uses_the_surface_breakpoint_and_does_not_accumulate_glyph_rounding() {
+        assert_eq!(column_count(560.0), 8);
+        assert_eq!(column_count(560.1), 16);
+        assert_eq!(column_count(f32::NAN), 16);
+        for slot in [7.2246, 7.4179, 18.784, 19.287] {
+            for count in [8, 16] {
+                let total: f32 = (0..count).map(|i| snapped_column(slot, i)).sum();
+                assert_eq!(total, (slot * count as f32).round());
+            }
+        }
+        assert_eq!(offset_digits(100_000_000), 8);
+        assert_eq!(offset_digits(100_000_001), 9);
+    }
 
     #[test]
     fn parses_hex_and_latin1_without_lossy_conversion() {

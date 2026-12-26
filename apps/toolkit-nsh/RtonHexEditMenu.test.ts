@@ -12,6 +12,10 @@ function rtonByte(offset: number, pane: "hex" | "ascii" = "hex") {
 appKitTest("uses the RTON Hex edit menu after AppKit secondary clicks", async () => {
   const app = await open(".", { locale: "en-US", colorScheme: "dark", platform: "macos" });
   const paste = "id:rton-hex-paste";
+  const waitStatus = async (address: string, byte: string) => {
+    await app.waitFor(`text:Offset ${address}`);
+    await app.waitFor(`text:Value 0x${byte}`);
+  };
   await app.setViewport(1440, 960);
   await app.press("RTON Editor");
   await app.press("id:rton-new-menu");
@@ -47,7 +51,7 @@ appKitTest("uses the RTON Hex edit menu after AppKit secondary clicks", async ()
   await app.hover(rtonByte(1, "ascii"));
   expect(colors("ascii")).toEqual(caretColors[1]);
   await app.keyboard.press("right");
-  await app.waitFor("text:/^00000002 · 4F · /");
+  await waitStatus("00000002", "4F");
 
   const byte = rtonByte(2);
   await app.rightClick(byte);
@@ -63,12 +67,12 @@ appKitTest("uses the RTON Hex edit menu after AppKit secondary clicks", async ()
   if (!shield || !otherByte) throw new Error("Expected the menu backdrop over the grid");
   await app.press(backdrop, { position: { x: otherByte.x - shield.x + 3, y: otherByte.y - shield.y + 3 } });
   await app.waitFor(paste, { state: "gone" });
-  await app.waitFor("text:/^00000002 · 4F · /");
+  await waitStatus("00000002", "4F");
   await app.rightClick(byte);
   await app.waitFor(paste);
   await app.rightClick(backdrop);
   await app.waitFor(paste, { state: "gone" });
-  await app.waitFor("text:/^00000002 · 4F · /");
+  await waitStatus("00000002", "4F");
 
   await app.rightClick(byte);
   await app.waitFor(paste);
@@ -82,7 +86,7 @@ appKitTest("uses the RTON Hex edit menu after AppKit secondary clicks", async ()
   // Escape leaves the selected bytes and returns grid keyboard focus. Do
   // not run Copy or Cut against the desktop's shared clipboard.
   await app.keyboard.press("backspace");
-  await app.waitFor("text:/^00000000 · 00 · /");
+  await waitStatus("00000000", "00");
   await app.keyboard.press("mod+z");
-  await app.waitFor("text:/^00000000 · 52 · /");
+  await waitStatus("00000000", "52");
 });

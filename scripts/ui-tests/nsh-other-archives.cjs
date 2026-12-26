@@ -186,9 +186,15 @@ async function workspaceLayout(h, kind, { widths = [], tree = true, inspector = 
   await h.id('archive-summary').waitFor({ state: summary[0] ? 'visible' : 'hidden' });
   if (widths[0] != null) {
     // Docking animates the available width as well as translating the drawer.
+    // A spring can cross its destination before it actually settles.
     await h.page.waitForFunction(expected => {
-      const rect = document.querySelector('[data-testid="archive-browser-grid"]')?.getBoundingClientRect();
-      return rect && Math.abs(rect.width - expected) <= 0.5;
+      const node = document.querySelector('[data-testid="archive-browser-grid"]');
+      if (!node) return false;
+      const width = node.getBoundingClientRect().width;
+      const previous = node.archiveTestFrame;
+      const stable = Math.abs(width - expected) <= 0.5 && previous?.expected === expected && Math.abs(width - previous.width) <= 0.1;
+      node.archiveTestFrame = { expected, width, frames: stable ? previous.frames + 1 : 0 };
+      return node.archiveTestFrame.frames >= 3;
     }, widths[0]);
   }
   const [outer, directory, fileTable, properties, cards] = await h.id('archive-workspace-card').evaluate(card => {
@@ -235,7 +241,7 @@ async function pak(page, h) {
   assert.equal(await treeToggle.getAttribute('aria-pressed'), 'true');
   await h.drawer(false);
   await page.setViewportSize({ width: 980, height: 844 });
-  await page.waitForFunction(() => document.querySelector('[data-testid="pak-workspace"]').getBoundingClientRect().width < 980);
+  await page.waitForFunction(() => Math.abs(document.querySelector('[data-testid="pak-workspace"]').getBoundingClientRect().width - 980) <= 1);
   await workspaceLayout(h, 'PAK', { inspector: false, summary: [4, 2] });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.querySelector('[data-testid="pak-workspace"]').getBoundingClientRect().width <= 390);
@@ -404,10 +410,10 @@ async function dzip(page, h) {
   assert.equal(checked.get('scene/local.txt').toString(), 'base volume');
   assert.equal(checked.get('scene/added.txt').toString(), 'fresh LZMA entry');
   await page.setViewportSize({ width: 1100, height: 844 });
-  await page.waitForFunction(() => document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width < 1100);
+  await page.waitForFunction(() => Math.abs(document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width - 1100) <= 1);
   await workspaceLayout(h, 'DZip', { widths: [null, 188, null, 240] });
   await page.setViewportSize({ width: 860, height: 844 });
-  await page.waitForFunction(() => document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width < 860);
+  await page.waitForFunction(() => Math.abs(document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width - 860) <= 1);
   await workspaceLayout(h, 'DZip', { tree: false, inspector: false, summary: [4, 2] });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width <= 390);

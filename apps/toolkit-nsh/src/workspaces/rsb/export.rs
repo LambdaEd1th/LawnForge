@@ -38,10 +38,7 @@ pub(super) async fn physical_directory(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let dialog = nsh_core::file_dialog::OpenDialog::folders().title("选择提取目录");
-        let Some(root) = pick_paths(dialog)
-            .await?
-            .and_then(|paths| paths.into_iter().next())
+        let Some(root) = crate::platform::files::choose_directory("选择提取目录").await?
         else {
             return Ok(None);
         };
@@ -210,8 +207,8 @@ pub(super) async fn selected(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let dialog = nsh_core::file_dialog::SaveDialog::new().file_name(name);
-        let Some(path) = pick_save_path(dialog).await? else {
+        let dialog = FileDialog::new().file_name(name);
+        let Some(path) = dialog.save_file().await? else {
             return Ok(Outcome::Dismissed);
         };
         blocking(move || pollster::block_on(native_zip(batch, &path, &stop)))

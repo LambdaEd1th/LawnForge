@@ -3,7 +3,7 @@ use std::sync::Arc;
 use nsh_base::{
     SelectElement, SelectItem, SelectValue, TreeEntry, checkbox as nsh_checkbox, input, tree,
 };
-use nsh_core::{keymap::Keystroke, prelude::*};
+use nsh_core::{LiveRegion, keymap::Keystroke, prelude::*};
 use rsb_tool::{
     domain::format_bytes,
     resource_actions::{can_extract, can_preview, tool_kind},
@@ -24,13 +24,13 @@ use crate::{
     open_in_tool::OpenInTool,
     ui::{
         CHEVRON_UP as UP, Palette, button, card,
-        controls::{action, icon_action, primary},
-        dialog::dialog_layer,
+        controls::{action, icon_action},
         form::input_field,
         icon, label,
         list::live_rows,
         select::{SelectAppearance, select_control, select_trigger},
         tree::{FOCUS_CLASS, bounded_items},
+        workspace::document_shadow,
     },
 };
 
@@ -1888,13 +1888,6 @@ fn details(
         )
 }
 
-fn detail_line(palette: Palette, title: &'static str, value: String) -> View {
-    view()
-        .gap(px(3.0))
-        .child(label(title, 10.0, 660, palette.faint))
-        .child(label(value, 11.0, 540, palette.ink))
-}
-
 fn center_message(palette: Palette, text: impl Into<SharedString>) -> View {
     view()
         .flex_1()
@@ -1910,49 +1903,369 @@ fn reset_selection(tab: RsbTab) {
     tab.selection.set(BrowserSelection::default());
 }
 
-pub(super) fn editor(tab: RsbTab, palette: Palette, mode: Mode) -> Modal {
+#[derive(Clone, Copy)]
+struct EditorTypography {
+    field: f32,
+    heading: f32,
+    prose: f32,
+    check_height: f32,
+    check_size: f32,
+    check_left: f32,
+    check_right: f32,
+}
+
+fn editor_typography() -> EditorTypography {
+    const NATIVE: EditorTypography = EditorTypography {
+        field: 17.0,
+        heading: 18.0,
+        prose: 22.0,
+        check_height: 19.0,
+        check_size: 13.0,
+        check_left: 4.0,
+        check_right: 3.0,
+    };
+    #[cfg(target_arch = "wasm32")]
+    {
+        thread_local! {
+            static METRICS: std::cell::OnceCell<EditorTypography> = const { std::cell::OnceCell::new() };
+        }
+        METRICS.with(|cache| {
+            if let Some(measured) = cache.get() {
+                return *measured;
+            }
+            if let Some(measured) = measure_editor_typography() {
+                let _ = cache.set(measured);
+                return measured;
+            }
+            NATIVE
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    NATIVE
+}
+
+#[cfg(target_arch = "wasm32")]
+fn measure_editor_typography() -> Option<EditorTypography> {
+    use wasm_bindgen::JsCast;
+    use web_sys::HtmlElement;
+
+    // The old editor used the browser's normal line boxes and native checkbox.
+    // Those metrics are not part of NSH's Rust text shaping, and in particular
+    // CJK fallback leading differs across hosts. Sample the old font stack once
+    // without depending on the user agent or putting browser controls in the UI.
+    const FONT: &str = "\"Roboto Flex\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans\", \"Liberation Sans\", Arial, sans-serif";
+    const OFFSCREEN: &str = "position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;width:max-content;white-space:nowrap";
+
+    let document = web_sys::window()?.document()?;
+    let probe = document
+        .create_element("span")
+        .ok()?
+        .dyn_into::<HtmlElement>()
+        .ok()?;
+    probe.set_attribute("aria-hidden", "true").ok()?;
+    probe.set_attribute("style", OFFSCREEN).ok()?;
+    document.body()?.append_child(&probe).ok()?;
+    let measured = (|| {
+        let natural_line = |sample: &str, size: u8, weight: u16| {
+            probe
+                .set_attribute(
+                    "style",
+                    &format!("{OFFSCREEN};display:block;font:{weight} {size}px/normal {FONT}"),
+                )
+                .ok()?;
+            probe.set_text_content(Some(sample));
+            let height = probe.offset_height() as f32;
+            (height > 0.0).then_some(height)
+        };
+        let field = natural_line("资源 ID", 12, 400)?;
+        let heading = natural_line("编辑资源定义", 13, 700)?;
+        let prose = natural_line("写入清单来源", 16, 400)?;
+
+        // A flex line includes the checkbox's UA margins, just like the
+        // original wrapping label. Reuse its intrinsic spacing with NSH.
+        probe.set_text_content(None);
+        probe
+            .set_attribute(
+                "style",
+                &format!("{OFFSCREEN};display:flex;align-items:center;font:400 12px/normal {FONT}"),
+            )
+            .ok()?;
+        let checkbox = document
+            .create_element("input")
+            .ok()?
+            .dyn_into::<HtmlElement>()
+            .ok()?;
+        checkbox.set_attribute("type", "checkbox").ok()?;
+        checkbox.set_attribute("style", "font:inherit").ok()?;
+        probe.append_child(&checkbox).ok()?;
+        let check_size = checkbox.offset_width() as f32;
+        let check_height = probe.offset_height() as f32;
+        let check_left = checkbox.offset_left() as f32;
+        let check_right = probe.offset_width() as f32 - check_left - check_size;
+        (check_height > 0.0 && check_size > 0.0 && check_left >= 0.0 && check_right >= 0.0)
+            .then_some(EditorTypography {
+                field,
+                heading,
+                prose,
+                check_height,
+                check_size,
+                check_left,
+                check_right,
+            })
+    })();
+    probe.remove();
+    measured
+}
+
+pub(super) fn editor(tab: RsbTab, palette: Palette, mode: Mode) -> Dialog {
+    let typography = editor_typography();
     let defining = matches!(mode, Mode::Edit | Mode::Add);
     let replacing = matches!(mode, Mode::Replace | Mode::Add);
-    dialog_layer(mode.title(), move || tab.cancel_draft())
+    let context = computed(move || {
+        tab.draft.with(|draft| {
+            draft.as_ref().map_or_else(String::new, |d| {
+                if d.entry.id.is_empty() {
+                    d.entry.path.clone()
+                } else {
+                    d.entry.id.clone()
+                }
+            })
+        })
+    });
+    let submit = if mode == Mode::Delete {
+        "确认删除定义"
+    } else {
+        "应用修改"
+    };
+    nsh_core::element::modal()
+        .animation(ModalAnimation::None)
+        .label(mode.title())
+        .close_on_backdrop_press(false)
+        .close_on_escape(move || !tab.busy())
+        .on_cancel(move || tab.cancel_draft())
+        .bg(rgba(0))
+        .items_center()
+        .justify_center()
         .child(
-            card(palette, 18.0).w_full().max_w(px(620.0)).max_h(percentage(0.86)).gap(px(12.0)).p(px(15.0))
+            view()
+                .test_id("rsb-resource-editor-shade")
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::None)
+                .bg(rgb(0x071412).alpha(0.48))
+                .backdrop_blur(px(10.0)),
+        )
+        .child(
+            card(palette, 28.0)
                 .test_id("rsb-resource-editor")
-                .child(label(mode.title(), 16.0, 720, palette.ink))
+                .w(move || px((window().width.0 - 24.0).clamp(0.0, 700.0)))
+                .shadow(document_shadow(palette.dark))
+                .overflow_hidden()
                 .child(
-                    scroll().w_full().min_h(px(0.0)).child(
-                        view().gap(px(9.0)).pr(px(5.0))
-                            .child(defining.then(|| definition_fields(tab, palette)))
+                    view()
+                        .test_id("rsb-resource-editor-header")
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.0))
+                        .h(px(62.0))
+                        .px(px(18.0))
+                        .flex_shrink_0()
+                        .border_b_1()
+                        .border_color(rgb(palette.border))
+                        .child(
+                            view()
+                                .min_w(px(0.0))
+                                .gap(px(3.0))
+                                .child(label(mode.title(), 13.0, 700, palette.ink).line_height(px(typography.heading)))
+                                .child(when(
+                                    move || context.with(|value| !value.is_empty()),
+                                    move || {
+                                        text(move || SharedString::from(context.get()))
+                                            .test_id("rsb-resource-editor-context")
+                                            .text_size(px(10.0))
+                                            .line_height(px(12.0))
+                                            .text_color(rgb(palette.faint))
+                                            .number_of_lines(1)
+                                            .min_w(px(0.0))
+                                    },
+                                ))
+                                .child(when(move || context.with(String::is_empty), || view().h(px(0.0)))),
+                        )
+                        .child(
+                            editor_button(palette, "关闭资源编辑", "×", false, move || tab.cancel_draft())
+                                .test_id("rsb-resource-editor-close")
+                                .w(px(30.0))
+                                .px(px(0.0))
+                                .focus(move |style| {
+                                    style.outline(px(2.0)).outline_offset(px(-2.0)).outline_color(rgb(palette.accent))
+                                })
+                                .disabled(move || tab.busy()),
+                        ),
+                )
+                .child(
+                    scroll()
+                        .test_id("rsb-resource-editor-body")
+                        .w_full()
+                        .min_h(px(0.0))
+                        // 32px viewport inset + 62px header + 60px footer + 2px border.
+                        .max_h(move || px((window().height.0 - 156.0).max(0.0)))
+                        .child(
+                        view().w_full().gap(px(14.0)).p(px(18.0))
+                            .child(defining.then(|| definition_fields(tab, palette, typography)))
+                            .child(defining.then(|| editor_copy(palette,
+                                "路径和分组只修改清单，不移动包内文件；未匹配的定义会显示“未找到”。重命名图集会同步子图的父图集 ID，但不会改写 PAM、关卡或脚本中的其他引用。",
+                            )))
+                            .child(defining.then(|| editor_source(tab, palette, typography.prose)))
                             .child(replacing.then(|| {
-                                view().gap(px(6.0))
-                                    .child(action(palette, "选择内容文件", move || tab.choose_replacement())
-                                        .test_id("rsb-pick-replacement").label("选择资源内容文件")
-                                        .justify_start().disabled(move || tab.busy()))
-                                    .child(dynamic(move || tab.replacement.with(|file| file.as_ref().map(|file| {
-                                        label(format!("已选择：{}（{}）", file.name, format_bytes(file.data.len() as u64)),
-                                            11.0, 550, palette.muted)
-                                    }))))
-                                    .child((mode == Mode::Replace).then(|| label(
-                                        "普通资源按原始字节替换。PTX / 图集子图请选择同尺寸图片，将按原纹理格式重新编码；有损格式可能影响整个图集画质。",
-                                        11.0, 520, palette.muted,
-                                    )))
+                                button("选择资源内容文件", move || tab.choose_replacement())
+                                    .test_id("rsb-pick-replacement")
+                                    .h(px(36.0))
+                                    .rounded_full()
+                                    .focusable(true)
+                                    .hover(move |style| style.bg(rgb(palette.control)))
+                                    .disabled(move || tab.busy())
+                                    .child(label("选择内容文件", 11.0, 550, palette.muted).line_height(px(15.0)))
                             }))
-                            .child((mode == Mode::Delete).then(|| label(
+                            .child(dynamic(move || tab.replacement.with(|file| file.as_ref().filter(|_| replacing).map(|file| {
+                                label(format!("已选择：{}（{} 字节）", file.name, file.data.len()), 16.0, 400, palette.ink)
+                                    .line_height(px(typography.prose)).my(px(16.0))
+                            }))))
+                            .child(replacing.then(|| editor_copy(palette, if mode == Mode::Replace {
+                                "普通资源按原始字节替换。PTX / 图集子图请选择同尺寸图片，将按原纹理格式重新编码；有损格式可能影响整个图集画质。修改尚未写入原文件。"
+                            } else {
+                                "可选：同时添加普通文件，需要已存在的 RSG 子组和带扩展名的路径。子图只新增定义，再单独替换图片；新增 PTX 请使用文件浏览视图。"
+                            })))
+                            .child((mode == Mode::Delete).then(|| {
+                                text(move || SharedString::from(format!("确定删除 {} 的资源定义吗？", context.get())))
+                                    .text_size(px(16.0)).text_color(rgb(palette.ink))
+                                    .line_height(px(typography.prose)).my(px(16.0))
+                            }))
+                            .child((mode == Mode::Delete).then(|| editor_copy(palette,
                                 "仅从包内清单删除定义，保留实际文件。仍被子图引用的图集不能删除。PAM、关卡和脚本中的引用不会自动改写。",
-                                12.0, 520, palette.muted,
                             )))
                             .child(dynamic(move || tab.draft_error.get().map(|error| {
                                 label(error, 12.0, 580, palette.error).role(AccessibilityRole::Alert)
                             })))
-                            .child(dynamic(move || tab.operation.get().map(|title| label(title, 11.0, 530, palette.muted)))),
+                            .child(dynamic(move || tab.operation.get().map(|title| {
+                                label(title, 11.0, 530, palette.muted).accessibility_live_region(|| LiveRegion::Polite)
+                            }))),
                     ),
                 )
                 .child(
-                    view().flex_row().justify_end().gap(px(7.0)).flex_shrink_0()
-                        .child(action(palette, "取消", move || tab.cancel_draft()).disabled(move || tab.busy()))
-                        .child(primary(palette, if mode == Mode::Delete { "确认删除定义" } else { "应用修改" },
-                            move || tab.apply_draft()).disabled(move || tab.busy())),
+                    view()
+                        .test_id("rsb-resource-editor-footer")
+                        .flex_row()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .h(px(60.0))
+                        .px(px(18.0))
+                        .flex_shrink_0()
+                        .border_t_1()
+                        .border_color(rgb(palette.border))
+                        .child(
+                            editor_button(palette, "取消", "取消", false, move || tab.cancel_draft())
+                                .test_id("rsb-resource-editor-cancel")
+                                .min_w(px(76.0))
+                                .disabled(move || tab.busy()),
+                        )
+                        .child(
+                            editor_button(palette, submit, submit, true, move || tab.apply_draft())
+                                .test_id("rsb-resource-editor-apply")
+                                .min_w(px(if mode == Mode::Delete { 106.0 } else { 82.0 }))
+                                .disabled(move || tab.busy()),
+                        ),
                 ),
         )
+}
+
+fn editor_button(
+    palette: Palette,
+    name: &'static str,
+    caption: &'static str,
+    primary: bool,
+    run: impl Fn() + 'static,
+) -> View {
+    button(name, run)
+        .h(px(40.0))
+        .px(px(14.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if primary {
+            palette.accent
+        } else {
+            palette.border
+        }))
+        .bg(rgb(if primary {
+            palette.accent
+        } else {
+            palette.control
+        }))
+        .focusable(true)
+        .focus_visible(move |style| {
+            style
+                .outline(px(2.0))
+                .outline_offset(px(-2.0))
+                .outline_color(rgb(palette.accent))
+        })
+        .disabled_style(|style| style.opacity(0.45))
+        .child(
+            label(
+                caption,
+                12.0,
+                600,
+                if primary { 0xffffff } else { palette.muted },
+            )
+            .number_of_lines(1),
+        )
+}
+
+fn editor_copy(palette: Palette, caption: &'static str) -> nsh_core::element::Text {
+    label(caption, 10.0, 400, palette.muted)
+        .line_height(px(16.5))
+        .test_id("rsb-resource-editor-copy")
+}
+
+fn editor_source(tab: RsbTab, palette: Palette, line_height: f32) -> View {
+    let open = signal(false);
+    view()
+        .child(
+            button("写入清单来源", move || {
+                open.update(|expanded| *expanded = !*expanded)
+            })
+            .test_id("rsb-resource-editor-source")
+            .focusable(true)
+            .accessibility_state(move || AccessibilityState {
+                expanded: Some(open.get()),
+                ..Default::default()
+            })
+            .h(px(line_height))
+            .justify_start()
+            .gap(px(4.0))
+            .child(dynamic(move || {
+                label(if open.get() { "▼" } else { "▶" }, 12.0, 400, palette.ink)
+            }))
+            .child(label("写入清单来源", 16.0, 400, palette.ink).line_height(px(line_height))),
+        )
+        .child(when(
+            move || open.get(),
+            move || {
+                text(move || {
+                    tab.draft.with(|draft| {
+                        draft.as_ref().map_or_else(SharedString::default, |draft| {
+                            SharedString::from(draft.entry.source.clone())
+                        })
+                    })
+                })
+                .test_id("rsb-resource-editor-source-path")
+                .font_family("monospace")
+                .text_color(rgb(palette.ink))
+                .text_size(px(11.0))
+                .line_height(px(15.0))
+                .my(px(11.0))
+            },
+        ))
 }
 
 type Field = (
@@ -1961,7 +2274,7 @@ type Field = (
     fn(&mut ResourceEntry) -> &mut String,
 );
 
-fn definition_fields(tab: RsbTab, palette: Palette) -> View {
+fn definition_fields(tab: RsbTab, palette: Palette, typography: EditorTypography) -> View {
     let fields: [Field; 8] = [
         ("资源 ID", |e| &e.id, |e| &mut e.id),
         ("逻辑路径", |e| &e.path, |e| &mut e.path),
@@ -1976,26 +2289,36 @@ fn definition_fields(tab: RsbTab, palette: Palette) -> View {
         tab.draft
             .with(|draft| draft.as_ref().is_some_and(|d| d.entry.atlas))
     };
+    let has_parent = move || {
+        tab.draft
+            .with(|draft| draft.as_ref().is_some_and(|d| !d.entry.parent.is_empty()))
+    };
     view()
-        .gap(px(8.0))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(7.0))
-                .children(fields.map(|(title, get, set)| {
-                    draft_field(
-                        tab,
-                        palette,
-                        title,
-                        move |draft| get(&draft.entry),
-                        move |draft| set(&mut draft.entry),
-                    )
-                })),
-        )
+        .test_id("rsb-resource-editor-fields")
+        .grid()
+        .grid_template_columns(move || {
+            SharedString::from(if window().width.0 <= 540.0 {
+                "minmax(0, 1fr)"
+            } else {
+                "repeat(2, minmax(0, 1fr))"
+            })
+        })
+        .gap(px(12.0))
+        .children(fields.map(|(title, get, set)| {
+            draft_field(
+                tab,
+                palette,
+                title,
+                false,
+                typography.field,
+                move |draft| get(&draft.entry),
+                move |draft| set(&mut draft.entry),
+            )
+        }))
         .child(
             nsh_checkbox()
                 .accessibility_label("这是父图集")
+                .test_id("rsb-resource-editor-field")
                 .checked(atlas)
                 .on_change(move |checked: &bool| {
                     tab.draft.update(|draft| {
@@ -2004,68 +2327,72 @@ fn definition_fields(tab: RsbTab, palette: Palette) -> View {
                         }
                     })
                 })
-                .h(px(29.0))
                 .flex_row()
                 .items_center()
                 .justify_start()
-                .gap(px(6.0))
+                .min_h(px(typography.check_height))
+                .pl(px(typography.check_left))
+                .gap(px(5.0 + typography.check_right))
                 .disabled(move || tab.busy())
                 .indicator(dynamic(move || {
-                    label(if atlas() { "☑" } else { "☐" }, 12.0, 580, palette.ink)
+                    view()
+                        .size(px(typography.check_size))
+                        .rounded(px(3.0))
+                        .border_1()
+                        .border_color(rgb(if atlas() {
+                            palette.accent
+                        } else {
+                            palette.faint
+                        }))
+                        .bg(rgb(if atlas() {
+                            palette.accent
+                        } else {
+                            palette.control
+                        }))
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            atlas().then(|| label("✓", 10.0, 800, 0xffffff).line_height(px(12.0))),
+                        )
                 }))
-                .child(label("这是父图集", 12.0, 580, palette.ink)),
+                .child(
+                    label("这是父图集", 12.0, 400, palette.ink).line_height(px(typography.field)),
+                ),
         )
-        .child(when(
-            move || {
-                tab.draft
-                    .with(|draft| draft.as_ref().is_some_and(|d| !d.entry.parent.is_empty()))
-            },
-            move || {
-                view().flex_row().flex_wrap().gap(px(7.0)).children(
-                    ["裁剪 X", "裁剪 Y", "裁剪宽度", "裁剪高度"]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, title)| {
-                            draft_field(
-                                tab,
-                                palette,
-                                title,
-                                move |d| &d.coordinates[i],
-                                move |d| &mut d.coordinates[i],
-                            )
-                        }),
-                )
-            },
-        ))
-        .child(label(
-            "路径和分组只修改清单，不移动包内文件。重命名图集会同步子图的父图集 ID。",
-            11.0,
-            530,
-            palette.muted,
-        ))
-        .child(dynamic(move || {
-            tab.draft.with(|draft| {
-                draft
-                    .as_ref()
-                    .filter(|d| !d.entry.source.is_empty())
-                    .map(|d| detail_line(palette, "写入清单来源", d.entry.source.clone()))
-            })
-        }))
+        .children(
+            ["裁剪 X", "裁剪 Y", "裁剪宽度", "裁剪高度"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, title)| {
+                    when(has_parent, move || {
+                        draft_field(
+                            tab,
+                            palette,
+                            title,
+                            true,
+                            typography.field,
+                            move |d| &d.coordinates[i],
+                            move |d| &mut d.coordinates[i],
+                        )
+                    })
+                }),
+        )
 }
 
 fn draft_field(
     tab: RsbTab,
     palette: Palette,
     title: &'static str,
+    numeric: bool,
+    line_height: f32,
     get: impl Fn(&ResourceDraft) -> &String + 'static,
     set: impl Fn(&mut ResourceDraft) -> &mut String + 'static,
 ) -> View {
     view()
-        .basis(px(215.0))
-        .min_w(px(145.0))
-        .flex_1()
-        .gap(px(3.0))
-        .child(label(title, 11.0, 620, palette.muted))
+        .min_w(px(0.0))
+        .test_id("rsb-resource-editor-field")
+        .gap(px(5.0))
+        .child(label(title, 12.0, 400, palette.ink).line_height(px(line_height)))
         .child(
             input()
                 .label(title)
@@ -2081,14 +2408,15 @@ fn draft_field(
                     })
                 })
                 .w_full()
-                .h(px(33.0))
+                .h(px(40.0))
                 .px(px(9.0))
-                .rounded(px(6.0))
+                .rounded(px(12.0))
                 .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.surface))
+                .border_color(rgb(palette.faint))
+                .bg(rgb(palette.card))
                 .text_color(rgb(palette.ink))
-                .text_size(px(13.0))
+                .text_size(px(12.0))
+                .when(numeric, |field| field.keyboard_type(KeyboardType::Number))
                 .disabled(move || tab.busy()),
         )
 }

@@ -40,7 +40,7 @@ const offset = prefix.length;
 const binary = Buffer.concat([prefix, string(token), Buffer.of(0xff, 0xff), Buffer.from('DONE')]);
 
 async function checkRecycledCells(page, grid, status) {
-  const scroller = grid.locator('.nsh-scroll');
+  const scroller = grid.getByTestId('rton-hex-vertical-scroll');
   const selectors = { hex: hexCellsSelector(), ascii: hexCellsSelector('ascii') };
   const before = await scroller.evaluateHandle((root, selectors) => {
     return new Map(Object.values(selectors).flatMap(selector => [...root.querySelectorAll(selector)]).map(cell => [
@@ -85,10 +85,15 @@ async function checkRecycledCells(page, grid, status) {
     const cell = grid.locator(hexByteSelector(current, pane));
     assert.equal((await cell.textContent()).trim(), pane === 'hex' ? hex : ascii);
     await cell.click();
-    await status.filter({ hasText: `${hexAddress(current)} · ${hex}` }).waitFor();
+    await expectHexStatus(status, current, hex);
     await page.keyboard.press('Control+c');
     await page.waitForFunction(value => window.rtonHexCopied === value, pane === 'hex' ? hex : ascii);
   }
+}
+
+async function expectHexStatus(status, offset, byte) {
+  await status.getByTestId('rton-hex-summary-offset').filter({ hasText: `Offset ${hexAddress(offset)}` }).waitFor();
+  await status.getByTestId('rton-hex-summary-value').filter({ hasText: `Value 0x${byte}` }).waitFor();
 }
 
 async function run(engine) {
@@ -134,7 +139,7 @@ async function run(engine) {
     await (await chooser).setFiles({ name: 'raw-offset.rton', mimeType: 'application/octet-stream', buffer: binary });
     await id('rton-files').getByRole('button', { name: 'raw-offset.rton', exact: true }).click();
     await grid.waitFor();
-    await id('rton-close-files').click();
+    await page.keyboard.press('Escape');
     await id('rton-file-sheet').waitFor({ state: 'hidden' });
     await grid.locator(hexByteSelector(0)).waitFor();
     const original = await grid.elementHandle();
@@ -144,14 +149,14 @@ async function run(engine) {
     await openToolbar();
     await toolbar.getByTestId('rton-inspector').click();
     await sheet.getByTestId('rton-inspector-index-tab').click();
-    await panel.getByTestId('rton-index-count').waitFor();
+    await panel.getByRole('textbox', { name: 'Search', exact: true, disabled: false }).waitFor();
     await panel.getByRole('textbox', { name: 'Search', exact: true }).fill(token);
     const target = panel.getByRole('button', { name: '$.duplicate.leaf', exact: true });
     await target.getByText(token, { exact: false }).waitFor();
     await target.click();
 
     const address = hexAddress(offset);
-    await status.filter({ hasText: `${address} · 81` }).waitFor();
+    await expectHexStatus(status, offset, '81');
     try {
       await byte.waitFor();
     } catch (error) {

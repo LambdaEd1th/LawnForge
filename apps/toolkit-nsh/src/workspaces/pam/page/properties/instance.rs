@@ -6,9 +6,10 @@ use pam_editor_core::{
 };
 use pam_tool::model::{Locale, active_sprite_mut};
 
+use super::super::controls::{SelectKind, pam_select};
 use super::{
-    CHEVRON_DOWN, CHEVRON_RIGHT, Palette, PamWorkspace, button, icon, inspector_input, label,
-    pam_select, pam_select_field, properties_section, property_field, tr,
+    Palette, PamWorkspace, button, command_style::hit_target, field_label, inspector_action,
+    inspector_input, label, properties_section, property_field, tr,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +51,12 @@ struct SelectedInstance {
     layer: LayerSnapshot,
 }
 
-pub(super) fn section(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoElement {
+pub(super) fn section(
+    state: PamWorkspace,
+    palette: Palette,
+    locale: Locale,
+    inset: f32,
+) -> impl IntoElement {
     let layer_index = signal(None::<i32>);
     let layers = computed(move || {
         let Some(tab) = state.active.get() else {
@@ -117,21 +123,18 @@ pub(super) fn section(state: PamWorkspace, palette: Palette, locale: Locale) -> 
     let title = tr(locale, "instances");
     properties_section(
         palette,
+        inset,
         tr(locale, "instance_settings"),
         view()
-            .gap(px(9.0))
-            .child(pam_select_field(
+            .child(field_label(palette, title.clone()).mb(px(5.0)))
+            .child(pam_select(
                 palette,
-                title.clone(),
-                pam_select(
-                    palette,
-                    title,
-                    "pam-instance-select",
-                    layer_items,
-                    layer_value,
-                    move || layer_items.with(Vec::is_empty),
-                    move |key| layer_index.set(key.parse().ok()),
-                ),
+                title,
+                SelectKind::Instance,
+                layer_items,
+                layer_value,
+                move || layer_items.with(Vec::is_empty),
+                move |key| layer_index.set(key.parse().ok()),
             ))
             .child(addition(state, palette, locale))
             .child(when(
@@ -216,6 +219,7 @@ fn addition(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoE
     let resource_name = tr(locale, "resources");
     collapsible()
         .open(open)
+        .mt(px(10.0))
         .child(
             button(add.clone(), move || open.update(|open| *open = !*open))
                 .test_id("pam-instance-add-disclosure")
@@ -223,61 +227,47 @@ fn addition(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoE
                     expanded: Some(open.get()),
                     ..Default::default()
                 })
-                .h(px(23.0))
+                .focusable(true)
+                .h(px(12.0))
                 .justify_start()
                 .gap(px(5.0))
-                .child(dynamic(move || {
-                    icon(
-                        if open.get() {
-                            CHEVRON_DOWN
-                        } else {
-                            CHEVRON_RIGHT
-                        },
-                        palette.accent_text,
-                        9.0,
-                    )
-                }))
-                .child(label(add.clone(), 10.0, 550, palette.accent_text)),
+                .child(
+                    label("▶", 7.0, 400, palette.accent_text)
+                        .accessibility_elements_hidden(true)
+                        .rotate(move || deg(if open.get() { 90.0 } else { 0.0 })),
+                )
+                .child(label(add.clone(), 10.0, 400, palette.accent_text).line_height(px(12.0))),
         )
         .content(
             view()
-                .gap(px(7.0))
-                .pt(px(5.0))
-                .child(pam_select_field(
+                .pt(px(10.0))
+                .child(field_label(palette, resource_name.clone()).mb(px(5.0)))
+                .child(pam_select(
                     palette,
-                    resource_name.clone(),
-                    pam_select(
-                        palette,
-                        resource_name,
-                        "pam-instance-resource",
-                        resources,
-                        choice,
-                        move || state.busy.get() || resources.with(Vec::is_empty),
-                        move |key| resource.set(Some(SharedString::from(key.to_owned()))),
-                    ),
+                    resource_name,
+                    SelectKind::Resource,
+                    resources,
+                    choice,
+                    move || state.busy.get() || resources.with(Vec::is_empty),
+                    move |key| resource.set(Some(SharedString::from(key.to_owned()))),
                 ))
                 .child(
-                    button(add.clone(), move || {
-                        let Some(resource) =
-                            choice.with(|key| key.as_deref().and_then(Resource::parse))
-                        else {
-                            return;
-                        };
-                        state.edit_pam(move |pam, sprite, frame| {
-                            append_instance(pam, sprite, frame, resource);
-                        });
-                    })
-                    .test_id("pam-add-instance")
-                    .disabled(move || state.busy.get() || choice.with(Option::is_none))
-                    .disabled_style(|style| style.opacity(0.45))
-                    .h(px(29.0))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.control))
-                    .justify_start()
-                    .child(label(add, 10.0, 550, palette.ink)),
+                    hit_target(
+                        inspector_action(palette, add, move || {
+                            let Some(resource) =
+                                choice.with(|key| key.as_deref().and_then(Resource::parse))
+                            else {
+                                return;
+                            };
+                            state.edit_pam(move |pam, sprite, frame| {
+                                append_instance(pam, sprite, frame, resource);
+                            });
+                        })
+                        .test_id("pam-add-instance")
+                        .disabled(move || state.busy.get() || choice.with(Option::is_none))
+                        .flex_1(),
+                    )
+                    .mt(px(10.0)),
                 ),
         )
 }
@@ -329,10 +319,9 @@ fn edits(
     let field = |name, component| instance_field(state, palette, selected, name, component);
     let remove = tr(locale, "remove_instance");
     view()
-        .gap(px(7.0))
         .child(subheading(palette, tr(locale, "transform")))
         .child(
-            view().flex_row().gap(px(8.0)).children(
+            view().flex_row().gap(px(10.0)).mb(px(10.0)).children(
                 ["A", "B", "C"]
                     .into_iter()
                     .enumerate()
@@ -340,7 +329,7 @@ fn edits(
             ),
         )
         .child(
-            view().flex_row().gap(px(8.0)).children(
+            view().flex_row().gap(px(10.0)).children(
                 ["D", "X", "Y"]
                     .into_iter()
                     .enumerate()
@@ -349,7 +338,7 @@ fn edits(
         )
         .child(subheading(palette, tr(locale, "color_multiplier")))
         .child(
-            view().flex_row().gap(px(8.0)).children(
+            view().flex_row().gap(px(10.0)).children(
                 ["R", "G", "B", "Alpha"]
                     .into_iter()
                     .enumerate()
@@ -370,18 +359,32 @@ fn edits(
                 }
             })
             .test_id("pam-remove-instance")
+            .group_named("pam-remove-instance")
             .disabled(move || state.busy.get())
-            .h(px(24.0))
+            .self_start()
+            .mt(px(10.0))
+            .mb(px(1.0))
+            .h(px(12.0))
             .justify_start()
-            .hover(move |style| style.bg(rgb(palette.control)))
-            .child(label(remove, 10.0, 550, palette.error)),
+            .active(|s| s.opacity(1.0))
+            .child(
+                label(
+                    remove,
+                    10.0,
+                    400,
+                    if palette.dark { 0xff6b6b } else { 0xc62836 },
+                )
+                .line_height(px(12.0))
+                .group_hover_named("pam-remove-instance", |s| s.underline()),
+            ),
         )
 }
 
 fn subheading(palette: Palette, text: String) -> View {
     view()
-        .pt(px(3.0))
-        .child(label(text, 10.0, 550, palette.faint))
+        .pt(px(15.0))
+        .pb(px(9.0))
+        .child(label(text, 10.0, 500, palette.faint).line_height(px(12.0)))
 }
 
 fn instance_field(

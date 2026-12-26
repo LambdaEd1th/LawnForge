@@ -114,8 +114,18 @@ async function sidebar(page, compact, reduced) {
       'desktop content makes room for the sidebar only with intermediate poses when motion is enabled');
   }
 
-  const closing = await watch(page, panels,
-    compact ? () => page.keyboard.press('Escape') : () => toggle.click(), closed, 'sidebar close');
+  const close = compact ? () => page.keyboard.press('Escape') : () => toggle.click();
+  if (!reduced) {
+    // Reopen before waiting for the exit animation to settle. The previous
+    // completion must not hide the new panel or its compact backdrop.
+    await watch(page, panels, async () => {
+      await close();
+      await page.locator(`${testId('toolkit-nav-toggle')}[aria-expanded="false"]`).waitFor();
+      await toggle.click();
+    }, opened, 'sidebar reopened during exit');
+    if (compact) await focus(page, 'toolkit-nav-home');
+  }
+  const closing = await watch(page, panels, close, closed, 'sidebar close');
   sliding(closing, closing[0].panel, 'sidebar close', reduced);
   if (compact) {
     fading(closing, 'scrim', 'narrow sidebar scrim close', reduced);

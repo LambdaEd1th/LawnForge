@@ -32,7 +32,6 @@ pub(super) struct Find {
     query: Signal<String>,
     replacement: Signal<String>,
     match_case: Signal<bool>,
-    serial: Signal<u64>,
     answer: Signal<Option<Arc<Answer>>>,
     input: ElementRef,
     owner: Owner,
@@ -46,7 +45,6 @@ impl Find {
             query: signal(String::new()),
             replacement: signal(String::new()),
             match_case: signal(true),
-            serial: signal(0),
             answer: signal(None),
             input: element_ref(),
             owner: Owner::current(),
@@ -64,13 +62,17 @@ impl Find {
     }
 
     pub(super) fn bind(self, tab: RtonTab, active: Memo<bool>) {
+        // A generation guards asynchronous results; it isn't UI state.
+        let generation = stored(0_u64);
         effect(move || {
             let query = (self.open.get() && active.get())
                 .then(|| self.query(tab))
                 .flatten();
-            let serial = self.serial.get_untracked().wrapping_add(1);
-            self.serial.set(serial);
-            self.answer.set(None);
+            let serial = generation.get().wrapping_add(1);
+            generation.replace(serial);
+            if self.answer.with_untracked(Option::is_some) {
+                after_answer(move || self.answer.set(None));
+            }
             let Some(query) = query else { return };
             let Ok(pattern) = pattern(query.lane, &query.text, false) else {
                 return;
@@ -78,7 +80,7 @@ impl Find {
             drop(spawn(async move {
                 timer(Duration::from_millis(110)).await;
                 let still_current = || {
-                    self.serial.get_untracked() == serial
+                    generation.get() == serial
                         && active.get_untracked()
                         && self.open.get_untracked()
                         && untracked(|| self.query(tab)).as_ref() == Some(&query)
@@ -117,6 +119,17 @@ impl Find {
                     .and_then(|answer| answer.result.as_ref().ok())
                     .is_some_and(|result| current_match(&result.matches, offset).is_some())
             })
+    }
+
+    pub(super) fn active_span(self, offset: usize) -> Option<(usize, usize)> {
+        if !self.open.get() {
+            return None;
+        }
+        self.answer.with(|answer| {
+            let matches = &answer.as_ref()?.result.as_ref().ok()?.matches;
+            let hit = &matches[current_match(matches, offset)?];
+            Some((hit.offset, hit.offset.saturating_add(hit.length)))
+        })
     }
 
     fn navigate(self, grid: Grid, forward: bool) {

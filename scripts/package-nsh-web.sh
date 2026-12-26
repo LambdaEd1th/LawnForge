@@ -47,13 +47,9 @@ build_worker smf smf-worker smf_worker
 build_worker compiled-text compiled-text-worker compiled_text_worker
 build_worker wem wem-worker wem_audio_worker
 
-args=(package --target web --out "$out")
+args=(--target web --out "$out")
 if [[ -n ${NSH_WEB_VERSION:-} ]]; then args+=(--app-version "$NSH_WEB_VERSION"); fi
-# Pin the app's dependencies in NSH's generated workspace, too. The
-# separate Worker builds already use the checked-in lock with --locked.
-install -d "$app/.nsh/rust"
-install -m 644 "$repo_root/Cargo.lock" "$app/.nsh/rust/Cargo.lock"
-(cd "$app" && "${NSH_CLI:-nsh}" "${args[@]}")
+bash "$repo_root/scripts/package-nsh-app.sh" "${args[@]}"
 python3 "$repo_root/scripts/patch-nsh-web-loader.py" "$bundle"
 install -d "$bundle/assets"
 cp -R "$work/assets/." "$bundle/assets/"

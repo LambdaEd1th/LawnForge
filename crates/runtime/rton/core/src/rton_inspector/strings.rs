@@ -1,20 +1,50 @@
-use super::payload::read_string_payload;
+use super::payload::{read_string_payload, read_string_preview};
 use super::primitives::{
-    byte_to_hex, decode_latin1, format_inspector_offset, has_rton_header, is_footer_at,
-    is_printable_ascii, read_rton_varint, safe_length, trim_preview,
+    byte_to_hex, decode_latin1, decode_utf8, format_inspector_offset, has_rton_header,
+    is_footer_at, is_printable_ascii, read_rton_varint, safe_length, trim_preview,
 };
 use super::types::{
     RtonAsciiRun, RtonStringInfo, RtonStringMode, RtonStringTables, RtonVarintInfo,
 };
 use crate::ByteRead;
 
-const RTON_STRING_TABLE_SCAN_LIMIT: usize = 768 * 1024;
 const RTON_ASCII_RUN_LIMIT: usize = 96;
+const MAX_NESTING: usize = 256;
+
+#[derive(Clone, Copy)]
+struct Tables<'a> {
+    counts: (usize, usize),
+    limited: bool,
+    error: Option<&'a str>,
+    preview: &'a dyn Fn(RtonStringTableKind, usize) -> Option<String>,
+}
 
 pub fn inspect_rton_string_info(
     bytes: &impl ByteRead,
     offset: usize,
     tables: Option<&RtonStringTables>,
+) -> Option<RtonStringInfo> {
+    let preview = |kind, index: usize| {
+        let tables = tables?;
+        let values = match kind {
+            RtonStringTableKind::Ascii => &tables.ascii,
+            RtonStringTableKind::Utf8 => &tables.utf8,
+        };
+        values.get(index).map(String::as_str).map(trim_preview)
+    };
+    let context = tables.map(|tables| Tables {
+        counts: (tables.ascii.len(), tables.utf8.len()),
+        limited: tables.limited,
+        error: tables.error.as_deref(),
+        preview: &preview,
+    });
+    inspect_with_tables(bytes, offset, context)
+}
+
+fn inspect_with_tables(
+    bytes: &impl ByteRead,
+    offset: usize,
+    tables: Option<Tables<'_>>,
 ) -> Option<RtonStringInfo> {
     let tag = bytes.byte_at(offset)?;
     let payload_offset = offset.checked_add(1)?;
@@ -26,8 +56,13 @@ pub fn inspect_rton_string_info(
     let utf8_direct = tag == 0x82;
 
     if ascii_direct || ascii_definition || utf8_direct || utf8_definition {
-        return match read_string_payload(bytes, payload_offset, utf8_direct || utf8_definition) {
-            Ok(parsed) => {
+        let utf8 = utf8_direct || utf8_definition;
+        return match read_string_payload(bytes, payload_offset, utf8).and_then(|parsed| {
+            let text = read_string_preview(bytes, parsed.range.clone(), utf8)
+                .ok_or_else(|| "Unexpected end of RTON bytes".to_string())?;
+            Ok((parsed, text))
+        }) {
+            Ok((parsed, text)) => {
                 let table = if ascii_definition {
                     Some("ASCII")
                 } else if utf8_definition {
@@ -37,10 +72,10 @@ pub fn inspect_rton_string_info(
                 };
                 let index = match table {
                     Some("ASCII") if tables.is_some_and(|tables| !tables.limited) => {
-                        tables.map(|tables| tables.ascii.len().to_string())
+                        tables.map(|tables| tables.counts.0.to_string())
                     }
                     Some("UTF-8") if tables.is_some_and(|tables| !tables.limited) => {
-                        tables.map(|tables| tables.utf8.len().to_string())
+                        tables.map(|tables| tables.counts.1.to_string())
                     }
                     _ => None,
                 };
@@ -59,10 +94,10 @@ pub fn inspect_rton_string_info(
                     index,
                     length: parsed.length.map(|value| value.to_string()),
                     byte_length: Some(parsed.byte_length.to_string()),
-                    text: Some(trim_preview(&parsed.text)),
+                    text: Some(text),
                     resolved_text: None,
                     scan_limited: tables.is_some_and(|tables| tables.limited),
-                    scan_error: tables.and_then(|tables| tables.error.clone()),
+                    scan_error: tables.and_then(|tables| tables.error.map(str::to_owned)),
                 })
             }
             Err(error) => Some(RtonStringInfo {
@@ -99,12 +134,12 @@ pub fn inspect_rton_string_info(
         return match read_rton_varint(bytes, payload_offset) {
             Some(index) => {
                 let resolved_text = safe_length(index.raw_value).ok().and_then(|numeric_index| {
-                    let values = if ascii_reference {
-                        tables.map(|tables| &tables.ascii)
+                    let kind = if ascii_reference {
+                        RtonStringTableKind::Ascii
                     } else {
-                        tables.map(|tables| &tables.utf8)
-                    }?;
-                    values.get(numeric_index).map(|value| trim_preview(value))
+                        RtonStringTableKind::Utf8
+                    };
+                    (tables?.preview)(kind, numeric_index)
                 });
                 Some(RtonStringInfo {
                     mode: RtonStringMode::Reference,
@@ -116,7 +151,7 @@ pub fn inspect_rton_string_info(
                     text: None,
                     resolved_text,
                     scan_limited: tables.is_some_and(|tables| tables.limited),
-                    scan_error: tables.and_then(|tables| tables.error.clone()),
+                    scan_error: tables.and_then(|tables| tables.error.map(str::to_owned)),
                 })
             }
             None => Some(RtonStringInfo {
@@ -149,7 +184,7 @@ pub fn maybe_collect_string_tables(
             error: None,
         });
     }
-    if target_offset > RTON_STRING_TABLE_SCAN_LIMIT {
+    if target_offset > RtonStringTableIndex::SCAN_LIMIT {
         return Some(RtonStringTables {
             ascii: Vec::new(),
             utf8: Vec::new(),
@@ -158,7 +193,26 @@ pub fn maybe_collect_string_tables(
         });
     }
 
-    Some(RtonStringTableScanner::new(bytes, target_offset).scan())
+    let index = RtonStringTableScanner::new(bytes, target_offset).scan();
+    let full_strings = |entries: &[Definition], utf8: bool| {
+        entries
+            .iter()
+            .filter_map(|entry| bytes.range_to_vec(entry.start as usize, entry.end as usize))
+            .map(|bytes| {
+                if utf8 {
+                    decode_utf8(&bytes)
+                } else {
+                    decode_latin1(&bytes)
+                }
+            })
+            .collect()
+    };
+    Some(RtonStringTables {
+        ascii: full_strings(&index.ascii, false),
+        utf8: full_strings(&index.utf8, true),
+        limited: false,
+        error: index.stopped.map(|(_, error)| error),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,11 +221,94 @@ enum RtonStringTableKind {
     Utf8,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Definition {
+    // Ends are bounded by the 768 KiB prefix. Store only source spans, not
+    // decoded strings, to keep one index cheap even with many definitions.
+    start: u32,
+    end: u32,
+}
+
+/// String inspector facts at one byte in a document snapshot.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RtonStringInspection {
+    pub info: Option<RtonStringInfo>,
+    pub counts: Option<(usize, usize)>,
+    pub limited: bool,
+    pub error: Option<String>,
+}
+
+/// A reusable, bounded string table index. Rebuild when the byte snapshot
+/// changes; moving the caret only partitions the indexed definition spans.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RtonStringTableIndex {
+    ascii: Vec<Definition>,
+    utf8: Vec<Definition>,
+    stopped: Option<(usize, String)>,
+}
+
+impl RtonStringTableIndex {
+    pub const SCAN_LIMIT: usize = 768 * 1024;
+
+    pub fn needs_tables(byte: u8) -> bool {
+        matches!(byte, 0x90..=0x93 | 0xb0..=0xb7)
+    }
+
+    pub fn build(bytes: &impl ByteRead) -> Self {
+        RtonStringTableScanner::new(bytes, bytes.len().min(Self::SCAN_LIMIT)).scan()
+    }
+
+    /// Inspect a byte from the same immutable snapshot used to build this index.
+    /// Offsets above `SCAN_LIMIT` report local details without back-scanning.
+    pub fn inspect_at(&self, bytes: &impl ByteRead, offset: usize) -> RtonStringInspection {
+        if !bytes.byte_at(offset).is_some_and(Self::needs_tables) {
+            return RtonStringInspection {
+                info: inspect_with_tables(bytes, offset, None),
+                ..Default::default()
+            };
+        }
+        let limited = offset > Self::SCAN_LIMIT;
+        let count = |entries: &[Definition]| {
+            if limited {
+                0
+            } else {
+                entries.partition_point(|entry| entry.end as usize <= offset)
+            }
+        };
+        let counts = (count(&self.ascii), count(&self.utf8));
+        let error = self
+            .stopped
+            .as_ref()
+            .and_then(|(at, message)| (!limited && *at < offset).then_some(message.as_str()));
+        let preview = |kind, index: usize| {
+            let (entries, count, utf8) = match kind {
+                RtonStringTableKind::Ascii => (&self.ascii, counts.0, false),
+                RtonStringTableKind::Utf8 => (&self.utf8, counts.1, true),
+            };
+            let entry = entries[..count].get(index)?;
+            read_string_preview(bytes, entry.start as usize..entry.end as usize, utf8)
+        };
+        let context = Tables {
+            counts,
+            limited,
+            error,
+            preview: &preview,
+        };
+        RtonStringInspection {
+            info: inspect_with_tables(bytes, offset, Some(context)),
+            counts: (!limited).then_some(counts),
+            limited,
+            error: error.map(str::to_owned),
+        }
+    }
+}
+
 struct RtonStringTableScanner<'a, B: ByteRead> {
     bytes: &'a B,
     target_offset: usize,
-    ascii: Vec<String>,
-    utf8: Vec<String>,
+    ascii: Vec<Definition>,
+    utf8: Vec<Definition>,
+    active_offset: usize,
 }
 
 impl<'a, B: ByteRead> RtonStringTableScanner<'a, B> {
@@ -181,16 +318,16 @@ impl<'a, B: ByteRead> RtonStringTableScanner<'a, B> {
             target_offset,
             ascii: Vec::new(),
             utf8: Vec::new(),
+            active_offset: 0,
         }
     }
 
-    fn scan(mut self) -> RtonStringTables {
+    fn scan(mut self) -> RtonStringTableIndex {
         let result = self.scan_inner();
-        RtonStringTables {
+        RtonStringTableIndex {
             ascii: self.ascii,
             utf8: self.utf8,
-            limited: false,
-            error: result.err(),
+            stopped: result.err().map(|error| (self.active_offset, error)),
         }
     }
 
@@ -200,7 +337,7 @@ impl<'a, B: ByteRead> RtonStringTableScanner<'a, B> {
             && cursor < self.bytes.len()
             && !is_footer_at(self.bytes, cursor)
         {
-            let next = self.scan_value(cursor)?;
+            let next = self.scan_value(cursor, 0)?;
             if next <= cursor {
                 return Err("RTON scanner did not advance".to_string());
             }
@@ -209,11 +346,15 @@ impl<'a, B: ByteRead> RtonStringTableScanner<'a, B> {
         Ok(())
     }
 
-    fn scan_value(&mut self, offset: usize) -> Result<usize, String> {
+    fn scan_value(&mut self, offset: usize, depth: usize) -> Result<usize, String> {
         if offset >= self.target_offset {
             return Ok(offset);
         }
 
+        self.active_offset = offset;
+        if depth > MAX_NESTING {
+            return Err("RTON value nesting is too deep".into());
+        }
         let tag = self.byte_at(offset)?;
         let cursor = offset + 1;
         match tag {
@@ -230,8 +371,8 @@ impl<'a, B: ByteRead> RtonStringTableScanner<'a, B> {
             0x90 | 0xb0 | 0xb4 => self.skip_string(cursor, false, Some(RtonStringTableKind::Ascii)),
             0x92 | 0xb2 | 0xb6 => self.skip_string(cursor, true, Some(RtonStringTableKind::Utf8)),
             0x83 | 0xba => self.skip_rtid(cursor),
-            0x85 | 0xb8 => self.scan_object(cursor),
-            0x86 | 0xb9 => self.scan_array(cursor),
+            0x85 | 0xb8 => self.scan_object(cursor, depth + 1),
+            0x86 | 0xb9 => self.scan_array(cursor, depth + 1),
             0x87 => {
                 let cursor = self.advance_fixed(cursor, 1)?;
                 let cursor = self.skip_string(cursor, false, None)?;
@@ -253,22 +394,22 @@ impl<'a, B: ByteRead> RtonStringTableScanner<'a, B> {
         }
     }
 
-    fn scan_object(&mut self, offset: usize) -> Result<usize, String> {
+    fn scan_object(&mut self, offset: usize, depth: usize) -> Result<usize, String> {
         let mut cursor = offset;
         while cursor < self.bytes.len() && cursor < self.target_offset {
             if self.byte_at(cursor)? == 0xff || is_footer_at(self.bytes, cursor) {
                 return Ok(cursor + 1);
             }
-            cursor = self.scan_value(cursor)?;
+            cursor = self.scan_value(cursor, depth)?;
             if cursor >= self.target_offset {
                 return Ok(cursor);
             }
-            cursor = self.scan_value(cursor)?;
+            cursor = self.scan_value(cursor, depth)?;
         }
         Ok(cursor)
     }
 
-    fn scan_array(&mut self, offset: usize) -> Result<usize, String> {
+    fn scan_array(&mut self, offset: usize, depth: usize) -> Result<usize, String> {
         let mut cursor = offset;
         if self.byte_at(cursor)? != 0xfd {
             return Err("Missing RTON array capacity tag".to_string());
@@ -283,7 +424,7 @@ impl<'a, B: ByteRead> RtonStringTableScanner<'a, B> {
             if self.byte_at(cursor)? == 0xfe {
                 return Ok(cursor + 1);
             }
-            cursor = self.scan_value(cursor)?;
+            cursor = self.scan_value(cursor, depth)?;
         }
         if cursor < self.bytes.len() && self.byte_at(cursor)? == 0xfe {
             Ok(cursor + 1)
@@ -323,14 +464,18 @@ impl<'a, B: ByteRead> RtonStringTableScanner<'a, B> {
         table: Option<RtonStringTableKind>,
     ) -> Result<usize, String> {
         let parsed = read_string_payload(self.bytes, offset, utf8)?;
-        if parsed.end_offset <= self.target_offset {
+        if parsed.range.end <= self.target_offset {
+            let definition = Definition {
+                start: parsed.range.start as u32,
+                end: parsed.range.end as u32,
+            };
             match table {
-                Some(RtonStringTableKind::Ascii) => self.ascii.push(parsed.text),
-                Some(RtonStringTableKind::Utf8) => self.utf8.push(parsed.text),
+                Some(RtonStringTableKind::Ascii) => self.ascii.push(definition),
+                Some(RtonStringTableKind::Utf8) => self.utf8.push(definition),
                 None => {}
             }
         }
-        Ok(parsed.end_offset)
+        Ok(parsed.range.end)
     }
 
     fn read_varint(&self, offset: usize) -> Result<RtonVarintInfo, String> {
@@ -380,4 +525,133 @@ pub fn inspect_ascii_run(bytes: &impl ByteRead, offset: usize) -> Option<RtonAsc
         start,
         end,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+    use crate::{inspect_rton_payload, rton_tag_info};
+
+    #[test]
+    fn index_matches_prefix_counts_and_keeps_local_errors_separate() {
+        let bytes =
+            *b"RTON\x01\0\0\0\x90\x02ab\x91\0\x92\x03\x03\xe2(\xa1\x93\0\x91\x09\x7f\x91\0\x93\x80";
+        let index = RtonStringTableIndex::build(&bytes);
+        for offset in [8, 12, 14, 20, 22, 25, 27] {
+            let legacy = maybe_collect_string_tables(&bytes, offset).unwrap();
+            let indexed = index.inspect_at(&bytes, offset);
+            assert_eq!(
+                indexed.counts,
+                Some((legacy.ascii.len(), legacy.utf8.len()))
+            );
+            assert_eq!(indexed.error, legacy.error);
+            assert_eq!(
+                indexed.info,
+                inspect_rton_string_info(&bytes, offset, Some(&legacy))
+            );
+        }
+        assert_eq!(index.inspect_at(&bytes, 8).counts, Some((0, 0)));
+        assert_eq!(index.inspect_at(&bytes, 14).counts, Some((1, 0)));
+        assert_eq!(index.inspect_at(&bytes, 20).counts, Some((1, 1)));
+        assert_eq!(
+            index
+                .inspect_at(&bytes, 20)
+                .info
+                .unwrap()
+                .resolved_text
+                .as_deref(),
+            Some("�(�")
+        );
+        assert_eq!(
+            index.inspect_at(&bytes, 22).info.unwrap().resolved_text,
+            None
+        );
+        assert_eq!(
+            index
+                .inspect_at(&bytes, 25)
+                .info
+                .unwrap()
+                .resolved_text
+                .as_deref(),
+            Some("ab")
+        );
+        assert!(index.inspect_at(&bytes, 22).error.is_none());
+        assert!(index.inspect_at(&bytes, 25).error.unwrap().contains("0x7F"));
+        assert_eq!(
+            index
+                .inspect_at(&bytes, 27)
+                .info
+                .unwrap()
+                .scan_error
+                .as_deref(),
+            Some("Unexpected end of RTON varint")
+        );
+    }
+
+    struct MeasuredReads {
+        bytes: Vec<u8>,
+        largest: Cell<usize>,
+    }
+
+    impl ByteRead for MeasuredReads {
+        fn len(&self) -> usize {
+            self.bytes.len()
+        }
+
+        fn byte_at(&self, offset: usize) -> Option<u8> {
+            self.bytes.get(offset).copied()
+        }
+
+        fn range_to_vec(&self, start: usize, end: usize) -> Option<Vec<u8>> {
+            self.largest.set(self.largest.get().max(end - start));
+            self.bytes.get(start..end).map(<[u8]>::to_vec)
+        }
+    }
+
+    #[test]
+    fn long_local_strings_and_deep_offsets_do_not_copy_the_payload() {
+        let mut bytes = vec![0x82, 0x80, 0x80, 0x40, 0x80, 0x80, 0x40];
+        bytes.resize(bytes.len() + 1024 * 1024, b'a');
+        let deep = bytes.len();
+        bytes.extend([0x91, 0]);
+        let data = MeasuredReads {
+            bytes,
+            largest: Cell::new(0),
+        };
+        let index = RtonStringTableIndex::build(&data);
+        assert!(data.largest.get() <= 10, "index only reads string lengths");
+        let preview = format!("{}...", "a".repeat(96));
+        assert_eq!(
+            index.inspect_at(&data, 0).info.unwrap().text.as_deref(),
+            Some(preview.as_str())
+        );
+        assert_eq!(
+            inspect_rton_payload(&data, 0, 0x82, rton_tag_info(0x82))
+                .unwrap()
+                .value,
+            preview
+        );
+        assert!(
+            data.largest.get() <= 388,
+            "local previews have a fixed byte budget"
+        );
+        let limited = index.inspect_at(&data, deep);
+        assert!(limited.limited);
+        assert!(limited.counts.is_none());
+        assert!(limited.info.unwrap().scan_limited);
+    }
+
+    #[test]
+    fn malformed_nesting_stops_before_exhausting_the_stack() {
+        let mut bytes = vec![0x85; MAX_NESTING + 3];
+        let offset = bytes.len();
+        bytes.extend([0x91, 0]);
+        let index = RtonStringTableIndex::build(&bytes);
+        assert_eq!(
+            index.inspect_at(&bytes, offset).error.as_deref(),
+            Some("RTON value nesting is too deep")
+        );
+    }
 }

@@ -63,10 +63,78 @@ async function test(browser) {
     await page.mouse.move(page.viewportSize().width - 1, 1);
     const path = resolve(screenshots, `nsh-${engine}-libraries-${state}`);
     await page.screenshot({ path: path + '.png', animations: 'disabled' });
-    const entries = await Promise.all(['hero', 'summary', 'stat', 'grid', 'principles', 'footer'].map(async key =>
+    const entries = await Promise.all(['hero', 'hero-glow', 'summary', 'stat', 'catalog', 'grid', 'principles', 'footer'].map(async key =>
       [key, await id(`toolkit-libraries-${key}`).first().boundingBox()]));
     entries.push(['firstCard', await id('toolkit-library-card').first().boundingBox()]);
     await writeFile(path + '.json', JSON.stringify(Object.fromEntries(entries), null, 2) + '\n');
+  }
+
+  async function checkLegacyAppearance({ page, id }, narrow, dark) {
+    await page.mouse.move(page.viewportSize().width - 1, 1);
+    const paint = node => {
+      const css = getComputedStyle(node);
+      return {
+        background: css.backgroundColor, gradient: css.backgroundImage,
+        shadow: css.boxShadow, filter: css.filter, radius: css.borderRadius,
+      };
+    };
+    const near = (actual, expected, tolerance, name) => {
+      assert.ok(Math.abs(actual - expected) <= tolerance, `${name}: ${actual}, expected ${expected}±${tolerance}`);
+    };
+    const hero = id('toolkit-libraries-hero');
+    const glow = id('toolkit-libraries-hero-glow');
+    const summary = id('toolkit-libraries-stat').first();
+    const card = id('toolkit-library-card').first();
+    const [frame, glowBox, title, firstStat, catalog, grid, firstCard, principles, footer] = await page.evaluate(async () => {
+      const id = key => document.querySelector(`[data-testid="${key}"]`);
+      const hero = id('toolkit-libraries-hero');
+      const nodes = [hero, id('toolkit-libraries-hero-glow'), hero.querySelector('[aria-level="1"]'),
+        id('toolkit-libraries-stat'), id('toolkit-libraries-catalog'), id('toolkit-libraries-grid'),
+        id('toolkit-library-card'), id('toolkit-libraries-principles'), id('toolkit-libraries-footer')];
+      await document.fonts.ready;
+      // Resizing also animates the shell's rail. Sample one frame at a time
+      // so intermediate parent/child positions cannot be mixed together.
+      let previous, consistent = 0;
+      for (let attempt = 0; attempt < 90; attempt++) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const boxes = nodes.map(node => node.getBoundingClientRect().toJSON());
+        const current = JSON.stringify(boxes);
+        consistent = current === previous ? consistent + 1 : 0;
+        if (consistent >= 3) return boxes;
+        previous = current;
+      }
+      throw new Error('The Libraries layout did not settle');
+    });
+    const [heroPaint, glowPaint, summaryPaint, cardPaint, tag] = await Promise.all([
+      hero.evaluate(paint), glow.evaluate(paint), summary.evaluate(paint), card.evaluate(paint),
+      card.getByTestId('toolkit-library-tag').first().evaluate(paint),
+    ]);
+    assert.equal(heroPaint.radius, narrow ? '24px' : '30px');
+    assert.match(heroPaint.gradient, /^radial-gradient\(circle[^,]+82% 18%,/);
+    assert.match(heroPaint.gradient, /35%\)$/);
+    assert.match(heroPaint.gradient, dark ? /32, 66, 64/ : /226, 248, 245/);
+    assert.equal(glowPaint.filter, 'blur(20px)');
+    assert.match(glowPaint.background, dark ? /109, 190, 255/ : /0, 117, 177/);
+    assert.deepEqual([glowBox.width, glowBox.height], [330, 330]);
+    near(glowBox.x + glowBox.width - frame.x - frame.width, 89, 2, 'highlight right overhang');
+    near(glowBox.y + glowBox.height - frame.y - frame.height, 149, 2, 'highlight bottom overhang');
+    for (const shadow of [heroPaint.shadow, summaryPaint.shadow, cardPaint.shadow]) {
+      assert.match(shadow, /0px 0px 0px 1px/);
+      assert.match(shadow, /0px 1px 2px 0px/);
+      assert.match(shadow, dark ? /rgba\(255, 255, 255,/ : /rgba\(20, 26, 38,/);
+    }
+    assert.match(heroPaint.shadow, /0px 4px 12px -4px/);
+    assert.doesNotMatch(summaryPaint.shadow, /0px 4px 12px -4px/);
+    assert.equal(tag.background, dark ? 'rgb(34, 45, 46)' : 'rgb(221, 233, 231)');
+    near(title.x - frame.x, narrow ? 23 : 59, 1, 'headline left inset');
+    near(title.y - frame.y, narrow ? 50 : 82, 1, 'headline top inset');
+    near(frame.height, narrow ? 606 : 427, 2, 'hero height');
+    near(firstStat.height, 68, 0.5, 'summary tile height');
+    near(catalog.y - frame.y - frame.height, 34, 1, 'hero-to-catalog gap');
+    near(grid.y - frame.y, narrow ? 848 : 560, 5, 'first card top from legacy hero origin');
+    near(firstCard.height, narrow ? 205 : 215, 1, 'repository card height');
+    near(principles.height, narrow ? 467 : 158, 2, 'principles panel height');
+    near(footer.height, 45, 1, 'footer height');
   }
 
   const en = await pageFor({ width: 1440, height: 960 }, 'en-US', 'dark');
@@ -76,6 +144,7 @@ async function test(browser) {
     assert.equal(await en.id('toolkit-libraries-stat').count(), 3);
     await en.libraries.getByText('14 REPOSITORIES', { exact: true }).waitFor();
     await en.libraries.getByText('Read, validate and rebuild RSB/RSG archives with zlib streams and PTX texture codecs.', { exact: true }).waitFor();
+    await checkLegacyAppearance(en, false, true);
     await screenshot(en, 'desktop-dark');
     const color = node => getComputedStyle(node).backgroundColor;
     const dark = await en.id('toolkit-libraries-hero').evaluate(color);
@@ -101,6 +170,7 @@ async function test(browser) {
     await screenshot(en, 'medium-dark');
     await en.page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await layout(en, false, false, false) <= 390, 'narrow cards fit the page');
+    await checkLegacyAppearance(en, true, true);
     await screenshot(en, 'mobile-dark');
     const principles = en.id('toolkit-libraries-principles');
     assert.equal(await principles.getByRole('heading', { level: 2 }).count(), 3);
@@ -115,10 +185,12 @@ async function test(browser) {
     const light = await pageFor({ width: 1440, height: 960 }, 'en-US', 'light');
     try {
       await layout(light, true, false, true);
+      await checkLegacyAppearance(light, false, false);
       assert.notEqual(await light.id('toolkit-libraries-hero').evaluate(color), dark, 'light and dark hero backgrounds differ');
       await screenshot(light, 'desktop-light');
       await light.page.setViewportSize({ width: 390, height: 844 });
       await layout(light, false, false, false);
+      await checkLegacyAppearance(light, true, false);
       await screenshot(light, 'mobile-light');
       assert.deepEqual(light.errors, []);
     } finally {
@@ -128,6 +200,22 @@ async function test(browser) {
     const zh = await pageFor({ width: 390, height: 844 }, 'zh-CN', 'light');
     try {
       await layout(zh, false, false, false);
+      // The original uses the browser's natural line box here. Measure the
+      // host font rather than assuming the same CJK fallback on every OS.
+      const kicker = zh.libraries.getByText('开发者格式库', { exact: true });
+      const [actual, expected] = await kicker.evaluate(node => {
+        const probe = document.createElement('span');
+        const style = getComputedStyle(node);
+        probe.style.cssText = 'position:fixed;visibility:hidden;white-space:nowrap';
+        probe.style.font = style.fontWeight + ' ' + style.fontSize + '/normal ' + style.fontFamily;
+        probe.textContent = node.textContent;
+        document.body.append(probe);
+        const heights = [node.getBoundingClientRect().height, probe.getBoundingClientRect().height];
+        probe.remove();
+        return heights;
+      });
+      assert.ok(Math.abs(actual - expected) <= 1,
+        `Chinese library caption uses fallback font metrics: ${actual} vs ${expected}`);
       assert.equal(await zh.libraries.getByRole('link', { name: '在 GitHub 上打开 rsb-archive', exact: true }).count(), 1);
       await zh.libraries.getByText('读取、校验和重建 RSB/RSG 归档，并提供 zlib 数据流与 PTX 纹理编解码能力。', { exact: true }).waitFor();
       await screenshot(zh, 'mobile-light-zh');

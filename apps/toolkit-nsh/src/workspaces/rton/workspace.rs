@@ -318,6 +318,31 @@ struct AutoIndexQueue {
     running: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeOrigin {
+    Workspace,
+    BatchExport,
+}
+
+#[derive(PartialEq, Eq)]
+struct Notice {
+    message: String,
+    error: bool,
+    origin: NoticeOrigin,
+}
+
+impl Notice {
+    fn message(&self) -> (String, bool) {
+        (self.message.clone(), self.error)
+    }
+
+    fn file_list_feedback(&self) -> Option<(String, bool)> {
+        // Routine workspace messages (e.g. indexing or opening a file) do not
+        // take up a footer row. Keep errors and batch results visible here.
+        (self.error || self.origin == NoticeOrigin::BatchExport).then(|| self.message())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct RtonWorkspace {
     owner: Owner,
@@ -338,7 +363,8 @@ pub(crate) struct RtonWorkspace {
     pub new_open: Signal<bool>,
     pub hover_drop: Signal<bool>,
     pub busy: Signal<bool>,
-    pub status: Signal<Option<(String, bool)>>,
+    notice_state: Signal<Option<Notice>>,
+    pub status: Memo<Option<(String, bool)>>,
     preferred_mode: Signal<Option<WorkerEditorMode>>,
     pub wrap: Signal<bool>,
     pub compact: Signal<bool>,
@@ -354,6 +380,7 @@ type FileDraft = (String, u64, FileSource);
 impl RtonWorkspace {
     pub(crate) fn new() -> Self {
         let tabs = signal(Vec::<RtonTab>::new());
+        let notice_state = signal(None::<Notice>);
         cleanup(move || {
             for tab in tabs.get_untracked() {
                 tab.owner.dispose();
@@ -378,7 +405,10 @@ impl RtonWorkspace {
             new_open: signal(false),
             hover_drop: signal(false),
             busy: signal(false),
-            status: signal(None),
+            notice_state,
+            status: computed(move || {
+                notice_state.with(|notice| notice.as_ref().map(Notice::message))
+            }),
             preferred_mode: signal(preference::load_mode()),
             wrap: signal(preference::load_wrap()),
             compact: signal(false),
@@ -395,7 +425,24 @@ impl RtonWorkspace {
     }
 
     fn notice(self, message: String, error: bool) {
-        self.status.set(Some((message, error)));
+        self.set_notice(message, error, NoticeOrigin::Workspace);
+    }
+
+    fn notice_batch(self, message: String, error: bool) {
+        self.set_notice(message, error, NoticeOrigin::BatchExport);
+    }
+
+    fn set_notice(self, message: String, error: bool, origin: NoticeOrigin) {
+        self.notice_state.set(Some(Notice {
+            message,
+            error,
+            origin,
+        }));
+    }
+
+    pub fn file_list_feedback(self) -> Option<(String, bool)> {
+        self.notice_state
+            .with(|notice| notice.as_ref().and_then(Notice::file_list_feedback))
     }
 
     fn append(
@@ -537,7 +584,7 @@ impl RtonWorkspace {
 
     pub fn activate(self, tab: RtonTab) {
         self.active.set(Some(tab));
-        self.status.set(None);
+        self.notice_state.set(None);
     }
 
     pub fn request_close(self, tab: RtonTab) {
@@ -562,7 +609,7 @@ impl RtonWorkspace {
                     if self.active.get() == Some(tab) {
                         self.active
                             .set(tabs.get(index).copied().or_else(|| tabs.last().copied()));
-                        self.status.set(None);
+                        self.notice_state.set(None);
                     }
                 }
             });
@@ -585,17 +632,16 @@ impl RtonWorkspace {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use nsh_core::file_dialog::OpenDialog;
-            let dialog = if folders {
-                OpenDialog::folders()
+            let dialog = FileDialog::new();
+            let pick = if folders {
+                dialog.open_folders()
             } else {
-                OpenDialog::files()
+                dialog.open_files()
             };
-            let pick = pick_paths(dialog.multiple(true));
             self.task(async move {
                 let result = match pick.await {
-                    Ok(Some(paths)) => native_drafts(paths).await,
-                    Ok(None) => Ok(Vec::new()),
+                    Ok(paths) if paths.is_empty() => Ok(Vec::new()),
+                    Ok(paths) => native_drafts(paths).await,
                     Err(error) => Err(error),
                 };
                 self.index_files(result, i18n);
@@ -1304,12 +1350,11 @@ async fn save_bytes(name: &str, bytes: impl AsRef<[u8]>) -> Result<bool, String>
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn save_bytes(name: &str, bytes: impl AsRef<[u8]> + Send + 'static) -> Result<bool, String> {
-    use nsh_core::file_dialog::{FileFilter, SaveDialog};
-    let mut dialog = SaveDialog::new().file_name(name);
+    let mut dialog = FileDialog::new().file_name(name);
     if let Some((_, extension)) = name.rsplit_once('.') {
         dialog = dialog.filter(FileFilter::new(extension.to_uppercase(), [extension]));
     }
-    let Some(path) = pick_save_path(dialog).await? else {
+    let Some(path) = dialog.save_file().await? else {
         return Ok(false);
     };
     blocking(move || std::fs::write(path, bytes))
@@ -1317,4 +1362,28 @@ async fn save_bytes(name: &str, bytes: impl AsRef<[u8]> + Send + 'static) -> Res
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn file_list_feedback_keeps_batch_results_and_errors_only() {
+        for (origin, error, visible) in [
+            (NoticeOrigin::Workspace, false, false),
+            (NoticeOrigin::Workspace, true, true),
+            (NoticeOrigin::BatchExport, false, true),
+            (NoticeOrigin::BatchExport, true, true),
+        ] {
+            let notice = Notice {
+                message: "The same localized text".into(),
+                error,
+                origin,
+            };
+            let payload = ("The same localized text".into(), error);
+            assert_eq!(notice.message(), payload);
+            assert_eq!(notice.file_list_feedback(), visible.then_some(payload));
+        }
+    }
 }

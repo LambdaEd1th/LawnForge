@@ -9,7 +9,7 @@ use crate::{
     navigation::AppRoute,
     shell::{Shell, available},
     tool_registry::{TOOLS, ToolDescriptor},
-    ui::{Palette, button, card, label},
+    ui::{Palette, PortalText, button, card, label, portal_kicker},
 };
 
 mod library_page;
@@ -26,9 +26,6 @@ pub(crate) fn dashboard(
     viewport_width: f32,
 ) -> impl IntoElement {
     let narrow = viewport_width <= NARROW_MAX;
-    // Unlike the tool pages, the legacy Home scroll surface extends to the
-    // screen edges while the sidebar is in overlay mode.
-    let full_width = !narrow && viewport_width <= 1200.0;
     let columns = if narrow {
         1
     } else if viewport_width <= COMPACT_MAX {
@@ -36,12 +33,7 @@ pub(crate) fn dashboard(
     } else {
         4
     };
-    let available_width = if full_width {
-        viewport_width
-    } else {
-        content_width
-    };
-    let frame_width = (available_width - if narrow { 12.0 } else { 32.0 }).clamp(0.0, 1040.0);
+    let frame_width = (content_width - if narrow { 12.0 } else { 32.0 }).clamp(0.0, 1040.0);
     let workspace = view()
         .gap(px(16.0))
         .children(TOOLS.chunks(columns).map(|tools| {
@@ -60,7 +52,6 @@ pub(crate) fn dashboard(
         .flex_1()
         .test_id("toolkit-home")
         .items_center()
-        .when(full_width, |s| s.mx(px(-12.0)))
         .child(
             view()
                 .w(px(frame_width))
@@ -80,9 +71,9 @@ pub(crate) fn dashboard(
                                 .gap(px(6.0))
                                 .child(kicker(palette, i18n.t("home-quick-access")))
                                 .child(
-                                    label(i18n.t("home-workspaces-title"), 25.0, 700, palette.ink)
-                                        .letter_spacing(px(-1.0))
-                                        .line_height(px(29.0)),
+                                    PortalText::SectionTitle
+                                        .label(i18n.t("home-workspaces-title"), 700, palette.ink)
+                                        .letter_spacing(px(-1.0)),
                                 ),
                         )
                         .child(
@@ -167,6 +158,8 @@ fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, viewport_wid
     } else {
         (viewport_width * 0.043).clamp(34.0, 54.0)
     };
+    let eyebrow = i18n.t("home-eyebrow").to_uppercase();
+    let eyebrow_height = PortalText::Caption.line(&eyebrow);
     let quick_actions = [
         AppRoute::Rsb,
         AppRoute::RsbPatch,
@@ -230,6 +223,8 @@ fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, viewport_wid
                         .flex_row()
                         .items_center()
                         .gap(px(8.0))
+                        // The original inline caption is centered on a 19px strut.
+                        .mt(px((19.0 - eyebrow_height) / 2.0))
                         .mb(px(19.0))
                         .child(
                             view()
@@ -240,13 +235,9 @@ fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, viewport_wid
                                 .ring_color(rgb(palette.accent_soft)),
                         )
                         .child(
-                            label(
-                                i18n.t("home-eyebrow").to_uppercase(),
-                                11.0,
-                                700,
-                                palette.accent_text,
-                            )
-                            .letter_spacing(px(1.32)),
+                            label(eyebrow, 11.0, 700, palette.accent_text)
+                                .line_height(px(eyebrow_height))
+                                .letter_spacing(px(1.32)),
                         ),
                 )
                 .child(
@@ -707,9 +698,7 @@ fn glyph_tile(
 }
 
 fn kicker(palette: Palette, title: String) -> Text {
-    label(title.to_uppercase(), 11.0, 800, palette.accent_text)
-        .letter_spacing(px(1.43))
-        .line_height(px(13.0))
+    portal_kicker(title, palette.accent_text)
 }
 
 fn glass_card(palette: Palette, radius: f32) -> View {

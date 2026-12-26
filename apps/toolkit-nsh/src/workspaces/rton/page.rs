@@ -1,15 +1,17 @@
 use nsh_base::{
     EditorApi, EditorContextMenuEvent, EditorSearch, EditorSearchResult, EditorSelection,
-    MenuEvent, MenuItemElement, editor, input, menu, menu_item,
+    MenuEvent, MenuItemElement, editor, menu, menu_item,
 };
 use nsh_core::{keymap::Keystroke, prelude::*};
 use rton_editor_core::{TextFormat, WorkerEditorMode};
 
 use crate::{
     i18n::RtonI18n as I18n,
-    sheet_motion::LEGACY_SPRING,
     ui::{
-        Palette, button, card, editor::editor_scrollbars, icon, label, workspace::document_shadow,
+        Palette, button, card,
+        editor::editor_scrollbars,
+        icon, label,
+        workspace::{centered_landing, document_shadow, stage_folder, stage_formats},
     },
     workspaces::rton::workspace::{RtonTab, RtonWorkspace, Surface, mode_name},
 };
@@ -21,11 +23,23 @@ mod find;
 mod inspector;
 mod tabs;
 mod text_style;
+mod unsaved;
 
 const FORMATS: [TextFormat; 3] = [TextFormat::Json, TextFormat::Yaml, TextFormat::Toml];
-const FOLDER: &str =
-    "M3 19h15a2 2 0 0 0 2-1.5l2-7H7l-2 7M3 19V6a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
+
+fn sheet_header_card(palette: Palette) -> View {
+    card(palette, 16.0)
+        .flex_shrink_0()
+        .bg(rgb(palette.control).alpha(0.78))
+        .shadow([BoxShadow {
+            offset_y: px(1.0),
+            color: rgb(0xffffff).alpha(0.42).into(),
+            inset: true,
+            ..Default::default()
+        }])
+        .p(px(12.0))
+}
 
 pub(crate) fn rton_page(
     state: RtonWorkspace,
@@ -40,6 +54,7 @@ pub(crate) fn rton_page(
     text_find.bind_shortcut(state, shortcuts);
     let viewport = computed(move || window().width.0);
     let narrow = computed(move || viewport.get() <= 720.0);
+    let confirmation_compact = computed(move || width.get() <= 640.0);
     let inset = move || {
         if narrow.get() {
             6.0
@@ -87,11 +102,11 @@ pub(crate) fn rton_page(
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .mx(move || px(if narrow.get() { 0.0 } else { -12.0 }))
+        .mx(move || px(crate::ui::workspace::drawer_margin(viewport.get())))
         .pl(move || state.drawer.content_padding(width.get(), inset(), 0.0))
         .pr(move || px(inset()))
         .pt(move || px(if narrow.get() { 2.0 } else { 4.0 }))
-        .pb(move || px(if narrow.get() { 1.0 } else { 10.0 }))
+        .pb(move || px(if narrow.get() { 6.0 } else { 10.0 }))
         .gap(move || px(if narrow.get() { 7.0 } else { 10.0 }))
         .capture_keys(KeyCapture::keys(
             ["ctrl+s", "cmd+s"]
@@ -99,15 +114,11 @@ pub(crate) fn rton_page(
                 .filter_map(|key| Keystroke::parse_with(key, false).ok()),
         ))
         .on_key_down(move |event: &KeyEvent| {
-            // Escape on the unsaved-changes Modal goes through its cancel
+            // Escape on the unsaved-changes Dialog goes through its cancel
             // event. Clearing here would cut the modal's exit short.
-            if state.pending_close.get_untracked().is_some() {
-                return;
-            }
-            if state.pending_file_removal.get_untracked().is_some() {
-                if event.key.as_str() == "Escape" {
-                    state.pending_file_removal.set(None);
-                }
+            if state.pending_close.get_untracked().is_some()
+                || state.pending_file_removal.get_untracked().is_some()
+            {
                 return;
             }
             let command = (event.modifiers.cmd || event.modifiers.ctrl) && !event.modifiers.alt;
@@ -147,7 +158,11 @@ pub(crate) fn rton_page(
                 .style_with(|style| style.shadow(document_shadow(Palette::current().dark)))
                 .child(when(
                     move || state.active.get().is_none(),
-                    move || dynamic(move || empty_stage(state, Palette::current(), localize())),
+                    move || {
+                        dynamic(move || {
+                            empty_stage(state, Palette::current(), localize(), width.get() <= 640.0)
+                        })
+                    },
                 ))
                 .child(each(
                     state.tabs,
@@ -182,6 +197,7 @@ pub(crate) fn rton_page(
                                     Surface::Bytes(_) => super::hex::surface(
                                         tab,
                                         width,
+                                        viewport,
                                         locale,
                                         state.search_open,
                                         computed(move || {
@@ -196,6 +212,17 @@ pub(crate) fn rton_page(
                 .child(when(
                     move || state.search_open.get() && find::active_text(state).is_some(),
                     move || dynamic(move || text_find.panel(state, Palette::current(), localize())),
+                ))
+                .child(when(
+                    move || state.hover_drop.get(),
+                    move || {
+                        dynamic(move || {
+                            crate::ui::workspace::drop_indicator(
+                                Palette::current(),
+                                localize().t("drop-title"),
+                            )
+                        })
+                    },
                 ))
                 .child(when(
                     move || {
@@ -256,31 +283,17 @@ pub(crate) fn rton_page(
             move || inspector::panel(state, width, locale),
         ))
         .child(dynamic(move || {
-            state
-                .pending_close
-                .get()
-                .map(|tab| discard_dialog(state, tab, Palette::current(), localize()))
-        }))
-        .child(when(
-            move || state.hover_drop.get(),
-            move || {
-                view()
-                    .absolute()
-                    .inset_0()
-                    .pointer_events(PointerEvents::None)
-                    .bg(move || rgba((Palette::current().accent_soft << 8) | 0xee))
-                    .items_center()
-                    .justify_center()
-                    .child(dynamic(move || {
-                        label(
-                            localize().t("drop-title"),
-                            17.0,
-                            720,
-                            Palette::current().accent_text,
-                        )
-                    }))
-            },
-        ));
+            state.pending_close.get().map(|tab| {
+                unsaved::dialog(
+                    state,
+                    unsaved::Request::Tab(tab.id),
+                    tab.name.get(),
+                    Palette::current(),
+                    localize(),
+                    confirmation_compact,
+                )
+            })
+        }));
     #[cfg(not(target_arch = "wasm32"))]
     let page = page
         .on_file_drag_enter(move || state.hover_drop.set(!state.busy.get()))
@@ -306,53 +319,49 @@ fn watch_drops(state: RtonWorkspace, locale: Signal<&'static str>) {
     }
 }
 
-fn empty_stage(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .px(px(22.0))
-        .items_center()
-        .justify_center()
-        .gap(px(10.0))
-        .child(
-            button(i18n.t("toolbar-open"), move || state.choose(false, i18n))
-                .test_id("rton-open-empty")
-                .w(px(56.0))
-                .h(px(56.0))
-                .rounded(px(19.0))
-                .bg(rgb(palette.accent_soft))
-                .border_1()
-                .border_color(rgb(palette.accent_text))
-                .child(icon(FOLDER, palette.accent_text, 23.0)),
-        )
-        .child(label(i18n.t("drop-title"), 17.0, 700, palette.ink).text_center())
-        .child(
-            label(
-                i18n.t_args(
-                    "drop-subtitle",
-                    &[(
-                        "hint",
-                        ".rton / .json / .yaml / .yml / .toml / RTON bytes".to_owned(),
-                    )],
-                ),
-                12.0,
-                500,
-                palette.muted,
+fn empty_stage(state: RtonWorkspace, palette: Palette, i18n: I18n, compact: bool) -> View {
+    let open = button(i18n.t("toolbar-open"), move || state.choose(false, i18n))
+        .test_id("rton-open-empty")
+        .focusable(true)
+        .disabled(move || state.busy.get());
+    centered_landing(
+        view()
+            .p(px(28.0))
+            .gap(px(9.0))
+            .child(stage_folder(open, palette, 24.0))
+            .child(
+                label(i18n.t("drop-title"), 18.0, 850, palette.ink)
+                    .test_id("rton-empty-stage-title")
+                    .letter_spacing(px(-0.36))
+                    .line_height(px(27.0))
+                    .text_center(),
             )
-            .text_center(),
-        )
-        .child(
-            view()
-                .flex_row()
-                .gap(px(5.0))
-                .children(["RTON", "JSON", "YAML", "TOML"].map(|name| {
-                    card(palette, 9.0)
-                        .bg(rgb(palette.control))
-                        .px(px(11.0))
-                        .py(px(6.0))
-                        .child(label(name, 11.0, 630, palette.muted))
-                })),
-        )
+            .child(
+                label(
+                    i18n.t_args(
+                        "drop-subtitle",
+                        &[(
+                            "hint",
+                            ".rton / .json / .yaml / .yml / .toml / RTON bytes".to_owned(),
+                        )],
+                    ),
+                    12.0,
+                    400,
+                    if palette.dark {
+                        0x94a3b8
+                    } else {
+                        palette.muted
+                    },
+                )
+                .w_full()
+                .max_w(px(470.0))
+                .line_height(px(19.2))
+                .text_center(),
+            )
+            .child(
+                (!compact).then(|| stage_formats(palette, "RTON").test_id("rton-empty-formats")),
+            ),
+    )
 }
 
 fn conversion_stage(target: WorkerEditorMode, palette: Palette, i18n: I18n) -> View {
@@ -401,7 +410,7 @@ fn text_editor(
     text_find: find::TextFind,
 ) -> View {
     let visible = computed(move || shown.get() && state.active.get() == Some(tab));
-    let edit_menu = editor_menu::EditMenu::new(visible);
+    let edit_menu = editor_menu::EditMenu::new(visible, tab);
     let scrollbars = editor_scrollbars();
     let last_query = stored(None::<(String, bool)>);
     let label_ = move || {
@@ -414,6 +423,9 @@ fn text_editor(
         .min_w(px(0.0))
         .min_h(px(0.0))
         .relative()
+        // Editor handles pointer selection itself. Keep its IME input focused
+        // when the Web host receives a press on the painted code above it.
+        .focusable(false)
         .element_ref(&edit_menu.editor_frame)
         .test_id(&format!("rton-code-editor-{}", tab.id))
         .child(
@@ -431,7 +443,7 @@ fn text_editor(
                 .folding(false)
                 .indent_guides(false)
                 .highlighting(true)
-                .font_family(Some(SharedString::from(text_style::FONT_FAMILY)))
+                .font_family(Some(SharedString::from(super::MONO_FONT_FAMILY)))
                 .font_size(Points(13.0))
                 .line_height(Points(21.0))
                 .classes(text_style::editor_classes())
@@ -456,6 +468,8 @@ fn text_editor(
                     edit_menu.selection_changed(tab, selections, moved);
                 })
                 .on_context_menu(move |event: &EditorContextMenuEvent| edit_menu.show(tab, event))
+                .on_focus(move || edit_menu.editor_focused.set(true))
+                .on_blur(move || edit_menu.editor_focused.set(false))
                 .on_search_change(move |result: &EditorSearchResult| {
                     tab.matches.set(Some(result.clone()));
                     let next = find::query(state, tab, visible.get_untracked());
@@ -476,23 +490,6 @@ fn text_editor(
         )
         .child(scrollbars)
         .child(edit_menu.popup(tab, locale))
-}
-
-fn field(palette: Palette, hint: String, value: Signal<String>) -> Input {
-    input()
-        .placeholder(hint.clone())
-        .label(hint)
-        .value(move || value.get())
-        .on_change(move |input: &str| value.set(input.to_owned()))
-        .h(px(32.0))
-        .min_w(px(72.0))
-        .px(px(8.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.control))
-        .text_color(rgb(palette.ink))
-        .text_size(px(12.0))
 }
 
 fn control(
@@ -595,119 +592,4 @@ fn new_menu(
                 .test_id(&format!("rton-new-{}", format.extension()))
                 .on_select(move || state.new_document(format, i18n))
         }))
-}
-
-fn discard_dialog(
-    state: RtonWorkspace,
-    tab: RtonTab,
-    palette: Palette,
-    i18n: I18n,
-) -> impl IntoElement {
-    let title = i18n.t("unsaved-changes-title");
-    let cancel_button = element_ref();
-    let closing = signal(false);
-    let fade = animated_value(1.0);
-    let entrance = motion().entering(
-        MotionSpec::new(KeyframeTiming::new(220.0).easing(LEGACY_SPRING))
-            .values(MotionChannel::Opacity, [0.0, 1.0])
-            .values(MotionChannel::TranslateY, [14.0, 0.0])
-            .values(MotionChannel::Scale, [0.975, 1.0]),
-    );
-    let close = move |discard: bool| {
-        if closing.get_untracked() || state.pending_close.get_untracked() != Some(tab) {
-            return;
-        }
-        closing.set(true);
-        let finish = move || {
-            if state.pending_close.get_untracked() != Some(tab) {
-                return;
-            }
-            if discard {
-                state.close(tab);
-            } else {
-                state.pending_close.set(None);
-            }
-        };
-        if reduce_motion() {
-            finish();
-        } else {
-            let end = fade.timing(0.0, 150.0, Easing::EASE);
-            // The task belongs to this modal's lifetime. Replacing its pending
-            // tab cancels this exit instead of applying a stale discard.
-            drop(spawn(async move {
-                end.await;
-                finish();
-            }));
-        }
-    };
-    nsh_core::element::modal()
-        .animation(ModalAnimation::None)
-        .pointer_events(PointerEvents::Auto)
-        .role(AccessibilityRole::AlertDialog)
-        .label(title.clone())
-        // Let the platform report the Escape, but leave the modal mounted
-        // while its own opacity is animated.
-        .close_on_escape(false)
-        .close_on_backdrop_press(false)
-        .on_cancel(move || close(false))
-        .on_open(move || cancel_button.focus())
-        .child(
-            view()
-                .test_id("rton-unsaved-layer")
-                .absolute()
-                .inset_0()
-                .bind_opacity(&fade)
-                .items_center()
-                .justify_center()
-                .px(px(12.0))
-                .child(
-                    view()
-                        .test_id("rton-unsaved-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(rgba(0x00000066))
-                        .focusable(false)
-                        .on_press(move || close(false)),
-                )
-                .child(
-                    card(palette, 20.0)
-                        .test_id("rton-unsaved-dialog")
-                        .bind_motion(&entrance)
-                        .max_w(px(420.0))
-                        .p(px(20.0))
-                        .gap(px(10.0))
-                        .child(label(title, 16.0, 720, palette.ink))
-                        .child(label(
-                            i18n.t_args("unsaved-changes-description", &[("name", tab.name.get())]),
-                            13.0,
-                            550,
-                            palette.muted,
-                        ))
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap(px(6.0))
-                                .justify_end()
-                                .child(
-                                    control(
-                                        palette,
-                                        i18n.t("unsaved-changes-cancel"),
-                                        false,
-                                        move || close(false),
-                                    )
-                                    .element_ref(&cancel_button)
-                                    .disabled(move || closing.get()),
-                                )
-                                .child(
-                                    control(
-                                        palette,
-                                        i18n.t("unsaved-changes-discard"),
-                                        true,
-                                        move || close(true),
-                                    )
-                                    .disabled(move || closing.get()),
-                                ),
-                        ),
-                ),
-        )
 }

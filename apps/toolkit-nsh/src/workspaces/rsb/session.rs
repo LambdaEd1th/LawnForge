@@ -597,7 +597,7 @@ impl RsbWorkspace {
         #[cfg(target_arch = "wasm32")]
         let picker = crate::browser_files::pick_filtered(".rsb", false);
         #[cfg(not(target_arch = "wasm32"))]
-        let picker = pick_paths(nsh_core::file_dialog::OpenDialog::files().multiple(true));
+        let picker = FileDialog::new().open_files();
         self.task(async move {
             #[cfg(target_arch = "wasm32")]
             let paths = match picker {
@@ -605,7 +605,7 @@ impl RsbWorkspace {
                 Err(error) => Err(error),
             };
             #[cfg(not(target_arch = "wasm32"))]
-            let paths = picker.await.map(Option::unwrap_or_default);
+            let paths = picker.await;
             self.chooser.set(false);
             match paths {
                 Ok(paths) => self.open(paths),
@@ -771,11 +771,10 @@ impl RsbWorkspace {
         let path = if let Some(path) = snapshot.document.source_path().filter(|_| !save_as) {
             path.to_path_buf()
         } else {
-            use nsh_core::file_dialog::{FileFilter, SaveDialog};
-            let dialog = SaveDialog::new()
+            let dialog = FileDialog::new()
                 .file_name(&snapshot.document.display_name)
                 .filter(FileFilter::new("RSB", ["rsb"]));
-            let Some(path) = pick_save_path(dialog).await? else {
+            let Some(path) = dialog.save_file().await? else {
                 return Ok(SaveResult::Cancelled);
             };
             path
@@ -872,9 +871,7 @@ fn pick_one_file(limit: u64) -> impl Future<Output = Result<Option<AddedFile>, S
 #[cfg(not(target_arch = "wasm32"))]
 async fn pick_packet_files(multiple: bool, limit: u64) -> Result<Vec<AddedFile>, String> {
     use std::io::Read;
-    let paths = pick_paths(nsh_core::file_dialog::OpenDialog::files().multiple(multiple))
-        .await?
-        .unwrap_or_default();
+    let paths = crate::platform::files::pick_files("", multiple).await?;
     blocking(move || {
         let mut output = Vec::with_capacity(paths.len());
         let mut remaining = limit;
@@ -935,8 +932,8 @@ pub(super) async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<b
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
-    let dialog = nsh_core::file_dialog::SaveDialog::new().file_name(name);
-    let Some(path) = pick_save_path(dialog).await? else {
+    let dialog = FileDialog::new().file_name(name);
+    let Some(path) = dialog.save_file().await? else {
         return Ok(false);
     };
     blocking(move || std::fs::write(path, bytes.as_slice()))
