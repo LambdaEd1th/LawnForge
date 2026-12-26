@@ -340,10 +340,16 @@ async function bnkEmptyLayout(page, h, app) {
     const panel = h.id('tool-drawer-panel').filter({ visible: true });
     await app.getByTestId('tool-drawer-handle').click();
     await panel.waitFor();
-    const open = await h.id('bnk-drawer-open').boundingBox();
-    const validate = await h.id('bnk-drawer-validate').boundingBox();
-    const save = await h.id('bnk-drawer-save').boundingBox();
-    const badge = await h.id('bnk-experiment').boundingBox();
+    // Read one layout in the toolbar's coordinate space. Separate viewport
+    // queries can sample different frames of the drawer entrance animation.
+    const [open, validate, save, badge] = await panel.evaluate(root => {
+      const items = ['drawer-open', 'drawer-validate', 'drawer-save', 'experiment']
+        .map(key => root.querySelector(`[data-testid="bnk-${key}"]`));
+      if (!items.every(item => item?.offsetParent && item.offsetParent === items[0].offsetParent)) {
+        throw new Error('BNK controls must share the visible toolbar');
+      }
+      return items.map(item => ({ y: item.offsetTop, height: item.offsetHeight }));
+    });
     assert.equal(open.height, 36);
     assert.equal(validate.y, open.y, 'BNK starts both primary tools on one row');
     assert.equal(save.y - open.y, 44, 'Rebuild wraps to the next toolbar row');
@@ -548,16 +554,22 @@ async function bnkMediaLayout(page, h) {
     close(notice.right - copy.right, 11, `${caption}: constrained copy`);
     // The navigation can take a column even on desktop; comparison is
     // relative to the actual card, not merely the browser's window width.
-    const wraps = naturalWidth > copy.width + 0.5;
+    assert.ok(ink.length > 0 && ink.every(box => box.left >= copy.left - 1 && box.right <= copy.right + 1),
+      `${caption}: rendered text must not spill outside the notice`);
+    const lineTops = ink.map(box => box.top);
+    const lineSpan = Math.max(...lineTops) - Math.min(...lineTops);
+    const wraps = lineSpan > 1;
+    // Canvas measures the whole string; NSH measures individual runs.
+    // Within half a pixel of the boundary, check the actual rendered lines.
+    if (Math.abs(naturalWidth - copy.width) > 0.5) {
+      assert.equal(wraps, naturalWidth > copy.width, `${caption}: wrap at the available text width`);
+    }
     // At 390px the 322px text area is right at the system font's wrap
     // threshold. Exercise both line counts away from that boundary too.
     if (width === 900) assert.ok(!wraps, `${caption}: notice must fit on one line`);
     if (width === 320) assert.ok(wraps, `${caption}: notice must allow more than one line`);
     close(notice.height, wraps ? 44 : 32, `${caption}: height follows available text width`);
-    assert.ok(ink.length > 0 && ink.every(box => box.left >= copy.left - 1 && box.right <= copy.right + 1),
-      `${caption}: rendered text must not spill outside the notice`);
-    const lineTops = ink.map(box => box.top);
-    close(Math.max(...lineTops) - Math.min(...lineTops), wraps ? 12 : 0,
+    close(lineSpan, wraps ? 12 : 0,
       `${caption}: rendered line count matches the notice height`);
     assert.match(content, /16 字节 WEM 对齐；其他块和媒体顺序保持不变。/);
     assert.deepEqual(paint, [
