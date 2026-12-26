@@ -1,7 +1,7 @@
 [workspace]
 members = [
     # Application shell.
-    "apps/toolkit-nsh",
+    "app",
 
     # Public format libraries maintained in independent repositories.
     "crates/formats/bnk-archive",
@@ -52,7 +52,7 @@ members = [
     "crates/tools/wem-tool",
 ]
 exclude = ["vendor/syntect", "vendor/two-face"]
-default-members = ["apps/toolkit-nsh"]
+default-members = ["app"]
 resolver = "3"
 
 [workspace.package]

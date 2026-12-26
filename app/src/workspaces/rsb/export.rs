@@ -515,7 +515,7 @@ mod tests {
                     "sample.rsb".into(),
                     include_bytes!(concat!(
                         env!("CARGO_MANIFEST_DIR"),
-                        "/../../scripts/ui-tests/fixtures/rsb-sort.rsb"
+                        "/../scripts/ui-tests/fixtures/rsb-sort.rsb"
                     ))
                     .to_vec(),
                 )

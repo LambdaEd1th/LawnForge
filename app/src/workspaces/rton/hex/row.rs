@@ -1,6 +1,11 @@
 //! Rebind the byte data and selection on recycled NSH rows, not the views.
-use nsh_core::{element::Position, prelude::*};
-use rton_editor_core::{ByteDocument, ByteRead};
+use std::ops::Range;
+
+use nsh_core::{
+    element::{Position, StyleRefinement},
+    prelude::*,
+};
+use rton_editor_core::{ByteDocument, ByteRead, HexSearchMatch};
 
 use super::{
     ASCII_GAP, CELL_HEIGHT, Grid, HEX_GAP, LANE_GAP, Lane, MAX_COLUMNS, ROW, ROW_PADDING,
@@ -37,11 +42,53 @@ impl RowBytes {
     }
 }
 
+/// A selection or one search match, clipped to the row and its neighbours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RowSpan {
+    start: usize,
+    end: usize,
+    before: usize,
+    after: usize,
+}
+
+impl RowSpan {
+    fn project(row: RowBytes, range: Range<usize>) -> Self {
+        let row_end = row.base + row.count;
+        let start = range.start.max(row.base);
+        let end = range.end.min(row_end);
+        if start >= end {
+            return Self::default();
+        }
+        Self {
+            start: start - row.base,
+            end: end - row.base,
+            before: row.base.saturating_sub(range.start).min(MAX_COLUMNS),
+            after: range.end.saturating_sub(row_end).min(MAX_COLUMNS),
+        }
+    }
+
+    fn contains(self, column: usize) -> bool {
+        (self.start..self.end).contains(&column)
+    }
+
+    fn joins(self, column: usize, columns: usize) -> Joins {
+        if !self.contains(column) {
+            return Joins::default();
+        }
+        Joins {
+            left: column > self.start,
+            right: column + 1 < self.end,
+            above: self.before >= columns - column,
+            below: self.after > column,
+        }
+    }
+}
+
 /// Equality is in row-local coordinates, so moving the caret does not notify
 /// cells of unaffected rows. A context-click can move the caret within a range.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct RowSelection {
-    selected: Option<(usize, usize)>,
+    span: RowSpan,
     caret: Option<usize>,
     block: bool,
     focused_lane: Option<Lane>,
@@ -57,16 +104,19 @@ impl RowSelection {
         focused: bool,
     ) -> Self {
         let range = selection.range(len);
-        let row_end = row.base + row.count;
-        let start = range.start.max(row.base);
-        let end = range.end.min(row_end);
-        let caret = (start..end)
-            .contains(&selection.caret)
-            .then(|| selection.caret - row.base);
+        let block = range.len() > 1;
+        let span = RowSpan::project(row, range);
+        if span.start == span.end {
+            return Self::default();
+        }
+        let caret = selection
+            .caret
+            .checked_sub(row.base)
+            .filter(|&col| span.contains(col));
         Self {
-            selected: (start < end).then(|| (start - row.base, end - row.base)),
+            span,
             caret,
-            block: start < end && range.len() > 1,
+            block,
             focused_lane: (focused && caret.is_some()).then_some(selection.lane),
             pending: caret.zip(pending),
         }
@@ -79,10 +129,7 @@ impl RowSelection {
             } else {
                 Highlight::Caret
             }
-        } else if self
-            .selected
-            .is_some_and(|(start, end)| (start..end).contains(&column))
-        {
+        } else if self.span.contains(column) {
             Highlight::Block
         } else {
             Highlight::None
@@ -104,10 +151,105 @@ impl RowSelection {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Joins {
+    left: bool,
+    right: bool,
+    above: bool,
+    below: bool,
+}
+
+impl Joins {
+    fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left || other.left,
+            right: self.right || other.right,
+            above: self.above || other.above,
+            below: self.below || other.below,
+        }
+    }
+
+    fn apply(self, mut style: StyleRefinement, lane: Lane, width: f32) -> StyleRefinement {
+        if self == Self::default() {
+            return style;
+        }
+
+        // Split shared gaps on whole pixels (the ASCII gap is only 1px).
+        // Negative margins keep the grid pitch; padding keeps the glyph in
+        // its original slot, including the space of any removed Hex border.
+        let gap = if lane == Lane::Hex {
+            HEX_GAP
+        } else {
+            ASCII_GAP
+        };
+        let border = if lane == Lane::Hex { 1.0 } else { 0.0 };
+        let half = (gap * 0.5).floor();
+        let vertical = (ROW - CELL_HEIGHT) * 0.5;
+        let left = if self.left { half } else { 0.0 };
+        let right = if self.right { gap - half } else { 0.0 };
+        let top = if self.above { vertical } else { 0.0 };
+        let bottom = if self.below { vertical } else { 0.0 };
+        let zero = px(0.0);
+        if self.left {
+            style = style
+                .ml(px(-left))
+                .pl(px(left + border))
+                .border_l(zero)
+                .rounded_l(zero);
+        }
+        if self.right {
+            style = style
+                .mr(px(-right))
+                .pr(px(right + border))
+                .border_r(zero)
+                .rounded_r(zero);
+        }
+        if self.above {
+            style = style
+                .mt(px(-top))
+                .pt(px(top + border))
+                .border_t(zero)
+                .rounded_t(zero);
+        }
+        if self.below {
+            style = style
+                .mb(px(-bottom))
+                .pb(px(bottom + border))
+                .border_b(zero)
+                .rounded_b(zero);
+        }
+        style
+            .w(px(width + left + right))
+            .h(px(CELL_HEIGHT + top + bottom))
+    }
+}
+
+// Matches are sorted and non-overlapping. Seek once per visible row and
+// project each match separately, even when two matches touch.
+fn row_hits(
+    row: RowBytes,
+    columns: usize,
+    matches: &[HexSearchMatch],
+) -> [Option<Joins>; MAX_COLUMNS] {
+    let mut hits = [None; MAX_COLUMNS];
+    let first = matches.partition_point(|hit| hit.offset + hit.length <= row.base);
+    for hit in &matches[first..] {
+        if hit.offset >= row.base + row.count {
+            break;
+        }
+        let span = RowSpan::project(row, hit.offset..hit.offset + hit.length);
+        for (column, slot) in hits.iter_mut().enumerate().take(span.end).skip(span.start) {
+            *slot = Some(span.joins(column, columns));
+        }
+    }
+    hits
+}
+
 #[derive(Clone, Copy)]
 struct CellState {
     byte: Memo<Option<(usize, u8)>>,
     highlight: Memo<Highlight>,
+    joins: Memo<Joins>,
     pending: Memo<Option<u8>>,
     focused_lane: Memo<Option<Lane>>,
     hit: Memo<Hit>,
@@ -132,6 +274,15 @@ pub(super) fn line(grid: Grid, position: Position) -> View {
     });
     // The current hit only invalidates the rows it previously or newly
     // intersects. Ordinary hit lookup stays bound to the search answer.
+    let hits = computed(move || {
+        grid.find.with_matches(|matches| {
+            if matches.is_empty() {
+                [None; MAX_COLUMNS]
+            } else {
+                row_hits(bytes.get(), grid.columns.get(), matches)
+            }
+        })
+    });
     let current = computed(move || {
         let row = bytes.get();
         let (start, end) = grid.current_hit.get()?;
@@ -165,15 +316,16 @@ pub(super) fn line(grid: Grid, position: Position) -> View {
                 let state = CellState {
                     byte,
                     highlight: computed(move || selection.get().highlight(column)),
+                    joins: computed(move || {
+                        let selected = selection.get().span.joins(column, columns);
+                        hits.with(|hits| selected.union(hits[column].unwrap_or_default()))
+                    }),
                     pending: computed(move || selection.get().digit(column)),
                     focused_lane: computed(move || selection.get().focused_lane(column)),
                     hit: computed(move || {
                         if current.get().is_some_and(|(l, r)| (l..r).contains(&column)) {
                             Hit::Current
-                        } else if byte
-                            .get()
-                            .is_some_and(|(offset, _)| grid.find.contains(offset))
-                        {
+                        } else if hits.with(|hits| hits[column].is_some()) {
                             Hit::Match
                         } else {
                             Hit::None
@@ -276,6 +428,7 @@ fn cell(grid: Grid, state: CellState, lane: Lane, column: usize) -> View {
     };
     let paint = computed(move || cell_paint(false));
     let hover = computed(move || cell_paint(true));
+    let width = grid.cell_width(lane, column);
 
     view()
         .role(AccessibilityRole::Button)
@@ -300,7 +453,7 @@ fn cell(grid: Grid, state: CellState, lane: Lane, column: usize) -> View {
         } else {
             "rton-ascii-byte"
         })
-        .w(px(grid.cell_width(lane, column)))
+        .w(px(width))
         .h(px(CELL_HEIGHT))
         .rounded(px(if lane == Lane::Hex { 4.0 } else { 3.0 }))
         .flex_shrink_0()
@@ -308,7 +461,11 @@ fn cell(grid: Grid, state: CellState, lane: Lane, column: usize) -> View {
         .bg(move || paint.get().fill)
         .hover(move |style| style.bg(move || hover.get().fill))
         .style_when(
-            move || focused() && state.hit.get() == Hit::None,
+            move || {
+                focused()
+                    && state.highlight.get() == Highlight::Caret
+                    && state.hit.get() == Hit::None
+            },
             |style| style.outline(px(2.0)),
         )
         .outline_offset(px(1.0))
@@ -322,6 +479,7 @@ fn cell(grid: Grid, state: CellState, lane: Lane, column: usize) -> View {
                         .border_color(move || hover.get().edge)
                 })
         })
+        .style_with(move |style| state.joins.get().apply(style, lane, width))
         // A recycled cell resolves the offset at activation, not at creation.
         .on_press_down(move |event: &PressEvent| {
             if let Some((offset, _)) = state.byte.get_untracked()
@@ -380,6 +538,62 @@ mod tests {
         assert_eq!(recycled.at(1), Some((9, b'j')));
         assert_eq!(recycled.at(2), None);
         assert_eq!(RowBytes::read(Some(&document), 2, 5).at(0), None);
+    }
+
+    #[test]
+    fn selection_joins_only_adjacent_selected_bytes_in_both_grid_widths() {
+        for columns in [super::super::COMPACT_COLUMNS, MAX_COLUMNS] {
+            let len = 2 * columns + 3;
+            let document = ByteDocument::from_arc(vec![0; len].into());
+            for (anchor, head) in [(1, 1), (columns - 1, columns), (2, len - 1), (len - 2, 3)] {
+                let selection = Selection::new(anchor, head, Lane::Hex);
+                let range = selection.range(len);
+                for index in 0..3 {
+                    let row = RowBytes::read(Some(&document), index, columns);
+                    let selected = RowSelection::project(row, len, selection, None, false);
+                    for col in 0..columns {
+                        let at = row.base + col;
+                        let both = |other| range.contains(&at) && range.contains(&other);
+                        let expected = Joins {
+                            left: col > 0 && both(at - 1),
+                            right: col + 1 < columns && both(at + 1),
+                            above: index > 0 && both(at - columns),
+                            below: both(at + columns),
+                        };
+                        assert_eq!(
+                            selected.span.joins(col, columns),
+                            expected,
+                            "{range:?}, byte {at}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_joins_stop_at_the_match_boundary_even_for_touching_hits() {
+        for columns in [super::super::COMPACT_COLUMNS, MAX_COLUMNS] {
+            let length = columns + 2;
+            let matches = [2, 2 + length].map(|offset| HexSearchMatch { offset, length });
+            let document = ByteDocument::from_arc(vec![0; 2 + 2 * length].into());
+            let hits = |index| {
+                row_hits(
+                    RowBytes::read(Some(&document), index, columns),
+                    columns,
+                    &matches,
+                )
+            };
+            let [first, middle, last] = [0, 1, 2].map(hits);
+            assert_eq!(first[1], None);
+            assert!(first[2].unwrap().below && middle[2].unwrap().above);
+            assert!(middle[3].unwrap().left && !middle[3].unwrap().right);
+            assert!(!middle[4].unwrap().left && middle[4].unwrap().right);
+            assert!(!first[4].unwrap().below && !middle[4].unwrap().above);
+            assert!(middle[4].unwrap().below && last[4].unwrap().above);
+            assert_eq!(last[6], None);
+            assert_eq!(hits(3), [None; MAX_COLUMNS]);
+        }
     }
 
     #[test]

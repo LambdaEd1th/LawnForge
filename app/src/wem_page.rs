@@ -986,18 +986,10 @@ fn wem_shadow(y: f32, blur: f32, spread: f32, color: u32) -> BoxShadow {
     }
 }
 
-fn wem_idle_levels() -> [f32; BARS] {
-    std::array::from_fn(|index| {
-        let index = index as f32;
-        0.075 + ((index * 0.72).sin() * 0.035 + (index * 0.23 + 1.4).sin() * 0.025).abs()
-    })
-}
-
 fn waveform(palette: Palette, playback: Playback, sizes: Memo<(f32, f32)>) -> View {
     let width = signal(0.0_f32);
-    let idle = wem_idle_levels();
-    let levels = wem_live_waveform_levels(playback, idle);
-    view()
+    let levels = playback.waveform_levels();
+    let meter = view()
         .test_id("wem-waveform")
         .h(move || px(sizes.get().0))
         .min_w(px(0.0))
@@ -1023,153 +1015,76 @@ fn waveform(palette: Palette, playback: Playback, sizes: Memo<(f32, f32)>) -> Vi
                 .rounded_full()
                 .bg(rgb(palette.accent_soft))
                 .blur(px(35.0)),
-        )
-        .child(
-            canvas(move || {
-                let (width, height) = (width.get(), sizes.get().0);
-                let painter = Painter::new();
-                if width <= 0.0 || height <= 0.0 {
-                    return painter;
-                }
-                let levels = levels.get();
-                let gap = (width / 165.0).clamp(2.0, 6.0);
-                let bar =
-                    ((width - gap * (BARS - 1) as f32).max(1.0) / BARS as f32).clamp(2.0, 5.0);
-                let start = (width - (bar * BARS as f32 + gap * (BARS - 1) as f32)) * 0.5;
-                levels.into_iter().enumerate().fold(
-                    painter.fill_color(rgb(palette.accent)).shadow(
-                        rgb(palette.accent),
-                        px((height * 0.07).min(14.0)),
-                        Point {
-                            x: px(0.0),
-                            y: px(0.0),
-                        },
-                    ),
-                    |painter, (index, level)| {
-                        let amount = level.clamp(0.045, 1.0);
-                        let bar_height = (amount * height * 0.82).max(4.0);
-                        painter
-                            .global_alpha(0.42 + amount * 0.58)
-                            .begin_path()
-                            .round_rect(
-                                Bounds {
-                                    origin: Point {
-                                        x: px(start + index as f32 * (bar + gap)),
-                                        y: px((height - bar_height) * 0.5),
-                                    },
-                                    size: Size {
-                                        width: px(bar),
-                                        height: px(bar_height),
-                                    },
-                                },
-                                px(bar * 0.5),
-                            )
-                            .fill()
-                    },
-                )
-            })
+        );
+    let bars = move || {
+        canvas(move || waveform_bars(palette.accent, width.get(), sizes.get().0, levels.get()))
             .absolute()
             .top(px(0.0))
             .left(px(0.0))
             .w(percentage(1.0))
             .h(percentage(1.0))
-            .test_id("wem-waveform-canvas"),
-        )
+    };
+
+    // On macOS individual blurred shadows can blink as their paths change.
+    // Blur the whole silhouette once, behind the sharp bars. Both layers
+    // read the same levels; neither samples audio or advances the envelope.
+    // Half the canvas shadow radius and 92% opacity match the glow in the
+    // gaps between bars in the original WebKit player.
+    #[cfg(target_os = "macos")]
+    let meter = meter.child(
+        bars()
+            .style_with(move |style| style.blur(px(waveform_blur(sizes.get().0) * 0.5)))
+            .opacity(0.92)
+            .test_id("wem-waveform-glow"),
+    );
+    meter.child(bars().test_id("wem-waveform-canvas"))
 }
 
-fn wem_live_waveform_levels(playback: Playback, idle: [f32; BARS]) -> Signal<[f32; BARS]> {
-    use std::time::Duration;
+fn waveform_blur(height: f32) -> f32 {
+    (height * 0.07).min(14.0)
+}
 
-    let levels = signal(idle);
-    // Only a change in playback/spectrum availability can restart the task.
-    // Seeking, timestamps and individual analyser updates don't affect it.
-    let active = computed(move || playback.spectrum(nsh_core::time::now()).is_some());
-    effect(move || {
-        let active = active.get();
-        let mut shown = levels.get_untracked();
-        if !active && shown == idle {
-            return;
-        }
-
-        let task = spawn(async move {
-            let mut sampled_at = None;
-            loop {
-                let at = next_frame().await;
-                let elapsed = sampled_at.map(|last| at.duration_since(last));
-                if active && elapsed.is_some_and(|elapsed| elapsed < Duration::from_millis(30)) {
-                    continue;
-                }
-                sampled_at = Some(at);
-                // Dioxus analysed every other frame at 60 Hz, settling on
-                // every frame. Normalize both envelopes for fast displays.
-                let cadence = if active { 30.0 } else { 60.0 };
-                let steps = elapsed.map_or(1.0, |time| (time.as_secs_f32() * cadence).min(4.0));
-                let live = if active { playback.spectrum(at) } else { None };
-                let next = wem_smooth_waveform(shown, live, idle, steps);
-                if shown != next {
-                    levels.set(next);
-                    shown = next;
-                }
-                // Stop driving frames once the display reaches the exact idle
-                // envelope. A later transition or returning spectrum wakes it.
-                if live.is_none() && shown == idle {
-                    break;
-                }
-            }
-        });
-        cleanup(move || task.cancel());
-    });
+fn waveform_bars(accent: u32, width: f32, height: f32, levels: [f32; BARS]) -> Painter {
+    if width <= 0.0 || height <= 0.0 {
+        return Painter::new();
+    }
+    let painter = Painter::new().fill_color(rgb(accent));
+    #[cfg(not(target_os = "macos"))]
+    let painter = painter.shadow(
+        rgb(accent),
+        px(waveform_blur(height)),
+        Point {
+            x: px(0.0),
+            y: px(0.0),
+        },
+    );
+    let gap = (width / 165.0).clamp(2.0, 6.0);
+    let bar = ((width - gap * (BARS - 1) as f32).max(1.0) / BARS as f32).clamp(2.0, 5.0);
+    let start = (width - (bar * BARS as f32 + gap * (BARS - 1) as f32)) * 0.5;
     levels
-}
-
-fn wem_smooth_waveform(
-    shown: [f32; BARS],
-    live: Option<[f32; BARS]>,
-    idle: [f32; BARS],
-    steps: f32,
-) -> [f32; BARS] {
-    let [decay, attack, release] =
-        [0.16_f32, 0.58, 0.20].map(|speed| 1.0 - (1.0 - speed).powf(steps));
-    std::array::from_fn(|index| {
-        let current = shown[index];
-        let target = live.map_or(idle[index], |bands| bands[index]);
-        let (target, speed, snap) = if live.is_none() || !target.is_finite() {
-            (idle[index], decay, 0.004)
-        } else {
-            let target = target.clamp(0.045, 1.0);
-            (
-                target,
-                if target > current { attack } else { release },
-                1.0 / 1024.0,
-            )
-        };
-        let next = current + (target - current) * speed;
-        if (next - target).abs() <= snap {
-            target
-        } else {
-            next
-        }
-    })
-}
-
-#[cfg(test)]
-#[test]
-fn wem_waveform_attack_release_and_idle() {
-    let idle = wem_idle_levels();
-    let rise = wem_smooth_waveform([0.2; BARS], Some([0.7; BARS]), idle, 1.0);
-    let fall = wem_smooth_waveform([0.7; BARS], Some([0.2; BARS]), idle, 1.0);
-    assert!((rise[0] - 0.49).abs() < f32::EPSILON);
-    assert!((fall[0] - 0.60).abs() < f32::EPSILON);
-    let settled = (0..40).fold(rise, |levels, _| {
-        wem_smooth_waveform(levels, None, idle, 1.0)
-    });
-    assert_eq!(settled, idle);
-    assert_eq!(wem_smooth_waveform(idle, None, idle, 1.0), idle);
-
-    let target = Some([0.7; BARS]);
-    let half = wem_smooth_waveform([0.2; BARS], target, idle, 0.5);
-    let twice = wem_smooth_waveform(half, target, idle, 0.5);
-    assert!((twice[0] - rise[0]).abs() < f32::EPSILON);
+        .into_iter()
+        .enumerate()
+        .fold(painter, |painter, (index, level)| {
+            let amount = level.clamp(0.045, 1.0);
+            let bar_height = (amount * height * 0.82).max(4.0);
+            painter
+                .global_alpha(0.42 + amount * 0.58)
+                .begin_path()
+                .round_rect(
+                    Bounds {
+                        origin: Point {
+                            x: px(start + index as f32 * (bar + gap)),
+                            y: px((height - bar_height) * 0.5),
+                        },
+                        size: Size {
+                            width: px(bar),
+                            height: px(bar_height),
+                        },
+                    },
+                    px(bar * 0.5),
+                )
+                .fill()
+        })
 }
 
 fn controls(
@@ -2013,7 +1928,25 @@ fn target_key(target: ExportTarget) -> &'static str {
 
 #[cfg(test)]
 mod layout_tests {
-    use super::WemLayout;
+    use super::{BARS, WemLayout, waveform_bars};
+
+    #[test]
+    fn waveform_keeps_its_bars_without_per_bar_shadow_on_macos() {
+        use nsh_core::canvas::CanvasOp;
+
+        let levels = std::array::from_fn(|i| i as f32 / (BARS - 1) as f32);
+        let drawing = waveform_bars(0x33ccbb, 600.0, 162.0, levels).finish();
+        let fills = drawing
+            .ops
+            .iter()
+            .filter(|op| matches!(op, CanvasOp::Fill(..)));
+        assert_eq!(fills.count(), BARS);
+        let casts_shadow = drawing
+            .ops
+            .iter()
+            .any(|op| matches!(op, CanvasOp::ShadowBlur(radius) if radius.0 > 0.0));
+        assert_eq!(casts_shadow, !cfg!(target_os = "macos"));
+    }
 
     #[test]
     fn audio_layout_uses_host_breakpoints() {

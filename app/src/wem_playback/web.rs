@@ -189,6 +189,10 @@ impl Player {
         self.analyser.borrow().as_ref()?.levels()
     }
 
+    pub(super) fn position(&self) -> f64 {
+        self.transport.element.current_time()
+    }
+
     pub(super) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<AudioEvent>> {
         self.events.poll_next_unpin(cx)
     }

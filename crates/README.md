@@ -14,7 +14,7 @@ The workspace keeps crate roles explicit:
   private runtime crates.
 
 Native Shell views and application logging live in the app, under
-`apps/toolkit-nsh/src/ui/` and `apps/toolkit-nsh/src/app_logs.rs`, respectively.
+`app/src/ui/` and `app/src/app_logs.rs`, respectively.
 
 Declare dependency versions for the app, runtime, and tools in the root
 `[workspace.dependencies]` table. Member manifests inherit those dependencies

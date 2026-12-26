@@ -11,7 +11,10 @@ use web_sys::{
     AnalyserNode, AudioContext, GainNode, HtmlAudioElement, MediaElementAudioSourceNode,
 };
 
-use super::super::{BARS, FFT_LEN, band_amount};
+use super::super::{
+    BARS,
+    spectrum::{self, FFT_LEN, MAX_DB, MIN_DB, SMOOTHING},
+};
 
 thread_local! {
     // One context for the played tabs. The last attached preview closes it;
@@ -69,9 +72,9 @@ impl Analyser {
         // sees the original signal, including when WEM mutes its output.
         let meter = audio.create_analyser().ok().and_then(|node| {
             node.set_fft_size(FFT_LEN as u32);
-            node.set_min_decibels(-88.0);
-            node.set_max_decibels(-18.0);
-            node.set_smoothing_time_constant(0.76);
+            node.set_min_decibels(f64::from(MIN_DB));
+            node.set_max_decibels(f64::from(MAX_DB));
+            node.set_smoothing_time_constant(f64::from(SMOOTHING));
             node.connect_with_audio_node(&gain).ok()?;
             Some(node)
         });
@@ -108,9 +111,7 @@ impl Analyser {
             .get_byte_frequency_data_with_u8_array(&self.bins);
         let mut bins = [0; FFT_LEN / 2];
         self.bins.copy_to(&mut bins);
-        Some(std::array::from_fn(|band| {
-            band_amount(band, |bin| f32::from(bins[bin]) / 255.0)
-        }))
+        Some(spectrum::bands(&bins))
     }
 }
 

@@ -1,16 +1,22 @@
 //! Stream local previews without changing the source or converter output.
-use std::{future::poll_fn, io::Cursor, time::Duration};
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Cursor;
+use std::{future::poll_fn, time::Duration};
 
+#[cfg(not(target_arch = "wasm32"))]
+use nsh_core::time::Instant;
 use nsh_core::{
     audio::{AudioEvent, PlayerSettings},
     element::{Stored, stored},
     prelude::*,
-    time::Instant,
 };
 use wem_audio_worker::PreparedAudio;
 
 #[cfg(target_os = "linux")]
 mod linux;
+mod spectrum;
+mod waveform;
+use spectrum::Spectrum;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_os = "linux")]
@@ -55,7 +61,6 @@ impl Source {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let waveform = Spectrum::from_wav(&audio.playback);
             let bytes = js_sys::Uint8Array::from(audio.playback.as_slice());
             let parts = js_sys::Array::new();
             parts.push(bytes.as_ref());
@@ -65,6 +70,7 @@ impl Source {
                 .map_err(crate::browser_files::js_error)?;
             let uri = web_sys::Url::create_object_url_with_blob(&blob)
                 .map_err(crate::browser_files::js_error)?;
+            let waveform = Spectrum::from_blob(&audio.playback, blob);
             Ok(Self { uri, waveform })
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -97,7 +103,6 @@ fn local_source(mut audio: PreparedAudio, cache: std::path::PathBuf) -> Result<S
         audio.playback = bytes;
         audio.playback_mime = "audio/wav".to_owned();
     }
-    let waveform = Spectrum::from_wav(&audio.playback);
     let suffix = match audio.playback_mime.as_str() {
         "audio/wav" => ".wav",
         "audio/ogg" => ".ogg",
@@ -112,6 +117,7 @@ fn local_source(mut audio: PreparedAudio, cache: std::path::PathBuf) -> Result<S
         .tempfile_in(&cache)
         .map_err(error)?;
     file.write_all(&audio.playback).map_err(error)?;
+    let waveform = Spectrum::from_file(&audio.playback, &file);
     let path = file.into_temp_path();
     // Use the actual pinned temporary file rather than granting the audio
     // player direct access to arbitrary user input paths.
@@ -217,140 +223,6 @@ fn decode_preview_pcm(bytes: &[u8], mime: &str) -> Result<Vec<u8>, String> {
         .ok_or_else(|| "预听没有采样".into())
 }
 
-const FFT_LEN: usize = 256;
-const VISUAL_SAMPLE_RATE: u32 = 48_000;
-const MAX_SPECTRUM_FRAMES: usize = 384;
-const MAX_VISUAL_INPUT_RATE: u32 = 192_000;
-const MAX_WAV_WINDOW: usize = FFT_LEN * (MAX_VISUAL_INPUT_RATE / VISUAL_SAMPLE_RATE) as usize;
-
-/// NSH's cross-platform transport doesn't expose an audio analyzer. Sample
-/// short PCM windows for the same 56 bands as the legacy analyzer, then use
-/// the backend's actual playhead when drawing. Keep less than 22 KiB of
-/// metadata per file, no whole-file playback copy, and no per-frame FFT.
-struct Spectrum {
-    span: f32,
-    frames: Box<[[u8; BARS]]>,
-}
-
-impl Spectrum {
-    fn from_wav(bytes: &[u8]) -> Option<Self> {
-        let mut wav = hound::WavReader::new(Cursor::new(bytes)).ok()?;
-        let spec = wav.spec();
-        let frames = wav.duration();
-        let channels = usize::from(spec.channels);
-        if frames == 0
-            || !(8_000..=MAX_VISUAL_INPUT_RATE).contains(&spec.sample_rate)
-            || !(1..=8).contains(&channels)
-        {
-            return None;
-        }
-
-        let step = spec.sample_rate as f32 / VISUAL_SAMPLE_RATE as f32;
-        let read_len = (((FFT_LEN - 1) as f32 * step) as usize + 2).min(MAX_WAV_WINDOW);
-        let last = frames.saturating_sub(read_len as u32);
-        let span = last as f32 / spec.sample_rate as f32;
-        let count = ((span / 0.03).ceil() as usize + 1).min(MAX_SPECTRUM_FRAMES);
-        let scale = (1_u32 << spec.bits_per_sample.saturating_sub(1).min(31)) as f32;
-        let blackman: [f32; FFT_LEN] = std::array::from_fn(|index| {
-            let phase = std::f32::consts::TAU * index as f32 / FFT_LEN as f32;
-            0.42 - 0.5 * phase.cos() + 0.08 * (2.0 * phase).cos()
-        });
-        let mut atlas = Vec::with_capacity(count);
-        for slice in 0..count {
-            let start = (slice as u64 * u64::from(last) / (count - 1).max(1) as u64) as u32;
-            let mut mono = [0.0_f32; MAX_WAV_WINDOW];
-            wav.seek(start).ok()?;
-            let window = &mut mono[..read_len];
-            match spec.sample_format {
-                hound::SampleFormat::Float => {
-                    downmix(wav.samples::<f32>(), window, channels, |sample| sample)?;
-                }
-                hound::SampleFormat::Int => {
-                    downmix(wav.samples::<i32>(), window, channels, |sample| {
-                        sample as f32 / scale
-                    })?;
-                }
-            }
-
-            let pcm = std::array::from_fn(|index| {
-                let at = index as f32 * step;
-                let base = at as usize;
-                (mono[base] + (mono[base + 1] - mono[base]) * at.fract()) * blackman[index]
-            });
-            atlas.push(spectrum_bars(pcm));
-        }
-        Some(Self {
-            span,
-            frames: atlas.into_boxed_slice(),
-        })
-    }
-
-    fn at(&self, seconds: f64) -> [f32; BARS] {
-        let last = self.frames.len() - 1;
-        let cursor = (seconds as f32 / self.span.max(f32::EPSILON)).clamp(0.0, 1.0) * last as f32;
-        let from = cursor as usize;
-        let to = (from + 1).min(last);
-        let alpha = cursor.fract();
-        std::array::from_fn(|band| {
-            let start = f32::from(self.frames[from][band]);
-            let end = f32::from(self.frames[to][band]);
-            (start + (end - start) * alpha) / 255.0
-        })
-    }
-}
-
-fn downmix<T>(
-    samples: impl Iterator<Item = Result<T, hound::Error>>,
-    output: &mut [f32],
-    channels: usize,
-    normalized: impl Fn(T) -> f32,
-) -> Option<()> {
-    for (index, sample) in samples.take(output.len() * channels).enumerate() {
-        let sample = normalized(sample.ok()?);
-        if sample.is_finite() {
-            output[index / channels] += sample.clamp(-1.0, 1.0) / channels as f32;
-        }
-    }
-    Some(())
-}
-
-fn spectrum_bars(pcm: [f32; FFT_LEN]) -> [u8; BARS] {
-    let mut real = [0.0_f32; FFT_LEN];
-    let mut imaginary = [0.0_f32; FFT_LEN];
-    for (index, sample) in pcm.into_iter().enumerate() {
-        real[index.reverse_bits() >> (usize::BITS - FFT_LEN.trailing_zeros())] = sample;
-    }
-    for stage in 1..=FFT_LEN.trailing_zeros() {
-        let size = 1 << stage;
-        let half = size / 2;
-        for offset in 0..half {
-            let (sin, cos) = (-std::f32::consts::TAU * offset as f32 / size as f32).sin_cos();
-            for left in (offset..FFT_LEN).step_by(size) {
-                let right = left + half;
-                let re = real[right] * cos - imaginary[right] * sin;
-                let im = real[right] * sin + imaginary[right] * cos;
-                real[right] = real[left] - re;
-                imaginary[right] = imaginary[left] - im;
-                real[left] += re;
-                imaginary[left] += im;
-            }
-        }
-    }
-    let bins: [f32; FFT_LEN / 2] = std::array::from_fn(|bin| {
-        let power = (real[bin].powi(2) + imaginary[bin].powi(2)) / (FFT_LEN * FFT_LEN) as f32;
-        ((10.0 * power.log10() + 88.0) / 70.0).clamp(0.0, 1.0)
-    });
-    std::array::from_fn(|band| (band_amount(band, |bin| bins[bin]) * 255.0).round() as u8)
-}
-
-// Same band mapping for the live Web Audio meter and the native PCM atlas.
-fn band_amount(band: usize, sample: impl Fn(usize) -> f32) -> f32 {
-    let position = band as f32 / (BARS - 1) as f32;
-    let bin = (position.powf(1.55) * (FFT_LEN / 2) as f32 * 0.68).round() as usize;
-    let amount = sample(bin) * 0.62 + sample(bin + 1) * 0.26 + sample(bin.saturating_sub(1)) * 0.12;
-    amount.powf(1.22).max(0.045)
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct ViewState {
     pub duration: f64,
@@ -365,33 +237,65 @@ pub(super) struct ViewState {
 struct Engine {
     // Drop the player before releasing its Blob or generated file.
     player: Player,
-    _source: Source,
+    source: Source,
 }
 
 /// A visual-only projection between native position notifications (normally
 /// every 250 ms). Never feed it back into transport, seek, or displayed time.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Default)]
-struct SpectrumClock(Option<(Instant, f64)>);
+struct SpectrumClock {
+    anchor: Option<(Instant, f64)>,
+    last_seek: Option<(Instant, f64)>,
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SpectrumClock {
     fn anchor(&mut self, at: Instant, position: f64) {
-        self.0 = Some((at, position));
+        self.anchor = Some((at, position));
+    }
+
+    fn seek(&mut self, at: Instant, target: f64) {
+        self.anchor(at, target);
+        self.last_seek = self.anchor;
+    }
+
+    fn progress(&mut self, at: Instant, position: f64) -> bool {
+        // AVPlayer can report the old timestamp *after* acknowledging a
+        // seek. For one tick, reject positions unreachable from that seek
+        // even at maximum speed, allowing a frame of timestamp rounding.
+        if let Some((since, target)) = self.last_seek {
+            let elapsed = at.saturating_duration_since(since);
+            if elapsed >= nsh_core::audio::PROGRESS_INTERVAL {
+                self.last_seek = None;
+            } else {
+                let tolerance = waveform::SAMPLE_PERIOD.as_secs_f64();
+                let max_advance = elapsed.as_secs_f64() * f64::from(RATES[RATES.len() - 1]);
+                if position < target - tolerance || position > target + max_advance + tolerance {
+                    return false;
+                }
+            }
+        }
+        self.anchor(at, position);
+        true
+    }
+
+    fn rebase(&mut self, at: Instant, rate: f32, state: &ViewState) {
+        self.anchor(at, self.position(at, rate, state));
     }
 
     fn position(self, at: Instant, rate: f32, state: &ViewState) -> f64 {
-        let Some((last, position)) = self.0 else {
+        let Some((last, position)) = self.anchor else {
             return state.position;
         };
         if !state.playing || state.buffering || state.ended {
-            return state.position;
+            return position;
         }
-        // Don't animate past a missing transport notification. A later
-        // authoritative progress update will bring the meter back in sync.
+        // AVPlayer ticks in media time (333 ms at 0.75x); other backends
+        // use wall time. Allow one late tick, then stop extrapolating.
         let elapsed = at
             .saturating_duration_since(last)
-            .min(nsh_core::audio::PROGRESS_INTERVAL);
+            .min(nsh_core::audio::PROGRESS_INTERVAL * 2);
         let projected = position + elapsed.as_secs_f64() * f64::from(rate);
         if state.duration > 0.0 {
             projected.min(state.duration)
@@ -445,6 +349,7 @@ pub(super) struct Playback {
     engine: Stored<Option<Engine>>,
     #[cfg(not(target_arch = "wasm32"))]
     spectrum_clock: Stored<SpectrumClock>,
+    seek_revision: Signal<u64>,
     pub state: Signal<ViewState>,
     pub active: Signal<bool>,
     pub desired: Signal<bool>,
@@ -453,42 +358,10 @@ pub(super) struct Playback {
 }
 
 impl Playback {
-    pub fn spectrum(self, frame: Instant) -> Option<[f32; BARS]> {
-        let at = self.state.with(|state| {
-            if !state.playing || state.buffering {
-                return None;
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                let _ = frame;
-                Some(state.position)
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            Some(
-                self.spectrum_clock
-                    .with(|clock| clock.position(frame, self.rate.get(), state)),
-            )
-        })?;
-        self.engine.with(|slot| {
-            let engine = slot.as_ref()?;
-            #[cfg(target_arch = "wasm32")]
-            if let Some(levels) = engine.player.analyser() {
-                return Some(levels);
-            }
-            Some(engine._source.waveform.as_ref()?.at(at))
-        })
-    }
-
     pub fn new(source: Result<Source, String>) -> Self {
         let (engine, error) =
             match source.and_then(|source| create_player(&source).map(|player| (source, player))) {
-                Ok((source, player)) => (
-                    Some(Engine {
-                        player,
-                        _source: source,
-                    }),
-                    None,
-                ),
+                Ok((source, player)) => (Some(Engine { player, source }), None),
                 Err(error) => (None, Some(error)),
             };
         let state = Self {
@@ -496,6 +369,7 @@ impl Playback {
             engine: stored(engine),
             #[cfg(not(target_arch = "wasm32"))]
             spectrum_clock: stored(SpectrumClock::default()),
+            seek_revision: signal(0),
             state: signal(ViewState {
                 failed: error,
                 ..Default::default()
@@ -537,14 +411,16 @@ impl Playback {
     fn event(self, event: AudioEvent) {
         #[cfg(not(target_arch = "wasm32"))]
         match &event {
-            AudioEvent::Progress { position, .. } => self.anchor_spectrum(position.as_secs_f64()),
-            AudioEvent::Playing if self.desired.get_untracked() => {
-                self.anchor_spectrum(self.state.with_untracked(|state| state.position));
+            AudioEvent::Progress { position, .. } => {
+                if !self
+                    .spectrum_clock
+                    .with(|clock| clock.progress(nsh_core::time::now(), position.as_secs_f64()))
+                {
+                    return;
+                }
             }
-            AudioEvent::Buffer { buffering: false }
-                if self.state.with_untracked(|state| state.buffering) =>
-            {
-                self.anchor_spectrum(self.state.with_untracked(|state| state.position));
+            AudioEvent::Playing | AudioEvent::Paused | AudioEvent::Buffer { .. } => {
+                self.rebase_spectrum()
             }
             _ => {}
         }
@@ -611,6 +487,8 @@ impl Playback {
 
     pub fn pause(self) {
         if self.desired.get_untracked() || self.state.with_untracked(|s| s.playing) {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.rebase_spectrum();
             self.desired.set(false);
             self.state.update(|s| {
                 s.playing = false;
@@ -625,8 +503,11 @@ impl Playback {
             return;
         }
         let seconds = value.clamp(0.0, self.state.with_untracked(|s| s.duration));
+        self.seek_revision
+            .update(|revision| *revision = revision.wrapping_add(1));
         #[cfg(not(target_arch = "wasm32"))]
-        self.anchor_spectrum(seconds);
+        self.spectrum_clock
+            .with(|clock| clock.seek(nsh_core::time::now(), seconds));
         self.call(|player| player.seek(Duration::from_secs_f64(seconds)));
         self.state.update(|s| {
             s.position = seconds;
@@ -659,14 +540,7 @@ impl Playback {
             .position(|rate| *rate == current)
             .unwrap_or_default();
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let at = nsh_core::time::now();
-            let position = self.state.with_untracked(|state| {
-                self.spectrum_clock
-                    .with(|clock| clock.position(at, current, state))
-            });
-            self.spectrum_clock.with(|clock| clock.anchor(at, position));
-        }
+        self.rebase_spectrum();
         self.rate.set(RATES[(index + 1) % RATES.len()]);
         self.apply_settings();
     }
@@ -683,15 +557,21 @@ impl Playback {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn anchor_spectrum(self, position: f64) {
+    fn rebase_spectrum(self) {
+        // Freeze at the interpolated playhead before pausing or changing
+        // rate. On resume, restart from that point, not the last UI tick.
         let at = nsh_core::time::now();
-        self.spectrum_clock.with(|clock| clock.anchor(at, position));
+        self.state.with_untracked(|state| {
+            self.spectrum_clock.with(|clock| {
+                clock.rebase(at, self.rate.get_untracked(), state);
+            });
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BARS, MAX_SPECTRUM_FRAMES, PreviewVolume, Spectrum};
+    use super::{BARS, PreviewVolume, spectrum::probe};
 
     fn change_pitch_wav(frames: u32) -> Vec<u8> {
         let mut cursor = std::io::Cursor::new(Vec::new());
@@ -742,8 +622,6 @@ mod tests {
     #[test]
     fn sampled_spectrum_follows_playhead_and_distinguishes_tone_bands() {
         let wav = change_pitch_wav(32_000);
-        let atlas = Spectrum::from_wav(&wav).expect("PCM spectrum");
-        assert!((2..=MAX_SPECTRUM_FRAMES).contains(&atlas.frames.len()));
         let peak = |levels: [f32; BARS]| {
             levels
                 .into_iter()
@@ -752,8 +630,8 @@ mod tests {
                 .unwrap()
                 .0
         };
-        let low = atlas.at(0.3);
-        let high = atlas.at(1.3);
+        let low = probe(&wav, 0.3).unwrap();
+        let high = probe(&wav, 1.3).unwrap();
         let (low_band, high_band) = (peak(low), peak(high));
         assert!((3..=7).contains(&low_band), "440 Hz peak: band {low_band}");
         assert!(
@@ -766,7 +644,7 @@ mod tests {
 
     #[test]
     fn unsupported_preview_has_no_spectrum() {
-        assert!(Spectrum::from_wav(b"not PCM audio").is_none());
+        assert!(probe(b"not PCM audio", 0.0).is_none());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -775,7 +653,7 @@ mod tests {
         use super::{SpectrumClock, ViewState};
         use std::time::{Duration, Instant};
 
-        let atlas = Spectrum::from_wav(&change_pitch_wav(32_000)).unwrap();
+        let wav = change_pitch_wav(32_000);
         let at = Instant::now();
         let ms = Duration::from_millis;
         let mut state = ViewState {
@@ -787,8 +665,8 @@ mod tests {
         let mut clock = SpectrumClock::default();
         assert_eq!(clock.position(at, 1.0, &state), state.position);
         clock.anchor(at, state.position);
-        let before = atlas.at(clock.position(at + ms(33), 1.0, &state));
-        let after = atlas.at(clock.position(at + ms(220), 1.0, &state));
+        let before = probe(&wav, clock.position(at + ms(33), 1.0, &state)).unwrap();
+        let after = probe(&wav, clock.position(at + ms(220), 1.0, &state)).unwrap();
         let peak = |bands: [f32; BARS], range: std::ops::Range<usize>| {
             bands[range].iter().copied().fold(0.0_f32, f32::max)
         };
@@ -800,22 +678,55 @@ mod tests {
         );
         assert_eq!(
             clock.position(at + ms(2000), 1.0, &state),
-            clock.position(at + nsh_core::audio::PROGRESS_INTERVAL, 1.0, &state),
+            clock.position(at + nsh_core::audio::PROGRESS_INTERVAL * 2, 1.0, &state),
             "meter does not advance indefinitely without real progress"
         );
 
         clock.anchor(at + ms(250), 0.5);
         assert_eq!(clock.position(at + ms(250), 2.0, &state), 0.5);
         assert_eq!(clock.position(at + ms(500), 2.0, &state), 1.0);
-        state.position = 0.75;
+        clock.rebase(at + ms(500), 2.0, &state);
         state.buffering = true;
-        assert_eq!(clock.position(at + ms(500), 2.0, &state), 0.75);
+        assert_eq!(clock.position(at + ms(1500), 2.0, &state), 1.0);
         state.buffering = false;
         state.playing = false;
-        assert_eq!(clock.position(at + ms(500), 2.0, &state), 0.75);
+        clock.rebase(at + ms(2000), 2.0, &state);
         state.playing = true;
-        clock.anchor(at + ms(500), 1.9);
-        assert_eq!(clock.position(at + ms(700), 2.0, &state), 2.0);
+        let resumed = clock.position(at + ms(2320), 0.75, &state);
+        assert!(
+            (resumed - 1.24).abs() < 1e-6,
+            "slow playback froze or rewound at {resumed}"
+        );
+        clock.rebase(at + ms(2320), 0.75, &state);
+        assert!((clock.position(at + ms(2420), 2.0, &state) - 1.44).abs() < 1e-6);
+        clock.anchor(at + ms(2500), 1.9);
+        assert_eq!(clock.position(at + ms(2700), 2.0, &state), 2.0);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_meter_ignores_late_ticks_from_before_a_seek() {
+        use super::{SpectrumClock, ViewState};
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let state = ViewState {
+            playing: true,
+            ..Default::default()
+        };
+        let mut clock = SpectrumClock::default();
+        clock.seek(now, 1.83);
+        assert!(clock.progress(now + ms(10), 1.83));
+        assert!(!clock.progress(now + ms(11), 0.74));
+        assert!((clock.position(now + ms(30), 1.0, &state) - 1.85).abs() < 1e-6);
+
+        clock.seek(now + ms(40), 0.2);
+        assert!(!clock.progress(now + ms(45), 1.83));
+        assert!(clock.progress(now + ms(80), 0.28));
+        // A backend correction after the guard expires is authoritative.
+        assert!(clock.progress(now + ms(300), 0.12));
+        assert_eq!(clock.position(now + ms(300), 1.0, &state), 0.12);
     }
 
     #[test]

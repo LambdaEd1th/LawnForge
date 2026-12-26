@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-cd "$repo/apps/toolkit-nsh"
+cd "$repo/app"
 
 # NSH 0.11 packages from rust-describe; rust is for run/dev/test. Seed the
 # packaging resolver with the same versions as the app and Web Workers.

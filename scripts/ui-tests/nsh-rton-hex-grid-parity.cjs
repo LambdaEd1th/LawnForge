@@ -10,8 +10,7 @@ const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
 const filename = 'hex-grid-sample.rton';
 
-// RTON v1 object with one string property. Include enough bytes for several
-// virtual rows at both widths while keeping the fixture local and readable.
+// RTON v1 object with enough matching rows to recycle the grid at both widths.
 function string(value) {
   const bytes = Buffer.from(value, 'ascii');
   const length = [];
@@ -19,9 +18,10 @@ function string(value) {
   for (; remaining >= 0x80; remaining >>>= 7) length.push((remaining & 0x7f) | 0x80);
   return Buffer.concat([Buffer.of(0x81, ...length, remaining), bytes]);
 }
+const repeated = 'Raw-payload-xyz-xyz ';
 const binary = Buffer.concat([
   Buffer.from('RTON\x01\0\0\0', 'binary'), string('sample'),
-  string('Raw-payload-xyz-xyz '.repeat(25)), Buffer.of(0xff), Buffer.from('DONE'),
+  string(repeated.repeat(45)), Buffer.of(0xff), Buffer.from('DONE'),
 ]);
 
 const cases = [
@@ -53,12 +53,119 @@ async function measure(locator) {
       const bounds = range.getBoundingClientRect();
       if (!bounds.width || !bounds.height) continue;
       const font = getComputedStyle(run.parentElement);
-      glyph = { x: bounds.x, width: bounds.width, color: font.color,
+      glyph = { x: bounds.x, y: bounds.y, width: bounds.width, color: font.color,
         size: font.fontSize, family: font.fontFamily, weight: font.fontWeight };
       break;
     }
     return { x, y, width, height, glyph, fill: style.backgroundColor };
   });
+}
+
+async function checkConnectedSelection(page, byte, { name, columns }, engine) {
+  const lanes = ['hex', 'ascii'];
+  const cells = async pane => Promise.all([0, 1, 2, 3, columns + 2, 2 * columns + 2]
+    .map(offset => measure(byte(offset, pane))));
+  const before = await Promise.all(lanes.map(cells));
+  await byte(1).click();
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  const check = async tall => {
+    for (const [i, pane] of lanes.entries()) {
+      const group = await cells(pane);
+      const [outside, start, middle, end, below, last] = group;
+      const label = `${name} ${pane}`;
+      near(right(outside), right(before[i][0]), label + ': outside cell fixed', 0.1);
+      near(start.x, before[i][1].x, label + ': selection starts at original edge', 0.1);
+      near(right(start), middle.x, label + ': no first gap', 0.1);
+      near(right(middle), end.x, label + ': no last gap', 0.1);
+      if (tall) {
+        near(bottom(middle), below.y, label + ': no first row gap', 0.1);
+        near(bottom(below), last.y, label + ': no last row gap', 0.1);
+      } else {
+        near(right(end), right(before[i][3]), label + ': selection ends at original edge', 0.1);
+      }
+      group.forEach(({ glyph }, j) => {
+        near(glyph.x, before[i][j].glyph.x, label + ': no horizontal glyph shift', 0.1);
+        near(glyph.y, before[i][j].glyph.y, label + ': no vertical glyph shift', 0.1);
+      });
+    }
+  };
+  await check(false);
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Shift+ArrowDown');
+  await check(true);
+  if (screenshots) {
+    await page.getByTestId('rton-hex-grid').screenshot({
+      path: join(screenshots, `rton-hex-selection-${engine}-${name}.png`), animations: 'disabled',
+    });
+  }
+  await byte(1).click();
+  for (const [i, pane] of lanes.entries()) {
+    const restored = await measure(byte(2, pane));
+    for (const key of ['x', 'y', 'width', 'height']) {
+      near(restored[key], before[i][2][key], `${name} ${pane}: restored ${key} after collapse`, 0.1);
+    }
+  }
+}
+
+async function checkConnectedMatches(page, byte, { name, columns }, engine, mod) {
+  // Adjacent matches have no unmarked byte between them. The pattern is
+  // wider than both grid layouts, so the first match also joins vertically.
+  const start = binary.indexOf(repeated);
+  const next = start + repeated.length;
+  const cells = pane => Promise.all([start, start + 1, start + columns, next - 1, next]
+    .map(offset => measure(byte(offset, pane))));
+  const lanes = ['hex', 'ascii'];
+  const before = await Promise.all(lanes.map(cells));
+  await byte(0).click();
+  await page.keyboard.press(`${mod}+f`);
+  const panel = page.getByTestId('rton-hex-find-bar');
+  const count = panel.getByTestId('rton-hex-find-count');
+  await panel.getByTestId('rton-hex-find-input').getByRole('textbox').fill(Buffer.from(repeated).toString('hex'));
+  await count.filter({ hasText: /45 matches/ }).waitFor();
+  for (const [i, pane] of lanes.entries()) {
+    const [first, second, below, end, neighbour] = await cells(pane);
+    const label = `${name} ${pane}`;
+    near(right(first), second.x, label + ': ordinary hit has no horizontal gap', 0.1);
+    near(bottom(first), below.y, label + ': ordinary hit has no row gap', 0.1);
+    near(neighbour.x - right(end), before[i][4].x - right(before[i][3]), label + ': distinct hits stay separate', 0.1);
+    near(first.glyph.x, before[i][0].glyph.x, label + ': hit keeps glyph aligned', 0.1);
+  }
+  // A single click makes this hit current without selecting the full range.
+  await byte(start + 1, 'ascii').click();
+  await count.filter({ hasText: /1\s*\/\s*45/ }).waitFor();
+  for (const pane of lanes) {
+    const [first, second, below, , neighbour] = await cells(pane);
+    near(right(first), second.x, `${name} ${pane}: current hit is joined`, 0.1);
+    near(bottom(first), below.y, `${name} ${pane}: current hit spans rows`, 0.1);
+    assert.notEqual(first.fill, neighbour.fill, 'current hit remains distinct');
+  }
+  if (screenshots) {
+    await page.getByTestId('rton-hex-grid').screenshot({
+      path: join(screenshots, `rton-hex-matches-${engine}-${name}.png`), animations: 'disabled',
+    });
+  }
+  // Scroll beyond the mounted rows while the search is still active.
+  const scroller = page.getByTestId('rton-hex-vertical-scroll');
+  const last = binary.lastIndexOf(repeated);
+  assert.equal(await byte(last).count(), 0, 'the final hit has not been mounted yet');
+  await scroller.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await byte(last).waitFor();
+  for (const pane of lanes) {
+    const [a, b, below] = await Promise.all([last, last + 1, last + columns]
+      .map(offset => measure(byte(offset, pane))));
+    near(right(a), b.x, `${name} ${pane}: recycled row joins the last hit`, 0.1);
+    near(bottom(a), below.y, `${name} ${pane}: last hit spans rows`, 0.1);
+  }
+  await scroller.evaluate(node => { node.scrollTop = 0; });
+  await byte(start).waitFor();
+  await panel.getByTestId('rton-hex-find-close').click();
+  await panel.waitFor({ state: 'hidden' });
+  for (const [i, pane] of lanes.entries()) {
+    const restored = await measure(byte(start, pane));
+    near(restored.width, before[i][0].width, `${name} ${pane}: restored width after search`, 0.1);
+    near(restored.height, before[i][0].height, `${name} ${pane}: restored height after search`, 0.1);
+  }
 }
 
 async function checkSplitter(page, workspace, byte, status) {
@@ -210,6 +317,7 @@ async function checkLayout(page, spec, engine) {
       firstAsciiX: firstAscii.x, firstAsciiGlyphX: firstAscii.glyph.x, ink })}`);
   }
 
+  await checkConnectedSelection(page, byte, spec, engine);
   const rowAddress = hexAddress(columns);
   const rowButton = rows[1].getByTestId('rton-hex-row-offset')
     .and(rows[1].getByRole('button', { name: `Offset ${rowAddress}`, exact: true }));
@@ -240,6 +348,7 @@ async function checkLayout(page, spec, engine) {
   await page.keyboard.press(`${mod}+z`);
   await hex.getByText('4F', { exact: true }).waitFor();
   await ascii.getByText('O', { exact: true }).waitFor();
+  await checkConnectedMatches(page, byte, spec, engine, mod);
   if (name === 'desktop-dark') await checkSplitter(page, workspace, byte, status);
 }
 

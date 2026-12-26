@@ -33,7 +33,7 @@ record or change the toolkit's language or theme.
 ## Project layout
 
 ```text
-apps/toolkit-nsh/         Native Shell application for desktop and Web
+app/                      Native Shell application for desktop and Web
   locales/*.toml         NSH translation sources, one file per language
   src/shell*             Navigation and retained workspace routing
   src/workspaces/        PAM, RTON, RSB/RSG, and the shared PAK/DZip workspace
@@ -136,7 +136,7 @@ M to mute. Sliders and buttons keep their usual keyboard behavior. Unmuting
 after setting the volume to zero restores the last audible level for that tab.
 
 The shell and workspaces share the color, typography, button and drawer
-components in `apps/toolkit-nsh/src/`. Both desktop and Web use these Rust
+components in `app/src/`. Both desktop and Web use these Rust
 views; the legacy interface and its CSS remain available in Git history for
 comparisons.
 
@@ -281,7 +281,7 @@ Then install the pinned Native Shell CLI for your host (`macos`, `linux`, or
 ```bash
 # Example: Apple silicon
 export PATH="$(bash scripts/install-nsh.sh macos arm64 target/nsh-tools):$PATH"
-(cd apps/toolkit-nsh && nsh run)
+(cd app && nsh run)
 ```
 
 For native UI tests, set `PVZ_TOOLKIT_CONFIG_DIR` to a fresh absolute directory.
@@ -493,7 +493,7 @@ files in the extracted app to verify the workflows you use.
 
 ## Localization
 
-Edit the TOML files in `apps/toolkit-nsh/locales/` directly: `en.toml`,
+Edit the TOML files in `app/locales/` directly: `en.toml`,
 `es.toml`, `fr.toml`, `ru.toml`, and `zh.toml`. NSH loads and bundles them
 at build time for desktop and Web; no translation generation step is needed.
 Shared UI strings are top-level keys, with editor-specific strings under

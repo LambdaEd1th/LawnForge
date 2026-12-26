@@ -111,22 +111,21 @@ impl Find {
         (self.open.get() && self.query(tab).as_ref() == Some(&answer.query)).then_some(answer)
     }
 
-    pub(super) fn contains(self, offset: usize) -> bool {
-        self.open.get()
-            && self.answer.with(|answer| {
-                answer
-                    .as_ref()
-                    .and_then(|answer| answer.result.as_ref().ok())
-                    .is_some_and(|result| current_match(&result.matches, offset).is_some())
-            })
+    pub(super) fn with_matches<T>(self, read: impl FnOnce(&[HexSearchMatch]) -> T) -> T {
+        if !self.open.get() {
+            return read(&[]);
+        }
+        self.answer.with(|answer| {
+            let matches = answer
+                .as_ref()
+                .and_then(|answer| answer.result.as_ref().ok())
+                .map_or(&[][..], |result| result.matches.as_slice());
+            read(matches)
+        })
     }
 
     pub(super) fn active_span(self, offset: usize) -> Option<(usize, usize)> {
-        if !self.open.get() {
-            return None;
-        }
-        self.answer.with(|answer| {
-            let matches = &answer.as_ref()?.result.as_ref().ok()?.matches;
+        self.with_matches(|matches| {
             let hit = &matches[current_match(matches, offset)?];
             Some((hit.offset, hit.offset.saturating_add(hit.length)))
         })

@@ -8,6 +8,19 @@ const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const audioDir = process.env.NSH_AUDIO_FIXTURE_DIR || resolve(__dirname, '../../target/nsh-audio-fixtures');
 
 function installProbes() {
+  // A read advances AnalyserNode's smoothing. Reactive progress updates
+  // must not take a second sample of a frame already read by the meter.
+  const frames = new WeakMap();
+  const samples = window.__wemTestSamples = { reads: 0, duplicates: 0 };
+  const read = AnalyserNode.prototype.getByteFrequencyData;
+  AnalyserNode.prototype.getByteFrequencyData = function (...args) {
+    const frame = document.timeline.currentTime;
+    if (frame != null && frames.get(this) === frame) samples.duplicates++;
+    frames.set(this, frame);
+    samples.reads++;
+    return Reflect.apply(read, this, args);
+  };
+
   // These media elements are detached. Observe their native state without
   // keeping any of them (or their Blob URLs) alive after a tab closes.
   const seen = new WeakSet();
@@ -163,11 +176,14 @@ async function exerciseFormat(page, ui, fixture, name) {
   const low = await waveUntil(page, 'low', idle, label);
   await pause(ui);
   await waveUntil(page, 'idle', idle, `${label} after pause`);
+  const pausedReads = await page.evaluate(() => window.__wemTestSamples.reads);
 
   // Seek into the second 2300 Hz tone while paused. A seek alone must not
   // restart playback or send the paused waveform into its playing state.
   await seek(page, ui, 0.60, '0:02');
   await waveUntil(page, 'idle', idle, `${label} after paused seek`);
+  assert.equal(await page.evaluate(() => window.__wemTestSamples.reads), pausedReads,
+    `${label}: a paused seek must not advance the analyser`);
   await play(ui);
   const high = await waveUntil(page, 'high', idle, `${label} after seek`);
   assert.ok(high.band > low.band + 3, `${label}: actual peak moves after seeking (${low.band} → ${high.band})`);
@@ -302,6 +318,18 @@ async function check(engine) {
       await checkCompletion(page, ui, sessions[0], name);
     }
     await checkWemContainers(page, ui, name);
+    const measured = await page.evaluate(() => window.__wemTestSamples);
+    assert.ok(measured.reads > 0, `${name}: live Web Audio analyser was used`);
+    assert.equal(measured.duplicates, 0, `${name}: at most one analyser read per display frame`);
+
+    // Exercise the same trailing PCM windows as the desktop player. Keep
+    // the real audio clock, but simulate a browser without analyser support.
+    await page.evaluate(() => {
+      AudioContext.prototype.createAnalyser = () => { throw new DOMException('Unavailable', 'NotSupportedError'); };
+    });
+    await checkWemContainers(page, ui, `${name} PCM fallback`);
+    assert.equal(await page.evaluate(() => window.__wemTestSamples.reads), measured.reads,
+      `${name}: decoded WEM follows playback without Web Audio analysis`);
     assert.deepEqual(errors, [], `${name}: no uncaught browser audio errors`);
   } finally {
     await browser.close();
