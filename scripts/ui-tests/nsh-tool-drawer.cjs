@@ -24,11 +24,11 @@ async function checkAppearance(browser) {
   const engine = browser.browserType().name();
   const near = (actual, expected, name, tolerance = 0.5) =>
     assert.ok(Math.abs(actual - expected) <= tolerance, `${name}: got ${actual}, expected ${expected}`);
-  for (const [locale, colorScheme, viewport, caption, handleHeight, firstIconTop, labelHeight] of [
-    ['en-US', 'light', { width: 1440, height: 960 }, 'Tools', 120, 21, 36],
-    ['en-US', 'dark', { width: 1440, height: 960 }, 'Tools', 120, 21, 36],
-    ['zh-CN', 'light', { width: 390, height: 844 }, '工具', 120, 26.7, 24.64],
-    ['es-ES', 'light', { width: 390, height: 844 }, 'Herramientas', 161.1, 14, 91.1],
+  for (const [locale, colorScheme, viewport, caption] of [
+    ['en-US', 'light', { width: 1440, height: 960 }, 'Tools'],
+    ['en-US', 'dark', { width: 1440, height: 960 }, 'Tools'],
+    ['zh-CN', 'light', { width: 390, height: 844 }, '工具'],
+    ['es-ES', 'light', { width: 390, height: 844 }, 'Herramientas'],
   ]) {
     const page = await browser.newPage({ locale, colorScheme, viewport });
     try {
@@ -47,20 +47,36 @@ async function checkAppearance(browser) {
       await page.mouse.move(viewport.width - 1, 1);
       await page.evaluate(() => document.fonts.ready);
 
+      // Measure the complete translation with the legacy vertical CSS, not
+      // the rendered label (which could already have been ellipsized).
+      const labelHeight = locale === 'zh-CN' ? 2 * (11 + 1.32) : await page.evaluate(text => {
+        const probe = document.createElement('span');
+        probe.style.cssText = 'position:fixed;visibility:hidden;white-space:nowrap;writing-mode:vertical-rl;'
+          + 'font:650 11px/1 system-ui,sans-serif;letter-spacing:0.12em';
+        probe.textContent = text;
+        document.body.append(probe);
+        const height = probe.getBoundingClientRect().height;
+        probe.remove();
+        return height;
+      }, caption);
+      const groupHeight = 15 + 7 + labelHeight + 7 + 13;
+      const handleHeight = Math.max(120, groupHeight + 2 * (13 + 1));
+      const firstIconTop = (handleHeight - groupHeight) / 2;
+
       const [outer, glyph, title, arrow] = await Promise.all(
         [handle, icon, label, chevron].map(part => part.boundingBox()),
       );
       assert.ok(outer && glyph && title && arrow, 'all handle parts are visible');
       near(outer.width, 44, 'handle width');
-      near(outer.height, handleHeight, 'legacy minimum or localized handle height', locale === 'es-ES' ? 8 : 0.5);
+      near(outer.height, handleHeight, 'legacy minimum or localized handle height', handleHeight > 120 ? 1.5 : 0.5);
       near(glyph.width, 15, 'toolbar glyph width');
       near(glyph.height, 15, 'toolbar glyph height');
       near(arrow.width, 13, 'chevron width');
       near(arrow.height, 13, 'chevron height');
       near(title.width, 11, 'one vertical text line');
       // NSH snaps layout boxes to native pixels, unlike the legacy CSS rects.
-      near(title.height, labelHeight, 'localized label has intrinsic height', locale === 'zh-CN' ? 1 : 5);
-      near(glyph.y - outer.y, firstIconTop, 'toolbar glyph placement', 2.5);
+      near(title.height, labelHeight, 'localized label has intrinsic height', 1.5);
+      near(glyph.y - outer.y, firstIconTop, 'toolbar glyph placement', 1.5);
       near(title.y - (glyph.y + glyph.height), 7, 'spacing below the toolbar glyph');
       near(arrow.y - (title.y + title.height), 7, 'spacing above the chevron');
       near((glyph.y + arrow.y + arrow.height) / 2, outer.y + outer.height / 2, 'vertical group is centered');

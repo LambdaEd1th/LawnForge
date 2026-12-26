@@ -34,6 +34,9 @@ const HANDLE_ICON: f32 = 15.0;
 const HANDLE_CHEVRON: f32 = 13.0;
 const HANDLE_FONT_SIZE: f32 = 11.0;
 const HANDLE_FONT_WEIGHT: u16 = 650;
+// NSH normalizes a lone "system-ui" to its default stack in measure_text,
+// but Text renders the explicit CSS family. Keep both on the same stack.
+const HANDLE_FONT_FAMILY: &str = "system-ui, sans-serif";
 const HANDLE_TRACKING: f32 = 1.32;
 const EDGE_INSET: f32 = 12.0;
 const DRAG_THRESHOLD: f32 = 4.0;
@@ -55,7 +58,7 @@ impl HandleCaption {
         let length = if upright {
             (HANDLE_FONT_SIZE + HANDLE_TRACKING) * count
         } else {
-            let font = format!("{HANDLE_FONT_WEIGHT} {HANDLE_FONT_SIZE}px system-ui");
+            let font = format!("{HANDLE_FONT_WEIGHT} {HANDLE_FONT_SIZE}px {HANDLE_FONT_FAMILY}");
             measure_text(&font, &text).0 + HANDLE_TRACKING * count
         };
         Self {
@@ -97,7 +100,7 @@ impl HandleCaption {
                     HANDLE_FONT_WEIGHT,
                     color,
                 )
-                .font_family("system-ui")
+                .font_family(HANDLE_FONT_FAMILY)
                 .line_height(px(HANDLE_FONT_SIZE))
                 .letter_spacing(px(HANDLE_TRACKING))
                 .absolute()
@@ -106,7 +109,9 @@ impl HandleCaption {
                 .w(px(self.length))
                 .h(px(HANDLE_FONT_SIZE))
                 .text_center()
-                .number_of_lines(1)
+                // The handle already grows with the label. A one-line clamp
+                // can ellipsize a fitting word after native pixel rounding.
+                .whitespace_nowrap()
                 .rotate(deg(90.0)),
             )
         }
