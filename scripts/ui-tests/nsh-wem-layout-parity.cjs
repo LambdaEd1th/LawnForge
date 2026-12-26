@@ -298,7 +298,7 @@ async function run(browser, rawUrl, legacy, spec) {
     await nav.waitFor();
     if (!await sidebar.isVisible()) await nav.click();
     await sidebar.getByRole('button', { name: 'WEM Audio', exact: true }).click();
-    if (await sidebar.isVisible()) await nav.click();
+    if (legacy && await sidebar.isVisible()) await nav.click();
     await sidebar.waitFor({ state: 'hidden' });
     const workspace = legacy ? page.locator('.wem-page-host') : id('wem-workspace');
     if (legacy) await workspace.locator('.wem-empty-workspace .wem-file-input').setInputFiles(wavFixture());

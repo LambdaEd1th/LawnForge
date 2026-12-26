@@ -40,7 +40,8 @@ async function mount(page, address, legacy, fixture) {
   await nav.waitFor();
   if (!await button.isVisible()) await nav.click();
   await button.click();
-  if (await sidebar.isVisible()) await nav.click();
+  // NSH closes the sidebar on tool selection. Toggling mid-transition reopens it.
+  if (legacy && await sidebar.isVisible()) await nav.click();
   await sidebar.waitFor({ state: 'hidden' });
   await openLoadedFixture(page, legacy, 'pam', fixture);
   const host = legacy ? page.locator('.tk-tool-slot--active') : page.getByTestId('pam-workspace');

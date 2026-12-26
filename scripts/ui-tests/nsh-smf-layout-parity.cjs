@@ -290,7 +290,7 @@ async function run(browser, rawUrl, legacy, spec) {
     await nav.waitFor();
     if (!await sidebar.isVisible()) await nav.click();
     await sidebar.getByRole('button', { name: 'SMF Container', exact: true }).click();
-    if (await sidebar.isVisible()) await nav.click();
+    if (legacy && await sidebar.isVisible()) await nav.click();
     await sidebar.waitFor({ state: 'hidden' });
     const workspace = legacy ? page.locator('.smf-page-host') : id('smf-workspace');
     if (legacy) await workspace.locator('.smf-empty .smf-file-input').setInputFiles(file);

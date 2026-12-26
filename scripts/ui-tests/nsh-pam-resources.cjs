@@ -112,10 +112,14 @@ async function imageData(page, png, points) {
 }
 
 async function checkStage(page, stage, expected) {
+  // SwiftShader on a small Linux runner can take over 18 s just to read
+  // back the composited frame. Do not extend UI actions or pixel retries.
+  const software = process.platform === 'linux' && process.env.LIBGL_ALWAYS_SOFTWARE === '1';
   const deadline = Date.now() + 8_000;
   let counts;
   do {
-    counts = await imageData(page, await stage.screenshot(), []);
+    const png = await stage.screenshot(software ? { timeout: 60_000 } : {});
+    counts = await imageData(page, png, []);
     if (expected.every((present, i) => {
       const count = i === 0 ? counts.red : counts.green;
       return present ? count > 25 : count === 0;

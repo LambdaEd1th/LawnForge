@@ -302,7 +302,7 @@ async function run(browser, rawUrl, legacy, spec) {
     await nav.waitFor();
     if (!await sidebar.isVisible()) await nav.click();
     await sidebar.getByRole('button', { name: 'Compiled Text', exact: true }).click();
-    if (await sidebar.isVisible()) await nav.click();
+    if (legacy && await sidebar.isVisible()) await nav.click();
     await sidebar.waitFor({ state: 'hidden' });
     await openLoadedFixture(page, legacy, 'compiled-text', fixture);
 

@@ -30,7 +30,6 @@ async function check(engine) {
     const sidebar = id('toolkit-sidebar');
     if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
     await sidebar.getByRole('button', { name: 'PAM Editor', exact: true }).click();
-    if (await sidebar.isVisible()) await nav.click();
     await sidebar.waitFor({ state: 'hidden' });
     const ws = id('pam-workspace');
     const panel = id('tool-drawer-panel').and(page.locator(':visible'));
