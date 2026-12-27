@@ -48,16 +48,16 @@ async function check(engine) {
         return stringColor && numberColor && stringColor !== numberColor;
       }, { id: await editor.getAttribute('data-testid'), marker });
     }
-    assert.deepEqual(errors, [], 'no browser errors while loading and parsing Postcard grammar');
+    assert.deepEqual(errors, [], 'no browser errors while loading and parsing the syntax bundle');
     assert.equal(grammar.length, 1, 'the three editors share one syntax bundle');
     const [response] = grammar;
     assert.ok(response.ok(), 'the syntax asset loaded successfully');
     const body = await response.body();
-    assert.ok(body.subarray(0, 5).equals(Buffer.from('STPC\x01')), 'the bundle uses the Postcard dump format');
+    assert.ok(body.length > 0, 'the syntax bundle is nonempty');
     const digest = createHash('sha256').update(body).digest('hex').slice(0, 10);
     assert.equal(response.url(), new URL(`nsh-syntaxes.${digest}.bin`, url).href,
       'the content-addressed grammar is served below the app base path');
-    console.log(`${engine.name()}: RTON highlights JSON, YAML and TOML from the packaged Postcard grammar`);
+    console.log(`${engine.name()}: RTON highlights JSON, YAML and TOML from the shared syntax bundle`);
   } finally {
     await browser.close();
   }

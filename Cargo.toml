@@ -51,7 +51,6 @@ members = [
     "crates/tools/smf-tool",
     "crates/tools/wem-tool",
 ]
-exclude = ["vendor/syntect", "vendor/two-face"]
 default-members = ["app"]
 resolver = "3"
 

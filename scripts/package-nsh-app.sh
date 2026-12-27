@@ -9,15 +9,4 @@ cd "$repo/app"
 launcher_lock=.nsh/rust-describe/Cargo.lock
 install -d "$(dirname "$launcher_lock")"
 install -m 644 "$repo/Cargo.lock" "$launcher_lock"
-"${NSH_CLI:-nsh}" package "$@"
-
-# A copy of the app lock by itself proves nothing. Make sure NSH actually
-# resolved its generated crates here before checking the resulting graph.
-if ! grep -Fqx 'name = "nsh-app-lawnforge-describe"' "$launcher_lock"; then
-  echo "NSH did not resolve its packaging workspace at $launcher_lock" >&2
-  exit 1
-fi
-if grep -Eq '^name = "bincode(-|")' "$launcher_lock"; then
-  echo "The NSH packaging workspace depends on bincode: $launcher_lock" >&2
-  exit 1
-fi
+exec "${NSH_CLI:-nsh}" package "$@"

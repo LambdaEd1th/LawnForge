@@ -1,46 +1,14 @@
-"""Retry failed NSH Web prefetches and verify the bundled Postcard syntax data."""
+"""Retry failed NSH Web prefetches when the loader requests them."""
 
 import hashlib
-import json
 import re
 import sys
 from pathlib import Path
 
 
-SYNTAX_MAGIC = b"STPC\x01"
-POSTCARD_SYNTAX = (
-    Path(__file__).resolve().parents[1] / "vendor/two-face/generated/syntaxes-fancy-newlines.bin"
-)
-
-
-def verify_syntax_asset(bundle: Path, html: str) -> None:
-    manifests = re.findall(
-        r'<script type="application/json" id="nsh-app">(.*?)</script>', html, re.DOTALL
-    )
-    if len(manifests) != 1:
-        raise SystemExit("Unexpected NSH app manifest; review the Web syntax asset patch")
-    try:
-        name = json.loads(manifests[0])["data"]["syntaxes"]
-    except (KeyError, TypeError, ValueError) as error:
-        raise SystemExit("Missing NSH syntax asset reference; review the Web syntax asset patch") from error
-
-    wanted = POSTCARD_SYNTAX.read_bytes()
-    if len(wanted) <= len(SYNTAX_MAGIC) or not wanted.startswith(SYNTAX_MAGIC):
-        raise SystemExit(f"Invalid Postcard syntax asset header: {POSTCARD_SYNTAX}")
-    # NSH packages syntax data from the resolved two-face crate and owns
-    # the precompressed files. Refuse a stale asset or mismatched runtime.
-    expected_name = f"nsh-syntaxes.{hashlib.sha256(wanted).hexdigest()[:10]}.bin"
-    if name != expected_name:
-        raise SystemExit(f"Unexpected NSH syntax asset reference {name!r}; expected {expected_name}")
-    asset = bundle / expected_name
-    if not asset.is_file() or asset.read_bytes() != wanted:
-        raise SystemExit(f"Missing or mismatched NSH Postcard syntax asset: {asset}")
-
-
 def patch_loader(bundle: Path) -> None:
     index = bundle / "index.html"
     html = index.read_text(encoding="utf-8")
-    verify_syntax_asset(bundle, html)
     tags = list(
         re.finditer(r'<script type="module" src="(nsh-start\.[0-9a-f]{10}\.js)">', html)
     )

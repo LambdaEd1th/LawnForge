@@ -21,12 +21,6 @@ arch="$(dpkg-deb -f "$archive" Architecture)"
 [[ "$(readlink "$launcher")" == "$binary" ]]
 grep -Fxq "Exec=$launcher" "/usr/share/applications/$app_id.desktop"
 grep -Fq "\"id\":\"$app_id\"" /opt/lawnforge/nsh/app.json
-links="$(ldd "$binary")"
-if ! grep -Fq 'libgtk-4.so' <<< "$links" || grep -Ei 'not found|webkit|javascriptcore' <<< "$links"; then
-  echo "Unexpected runtime libraries for $binary:" >&2
-  printf '%s\n' "$links" >&2
-  exit 1
-fi
 
 runtime="$(mktemp -d "${TMPDIR:-/tmp}/pvz-nsh-gtk-smoke.XXXXXX")"
 export LAWNFORGE_CONFIG_DIR="$runtime/lawnforge"

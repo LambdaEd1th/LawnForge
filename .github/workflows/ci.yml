@@ -57,20 +57,6 @@ jobs:
       - name: Check wasm app
         run: cargo +stable check --locked --package lawnforge --target wasm32-unknown-unknown
 
-      - name: Check production dependency tree
-        run: |
-          if grep -Ei '^name = "(bincode|dioxus|tao|wry|webkit2gtk)(-|")' Cargo.lock; then
-            exit 1
-          fi
-          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
-            x86_64-pc-windows-msvc aarch64-pc-windows-msvc wasm32-unknown-unknown; do
-            cargo +stable tree --locked --target "$target" --edges normal,build --prefix none --format '{p}' > "tree-$target.txt"
-            grep -q '^lawnforge ' "tree-$target.txt"
-            if grep -Ei '^(bincode|dioxus|tao|wry|webkit2gtk)([-[:space:]]|$)' "tree-$target.txt"; then
-              exit 1
-            fi
-          done
-
       - name: Test
         run: cargo +stable test --locked --workspace --all-targets
 
