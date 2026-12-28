@@ -2,7 +2,7 @@ import { expect, open, test } from "nsh/test";
 import { resolve } from "path";
 import { platform } from "process";
 import { pathToFileURL } from "url";
-import { createRtonDocument, launchEditor, openRtonFixture } from "./test-utils/editors";
+import { createRtonDocument, launchEditor, openEditorMenu, openRtonFixture } from "./test-utils/editors";
 
 async function createPamTab(app, id = 1) {
   await app.press("id:pam-new");
@@ -10,11 +10,26 @@ async function createPamTab(app, id = 1) {
 }
 
 async function openToolMenu(app, trigger: string, content: string) {
-  await app.hover(trigger);
-  await app.waitFor("id:lawnforge-tooltip");
-  await app.press(trigger);
-  await app.waitFor(content);
-  await app.waitFor("id:lawnforge-tooltip", { state: "gone" });
+  await openEditorMenu(app, trigger, content, true);
+}
+
+const playbackSettings = "id:pam-playback-settings";
+const fps = "id:pam-playback-fps";
+
+async function openPamPlayback(app) {
+  await openToolMenu(app, playbackSettings, "id:pam-playback-options");
+  await app.waitUntil(() => app.shows(fps) && app.enabled(fps) && Number(app.value(fps)) > 0);
+}
+
+async function editPamFps(app, value: string) {
+  // Give the AppKit panel keyboard focus after using a switch or picker.
+  await app.press(fps);
+  await app.clear(fps);
+  await app.waitUntil(() => app.value(fps) === "");
+  await app.type(fps, value);
+  await app.waitUntil(() => app.value(fps) === value);
+  await app.submit(fps);
+  await app.waitUntil(() => app.value(fps) === value);
 }
 
 async function selectRtonMode(app, title: "RTON" | "JSON" | "YAML" | "TOML") {
@@ -256,10 +271,10 @@ test("keeps file actions visible and dismisses the file menu across window sizes
       return !!strip && !!save && save.x >= strip.x
         && save.x + save.width <= Math.min(width, strip.x + strip.width) + 1;
     });
-    await app.press("id:rton-new-menu");
-    await app.waitFor("id:rton-folder-menu");
+    await openEditorMenu(app, "id:rton-new-menu", "id:rton-folder-menu");
     await app.keyboard.press("escape");
     await app.waitFor("id:rton-folder-menu", { state: "gone" });
+    await app.waitUntil(() => app.accessibility("id:rton-new-menu")?.expanded === false);
     await app.waitFor("id:rton-toggle-files");
   }
 });
@@ -317,31 +332,25 @@ test("mounts the PAM WGPU stage and edits frames", async () => {
   await app.press("id:lawnforge-nav-toggle");
   await app.press("id:lawnforge-nav-pam");
   expect(app.texts()).toContain("1/2");
+  await app.waitFor("id:lawnforge-sidebar", { state: "gone" });
   await app.waitFor("id:pam-gpu-ready", { timeout: 20_000 });
-  await app.press("id:pam-playback-settings");
+  await openPamPlayback(app);
   await app.waitFor("id:pam-speed-select");
   await app.press("id:pam-speed-select");
+  await app.waitFor("label:2x");
   await app.press("label:2x");
   await app.waitFor("label:1x", { state: "gone" });
-  await app.waitUntil(() => app.value("id:pam-playback-fps") === "60");
-  await app.press("id:pam-playback-settings");
+  await app.waitUntil(() => app.value(fps) === "60");
+  await app.press(playbackSettings);
   await app.waitFor("id:pam-playback-options", { state: "gone" });
 
   // Play at a deliberately observable cadence on the mounted WGPU stage.
   await app.press("id:pam-insert-frame");
   await app.waitFor("text:2/3");
-  await app.press("id:pam-playback-settings");
-  const fps = "id:pam-playback-fps";
-  await app.waitFor(fps);
+  await openPamPlayback(app);
   await app.waitUntil(() => app.value(fps) === "60");
-  await app.press(fps);
-  await app.clear(fps);
-  await app.waitUntil(() => app.value(fps) === "");
-  await app.type(fps, "4");
-  await app.waitUntil(() => app.value(fps) === "4");
-  await app.submit(fps);
-  await app.waitUntil(() => app.value(fps) === "4");
-  await app.press("id:pam-playback-settings");
+  await editPamFps(app, "4");
+  await app.press(playbackSettings);
   await app.waitFor("id:pam-playback-options", { state: "gone" });
   await app.press("id:pam-previous-frame");
   await app.waitFor("text:1/3");
@@ -630,47 +639,45 @@ test("remembers the PAM playback speed across native app instances", async () =>
     await launchEditor(app, "pam");
     await createPamTab(app);
     await app.waitFor("id:pam-gpu-ready", { timeout: 20_000 });
-    await app.waitFor("id:pam-playback-settings");
-    await app.press("id:pam-playback-settings");
-    await app.waitFor("id:pam-playback-fps");
+    await openPamPlayback(app);
     return app;
   };
-  const fps = "id:pam-playback-fps";
   const keep = "id:pam-keep-speed-toggle";
   const app = await launchPam();
+  expect(app.accessibility(keep)?.checked).toBe("false");
   await app.press(keep);
-  await app.clear(fps);
-  await app.waitUntil(() => app.value(fps) === "");
-  await app.type(fps, "8");
-  await app.submit(fps);
-  await app.waitUntil(() => app.value(fps) === "8");
+  await app.waitUntil(() => app.accessibility(keep)?.checked === "true");
+  await editPamFps(app, "8");
 
   // End the first AppKit session, including its popover, before the next
   // instance takes keyboard focus and reads the saved preferences.
-  await app.press("id:pam-playback-settings");
+  await app.press(playbackSettings);
   await app.waitFor(fps, { state: "gone" });
   app.dispose();
   const reopened = await launchPam();
+  expect(reopened.accessibility(keep)?.checked).toBe("true");
   expect(reopened.value(fps)).toBe("8");
   await reopened.press(keep);
+  await reopened.waitUntil(() => reopened.accessibility(keep)?.checked === "false");
 });
 
 test("keeps the native RTON code editor and undo history on navigation", async () => {
   const app = await open(".");
   await app.setViewport(1440, 960);
-  await launchEditor(app, "rton");
-  await createRtonDocument(app, "yaml");
-  await app.waitFor("id:rton-code-editor-1");
-  await app.type("id:rton-code-editor-1", "abc中文");
-  await app.waitFor("text:abc中文");
+  const text = "abc中文";
+  const editor = await openRtonFixture(app, "yaml", text);
+  await app.waitFor("text:" + text);
   await app.press("id:lawnforge-home");
   await app.press("id:lawnforge-nav-toggle");
   await app.press("id:lawnforge-nav-rton");
-  await app.waitFor("text:abc中文");
+  await app.waitFor("id:lawnforge-sidebar", { state: "gone" });
+  await app.waitFor(editor);
+  await app.waitUntil(() => app.value(editor) === text && app.enabled("id:rton-history-undo"));
   await app.press("id:rton-history-undo");
-  await app.waitFor("text:abc中文", { state: "gone" });
+  await app.waitUntil(() => app.value(editor) === "" && app.enabled("id:rton-history-redo"));
   await app.press("id:rton-history-redo");
-  await app.waitFor("text:abc中文");
+  await app.waitUntil(() => app.value(editor) === text);
+  await app.waitFor("text:" + text);
 });
 
 test("cancels and discards a dirty RTON tab from the native unsaved dialog", async () => {

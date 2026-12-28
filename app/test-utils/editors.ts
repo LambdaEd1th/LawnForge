@@ -24,13 +24,31 @@ export async function openRtonFixture(app, format: "json" | "yaml", source: stri
   return editor;
 }
 
-// NSH presents the format menu on a later frame. Select only after it
-// is mounted, then let the editor regain focus before sending keystrokes.
+// The tab strip measures its actions again after a tab or viewport change.
+// Wait for the anchor to stop moving before sending native pointer input.
+export async function openEditorMenu(app, trigger: string, content: string, tooltip = false) {
+  let previous: { x: number, y: number, width: number, height: number } | undefined;
+  await app.waitUntil(() => {
+    const box = app.layout(trigger);
+    if (!box || !box.width || !box.height || !app.enabled(trigger)) return false;
+    const stable = previous && previous.x === box.x && previous.y === box.y
+      && previous.width === box.width && previous.height === box.height;
+    previous = box;
+    return !!stable;
+  });
+  await app.hover(trigger);
+  if (tooltip) await app.waitFor("id:lawnforge-tooltip");
+  await app.press(trigger);
+  // A trigger can report expanded before AppKit has mounted the panel.
+  await app.waitUntil(() => app.accessibility(trigger)?.expanded === true
+    && app.shows(content) && app.layout(content)?.width > 0);
+  if (tooltip) await app.waitFor("id:lawnforge-tooltip", { state: "gone" });
+}
+
+// Let the editor regain focus before sending keystrokes.
 export async function createRtonDocument(app, format: "json" | "yaml") {
   const option = "id:rton-new-" + format;
-  await app.waitFor("id:rton-new-menu");
-  await app.press("id:rton-new-menu");
-  await app.waitFor(option);
+  await openEditorMenu(app, "id:rton-new-menu", option);
   await app.press(option);
   await app.waitFor(option, { state: "gone" });
 }
