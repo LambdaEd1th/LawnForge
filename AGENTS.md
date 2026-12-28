@@ -28,7 +28,7 @@ Run `cargo fmt --all --check`. CI treats Clippy warnings as errors outside `crat
 Run `cargo test --locked --workspace --all-targets` for the full Rust suite or `cargo test --locked -p rsb-tool` for one crate. Put `#[test]` unit tests beside the code and integration tests in the crate’s `tests/` directory. Name tests after observable behavior, such as `normalizes_added_archive_paths`. CI sets no minimum coverage percentage.
 
 - Run `app/*.test.ts` from `app/` with `LAWNFORGE_CONFIG_DIR` set to the absolute path of a fresh directory. On macOS, use `nsh test --target macos --headless --filter RTON` to exercise AppKit input and scrolling offscreen.
-- For Chromium and WebKit, [prepare the Web package and Playwright fixtures](README.md#run), then run `bash scripts/ui-tests/test-nsh-web.sh all --dist target/nsh-web-pages/LawnForge`. If PAM screenshots are blank on macOS, set `PLAYWRIGHT_CHROMIUM_CHANNEL=chromium` to use the full Chromium browser.
+- For Chromium and WebKit, [prepare the Web package and Playwright fixtures](docs/testing.md#browser-tests), then run `bash scripts/ui-tests/test-nsh-web.sh all --dist target/nsh-web-pages/LawnForge`. If PAM screenshots are blank on macOS, set `PLAYWRIGHT_CHROMIUM_CHANNEL=chromium` to use the full Chromium browser.
 
 ## Commits and Pull Requests
 
