@@ -17,8 +17,12 @@ const near = (a, b, message) => assert.ok(Math.abs(a - b) <= 0.5, `${message}: e
 function paint(node) {
   const css = getComputedStyle(node);
   const border = getComputedStyle(node.querySelector(':scope > .nsh-border') || node);
+  // NSH can paint inset shadows below the contents of a bordered view.
+  // Older runtimes and the Dioxus reference paint them on the view itself.
+  const inset = node.querySelector(':scope > .nsh-inset');
   const { x, y, width, height } = node.getBoundingClientRect();
   return { x, y, width, height, background: css.backgroundColor, shadow: css.boxShadow,
+    insetShadow: inset ? getComputedStyle(inset).boxShadow : css.boxShadow,
     filter: css.backdropFilter || css.webkitBackdropFilter,
     radius: [css.borderTopLeftRadius, css.borderTopRightRadius, css.borderBottomRightRadius, css.borderBottomLeftRadius],
     stroke: border.borderTopColor, widths: [border.borderTopWidth, border.borderRightWidth, border.borderBottomWidth, border.borderLeftWidth],
@@ -129,8 +133,9 @@ async function check(engine, browser, address, legacy, fixture, width, height, t
       assert.equal(header.background, accent);
       assert.equal(cell.background, soft);
       assert.equal(cell.stroke, accent);
-      assert.ok(cell.shadow.includes(accent) && cell.shadow.includes('2px 0px 0px 0px') && cell.shadow.includes('inset'),
-        `selected cell uses the left inset stroke, got ${cell.shadow}`);
+      const stroke = cell.insetShadow;
+      assert.ok(stroke.includes(accent) && stroke.includes('2px 0px 0px 0px') && stroke.includes('inset'),
+        `selected cell uses the left inset stroke, got ${stroke}`);
       assert.equal(key.background, activeDiamond);
       await ink(n, legacy ? 'rgb(255, 255, 255)' : 'rgb(16, 33, 31)', '700');
     }
@@ -213,6 +218,7 @@ async function check(engine, browser, address, legacy, fixture, width, height, t
     await ui.frame(2).click();
     await selected(2);
     assert.equal(await ui.frame(1).getAttribute('aria-pressed'), 'false');
+    assert.equal((await ui.cell(1).evaluate(paint)).insetShadow, 'none', 'the old frame loses its selection stroke');
     await capture('selected');
 
     const railNode = await ui.rail.elementHandle();
