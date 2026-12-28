@@ -267,13 +267,12 @@ async function pak(page, h) {
   await h.pick(h.id('archive-open'), [path('sample.pak')]);
   await h.tab('sample.pak').waitFor();
   await pakSelection(h);
-  const largest = h.id('archive-largest-file');
-  await largest.first().getByText('sample.rton', { exact: true }).waitFor();
-  assert.equal(await largest.count(), 3, 'only real files appear in the size breakdown');
-  await largest.first().press('Enter');
-  await h.inspector.getByText('assets/sample.rton', { exact: true }).waitFor();
-  await h.row('config.txt').waitFor();
-  await h.id('archive-breadcrumb').getByRole('button', { name: 'sample.pak', exact: true }).click();
+  const properties = h.id('pak-archive-properties');
+  await properties.getByText('PC XOR · Raw', { exact: true }).waitFor();
+  await properties.getByText('路径分隔符', { exact: true }).waitFor();
+  assert.equal(await h.inspector.getByText(/^(最大的文件|文件|条目|输出格式|输出压缩级别)$/).count(), 0);
+  assert.equal(await h.inspector.getByText(/sample\.rton|config\.txt|keep\.txt/).count(), 0);
+  await h.capture('pak-properties');
   await workspaceLayout(h, 'PAK', { widths: [1396, 251, 786, 335] });
   await h.id('archive-quick-check').click();
   await h.status.getByText('sample.pak 已通过结构与元数据校验', { exact: true }).waitFor();
@@ -341,6 +340,8 @@ async function pak(page, h) {
   await h.dialog.getByText(/包含尚未保存/).waitFor();
   await h.submit('取消');
 
+  await h.row('renamed.txt').press('Escape');
+  await properties.waitFor();
   await h.id('archive-quick-properties').click();
   await h.select('输出格式', 'PC XOR · zlib');
   const levels = h.dialog.getByRole('group', { name: '压缩级别' });
@@ -352,6 +353,9 @@ async function pak(page, h) {
   assert.equal(await paths.getByRole('button').count(), 3);
   assert.equal(await paths.locator('[aria-pressed=true]').count(), 1);
   await h.submit();
+  await properties.getByText('PC XOR · Raw', { exact: true }).waitFor();
+  await properties.getByText('PC XOR · zlib', { exact: true }).waitFor();
+  await properties.getByText('最佳', { exact: true }).waitFor();
   await page.evaluate(message => {
     const create = URL.createObjectURL;
     URL.createObjectURL = () => {
@@ -365,7 +369,8 @@ async function pak(page, h) {
   const bytes = await h.save('sample.pak');
   await h.pick(h.id('archive-open-tab'), payload('roundtrip.pak', bytes));
   await h.tab('roundtrip.pak').waitFor();
-  await h.inspector.getByText('PC XOR · zlib', { exact: true }).first().waitFor();
+  await properties.getByText('PC XOR · zlib', { exact: true }).waitFor();
+  await properties.getByText('输出压缩级别', { exact: true }).waitFor();
   await h.enter('assets');
   await h.row('renamed.txt').click();
   assert.deepEqual(zipEntries(await h.download(h.id('archive-extract'), 'roundtrip-extracted.zip'))
@@ -373,6 +378,8 @@ async function pak(page, h) {
 
   await h.pick(h.id('archive-open-tab'), [path('tvsample.zip')]);
   await h.tab('tvsample.zip').waitFor();
+  await properties.getByText('TV ZIP · Stored', { exact: true }).waitFor();
+  assert.equal(await properties.getByText('输出压缩级别', { exact: true }).count(), 0);
   await h.id('archive-quick-properties').click();
   await h.select('输出格式', 'Plain · Raw');
   await h.submit('应用', false);
@@ -609,8 +616,7 @@ async function nested(page, h) {
   const search = page.getByTestId('rsb-resource-search').locator('input');
   for (const [name, target] of [['nested-example.pak', 'pak-workspace'], ['nested-example.dz', 'dzip-workspace']]) {
     await search.fill(name);
-    await page.getByTestId('rsb-resource-row').filter({ hasText: name }).click();
-    await page.getByTestId('rsb-open-resource').click();
+    await page.getByTestId('rsb-resource-row').filter({ hasText: name }).dblclick();
     await page.getByTestId(target).getByRole('tab', { name, exact: true }).waitFor();
     await h.route('RSB Archive');
     assert.equal(await search.inputValue(), name);

@@ -35,7 +35,7 @@ keeps its tabs while you switch workspaces. Save before quitting or reloading.
 | --- | --- |
 | RSB | Switch from archive files to logical resources, filter by mapping status and inspect a texture. |
 | RSB Patch | Filter for **Changed** packets or select **Largest delta** to locate the biggest change. |
-| PAK | Select an entry under **Largest files** to jump to its folder. Check files or folders in the list to extract them together. |
+| PAK | Clear the selection to see the archive format and path separator in **Properties**. Select a file to inspect its path, size and timestamp. |
 | DZip | Open the main file and its volumes together. Choose a volume in the file scope to see its entries. |
 | SMF | Compare raw and packed sizes. Choose the header and compression level, rebuild and export the container or its MD5 tag. |
 | RTON | Switch formats above the editor. Use **Inspector** to jump to a node or review file properties. In binary mode you can also enter a hexadecimal offset. |
@@ -243,8 +243,11 @@ separately.
 
 ### Open and export resources
 
-Double-click a supported file to open it in another tool or use **Open with**
-to select from all 14 tools. Nested RSBs open in separate tabs. Opening a PAM
+Double-click a logical resource or press Enter on its row to preview an
+image or open a recognized file in the corresponding tool. For an unknown
+format, use **Export selected** to save the original file.
+
+Nested RSBs open in separate tabs. Opening a PAM
 resolves image IDs using the group, locale, resolution and dimensions, then
 crops atlas children in memory. Ambiguous and missing matches are reported.
 

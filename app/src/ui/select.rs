@@ -11,8 +11,51 @@ pub(crate) enum SelectAppearance {
     Compact,
 }
 
+const MENU_ROW_HEIGHT: f32 = 36.0;
+
 pub(crate) fn select_control(palette: Palette) -> SelectElement {
     menu(palette, false)
+}
+
+pub(crate) fn searchable_select(palette: Palette) -> SelectElement {
+    let hint = SharedString::from(nsh_core::t!("common-search-options"));
+    select_control(palette)
+        .searchable(true)
+        .search_placeholder(Some(hint.clone()))
+        .search_accessibility_label(Some(hint))
+        .search_test_id(Some(SharedString::from("lawnforge-select-search")))
+        .search_class(format!(
+            "border border-[#{:06x}] focus:border-[#{:06x}]",
+            palette.border, palette.accent_text,
+        ))
+        .search_style(move |style| {
+            style
+                .h(px(38.0))
+                .min_w(px(0.0))
+                .flex_shrink_0()
+                .mx(px(6.0))
+                .mt(px(6.0))
+                .px(px(10.0))
+                .rounded(px(11.0))
+                .bg(rgb(palette.background))
+                .text_size(px(13.0))
+                .text_color(rgb(palette.ink))
+                .placeholder_color(rgb(palette.muted))
+                .caret_color(rgb(palette.accent_text))
+                .selection_color(rgb(palette.accent_soft))
+        })
+        // Keep the search field above the scroll area and show whole rows.
+        .list_style(|style| {
+            style
+                .px(px(5.0))
+                .my(px(5.0))
+                .max_h(px(7.0 * MENU_ROW_HEIGHT))
+        })
+        .empty(
+            label(nsh_core::t!("desk-no-results"), 13.0, 500, palette.muted)
+                .px(px(14.0))
+                .pb(px(12.0)),
+        )
 }
 
 /// Full-width form fields share a surface, an opening indicator and NSH's
@@ -80,7 +123,7 @@ fn menu(palette: Palette, full_width: bool) -> SelectElement {
         ))
         .item_style(move |style| {
             style
-                .min_h(px(if full_width { 44.0 } else { 36.0 }))
+                .min_h(px(if full_width { 44.0 } else { MENU_ROW_HEIGHT }))
                 .px(px(if full_width { 12.0 } else { 9.0 }))
                 .rounded(px(11.0))
                 .flex_row()

@@ -7,7 +7,7 @@ use nsh_base::{
 use nsh_core::{LiveRegion, prelude::*};
 use rsb_tool::{
     domain::format_bytes,
-    resource_actions::{can_extract, can_preview, tool_kind},
+    resource_actions::{can_extract, can_preview},
     resource_browser::{BrowserFilter, BrowserItem, BrowserSelection, BrowserTarget, parent_path},
     resource_edit::{ResourceDraft, ResourceEditMode as Mode},
     resources::{MappedResource, MappingState, ResourceEntry},
@@ -18,18 +18,15 @@ use super::{
     page::{ARCHIVE, FILE, LEFT, RIGHT, workspace_notice},
     session::{ArchiveSnapshot, CatalogView, RsbTab, RsbWorkspace, Scan},
 };
-use crate::{
-    open_in_tool::OpenInTool,
-    ui::{
-        CHEVRON_UP as UP, Palette, button, card,
-        controls::icon_action,
-        icon, label,
-        list::live_rows,
-        select::{SelectAppearance, select_control, select_trigger},
-        studio,
-        tree::{FOCUS_CLASS, bounded_items},
-        workspace::document_shadow,
-    },
+use crate::ui::{
+    CHEVRON_UP as UP, Palette, button, card,
+    controls::icon_action,
+    icon, label,
+    list::live_rows,
+    select::{SelectAppearance, searchable_select, select_control, select_trigger},
+    studio,
+    tree::{FOCUS_CLASS, bounded_items},
+    workspace::document_shadow,
 };
 
 const PANEL: &str = "M4 4h16v16H4V4Zm10 0v16";
@@ -773,32 +770,19 @@ fn filter(
     options: Vec<SelectItem>,
     max_w: f32,
 ) -> SelectElement {
-    logical_select(palette, title, value, options.into(), max_w, move || {
-        reset_selection(tab)
+    let options = Prop::from(options);
+    let trigger = select_trigger(palette, SelectAppearance::Form, move || {
+        selected_title(title, value, options)
     })
-}
-
-fn logical_select(
-    palette: Palette,
-    title: &'static str,
-    value: Signal<String>,
-    options: Prop<Vec<SelectItem>>,
-    max_w: f32,
-    changed: impl Fn() + 'static,
-) -> SelectElement {
-    select_with_items(palette, title, value, options, changed).trigger(
-        select_trigger(palette, SelectAppearance::Form, move || {
-            let active = value.get();
-            options.with(|items| {
-                items
-                    .iter()
-                    .find(|item| item.value.as_ref() == active)
-                    .map_or_else(|| SharedString::from(title), |item| item.title.clone())
-            })
-        })
-        .h(px(34.0))
-        .max_w(px(max_w))
-        .flex_shrink_0(),
+    .h(px(34.0))
+    .max_w(px(max_w))
+    .flex_shrink_0();
+    select_with_items(
+        searchable_select(palette).trigger(trigger),
+        title,
+        value,
+        options,
+        move || reset_selection(tab),
     )
 }
 
@@ -809,34 +793,45 @@ pub(super) fn resource_select(
     options: Vec<SelectItem>,
     changed: impl Fn() + 'static,
 ) -> SelectElement {
-    select_with_items(palette, title, value, options.into(), changed)
+    let options = Prop::from(options);
+    let trigger = select_trigger(palette, SelectAppearance::Compact, move || {
+        selected_title(title, value, options)
+    })
+    .min_w(px(90.0));
+    select_with_items(
+        select_control(palette).trigger(trigger),
+        title,
+        value,
+        options,
+        changed,
+    )
+}
+
+fn selected_title(
+    title: &'static str,
+    value: Signal<String>,
+    options: Prop<Vec<SelectItem>>,
+) -> SharedString {
+    let active = value.get();
+    options.with(|items| {
+        items
+            .iter()
+            .find(|item| item.value.as_ref() == active)
+            .map_or_else(|| SharedString::from(title), |item| item.title.clone())
+    })
 }
 
 fn select_with_items(
-    palette: Palette,
+    control: SelectElement,
     title: &'static str,
     value: Signal<String>,
     options: Prop<Vec<SelectItem>>,
     changed: impl Fn() + 'static,
 ) -> SelectElement {
-    select_control(palette)
+    control
         .accessibility_label(Some(SharedString::from(title)))
         .items(options)
         .value(move || SelectValue::from(value.get()))
-        .searchable(true)
-        .search_placeholder(Some(SharedString::from("查找选项")))
-        .trigger(
-            select_trigger(palette, SelectAppearance::Compact, move || {
-                let active = value.get();
-                options.with(|items| {
-                    items
-                        .iter()
-                        .find(|item| item.value.as_ref() == active)
-                        .map_or_else(|| SharedString::from(title), |item| item.title.clone())
-                })
-            })
-            .min_w(px(90.0)),
-        )
         .on_change(move |next: &Option<SharedString>| {
             batch(|| {
                 value.set(next.as_ref().map_or_else(String::new, ToString::to_string));
@@ -881,106 +876,42 @@ fn operations(
             })
     };
     let extract = move || !tab.busy() && current.with(|row| row.as_ref().is_some_and(can_extract));
-    let preview = move || !tab.busy() && current.with(|row| row.as_ref().is_some_and(can_preview));
-    let destinations = computed(move || {
-        let automatic = current.with(|row| match row.as_ref().filter(|row| can_extract(row)) {
-            Some(row) if can_preview(row) => "自动 · 预览图片".to_owned(),
-            Some(row) => tool_kind(row).map_or_else(
-                || "自动识别".to_owned(),
-                |kind| format!("自动 · {}", kind.label()),
-            ),
-            None => "打开方式…".to_owned(),
-        });
-        std::iter::once(SelectItem::new("", automatic))
-            .chain(
-                OpenInTool::DESTINATIONS
-                    .iter()
-                    .map(|tool| SelectItem::new(tool.label(), tool.label())),
-            )
-            .collect::<Vec<_>>()
-    });
-    let transfer = view()
-        .min_w(px(0.0))
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .style_when(move || compact && editing.get(), |s| s.hidden())
-        .when(compact, |s| s.flex_1())
-        .child(
-            logical_select(
-                palette,
-                "打开方式",
-                tab.open_as,
-                destinations.into(),
-                if compact {
-                    (untracked(window).width.0 - 207.0).clamp(90.0, 184.0)
-                } else {
-                    190.0
-                },
-                || {},
-            )
-            .disabled(move || !extract()),
-        )
-        .child(
-            resource_action(palette, "打开", palette.ink, move || {
-                if let Some(row) = current.get() {
-                    tab.open_resource(row)
-                }
-            })
-            .test_id("rsb-open-resource")
-            .disabled(move || !extract()),
-        )
-        .child(
-            studio::icon_action(palette, "预览", studio::PREVIEW, move || {
-                if let Some(row) = current.get() {
-                    tab.preview_row(row)
-                }
-            })
-            .test_id("rsb-preview-selected")
-            .disabled(move || !preview()),
-        )
-        .child(compact.then(|| view().flex_1().min_w(px(0.0))))
-        .child(dynamic(move || {
-            let ready = ready.clone();
-            let indices = indices.get();
-            let count = indices.len();
-            let cancel = tab.export_cancel.with(Option::is_some);
-            let text = if cancel {
-                "取消任务".to_string()
+    let export = dynamic(move || {
+        let ready = ready.clone();
+        let indices = indices.get();
+        let count = indices.len();
+        let cancel = tab.export_cancel.with(Option::is_some);
+        let caption = if cancel {
+            "取消任务".to_string()
+        } else {
+            format!("导出所选 ({count})")
+        };
+        studio::action(
+            palette,
+            caption,
+            if cancel {
+                "M6 6l12 12M6 18 18 6"
             } else {
-                format!("导出所选 ({count})")
-            };
-            let caption = if compact && !cancel {
-                format!("导出 {count}")
-            } else {
-                text.clone()
-            };
-            studio::action(
-                palette,
-                caption,
+                crate::ui::workspace::DOWNLOAD
+            },
+            !cancel,
+            move || {
                 if cancel {
-                    "M6 6l12 12M6 18 18 6"
+                    tab.cancel_export()
                 } else {
-                    crate::ui::workspace::DOWNLOAD
-                },
-                !cancel,
-                move || {
-                    if cancel {
-                        tab.cancel_export()
-                    } else {
-                        tab.export_selected(&ready, indices.clone());
-                    }
-                },
-            )
-            .label(text)
-            .px(px(if compact { 8.0 } else { 14.0 }))
-            .test_id(if cancel {
-                "rsb-cancel-export"
-            } else {
-                "rsb-export-selected"
-            })
-            .disabled(move || !cancel && (tab.busy() || count == 0))
-        }));
+                    tab.export_selected(&ready, indices.clone());
+                }
+            },
+        )
+        .when(compact, |s| s.flex_1())
+        .style_when(move || compact && editing.get(), |s| s.hidden())
+        .test_id(if cancel {
+            "rsb-cancel-export"
+        } else {
+            "rsb-export-selected"
+        })
+        .disabled(move || !cancel && (tab.busy() || count == 0))
+    });
     let edits = view()
         .flex_row()
         .gap(px(6.0))
@@ -1020,8 +951,8 @@ fn operations(
         .items_center()
         .justify_between()
         .gap(px(6.0))
-        .child(transfer)
         .child(edits)
+        .child(export)
 }
 
 fn folder_tree(tab: RsbTab, palette: Palette, ready: Arc<CatalogView>) -> View {

@@ -21,21 +21,11 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
   const ready = () => id('rsb-catalog-ready').waitFor();
   await source.waitFor();
   await ready();
-  const openAs = rsb.getByRole('combobox', { name: '打开方式', exact: true });
-  const handoff = async (entry, selection, expectedTab, automatic = true) => {
+  const resource = name => rsb.getByTestId('rsb-resource-row').filter({ hasText: name });
+  const handoff = async (entry, expectedTab = entry) => {
     await search.fill(entry);
-    await rsb.getByTestId('rsb-resource-row').filter({ hasText: entry }).click();
-    await openAs.getByText(automatic ? selection : '自动识别', { exact: true }).waitFor();
-    if (!automatic) {
-      await openAs.click();
-      for (const target of ['RSB', 'RSB Patch', 'PAK', 'DZIP', 'SMF', 'Compiled Text',
-        'CryptData', 'RTON', 'PAM', 'Particle', 'Reanim', 'WEM', 'BNK', 'NEWTON']) {
-        await page.getByRole('option', { name: target, exact: true }).waitFor();
-      }
-      await page.getByRole('option', { name: selection, exact: true }).click();
-    }
     const before = downloadCount();
-    await id('rsb-open-resource').click();
+    await resource(entry).dblclick();
     await tab(expectedTab).waitFor();
     assert.equal(downloadCount(), before, 'handoff never downloads a temporary file');
   };
@@ -44,12 +34,12 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
     await source.click();
     await ready();
     assert.equal(await search.inputValue(), query);
-    assert.ok(await id('rsb-open-resource').isEnabled());
+    assert.equal(await resource(query).getByTestId('rsb-resource-check').getAttribute('aria-checked'), 'true');
     assert.equal(await id('rsb-unsaved').count(), 0);
   };
 
   const inner = 'nested-inner.rsb';
-  await handoff(inner, '自动 · RSB', inner);
+  await handoff(inner);
   await ready();
   assert.ok(await source.isVisible(), 'opening a nested RSB does not replace its parent');
   assert.equal(await search.inputValue(), '', 'each archive has its own search state');
@@ -64,7 +54,7 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
 
   const patch = 'nested-change.rsbp';
   const patchName = patch + '.rsbpatch';
-  await handoff(patch, '自动 · RSB Patch', patchName);
+  await handoff(patch, patchName);
   await id('rsb-patch-records-table').getByText('Patch_Fixture_Common', { exact: true }).waitFor();
   assert.deepEqual(
     await download(id('patch-quick-export'), patchName),
@@ -73,7 +63,7 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
   await returnToSource(patch, true);
 
   const secret = 'nested-secret.txt.cdat';
-  await handoff(secret, '自动 · CryptData', secret);
+  await handoff(secret);
   await button('256', id('crypt-workspace')).click();
   await button('开始解密', id('crypt-workspace')).click();
   assert.equal(
@@ -83,15 +73,17 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
   await returnToSource(secret, true);
 
   const smf = 'nested-payload.txt.smf';
-  await handoff(smf, '自动 · SMF', smf);
+  await handoff(smf);
   assert.equal((await download(id('smf-save-payload'), 'nested-payload.txt')).toString(), 'nested SMF payload\n');
   await returnToSource(smf, true);
 
-  await handoff('nested-payload.bin', 'SMF', 'nested-payload.bin', false);
-  assert.equal((await download(id('smf-save-payload'), 'decoded.bin')).toString(), 'nested SMF payload\n');
-  assert.ok(await tab(smf).isVisible());
-  await returnToSource('nested-payload.bin', true);
-  await openAs.getByText('SMF', { exact: true }).waitFor();
+  const unknown = 'nested-payload.bin';
+  await search.fill(unknown);
+  const before = downloadCount();
+  await resource(unknown).dblclick();
+  await id('rsb-status').getByText('没有可用的对应工具。请导出原始文件。', { exact: true }).waitFor();
+  assert.equal(downloadCount(), before, 'unknown formats stay in the archive until explicitly exported');
+  assert.ok(await id('rsb-export-selected').isEnabled());
   return true;
 }
 
@@ -121,7 +113,7 @@ async function check(engine) {
       await id('rsb-catalog-ready').waitFor();
       assert.equal(await search.inputValue(), query);
       await tab(basename(fixture)).waitFor();
-      assert.equal(await id('rsb-open-resource').isEnabled(), true);
+      await rsb.getByTestId('rsb-resource-row').and(page.locator('[aria-pressed="true"]')).waitFor();
       assert.equal(await id('rsb-unsaved').count(), 0);
     };
 
@@ -148,8 +140,7 @@ async function check(engine) {
 
     await search.fill('resources.rton');
     const rtonRow = rsb.getByTestId('rsb-resource-row').filter({ hasText: /resources\.rton/i });
-    await rtonRow.click();
-    await id('rsb-open-resource').click();
+    await rtonRow.dblclick();
     await tab('resources.rton').waitFor();
     await rton.getByTestId('rton-hex').waitFor();
     assert.equal(downloads, 0, 'handoff does not download a temporary file');
@@ -187,18 +178,7 @@ async function check(engine) {
     await restoredRsb('SPROUT');
 
     await search.fill('CONFIG');
-    await row('CONFIG').click();
-    const openAs = rsb.getByRole('combobox', { name: '打开方式', exact: true });
-    assert.equal(await openAs.evaluate(el => el.offsetHeight), 34, 'the resource toolbar uses the legacy 34px Select');
-    await openAs.click();
-    const options = page.getByRole('listbox');
-    const otherDestination = options.getByRole('option', { name: 'RSB', exact: true });
-    await otherDestination.waitFor();
-    await page.getByPlaceholder('查找选项', { exact: true }).fill('compiled');
-    await otherDestination.waitFor({ state: 'hidden' });
-    await options.getByRole('option', { name: 'Compiled Text', exact: true }).click();
-    await options.waitFor({ state: 'hidden' });
-    await id('rsb-open-resource').click();
+    await row('CONFIG').dblclick();
     const text = compiled.getByTestId(/^compiled-editor-\d+$/).filter({ visible: true });
     await text.waitFor();
     assert.equal(downloads, 2);
@@ -207,7 +187,6 @@ async function check(engine) {
       'original config',
     );
     await restoredRsb('CONFIG');
-    await openAs.getByText('Compiled Text', { exact: true }).waitFor();
     const expanded = await additionalDestinations(page, {
       id, button, tab, rsb, search, route, download, downloadCount: () => downloads,
     });
@@ -215,7 +194,7 @@ async function check(engine) {
     await editor.waitFor();
     assert.deepEqual(errors, []);
     console.log(engine.name(), 'RSB → RTON, PAM with cropped PNG, Compiled Text, retained source tab: OK');
-    if (expanded) console.log(engine.name(), 'RSB → nested RSB, RSB Patch, Crypt-Data and SMF, automatic/explicit and exact exports: OK');
+    if (expanded) console.log(engine.name(), 'RSB → nested RSB, RSB Patch, Crypt-Data and SMF, automatic routing and exact exports: OK');
   } finally {
     await browser.close();
   }

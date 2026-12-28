@@ -15,7 +15,7 @@ use super::super::catalog;
 use super::{
     ArchiveSnapshot, CatalogView, MAX_PICKED_BYTES, RsbTab, Scan, archive_log, pick_one_file,
 };
-use crate::{app_logs::push_application_log, file_io::Tone, open_in_tool::OpenInTool};
+use crate::{app_logs::push_application_log, file_io::Tone};
 
 impl RsbTab {
     pub(in crate::workspaces::rsb) fn ensure_scan(self) {
@@ -160,21 +160,15 @@ impl RsbTab {
     }
 
     pub(in crate::workspaces::rsb) fn open_resource(self, row: MappedResource) {
-        if !resource_actions::can_extract(&row) {
+        if self.busy() || !resource_actions::can_extract(&row) {
             return;
         }
-        let explicit = self
-            .open_as
-            .with_untracked(|mode| OpenInTool::destination(mode));
-        if explicit.is_none() && resource_actions::can_preview(&row) {
+        if resource_actions::can_preview(&row) {
             self.preview_row(row);
             return;
         }
-        let Some(kind) = explicit.or_else(|| resource_actions::tool_kind(&row)) else {
-            self.status(
-                "没有可用的对应工具。请从“打开方式”选择工具，或导出原始文件。",
-                true,
-            );
+        let Some(kind) = resource_actions::tool_kind(&row) else {
+            self.status("没有可用的对应工具。请导出原始文件。", true);
             archive_log(
                 Tone::Warning,
                 "No compatible tool for the selected resource",

@@ -708,8 +708,7 @@ async function archives(page, h) {
     await h.id('rsb-resource-search').locator('input').fill('walk.reanim.compiled');
     // The compact table truncates the visible filename; the accessible
     // resource name remains exact and identifies the same row at any width.
-    await h.id('rsb-resource-row').and(h.button(h.id('rsb-workspace'), 'Walk.reanim.compiled')).click();
-    await h.id('rsb-open-resource').click();
+    await h.id('rsb-resource-row').and(h.button(h.id('rsb-workspace'), 'Walk.reanim.compiled')).dblclick();
     await h.tab(h.reanim, 'Walk.reanim.compiled').nth(1).waitFor();
     assert.equal(await h.cell('X').inputValue(), '-7');
   }

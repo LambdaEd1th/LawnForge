@@ -773,8 +773,7 @@ async function archives(page, h, engine) {
     await h.id('rsb-show-resources').click();
     await h.id('rsb-catalog-ready').waitFor();
     await h.id('rsb-resource-search').locator('input').fill('rsb_resources.newton');
-    await h.id('rsb-resource-row').filter({ hasText: /RSB_RESOURCES\.NEWTON/i }).click();
-    await h.id('rsb-open-resource').click();
+    await h.id('rsb-resource-row').filter({ hasText: /RSB_RESOURCES\.NEWTON/i }).dblclick();
     // The same member can be opened twice; neither route writes a temp file.
     await h.tab('RSB_RESOURCES.NEWTON').nth(1).waitFor();
     console.log(`${engine}: RSB packet and Resource Manager handoffs to NEWTON passed`);

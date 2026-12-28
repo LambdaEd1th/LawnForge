@@ -321,53 +321,6 @@ fn scope_switch(state: Workspace, tab: Tab, p: Palette, narrow: Memo<bool>) -> V
         }))
 }
 
-pub(super) fn largest(tab: Tab, doc: &super::Document, p: Palette) -> Option<View> {
-    let mut files = doc
-        .catalog
-        .entries
-        .iter()
-        .filter(|entry| entry.kind == super::PakEntryKind::File)
-        .collect::<Vec<_>>();
-    if files.is_empty() {
-        return None;
-    }
-    let by_size =
-        |a: &&super::Row, b: &&super::Row| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path));
-    if files.len() > 5 {
-        files.select_nth_unstable_by(5, by_size);
-        files.truncate(5);
-    }
-    files.sort_by(by_size);
-    let largest = files[0].size;
-    Some(
-        view()
-            .test_id("archive-largest")
-            .gap(px(4.0))
-            .child(studio::heading(p, studio::STATS, nsh_core::t!("studio-largest")).mb(px(6.0)))
-            .children(files.into_iter().map(|file| {
-                let target = file.target.clone();
-                let directory = super::parent(&file.path).to_owned();
-                let name = file.name();
-                distribution_row(
-                    p,
-                    name,
-                    ui::units(file.size),
-                    file.size,
-                    largest,
-                    move || {
-                        batch(|| {
-                            tab.navigate(Kind::Pak, directory.clone());
-                            tab.selection.set(Selection::one(target.clone()));
-                            tab.pane.set(super::Pane::Inspector);
-                        })
-                    },
-                )
-                .tooltip(crate::ui::tooltip(file.path.clone()))
-                .test_id("archive-largest-file")
-            })),
-    )
-}
-
 pub(super) fn volumes(tab: Tab, doc: &super::Document, p: Palette) -> Option<View> {
     let Data::Dzip(draft) = &doc.data else {
         return None;

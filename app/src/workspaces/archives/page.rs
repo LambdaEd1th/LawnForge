@@ -7,7 +7,10 @@ use nsh_base::{
     ContextMenuElement, ContextMenuEvents, SelectItem, SelectValue, TreeEntry, TreeItem, tree,
 };
 use nsh_core::{LiveRegion, keymap::Keystroke, prelude::*};
-use pak_archive::PakEntryKind;
+use pak_archive::{
+    CompressionLevel, PakArchive, PakCompression, PakEntryKind, PakFormat, PathSeparator,
+    ZipCompression,
+};
 use pak_tool::model as pak;
 use rsb_tool::view_model::BrowserSortKey;
 
@@ -1351,20 +1354,7 @@ fn inspector_body(
         }
     }
     match &doc.data {
-        Data::Pak(archive) => body
-            .child(overview(palette, &doc.name, doc.format()))
-            .child(toolbar::largest(tab, doc, palette))
-            .child(ui::fact(
-                palette,
-                "文件",
-                pak::file_count(archive).to_string(),
-            ))
-            .child(ui::fact(palette, "条目", archive.len().to_string()))
-            .child(ui::fact(
-                palette,
-                "源格式",
-                pak::source_format_label(archive).into(),
-            )),
+        Data::Pak(archive) => body.child(pak_overview(palette, &doc.name, archive)),
         Data::Dzip(_) => unreachable!("DZip uses its own inspector layout"),
     }
 }
@@ -1550,14 +1540,55 @@ fn dzip_inspector_body(
         ))
 }
 
-fn overview(palette: Palette, title: &str, description: String) -> View {
-    view()
+fn pak_overview(palette: Palette, title: &str, archive: &PakArchive) -> View {
+    let options = archive.options();
+    let separator = match options.path_separator {
+        PathSeparator::Preserve => "保留原样",
+        PathSeparator::ForwardSlash => "/",
+        PathSeparator::Backslash => "\\",
+    };
+    let compressed = matches!(
+        options.format,
+        PakFormat::Flat {
+            compression: PakCompression::Zlib,
+            ..
+        } | PakFormat::TvZip {
+            compression: ZipCompression::Deflated
+        }
+    );
+    let header = view()
         .items_center()
         .gap(px(5.0))
         .py(px(8.0))
         .child(ui::badge(palette, ARCHIVE, 38.0).mb(px(4.0)))
-        .child(label(title.to_owned(), 15.0, 640, palette.ink).number_of_lines(1))
-        .child(label(description, 11.0, 540, palette.muted).number_of_lines(1))
+        .child(label(title.to_owned(), 15.0, 640, palette.ink).number_of_lines(1));
+    view()
+        .test_id("pak-archive-properties")
+        .gap(px(7.0))
+        .child(header)
+        .child(ui::fact(
+            palette,
+            "源格式",
+            pak::source_format_label(archive).into(),
+        ))
+        .child(
+            (archive.source_info().map(|info| info.format) != Some(options.format)).then(|| {
+                ui::fact(
+                    palette,
+                    "输出格式",
+                    pak::format_label(options.format).into(),
+                )
+            }),
+        )
+        .child(ui::fact(palette, "路径分隔符", separator.into()))
+        .child(compressed.then(|| {
+            let level = match options.compression_level {
+                CompressionLevel::Fast => "快速",
+                CompressionLevel::Default => "默认",
+                CompressionLevel::Best => "最佳",
+            };
+            ui::fact(palette, "输出压缩级别", level.into())
+        }))
 }
 
 fn edit_actions(

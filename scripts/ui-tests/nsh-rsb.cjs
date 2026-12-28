@@ -136,9 +136,10 @@ function controls(page) {
     return page.getByRole('menuitem', { name, exact: true });
   };
   const extractPhysical = async (entry, name) => download(await rowAction(entry, '提取'), name);
-  const select = async name => {
+  const select = async (name, { open = false } = {}) => {
     await search.fill(name);
-    await row(name).click();
+    if (open) await row(name).dblclick();
+    else await row(name).click();
   };
   const rename = async (from, to) => {
     await select(from);
@@ -391,12 +392,40 @@ async function interactions(page, engine) {
   const folder = name => list.getByTestId('rsb-resource-folder').and(button(name));
   const batchButton = count => button(`导出所选 (${count})`);
   const preview = id('rsb-image-preview');
-  const openAs = page.getByRole('combobox', { name: '打开方式', exact: true });
+  const actions = id('rsb-resource-operations');
   await pick(id('rsb-open'), fixture);
   await id('rsb-show-resources').click();
   await ready();
   await id('rsb-resource-table').waitFor();
-  assert.ok(await openAs.isDisabled(), 'open-with is unavailable without an extractable resource');
+  assert.ok(await id('rsb-export-selected').isDisabled());
+  const mapping = page.getByRole('combobox', { name: '映射状态', exact: true });
+  const query = id('lawnforge-select-search').getByPlaceholder('查找选项', { exact: true });
+  await mapping.press('ArrowDown');
+  await query.waitFor();
+  assert.equal(await mapping.getAttribute('aria-expanded'), 'true');
+  assert.ok((await query.boundingBox()).height >= 34, 'the option search has its own input row');
+  const contrast = await query.evaluate(input => {
+    const luminance = color => color.match(/[\d.]+/g).slice(0, 3)
+      .map(channel => channel / 255)
+      .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+    const bg = luminance(getComputedStyle(input.parentElement).backgroundColor);
+    return [getComputedStyle(input).color, getComputedStyle(input, '::placeholder').color]
+      .map(luminance).map(fg => (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05));
+  });
+  assert.ok(Math.min(...contrast) >= 4.5, `option search text and hint contrast: ${contrast}`);
+  await query.fill('missing-search-result');
+  await page.getByText('没有匹配项', { exact: true }).waitFor();
+  await query.fill('已映射');
+  await page.getByRole('option', { name: /^已映射/ }).waitFor();
+  assert.equal(await page.getByRole('option').count(), 1);
+  await page.keyboard.press('Escape');
+  await query.waitFor({ state: 'hidden' });
+  assert.equal(await mapping.getAttribute('aria-expanded'), 'false');
+  await mapping.click();
+  await query.waitFor();
+  assert.equal(await query.inputValue(), '', 'reopening starts with all mapping options');
+  await page.getByRole('option', { name: /^全部状态/ }).click();
   await id('rsb-resource-status').getByText('4 个文件夹 · 0 个资源', { exact: true }).waitFor();
   await id('rsb-resource-status').getByText('3 已映射 · 0 未找到 · 4 个包内文件', { exact: true }).waitFor();
   const mapped = id('rsb-map-mapped');
@@ -528,23 +557,13 @@ async function interactions(page, engine) {
   await folder('images').click();
   await details.getByText('包含资源（含子目录）', { exact: true }).waitFor();
   await details.getByRole('button', { name: '打开文件夹', exact: true }).click();
-  await row('LEAF').click();
-  const autoPreview = '自动 · 预览图片';
-  const automatic = page.getByRole('option', { name: autoPreview, exact: true });
-  await openAs.getByText(autoPreview, { exact: true }).waitFor();
-  assert.ok(await openAs.isEnabled());
-  await openAs.press('ArrowDown');
-  await automatic.waitFor();
-  assert.equal(await openAs.getAttribute('aria-expanded'), 'true');
-  await page.keyboard.press('Escape');
-  await automatic.waitFor({ state: 'hidden' });
-  assert.equal(await openAs.getAttribute('aria-expanded'), 'false');
-  await openAs.click();
-  await page.getByRole('option', { name: 'RTON', exact: true }).click();
-  await openAs.getByText('RTON', { exact: true }).waitFor();
-  await openAs.click();
-  await automatic.click();
-  await openAs.getByText(autoPreview, { exact: true }).waitFor();
+  await row('LEAF').dblclick();
+  await preview.waitFor();
+  await button('关闭预览').click();
+  await preview.waitFor({ state: 'hidden' });
+  assert.equal(await actions.getByRole('combobox').count(), 0);
+  assert.equal(await actions.getByRole('button', { name: /^(打开|预览)$/ }).count(), 0);
+  assert.ok(await batchButton(1).isEnabled());
   await details.getByTestId('rsb-locate-file').click();
   await id('rsb-file-path').getByRole('button', { name: /Textures_768/i }).waitFor();
   await id('rsb-file-path').getByRole('button', { name: /^atlases$/i }).waitFor();
@@ -562,7 +581,7 @@ async function interactions(page, engine) {
   await pendingLocate.wait();
   const sourceBusy = button(`关闭 ${sourceName}`).and(page.locator('[aria-disabled="true"], [disabled]'));
   await sourceBusy.waitFor();
-  assert.ok(await openAs.isDisabled(), 'open-with is unavailable while the selected archive is busy');
+  assert.ok(await id('rsb-export-selected').isDisabled(), 'export is unavailable while locating a file');
   await pick(id('rsb-new-tab'), {
     name: 'other-resource.rsb', mimeType: 'application/octet-stream', buffer: fs.readFileSync(fixture),
   });
@@ -624,7 +643,7 @@ async function interactions(page, engine) {
   assert.ok((await id('rsb-resource-table').boundingBox()).height >= 56, 'filters leave a full row on short phones');
   await row('LEAF').click();
   await batchButton(1).scrollIntoViewIfNeeded();
-  console.log(engine, 'list + grid, matching clicks, open-with Select, recursive ZIP, cancel and physical file location: OK');
+  console.log(engine, 'list + grid, option search, double-click preview, recursive ZIP, cancel and physical file location: OK');
 }
 
 async function resourceEditorLayout(page, engine) {
@@ -851,8 +870,7 @@ async function small(page, engine) {
   await replace(2);
   await dialog.waitFor({ state: 'hidden' });
   await ready();
-  await select('LEAF');
-  await button('预览').click();
+  await select('LEAF', { open: true });
   await id('rsb-image-preview').waitFor();
   await button('关闭预览').click();
   const after = await download(button('导出所选 (1)'), 'leaf.png');
@@ -1290,8 +1308,9 @@ async function physicalFiles(page, engine) {
   await select('CONFIG');
   const mapped = await download(button('导出所选 (1)'), 'config.txt');
   assert.equal(fs.readFileSync(await mapped.path()).toString(), 'changed config');
-  await select('ATLAS');
-  assert.equal(await button('预览').isDisabled(), true);
+  await select('ATLAS', { open: true });
+  await id('rsb-resource-details').getByText('未找到', { exact: true }).waitFor();
+  assert.equal(await id('rsb-preview-dialog').count(), 0, 'a missing atlas cannot open a preview');
   assert.ok(await page.evaluate(() => window.rsbWorkerOperations.repack >= 6), 'file edits repack in Workers');
   console.log(engine, 'physical RSG add, replace, rename, delete, collision protection, PTX validation and reopen: OK');
 }
@@ -2306,8 +2325,7 @@ async function textureViewer(page, engine) {
 
   await id('rsb-show-resources').click();
   await ready();
-  await select('LEAF');
-  await button('预览').click();
+  await select('LEAF', { open: true });
   await decodePixels(image, 2);
   await header.getByText('2 × 2', { exact: true }).waitFor();
   await header.getByText('PNG', { exact: true }).waitFor();
@@ -2406,7 +2424,7 @@ async function resourceImageWorker(page, engine) {
   await ready();
   await select('ATLAS');
   await page.evaluate(() => { window.rsbHoldImageWork = true; });
-  await button('预览').click();
+  await row('ATLAS').press('Enter');
   await page.waitForFunction(() => window.rsbImageWork.some(job => job.held));
   await id('rsb-preview-loading').getByText('正在读取图片').waitFor();
   const held = (await work()).find(job => job.held);
@@ -2415,7 +2433,7 @@ async function resourceImageWorker(page, engine) {
   await previewDialog.waitFor({ state: 'hidden' });
   await page.waitForFunction(id => window.rsbImageTerminated.includes(id), held.worker);
 
-  await button('预览').click();
+  await row('ATLAS').dblclick();
   await atlasImage.waitFor();
   await page.waitForFunction(() => {
     const node = document.querySelector('[data-testid="rsb-image-preview"]');

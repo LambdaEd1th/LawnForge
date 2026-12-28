@@ -23,13 +23,6 @@ impl OpenInTool {
         Self(signal_with(VecDeque::new(), SignalEquals::Never))
     }
 
-    pub fn destination(label: &str) -> Option<ToolKind> {
-        Self::DESTINATIONS
-            .iter()
-            .copied()
-            .find(|kind| kind.label() == label)
-    }
-
     pub fn enqueue(self, kind: ToolKind, files: Vec<ToolFile>) {
         if !files.is_empty() {
             self.0

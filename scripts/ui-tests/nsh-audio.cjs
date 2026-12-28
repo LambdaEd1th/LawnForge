@@ -813,14 +813,12 @@ async function archiveHandoffs(page, h, engine) {
     await h.id('rsb-catalog-ready').waitFor();
     const search = h.id('rsb-resource-search').locator('input');
     await search.fill('rsb-audio.wem');
-    await h.id('rsb-resource-row').filter({ hasText: 'rsb-audio.wem' }).click();
-    await h.id('rsb-open-resource').click();
+    await h.id('rsb-resource-row').filter({ hasText: 'rsb-audio.wem' }).dblclick();
     await wem.getByRole('tab', { name: 'rsb-audio.wem', exact: true }).waitFor();
     await wem.getByTestId('wem-ready').waitFor();
     await h.route('RSB Archive');
     await search.fill('rsb-bank.bnk');
-    await h.id('rsb-resource-row').filter({ hasText: 'rsb-bank.bnk' }).click();
-    await h.id('rsb-open-resource').click();
+    await h.id('rsb-resource-row').filter({ hasText: 'rsb-bank.bnk' }).dblclick();
     const bnk = h.id('bnk-workspace');
     await bnk.getByRole('tab', { name: 'rsb-bank.bnk', exact: true }).waitFor();
     await bnk.getByTestId('bnk-parse-mode').filter({ hasText: '严格模式' }).waitFor();
