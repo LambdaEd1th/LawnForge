@@ -1,12 +1,11 @@
 import { expect, open, test } from "nsh/test";
 import { platform } from "process";
-import { launchEditor } from "./test-utils/editors";
+import { openRtonFixture } from "./test-utils/editors";
 
 const appKitTest = platform === "macos" ? test : test.skip;
 
 appKitTest("RTON text Find uses the AppKit keyboard and editor selection", async () => {
   const app = await open(".", { locale: "en-US", platform: "macos" });
-  const editor = "id:rton-code-editor-1";
   const find = "id:rton-find-query";
   const replace = "id:rton-replace-query";
   const original = "red first\nred second\nred third";
@@ -15,15 +14,7 @@ appKitTest("RTON text Find uses the AppKit keyboard and editor selection", async
       text.replace(/[\u2066-\u2069]/g, "").trim() === `${position} / 3`));
 
   await app.setViewport(1440, 960);
-  await launchEditor(app, "rton");
-  // Use the empty workspace's format selector so the search test does
-  // not depend on the timing of the New menu's AppKit popover.
-  await app.press("id:rton-view-yaml");
-  await app.press("id:rton-new");
-  await app.waitFor(editor);
-  await app.clear(editor);
-  await app.type(editor, original);
-  await app.waitUntil(() => app.value(editor) === original);
+  const editor = await openRtonFixture(app, "yaml", original);
   expect(app.shows(find)).toBe(false);
 
   await app.keyboard.press("cmd+f");

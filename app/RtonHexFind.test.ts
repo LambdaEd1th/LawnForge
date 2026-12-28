@@ -1,12 +1,11 @@
 import { expect, open, test } from "nsh/test";
 import { platform } from "process";
-import { launchEditor } from "./test-utils/editors";
+import { openRtonFixture } from "./test-utils/editors";
 
 const appKitTest = platform === "macos" ? test : test.skip;
 
 appKitTest("RTON Hex Find keeps AppKit query focus and replaces selected bytes", async () => {
   const app = await open(".", { locale: "en-US", platform: "macos" });
-  const editor = "id:rton-code-editor-1";
   const find = "id:rton-hex-find-input";
   const replace = "id:rton-hex-find-replacement";
   const next = "id:rton-hex-find-next";
@@ -21,13 +20,7 @@ appKitTest("RTON Hex Find keeps AppKit query focus and replaces selected bytes",
   };
 
   await app.setViewport(1440, 960);
-  await launchEditor(app, "rton");
-  await selectMode("json");
-  await app.press("id:rton-new");
-  await app.waitFor(editor);
-  await app.clear(editor);
-  await app.type(editor, original);
-  await app.waitUntil(() => app.value(editor) === original);
+  const editor = await openRtonFixture(app, "json", original);
   await selectMode("hex");
 
   await app.press(firstByte);

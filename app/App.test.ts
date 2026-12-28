@@ -2,14 +2,14 @@ import { expect, open, test } from "nsh/test";
 import { resolve } from "path";
 import { platform } from "process";
 import { pathToFileURL } from "url";
-import { createRtonDocument, launchEditor } from "./test-utils/editors";
+import { createRtonDocument, launchEditor, openRtonFixture } from "./test-utils/editors";
 
 async function createPamTab(app, id = 1) {
   await app.press("id:pam-new");
   await app.waitFor("id:pam-tab-" + id);
 }
 
-async function openPamMenu(app, trigger: string, content: string) {
+async function openToolMenu(app, trigger: string, content: string) {
   await app.hover(trigger);
   await app.waitFor("id:lawnforge-tooltip");
   await app.press(trigger);
@@ -481,7 +481,7 @@ test("keeps PAM export dimensions and presets separate from native document edit
   await createPamTab(app);
   const width = "id:pam-render-width";
   const height = "id:pam-render-height";
-  await openPamMenu(app, "id:pam-render-menu", width);
+  await openToolMenu(app, "id:pam-render-menu", width);
   await app.press("id:pam-render-scale");
   await app.waitFor("label:2x");
   await app.press("label:2x");
@@ -498,14 +498,14 @@ test("keeps PAM export dimensions and presets separate from native document edit
   await app.keyboard.press("escape");
   await app.waitFor("id:pam-render-options", { state: "gone" });
   await createPamTab(app, 2);
-  await openPamMenu(app, "id:pam-render-menu", width);
+  await openToolMenu(app, "id:pam-render-menu", width);
   expect(app.value(width)).toBe("640");
   expect(app.value(height)).toBe("480");
 });
 
 test("clears PAM tabs only after confirming unsaved work on the native desktop", async () => {
   const app = await open(".", { locale: "en-US" });
-  const openFileMenu = () => openPamMenu(app, "id:pam-file-menu", "id:pam-clear-tabs");
+  const openFileMenu = () => openToolMenu(app, "id:pam-file-menu", "id:pam-clear-tabs");
   await app.setViewport(1440, 960);
   await launchEditor(app, "pam");
   await createPamTab(app);
@@ -976,26 +976,40 @@ test("jumps from an RTON Inspector match to native binary bytes", async () => {
 test("keeps native RTON mode clear with the encrypted output option", async () => {
   const app = await open(".", { locale: "en-US" });
   await app.setViewport(1440, 960);
-  await launchEditor(app, "rton");
-  await createRtonDocument(app, "json");
-  await app.type("id:rton-code-editor-1", '{"value":"visible-in-both-modes"}');
-  await app.press("id:rton-export-menu");
-  await app.press("id:rton-download-encrypted");
-  await app.keyboard.press("escape");
-  await app.waitFor("id:rton-export-options", { state: "gone" });
+  const document = { value: "visible-in-both-modes" };
+  const editor = await openRtonFixture(app, "json", JSON.stringify(document));
+  const enableExportOption = async (name: "encrypted" | "compact") => {
+    const trigger = "id:rton-export-menu";
+    const panel = "id:rton-export-options";
+    const option = "id:rton-download-" + name;
+    await app.waitUntil(() => app.enabled(trigger));
+    await openToolMenu(app, trigger, panel);
+    await app.waitFor(option);
+    // The switch can appear in the layout before AppKit routes pointer
+    // events to the popover. Its hover fill confirms the row has the pointer.
+    await app.hover(option);
+    await app.waitUntil(() => app.enabled(option) && app.viewStyle(option)?.backgroundColor != null);
+    expect(app.accessibility(option)?.checked).toBe("false");
+    await app.press(option);
+    await app.waitUntil(() => app.accessibility(option)?.checked === "true");
+    await app.keyboard.press("escape");
+    await app.waitFor(panel, { state: "gone" });
+  };
+
+  await enableExportOption("encrypted");
   await selectRtonMode(app, "RTON");
   await app.waitFor(rtonHexByte(7));
   await app.press(rtonHexByte(0));
   await app.waitFor("text:0x52");
-  await app.press("id:rton-export-menu");
-  await app.press("id:rton-download-compact");
-  await app.keyboard.press("escape");
-  await app.waitFor("id:rton-export-options", { state: "gone" });
+  await enableExportOption("compact");
+  // Compact re-encodes in the background. Byte 6 changes from 00 to 01
+  // when the grid has received the new header (version 0x00010001).
+  await app.waitFor("label:/^00000006: 01$/");
   await app.press(rtonHexByte(6));
   await app.waitFor("text:0x01");
   await selectRtonMode(app, "JSON");
-  await app.waitFor("id:rton-code-editor-1");
-  expect(app.texts().some(text => text.includes("visible-in-both-modes"))).toBe(true);
+  await app.waitFor(editor);
+  expect(JSON.parse(app.value(editor) ?? "null")).toEqual(document);
   await selectRtonMode(app, "RTON");
   await app.waitFor(rtonHexByte(0));
   await app.press(rtonHexByte(0));
