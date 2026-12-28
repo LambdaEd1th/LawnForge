@@ -199,7 +199,12 @@ async function run(browser, url, legacy, layout, fixture) {
     } else {
       const pick = page.waitForEvent('filechooser');
       await id('rton-open-folder-empty').click();
-      await (await pick).setFiles(fixture);
+      const chooser = await pick;
+      // Check the live directory input before WebKit starts enumerating the
+      // fixture. The preceding single-file picker is removed on change.
+      assert.ok(await chooser.element().evaluate(input => input.isConnected && input.webkitdirectory),
+        `${name}: Open Folder presents a mounted directory picker`);
+      await chooser.setFiles(fixture);
     }
     await file(fileNames.at(-1)).waitFor();
     assert.equal(await files.count(), 5, `${name}: the folder imports five files`);
