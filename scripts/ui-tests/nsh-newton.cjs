@@ -330,8 +330,8 @@ async function validationAppearance(h, scheme, failed) {
   assert.deepEqual(dot, { width: 8, height: 8, fill: failed ? danger : 'rgb(51, 204, 187)' });
   const box = await section.boundingBox();
   const issues = h.id('newton-validation-issue');
+  let expectedHeight = 61; // Summary, padding and border.
   if (failed) {
-    assert.ok(Math.abs(box.height - 178) <= 1, `validation card height ${box.height}`);
     const rows = await issues.evaluateAll(nodes => nodes.map(node => {
       const { y, height } = node.getBoundingClientRect();
       const border = getComputedStyle(node.querySelector(':scope > .nsh-border') || node);
@@ -339,15 +339,19 @@ async function validationAppearance(h, scheme, failed) {
     }));
     assert.equal(rows.length, 2);
     assert.equal(rows[1].y - rows[0].y, rows[0].height + 6);
+    // The slot_count message wraps on macOS but fits one line on Linux.
+    // Keep the 9px summary gap and 6px row gap independent of wrapping.
+    expectedHeight += 9 + rows[0].height + 6 + rows[1].height;
     for (const row of rows) {
       assert.ok([44, 58].includes(row.height), 'two or three 14px lines and vertical padding');
       assert.equal(row.edge, '2px');
       assert.equal(row.color, danger);
     }
   } else {
-    assert.ok(Math.abs(box.height - 61) <= 1, `validation card height ${box.height}`);
     assert.equal(await issues.count(), 0);
   }
+  assert.ok(Math.abs(box.height - expectedHeight) <= 1,
+    `validation card height ${box.height}, expected ${expectedHeight}`);
 }
 
 async function narrowInspector(page, h) {
