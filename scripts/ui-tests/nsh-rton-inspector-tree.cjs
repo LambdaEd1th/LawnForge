@@ -397,15 +397,23 @@ async function run(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
     ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
   try {
-    const page = await browser.newPage({ locale: 'en-US', colorScheme: 'dark', viewport: { width: 960, height: 960 }, acceptDownloads: true });
-    page.setDefaultTimeout(15_000);
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await gateInspector(page);
-    await treeKeyboard(page);
-    await testTree(page);
-    await jumpAfterReopen(page);
-    assert.deepEqual(errors, []);
+    // Each case boots the app. Close its inspector and workers before
+    // starting the next case in a fresh browsing context.
+    for (const check of [treeKeyboard, testTree, jumpAfterReopen]) {
+      const page = await browser.newPage({
+        locale: 'en-US', colorScheme: 'dark', viewport: { width: 960, height: 960 }, acceptDownloads: true,
+      });
+      page.setDefaultTimeout(15_000);
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        await gateInspector(page);
+        await check(page);
+        assert.deepEqual(errors, []);
+      } finally {
+        await page.close();
+      }
+    }
     console.log(`${engine.name()} RTON Inspector: native Tree keyboard navigation, properties/stats, nested and duplicate disclosure, tab-local tree, stale edit/jump guards and exact source navigation with retained focus passed`);
   } finally {
     await browser.close();

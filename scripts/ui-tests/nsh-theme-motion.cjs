@@ -91,8 +91,8 @@ async function exercise(browser, reducedMotion) {
     await page.goto(url);
     await page.getByTestId('lawnforge-settings-open').click();
     assert.equal(await mode('system').getAttribute('aria-pressed'), 'true');
-    if (process.platform === 'linux' && browser.browserType() === webkit && reducedMotion === 'no-preference') {
-      // The software compositor can miss a whole 240 ms CSS transition.
+    if (browser.browserType() === webkit && reducedMotion === 'no-preference') {
+      // WebKit can skip a whole 240 ms transition between paints on CI.
       // Slow only existing background animations; verify() still checks the
       // declared durations, mounted nodes and actual interpolated colors.
       await page.evaluate(ids => {
@@ -106,13 +106,18 @@ async function exercise(browser, reducedMotion) {
     }
     let previous = 'light';
     for (const [name, target] of [['dark', 'dark'], ['light', 'light'], ['system', 'light']]) {
+      const animated = target !== previous && reducedMotion === 'no-preference';
       await page.evaluate(record, surfaces);
+      if (animated) {
+        // The shell disables transitions until the saved theme has painted.
+        await page.waitForFunction(() => window.__themeMotion.frames.at(-1).every(pose => pose?.ms > 0));
+      }
       await mode(name).click();
       await page.waitForFunction(name => document.querySelector(`[data-testid="lawnforge-appearance-${name}"]`)
         ?.getAttribute('aria-pressed') === 'true', name);
       const frames = await finish(page, target);
       verify(frames, {
-        from: previous, to: target, animated: target !== previous && reducedMotion === 'no-preference',
+        from: previous, to: target, animated,
         name: `${reducedMotion} / choose ${name}`,
       });
       previous = target;
