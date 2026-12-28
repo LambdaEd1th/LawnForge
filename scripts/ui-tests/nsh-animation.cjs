@@ -460,8 +460,11 @@ async function reanimScrolledDetails(page, h) {
       await retained();
       assert.ok(await input.evaluate(node => node === document.activeElement), `${size}: edited input keeps focus`);
       const focusPaint = await input.evaluate(node => {
-        const css = getComputedStyle(node.closest('[data-testid="reanim-detail-input"]'));
-        return { outline: css.outlineWidth, ink: css.outlineColor, halo: css.boxShadow };
+        const field = node.closest('[data-testid="reanim-detail-input"]');
+        const css = getComputedStyle(field);
+        const inset = field.querySelector(':scope > .nsh-inset:not(.nsh-field)');
+        return { outline: css.outlineWidth, ink: css.outlineColor,
+          halo: inset ? getComputedStyle(inset).boxShadow : css.boxShadow };
       });
       assert.equal(focusPaint.outline, '2px', `${size}: visible focus outline`);
       assert.equal(focusPaint.ink, 'rgb(51, 204, 187)', `${size}: focus color`);

@@ -158,7 +158,7 @@ async function entryPaint(page, workspace, slug, light) {
       badgeWidth: badge.getBoundingClientRect().width,
       glyphWidth: badge.firstElementChild.getBoundingClientRect().width,
       focused: document.activeElement === el, hovered: el.matches(':hover'),
-      selected: el.getAttribute('aria-selected') === 'true' };
+      selected: el.getAttribute('aria-pressed') === 'true' };
   });
   const expect = async (row, name, fill, text, picked, over) => {
     await repaint();
@@ -320,7 +320,7 @@ async function check(engine) {
     await dzip.getByTestId('archive-inspector').getByText('extra.txt', { exact: true }).waitFor();
     assert.ok(!await dzip.getByTestId('archive-file-table').isVisible());
     await dzip.getByTestId('archive-show-entries').click();
-    assert.equal(await aux.getAttribute('aria-selected'), 'true');
+    assert.equal(await aux.getAttribute('aria-pressed'), 'true');
     await dzip.getByTestId('archive-grid-mode').click();
     await layout(page, 'dzip', {'file-row': band(110)});
     await dzip.getByTestId('archive-list-mode').click();

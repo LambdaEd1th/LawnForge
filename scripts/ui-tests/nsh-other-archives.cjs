@@ -196,7 +196,7 @@ async function renameSearchResult(h, from, to) {
   await h.submit();
   await h.row(to).waitFor();
   assert.equal(await h.search.inputValue(), '');
-  assert.equal(await h.row(to).getAttribute('aria-selected'), 'true');
+  assert.equal(await h.row(to).getAttribute('aria-pressed'), 'true');
 }
 
 async function pakSelection(h) {
