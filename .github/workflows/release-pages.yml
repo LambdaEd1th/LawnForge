@@ -30,10 +30,6 @@ jobs:
   build_native:
     name: Build Native (${{ matrix.artifact }})
     runs-on: ${{ matrix.os }}
-    env:
-      # The workspace release profile keeps wasm-bindgen metadata, so strip
-      # native release binaries here instead.
-      CARGO_PROFILE_RELEASE_STRIP: symbols
     strategy:
       fail-fast: false
       matrix:
@@ -42,27 +38,22 @@ jobs:
             artifact: lawnforge-linux-x86_64
             platform: linux
             arch: x86_64
-            extension: deb
           - os: ubuntu-24.04-arm
             artifact: lawnforge-linux-aarch64
             platform: linux
             arch: arm64
-            extension: deb
           - os: macos-15
             artifact: lawnforge-macos-aarch64
             platform: macos
             arch: arm64
-            extension: zip
           - os: windows-2025-vs2026
             artifact: lawnforge-windows-x86_64
             platform: windows
             arch: x86_64
-            extension: zip
           - os: windows-11-arm
             artifact: lawnforge-windows-aarch64
             platform: windows
             arch: arm64
-            extension: zip
 
     steps:
       - name: Checkout
@@ -75,7 +66,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            dpkg-dev \
             libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev \
             libgtk-4-dev \
@@ -108,19 +98,26 @@ jobs:
           platform: ${{ matrix.platform }}
           arch: ${{ matrix.arch }}
 
-      - name: Build NSH desktop package
+      - name: Package desktop app with NSH
+        id: package
         shell: bash
-        run: bash scripts/package-nsh-desktop.sh '${{ matrix.platform }}' '${{ matrix.artifact }}' "$RELEASE_TAG" target/nsh-release
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          archive="$(bash scripts/package-nsh-desktop.sh "$PLATFORM" "$ARTIFACT" "$RELEASE_TAG" target/nsh-release)"
+          test -s "$archive"
+          echo "path=$archive" >> "$GITHUB_OUTPUT"
 
       - name: Verify the installed Linux package opens
         if: runner.os == 'Linux'
         timeout-minutes: 3
         shell: bash
         env:
-          LINUX_ARTIFACT: ${{ matrix.artifact }}
+          PACKAGE: ${{ steps.package.outputs.path }}
         run: |
-          archive="$PWD/target/nsh-release/$LINUX_ARTIFACT-$RELEASE_TAG.deb"
-          sudo apt-get install -y --no-install-recommends dbus-daemon x11-utils xauth xvfb "$archive"
+          archive="$PWD/$PACKAGE"
+          sudo apt-get install -y --no-install-recommends dbus-daemon gstreamer1.0-tools x11-utils xauth xvfb "$archive"
           xvfb-run -a -s '-screen 0 1600x960x24' dbus-run-session -- \
             bash scripts/ui-tests/test-nsh-linux-package.sh "$archive"
 
@@ -129,15 +126,14 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         env:
-          WINDOWS_ARTIFACT: ${{ matrix.artifact }}
-        run: |
-          ./scripts/ui-tests/test-nsh-windows-package.ps1 -Archive "target/nsh-release/$env:WINDOWS_ARTIFACT-$env:RELEASE_TAG.zip"
+          PACKAGE: ${{ steps.package.outputs.path }}
+        run: ./scripts/ui-tests/test-nsh-windows-package.ps1 -Archive $env:PACKAGE
 
       - name: Upload desktop package
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
-          path: target/nsh-release/*.${{ matrix.extension }}
+          path: ${{ steps.package.outputs.path }}
           if-no-files-found: error
 
   build_wasm:
@@ -189,22 +185,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgstreamer1.0-dev libgtk-4-dev pkg-config
 
-      - name: Build static site and Workers
+      - name: Package NSH Web and LawnForge Workers
+        id: package
         run: |
           [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.+-]+)?$ ]]
           NSH_WEB_VERSION="${RELEASE_TAG#v}" bash scripts/package-nsh-web.sh "$WEB_DIST"
-
-      - name: Package web artifact
-        run: |
-          PACKAGE_NAME="lawnforge-web-$RELEASE_TAG.zip"
-          cd "${WEB_DIST}"
-          zip -r "${GITHUB_WORKSPACE}/${PACKAGE_NAME}" .
+          archive="lawnforge-web-$RELEASE_TAG.zip"
+          (cd "$WEB_DIST" && zip -qrT "$GITHUB_WORKSPACE/$archive" .)
+          echo "path=$archive" >> "$GITHUB_OUTPUT"
 
       - name: Upload web artifact
         uses: actions/upload-artifact@v7
         with:
           name: lawnforge-web
-          path: lawnforge-web-${{ env.RELEASE_TAG }}.zip
+          path: ${{ steps.package.outputs.path }}
           if-no-files-found: error
 
       - name: Configure Pages

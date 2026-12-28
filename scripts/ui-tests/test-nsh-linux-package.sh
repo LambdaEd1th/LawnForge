@@ -11,16 +11,21 @@ archive="$1"
 app_name="LawnForge"
 app_id=io.github.lambdaed1th.lawnforge
 launcher=/usr/bin/lawnforge
-binary=/opt/lawnforge/LawnForge
+app_dir="/usr/lib/$app_id"
+binary="$app_dir/$app_name"
 version="$(dpkg-deb -f "$archive" Version)"
 arch="$(dpkg-deb -f "$archive" Architecture)"
 [[ "$arch" == amd64 || "$arch" == arm64 ]]
 [[ "$(dpkg --print-architecture)" == "$arch" ]]
 [[ "$(dpkg-deb -f "$archive" Package)" == lawnforge ]]
 [[ "$(dpkg-query -W -f='${Status} ${Architecture} ${Version}' lawnforge)" == "install ok installed $arch $version" ]]
-[[ "$(readlink "$launcher")" == "$binary" ]]
-grep -Fxq "Exec=$launcher" "/usr/share/applications/$app_id.desktop"
-grep -Fq "\"id\":\"$app_id\"" /opt/lawnforge/nsh/app.json
+[[ -x "$binary" ]]
+[[ "$(readlink -f "/usr/bin/$app_name")" == "$binary" ]]
+[[ "$(readlink -f "$launcher")" == "$binary" ]]
+grep -Fxq "Exec=$app_name" "/usr/share/applications/$app_id.desktop"
+grep -Fq "<id>$app_id</id>" "/usr/share/metainfo/$app_id.metainfo.xml"
+grep -Fq "\"id\":\"$app_id\"" "$app_dir/nsh/app.json"
+test -s /usr/share/doc/lawnforge/copyright
 
 runtime="$(mktemp -d "${TMPDIR:-/tmp}/pvz-nsh-gtk-smoke.XXXXXX")"
 export LAWNFORGE_CONFIG_DIR="$runtime/lawnforge"
@@ -29,9 +34,12 @@ export GDK_BACKEND=x11 GSK_RENDERER=cairo
 # Start outside the installed directory so resource lookup cannot accidentally
 # depend on the current directory or on the source checkout.
 cd "$runtime"
+# Opening the GTK window alone does not load the WEM playback plugins.
+gst-inspect-1.0 playbin >/dev/null
+gst-inspect-1.0 scaletempo >/dev/null
 env -u NSH_APP_DIR -u NSH_CHUNK_DIR "$launcher" > startup.log 2>&1 &
 app_pid=$!
-stop_app() {
+trap '
   kill "$app_pid" 2>/dev/null || true
   for _ in {1..20}; do
     kill -0 "$app_pid" 2>/dev/null || break
@@ -39,8 +47,7 @@ stop_app() {
   done
   kill -KILL "$app_pid" 2>/dev/null || true
   wait "$app_pid" 2>/dev/null || true
-}
-trap stop_app EXIT
+' EXIT
 
 ready=0
 for _ in {1..120}; do

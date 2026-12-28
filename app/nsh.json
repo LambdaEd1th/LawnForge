@@ -7,6 +7,19 @@
   "rust": ".",
   "root": "App",
   "window": { "defaultSize": { "width": 1440, "height": 900 } },
+  "store": {
+    "locales": {
+      "en-US": {
+        "subtitle": "Edit Plants vs. Zombies resources",
+        "description": "Inspect, edit, convert and preview Plants vs. Zombies archives, data, animations and audio. LawnForge processes files locally."
+      }
+    },
+    "linux": {
+      "developer": "LambdaEd1th",
+      "homepage": "https://github.com/LambdaEd1th/LawnForge",
+      "license": "AGPL-3.0-or-later"
+    }
+  },
   "capabilities": {
     "application": true,
     "windows": { "kinds": ["normal"], "levels": ["normal"], "max": 1 },
