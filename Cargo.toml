@@ -93,13 +93,14 @@ lawnforge-handoff = { path = "crates/runtime/lawnforge-handoff" }
 web-worker-client = { path = "crates/runtime/web-worker-client" }
 wem_audio_worker = { path = "crates/runtime/wem/worker" }
 
-# Native Shell crates are pinned together with the CLI in nsh.json.
-nsh-base = { version = "=0.11.0", default-features = false }
-nsh-core = "=0.11.0"
-nsh-i18n = "=0.11.0"
-nsh-platform-linux = { version = "=0.11.0", default-features = false }
-nsh-platform-macos = { version = "=0.11.0", default-features = false }
-nsh-platform-windows = { version = "=0.11.0", default-features = false }
+# Keep all NSH crates on one revision for the CLI in app/nsh.json.
+# longbridge/nsh#7748 isolates AppKit test menus from other apps' clicks.
+nsh-base = { git = "https://github.com/longbridge/nsh.git", rev = "87b01d65340b7f65263b8bb83c5eb7f68dd853e1", version = "=0.11.0", default-features = false }
+nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "87b01d65340b7f65263b8bb83c5eb7f68dd853e1", version = "=0.11.0" }
+nsh-i18n = { git = "https://github.com/longbridge/nsh.git", rev = "87b01d65340b7f65263b8bb83c5eb7f68dd853e1", version = "=0.11.0" }
+nsh-platform-linux = { git = "https://github.com/longbridge/nsh.git", rev = "87b01d65340b7f65263b8bb83c5eb7f68dd853e1", version = "=0.11.0", default-features = false }
+nsh-platform-macos = { git = "https://github.com/longbridge/nsh.git", rev = "87b01d65340b7f65263b8bb83c5eb7f68dd853e1", version = "=0.11.0", default-features = false }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh.git", rev = "87b01d65340b7f65263b8bb83c5eb7f68dd853e1", version = "=0.11.0", default-features = false }
 
 # Third-party dependencies.
 arboard = "3.7.0"

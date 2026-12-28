@@ -277,6 +277,14 @@ test("keeps file actions visible and dismisses the file menu across window sizes
     await app.waitUntil(() => app.accessibility("id:rton-new-menu")?.expanded === false);
     await app.waitFor("id:rton-toggle-files");
   }
+
+  // A click inside the test window must still dismiss the menu and reach
+  // the file list button even when clicks in other apps are ignored.
+  await openEditorMenu(app, "id:rton-new-menu", "id:rton-folder-menu");
+  await app.press("id:rton-toggle-files");
+  await app.waitFor("id:rton-folder-menu", { state: "gone" });
+  await app.waitFor("id:rton-file-sheet");
+  expect(app.accessibility("id:rton-new-menu")?.expanded).toBe(false);
 });
 
 test("opens both RSBP workflow dialogs", async () => {

@@ -8,6 +8,12 @@ Use stable Rust. The CLI in [scripts/install-nsh.sh](../scripts/install-nsh.sh),
 [app/nsh.json](../app/nsh.json) and the NSH crates in [Cargo.toml](../Cargo.toml)
 pin the same version. Update them together.
 
+The NSH crates use the 0.11.0 commit that includes
+[AppKit test input isolation](https://github.com/longbridge/nsh/pull/7748).
+The release CLI reports the different commit IDs and builds with the pinned
+crates. Keep this fix when updating NSH so clicks in other apps cannot close
+menus during macOS tests.
+
 - On **macOS**, install Xcode Command Line Tools. The Apple silicon release
   targets macOS 14 and newer.
 - On **Windows**, use Git Bash, the MSVC C++ build tools and the Windows SDK.
