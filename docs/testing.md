@@ -5,7 +5,11 @@ Start with the [platform prerequisites](development.md#prerequisites) and
 
 ## Rust and native UI
 
+Initialize the DZip and PAM samples before checking all targets or running
+the Rust tests. The format libraries run their own tests in their repositories.
+
 ```sh
+git submodule update --init crates/formats/dzip-archive crates/formats/pam-codec
 cargo fmt --all --check
 cargo check --locked --workspace --all-targets
 cargo test --locked --workspace --all-targets
@@ -53,6 +57,7 @@ For browser tests, build [the Web package](../README.md#web), install the
 test dependencies and generate the synthetic fixtures.
 
 ```bash
+git submodule update --init crates/formats/pam-codec
 npm --prefix scripts/ui-tests ci
 (cd scripts/ui-tests && npx playwright install chromium webkit)
 bash scripts/ui-tests/build-nsh-fixtures.sh

@@ -24,8 +24,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
+
+      - name: Fetch DZip and PAM test fixtures
+        run: git submodule update --init crates/formats/dzip-archive crates/formats/pam-codec
 
       - name: Install Linux desktop dependencies
         run: |
@@ -61,15 +62,7 @@ jobs:
         run: cargo +stable test --locked --workspace --all-targets
 
       - name: Lint LawnForge crates
-        shell: bash
-        run: |
-          # The versioned format repositories have their own lint policy.
-          # Their checks and tests still run above as part of the workspace.
-          manifests="$(cargo +stable metadata --locked --no-deps --format-version 1)"
-          names="$(jq -r '.packages[] | select(.manifest_path | contains("/crates/formats/") | not) | .name' <<< "$manifests")"
-          packages=()
-          while IFS= read -r name; do packages+=(--package "$name"); done <<< "$names"
-          cargo +stable clippy --locked --all-targets --no-deps "${packages[@]}" -- -D warnings
+        run: cargo +stable clippy --locked --workspace --all-targets --no-deps -- -D warnings
 
   web-build:
     name: NSH Web Build
@@ -80,8 +73,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -149,8 +140,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
+
+      - name: Fetch PAM browser fixtures
+        run: git submodule update --init crates/formats/pam-codec
 
       - name: Download Web package and fixtures
         uses: actions/download-artifact@v8

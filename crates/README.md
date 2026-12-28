@@ -2,9 +2,9 @@
 
 The workspace keeps crate roles explicit:
 
-- `formats/` contains reusable public format libraries. These crates may be
-  maintained as independent Git submodules and must not depend on LawnForge UI or
-  runtime crates.
+- `formats/` holds Git submodules for independent library development and
+  test fixtures. Cargo builds the format libraries from pinned GitHub commits.
+  Keep these libraries independent of LawnForge UI and runtime crates.
 - `runtime/` contains private application support code: editor cores, renderers,
   native integration, and Web Workers. Group related crates under the format or
   feature name. `runtime/lawnforge-handoff/` defines the shared in-memory file

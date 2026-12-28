@@ -27,13 +27,13 @@ Save your work before closing the app or reloading the page.
 
 ## Run
 
-Use stable Rust and initialize the submodules. Install the [platform
-dependencies](docs/development.md#prerequisites) and the pinned NSH CLI.
+Use stable Rust. Cargo fetches the format libraries from GitHub at pinned
+commits. Install the [platform dependencies](docs/development.md#prerequisites)
+and the pinned NSH CLI.
 The example uses Apple silicon. For other hosts replace `macos arm64` with
 your platform (`linux`, `macos` or `windows`) and architecture (`x86_64` or `arm64`).
 
 ```bash
-git submodule update --init --recursive
 export PATH="$(bash scripts/install-nsh.sh macos arm64 target/nsh-tools):$PATH"
 (cd app && nsh run)
 ```

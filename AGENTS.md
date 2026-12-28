@@ -5,12 +5,12 @@
 LawnForge is a Rust workspace for a Native Shell (NSH) desktop and Web app.
 
 - `app/src/` contains the shell, shared controls in `ui/`, and editor views in `workspaces/`. Store artwork in `app/assets/` and translations in `app/locales/*.toml`. Preserve placeholders such as `%{tool}`.
-- `crates/formats/` contains independently versioned Git submodules. Keep these libraries free of dependencies on LawnForge runtime, tool, and UI crates.
+- `crates/formats/` holds submodules for library development and test samples. Cargo uses pinned GitHub revisions. Keep the libraries independent of LawnForge runtime, tool, and UI crates.
 - `crates/runtime/` holds editor cores, renderers, and Web Workers. Put document models and processing services in `crates/tools/<feature>-tool/`.
 
 ## Build and Development
 
-Use stable Rust. From the repository root, run `git submodule update --init --recursive` after cloning. Follow the [setup instructions](README.md#run) to install platform dependencies and the pinned NSH CLI.
+Use stable Rust. Follow the [setup instructions](README.md#run) to install platform dependencies and the pinned NSH CLI. Before checking all targets or running tests, fetch the samples with `git submodule update --init crates/formats/dzip-archive crates/formats/pam-codec`.
 
 - `cargo build --locked` builds the desktop app by default.
 - `(cd app && nsh run)` launches the development host.
@@ -21,7 +21,7 @@ Use stable Rust. From the repository root, run `git submodule update --init --re
 
 Use Rust 2024, four-space indentation, `snake_case` for modules and functions, and `UpperCamelCase` for types. Declare shared app, runtime, and tool dependencies in the root `[workspace.dependencies]` table.
 
-Run `cargo fmt --all --check`. CI treats Clippy warnings as errors outside `crates/formats/`. To lint one package, run `cargo clippy --locked -p rsb-tool --all-targets --no-deps -- -D warnings`.
+Run `cargo fmt --all --check`. CI treats workspace Clippy warnings as errors. To lint one package, run `cargo clippy --locked -p rsb-tool --all-targets --no-deps -- -D warnings`.
 
 ## Testing
 

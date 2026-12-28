@@ -3,22 +3,6 @@ members = [
     # Application shell.
     "app",
 
-    # Public format libraries maintained in independent repositories.
-    "crates/formats/bnk-archive",
-    "crates/formats/compiled-text",
-    "crates/formats/crypt-data",
-    "crates/formats/dzip-archive",
-    "crates/formats/newton-manifest",
-    "crates/formats/pak-archive",
-    "crates/formats/pam-codec",
-    "crates/formats/particle-codec",
-    "crates/formats/reanim-codec",
-    "crates/formats/rsb-archive",
-    "crates/formats/rsb-patch",
-    "crates/formats/serde-rton",
-    "crates/formats/smf-container",
-    "crates/formats/wem-audio",
-
     # Private application runtime crates and background workers.
     "crates/runtime/compiled-text/worker",
     "crates/runtime/pam/core",
@@ -51,6 +35,7 @@ members = [
     "crates/tools/smf-tool",
     "crates/tools/wem-tool",
 ]
+exclude = ["crates/formats"]
 default-members = ["app"]
 resolver = "3"
 
@@ -63,20 +48,20 @@ publish = false
 
 [workspace.dependencies]
 # Public format libraries maintained in independent repositories.
-bnk-archive = { path = "crates/formats/bnk-archive", version = "0.1.0" }
-compiled-text = { path = "crates/formats/compiled-text", version = "0.1.0" }
-crypt-data = { path = "crates/formats/crypt-data", version = "0.1.0" }
-dzip = { path = "crates/formats/dzip-archive", version = "0.5.1" }
-newton-manifest = { path = "crates/formats/newton-manifest", version = "0.1.0" }
-pak-archive = { path = "crates/formats/pak-archive", version = "0.1.0" }
-pam-codec = { path = "crates/formats/pam-codec", version = "0.1.2" }
-particle-codec = { path = "crates/formats/particle-codec", version = "0.1.0" }
-reanim-codec = { path = "crates/formats/reanim-codec", version = "0.1.0" }
-rsb-archive = { path = "crates/formats/rsb-archive", version = "0.1.1" }
-rsb-patch = { path = "crates/formats/rsb-patch", version = "0.1.0" }
-serde-rton = { path = "crates/formats/serde-rton", version = "0.4.0", default-features = false }
-smf-container = { path = "crates/formats/smf-container", version = "0.1.1" }
-wem-audio = { path = "crates/formats/wem-audio", version = "0.1.0" }
+bnk-archive = { git = "https://github.com/LambdaEd1th/bnk-archive.git", rev = "a1f8d52a0176894e2b4e58584d2e81f0be067fc5", version = "0.1.1" }
+compiled-text = { git = "https://github.com/LambdaEd1th/compiled-text.git", rev = "a7c65f25c41d2f2a1a81749c8d01a76246ad0c76", version = "0.1.1" }
+crypt-data = { git = "https://github.com/LambdaEd1th/crypt-data.git", rev = "a11fd6f11c500b3c6a42e57258e4a0ef054c09ea", version = "0.1.1" }
+dzip = { git = "https://github.com/LambdaEd1th/dzip-archive.git", rev = "42c06e0e065719bbbe1691589619847d6169e614", version = "0.5.2" }
+newton-manifest = { git = "https://github.com/LambdaEd1th/newton-manifest.git", rev = "de71b46f0b16542e5639ae48cb9500ab1fc13c35", version = "0.1.1" }
+pak-archive = { git = "https://github.com/LambdaEd1th/pak-archive.git", rev = "a84b7de31e02c5c1799054f14ced5bf296612782", version = "0.1.1" }
+pam-codec = { git = "https://github.com/LambdaEd1th/pam-codec.git", rev = "7e2daa9b9477f08355fb1d7629f14339993331e0", version = "0.1.3" }
+particle-codec = { git = "https://github.com/LambdaEd1th/particle-codec.git", rev = "f84e8119a19b3d87728bcb59d298ac1544d1f523", version = "0.1.1" }
+reanim-codec = { git = "https://github.com/LambdaEd1th/reanim-codec.git", rev = "4f289a93cae34d2553236d2d9f3f9dc710b82594", version = "0.1.1" }
+rsb-archive = { git = "https://github.com/LambdaEd1th/rsb-archive.git", rev = "8f64de3232ac3f75d0d04e04eebf8575f729baca", version = "0.1.2" }
+rsb-patch = { git = "https://github.com/LambdaEd1th/rsb-patch.git", rev = "fdd8251233337d76fa556c0dd53cbe2ca33da6cb", version = "0.1.1" }
+serde-rton = { git = "https://github.com/LambdaEd1th/serde-rton.git", rev = "2647af3479483e96d4989f3f6c7ef0f42c6a5301", version = "0.4.1", default-features = false }
+smf-container = { git = "https://github.com/LambdaEd1th/smf-container.git", rev = "247583fa33bfeb7902163260785e20d05c45df6a", version = "0.1.2" }
+wem-audio = { git = "https://github.com/LambdaEd1th/wem-audio.git", rev = "4632206654bd101400c29f2e3dd4e7521c30616a", version = "0.1.1" }
 
 # LawnForge tool crates.
 bnk-tool = { path = "crates/tools/bnk-tool" }
@@ -181,12 +166,6 @@ zip = { version = "=9.0.5", default-features = false, features = [
     "deflate-flate2-zlib-rs",
     "unreserved",
 ] }
-
-[patch."https://github.com/LambdaEd1th/rsb-archive.git"]
-rsb-archive = { path = "crates/formats/rsb-archive" }
-
-[patch."https://github.com/LambdaEd1th/smf-container.git"]
-smf-container = { path = "crates/formats/smf-container" }
 
 [profile.release]
 lto = "thin"

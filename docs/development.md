@@ -1,7 +1,6 @@
 # Developing LawnForge
 
-Run the commands below from the repository root after [initializing the
-submodules and installing NSH](../README.md#run).
+Run the commands below from the repository root after [installing NSH](../README.md#run).
 
 ## Prerequisites
 
@@ -37,7 +36,7 @@ in the Web build command.
 | [app/src](../app/src) | Navigation, file routing, preferences, session state and logs |
 | [app/src/ui](../app/src/ui) | NSH controls shared by desktop and Web |
 | [app/src/workspaces](../app/src/workspaces) | Archive, PAM, RSB and RTON views |
-| [crates/formats](../crates/formats) | Independent readers, writers and codecs, tracked as Git submodules |
+| [crates/formats](../crates/formats) | Source checkouts for format library development and [test fixtures](testing.md#rust-and-native-ui) |
 | [crates/runtime](../crates/runtime) | Editor cores, rendering, file handoff, Web Workers and their clients |
 | [crates/tools](../crates/tools) | Document models and processing services for each tool |
 | [scripts/ui-tests](../scripts/ui-tests) | Browser tests, package launch checks and fixture generation |
@@ -47,6 +46,13 @@ its documents. The shell uses `Session` to list and activate tabs and read
 their modification flags. `lawnforge-handoff` passes files between tools
 using the Rust standard library. Keep the format crates independent of
 the app, runtime and tool crates.
+
+Cargo fetches the 14 format libraries from GitHub at the revisions in
+`[workspace.dependencies]`. Local submodule edits do not change the app build.
+When upgrading a library, push its commit first, then update its `rev`,
+version, submodule pointer and `Cargo.lock` together. Keep the `smf-container`
+and `rsb-archive` revisions aligned with `compiled-text` and `rsb-patch`
+respectively so Cargo uses one copy of each library.
 
 The JSON highlighter distinguishes keys from string values. NSH loads YAML
 and TOML grammars from `two-face` on demand using `syntect`.
