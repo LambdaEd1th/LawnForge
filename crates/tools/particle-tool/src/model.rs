@@ -141,28 +141,30 @@ pub fn document_summary(document: &ParticleDocument) -> DocumentSummary {
 }
 
 #[derive(Clone)]
-pub struct TrackSummary {
+pub struct TrackSummary<'a> {
+    pub points: &'a [ParticlesTrackNode],
     pub name: &'static str,
     pub nodes: usize,
     pub preview: String,
 }
 
-fn track_summary(
-    output: &mut Vec<TrackSummary>,
+fn track_summary<'a>(
+    output: &mut Vec<TrackSummary<'a>>,
     name: &'static str,
-    nodes: &Option<Vec<ParticlesTrackNode>>,
+    nodes: &'a Option<Vec<ParticlesTrackNode>>,
 ) {
     let Some(nodes) = nodes.as_ref().filter(|nodes| !nodes.is_empty()) else {
         return;
     };
     output.push(TrackSummary {
+        points: nodes,
         name,
         nodes: nodes.len(),
         preview: xml::format_track_nodes(nodes),
     });
 }
 
-pub fn emitter_tracks(emitter: &ParticlesEmitter) -> Vec<TrackSummary> {
+pub fn emitter_tracks(emitter: &ParticlesEmitter) -> Vec<TrackSummary<'_>> {
     let mut tracks = Vec::new();
     track_summary(&mut tracks, "SystemDuration", &emitter.system_duration);
     track_summary(
@@ -221,7 +223,7 @@ pub fn emitter_tracks(emitter: &ParticlesEmitter) -> Vec<TrackSummary> {
     tracks
 }
 
-pub fn trail_tracks(trail: &Trail) -> Vec<TrackSummary> {
+pub fn trail_tracks(trail: &Trail) -> Vec<TrackSummary<'_>> {
     let mut tracks = Vec::new();
     track_summary(&mut tracks, "WidthOverLength", &trail.width_over_length);
     track_summary(&mut tracks, "WidthOverLife", &trail.width_over_life);

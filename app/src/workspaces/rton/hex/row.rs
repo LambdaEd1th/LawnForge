@@ -8,12 +8,11 @@ use nsh_core::{
 use rton_editor_core::{ByteDocument, ByteRead, HexSearchMatch};
 
 use super::{
-    ASCII_GAP, CELL_HEIGHT, Grid, HEX_GAP, LANE_GAP, Lane, MAX_COLUMNS, ROW, ROW_PADDING,
-    Selection, ascii,
+    CELL_HEIGHT, Grid, Lane, MAX_COLUMNS, ROW, Selection, Tracks, ascii,
     colors::{self, Highlight, Hit},
     hex_mono,
 };
-use crate::ui::Palette;
+use crate::ui::{self, Palette};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RowBytes {
@@ -169,54 +168,39 @@ impl Joins {
         }
     }
 
-    fn apply(self, mut style: StyleRefinement, lane: Lane, width: f32) -> StyleRefinement {
-        if self == Self::default() {
-            return style;
-        }
-
-        // Split shared gaps on whole pixels (the ASCII gap is only 1px).
-        // Negative margins keep the grid pitch; padding keeps the glyph in
-        // its original slot, including the space of any removed Hex border.
-        let gap = if lane == Lane::Hex {
-            HEX_GAP
-        } else {
-            ASCII_GAP
-        };
-        let border = if lane == Lane::Hex { 1.0 } else { 0.0 };
-        let half = (gap * 0.5).floor();
+    fn apply(
+        self,
+        mut style: StyleRefinement,
+        lane: Lane,
+        column: usize,
+        tracks: Tracks,
+    ) -> StyleRefinement {
+        // Split even a one-pixel gap on whole pixels. Margins preserve
+        // the pitch while padding keeps the glyph in its original slot.
+        let gap = tracks.gap(lane, column);
+        let width = tracks.cell(lane, column);
         let vertical = (ROW - CELL_HEIGHT) * 0.5;
-        let left = if self.left { half } else { 0.0 };
-        let right = if self.right { gap - half } else { 0.0 };
+        let left = if self.left { (gap * 0.5).floor() } else { 0.0 };
+        let right = if self.right {
+            (tracks.gap(lane, column + 1) * 0.5).ceil()
+        } else {
+            0.0
+        };
+        style = style.ml(px(gap - left));
         let top = if self.above { vertical } else { 0.0 };
         let bottom = if self.below { vertical } else { 0.0 };
         let zero = px(0.0);
         if self.left {
-            style = style
-                .ml(px(-left))
-                .pl(px(left + border))
-                .border_l(zero)
-                .rounded_l(zero);
+            style = style.pl(px(left)).rounded_l(zero);
         }
         if self.right {
-            style = style
-                .mr(px(-right))
-                .pr(px(right + border))
-                .border_r(zero)
-                .rounded_r(zero);
+            style = style.mr(px(-right)).pr(px(right)).rounded_r(zero);
         }
         if self.above {
-            style = style
-                .mt(px(-top))
-                .pt(px(top + border))
-                .border_t(zero)
-                .rounded_t(zero);
+            style = style.mt(px(-top)).pt(px(top)).rounded_t(zero);
         }
         if self.below {
-            style = style
-                .mb(px(-bottom))
-                .pb(px(bottom + border))
-                .border_b(zero)
-                .rounded_b(zero);
+            style = style.mb(px(-bottom)).pb(px(bottom)).rounded_b(zero);
         }
         style
             .w(px(width + left + right))
@@ -294,18 +278,19 @@ pub(super) fn line(grid: Grid, position: Position) -> View {
     view()
         .test_id("rton-hex-row")
         .h(px(ROW))
-        .px(px(ROW_PADDING))
+        .px(move || px(grid.tracks.get().pad))
         .flex_row()
         .items_center()
-        .gap(px(LANE_GAP))
+        .gap(move || px(grid.tracks.get().gutter))
         .bg(move || {
-            if position.index().is_multiple_of(2) {
-                rgba(0)
+            let p = Palette::current();
+            rgb(if selection.get().caret.is_some() {
+                ui::mix(p.tool_surface(), p.accent, 6)
             } else {
-                rgba((Palette::current().control << 8) | 0x5c)
-            }
+                p.tool_surface()
+            })
         })
-        .child(offset_button(grid, address))
+        .child(offset_button(grid, address, selection))
         // Only a change in the number of columns changes the view structure.
         .child(dynamic(move || {
             let columns = grid.columns.get();
@@ -336,21 +321,14 @@ pub(super) fn line(grid: Grid, position: Position) -> View {
                 ascii.push(cell(grid, state, Lane::Ascii, column));
             }
             [
-                view()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .gap(px(HEX_GAP))
-                    .children(hex),
-                view()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .gap(px(ASCII_GAP))
-                    .children(ascii),
+                view().flex_row().flex_shrink_0().children(hex),
+                view().flex_row().flex_shrink_0().children(ascii),
             ]
         }))
 }
 
-fn offset_button(grid: Grid, address: Memo<usize>) -> View {
+fn offset_button(grid: Grid, address: Memo<usize>, selection: Memo<RowSelection>) -> View {
+    let active = move || selection.get().caret.is_some();
     let title = move || {
         SharedString::from(format!(
             "{:0width$X}",
@@ -361,26 +339,20 @@ fn offset_button(grid: Grid, address: Memo<usize>) -> View {
     view()
         .test_id("rton-hex-row-offset")
         .role(AccessibilityRole::Button)
-        .label(move || SharedString::from(format!("Offset {}", title())))
+        .label(move || SharedString::from(format!("{} {}", grid.offset_label.get(), title())))
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .w(move || px(grid.offset_width()))
+        .w(move || px(grid.tracks.get().address))
         .h(px(CELL_HEIGHT))
         .flex_shrink_0()
         .justify_center()
-        .border_1()
-        .border_color(rgba(0))
-        .rounded(px(4.0))
+        .rounded(px(10.0))
         .group()
-        .hover(|style| {
-            style
-                .border_color(|| colors::strong_border(Palette::current()))
-                .bg(|| rgb(colors::surface_raised(Palette::current())))
-        })
-        .focus_visible(|style| {
-            style
-                .border_color(|| colors::strong_border(Palette::current()))
-                .bg(|| rgb(colors::surface_raised(Palette::current())))
+        .style_when(active, |s| s.bg(|| rgb(Palette::current().accent_soft)))
+        .hover(|s| s.bg(|| rgb(Palette::current().control_hover)))
+        .focus_visible(|s| {
+            s.outline(px(2.0))
+                .outline_color(|| rgb(Palette::current().accent_text))
         })
         .on_press(move || {
             if !grid.menu.dismiss(grid.focus) {
@@ -389,9 +361,12 @@ fn offset_button(grid: Grid, address: Memo<usize>) -> View {
             }
         })
         .child(
-            hex_mono(title, || rgb(Palette::current().faint))
-                .text_right()
-                .group_hover(|style| style.text_color(|| rgb(Palette::current().accent_text))),
+            hex_mono(title, move || {
+                let p = Palette::current();
+                rgb(if active() { p.on_soft } else { p.muted })
+            })
+            .text_center()
+            .group_hover(|style| style.text_color(|| rgb(Palette::current().accent_text))),
         )
 }
 
@@ -424,11 +399,14 @@ fn cell(grid: Grid, state: CellState, lane: Lane, column: usize) -> View {
             state.hit.get(),
             focused(),
             hovered && valid.get(),
+            state.byte.get().is_some_and(|(_, value)| match lane {
+                Lane::Hex => value == 0,
+                Lane::Ascii => !(0x20..=0x7e).contains(&value),
+            }),
         )
     };
     let paint = computed(move || cell_paint(false));
     let hover = computed(move || cell_paint(true));
-    let width = grid.cell_width(lane, column);
 
     view()
         .role(AccessibilityRole::Button)
@@ -453,9 +431,7 @@ fn cell(grid: Grid, state: CellState, lane: Lane, column: usize) -> View {
         } else {
             "rton-ascii-byte"
         })
-        .w(px(width))
-        .h(px(CELL_HEIGHT))
-        .rounded(px(if lane == Lane::Hex { 4.0 } else { 3.0 }))
+        .rounded(px(if lane == Lane::Hex { 9.0 } else { 5.0 }))
         .flex_shrink_0()
         .group()
         .bg(move || paint.get().fill)
@@ -468,18 +444,14 @@ fn cell(grid: Grid, state: CellState, lane: Lane, column: usize) -> View {
             },
             |style| style.outline(px(2.0)),
         )
-        .outline_offset(px(1.0))
-        .outline_color(|| colors::focus_ring(Palette::current()))
-        .when(lane == Lane::Hex, |cell| {
-            cell.border_1()
-                .border_color(move || paint.get().edge)
-                .hover(move |style| {
-                    style
-                        .bg(move || hover.get().fill)
-                        .border_color(move || hover.get().edge)
-                })
+        .outline_offset(px(0.0))
+        .outline_color(|| rgb(Palette::current().accent_text))
+        .style_with(move |style| {
+            state
+                .joins
+                .get()
+                .apply(style, lane, column, grid.tracks.get())
         })
-        .style_with(move |style| state.joins.get().apply(style, lane, width))
         // A recycled cell resolves the offset at activation, not at creation.
         .on_press_down(move |event: &PressEvent| {
             if let Some((offset, _)) = state.byte.get_untracked()
@@ -541,8 +513,12 @@ mod tests {
     }
 
     #[test]
-    fn selection_joins_only_adjacent_selected_bytes_in_both_grid_widths() {
-        for columns in [super::super::COMPACT_COLUMNS, MAX_COLUMNS] {
+    fn selection_joins_only_adjacent_selected_bytes_in_all_grid_widths() {
+        for columns in [
+            super::super::NARROW_COLUMNS,
+            super::super::COMPACT_COLUMNS,
+            MAX_COLUMNS,
+        ] {
             let len = 2 * columns + 3;
             let document = ByteDocument::from_arc(vec![0; len].into());
             for (anchor, head) in [(1, 1), (columns - 1, columns), (2, len - 1), (len - 2, 3)] {
@@ -573,26 +549,38 @@ mod tests {
 
     #[test]
     fn search_joins_stop_at_the_match_boundary_even_for_touching_hits() {
-        for columns in [super::super::COMPACT_COLUMNS, MAX_COLUMNS] {
-            let length = columns + 2;
-            let matches = [2, 2 + length].map(|offset| HexSearchMatch { offset, length });
-            let document = ByteDocument::from_arc(vec![0; 2 + 2 * length].into());
-            let hits = |index| {
-                row_hits(
-                    RowBytes::read(Some(&document), index, columns),
-                    columns,
-                    &matches,
-                )
-            };
-            let [first, middle, last] = [0, 1, 2].map(hits);
-            assert_eq!(first[1], None);
-            assert!(first[2].unwrap().below && middle[2].unwrap().above);
-            assert!(middle[3].unwrap().left && !middle[3].unwrap().right);
-            assert!(!middle[4].unwrap().left && middle[4].unwrap().right);
-            assert!(!first[4].unwrap().below && !middle[4].unwrap().above);
-            assert!(middle[4].unwrap().below && last[4].unwrap().above);
-            assert_eq!(last[6], None);
-            assert_eq!(hits(3), [None; MAX_COLUMNS]);
+        for columns in [
+            super::super::NARROW_COLUMNS,
+            super::super::COMPACT_COLUMNS,
+            MAX_COLUMNS,
+        ] {
+            // Exercise every alignment. The boundary between consecutive
+            // hits can fall in the middle of a row or exactly on a wrap.
+            for start in 0..columns {
+                let length = columns + 2;
+                let end = start + 2 * length;
+                let spans = [start..start + length, start + length..end];
+                let matches = spans.clone().map(|span| HexSearchMatch {
+                    offset: span.start,
+                    length: span.len(),
+                });
+                let document = ByteDocument::from_arc(vec![0; end].into());
+                for index in 0..=end.div_ceil(columns) {
+                    let row = RowBytes::read(Some(&document), index, columns);
+                    let hits = row_hits(row, columns, &matches);
+                    for (col, hit) in hits.iter().enumerate().take(columns) {
+                        let at = row.base + col;
+                        let expected = spans.iter().find(|s| s.contains(&at)).map(|s| Joins {
+                            left: col > 0 && s.contains(&(at - 1)),
+                            right: col + 1 < columns && s.contains(&(at + 1)),
+                            above: index > 0 && s.contains(&(at - columns)),
+                            below: s.contains(&(at + columns)),
+                        });
+                        assert_eq!(*hit, expected, "{columns} columns, {spans:?}, byte {at}");
+                    }
+                    assert!(hits[columns..].iter().all(Option::is_none));
+                }
+            }
         }
     }
 

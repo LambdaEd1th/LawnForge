@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { platform } from "process";
+import { createRtonDocument, launchEditor } from "./test-utils/editors";
 
 const appKitTest = platform === "macos" ? test : test.skip;
 
@@ -13,20 +14,14 @@ appKitTest("uses the RTON Hex edit menu after AppKit secondary clicks", async ()
   const app = await open(".", { locale: "en-US", colorScheme: "dark", platform: "macos" });
   const paste = "id:rton-hex-paste";
   const waitStatus = async (address: string, byte: string) => {
-    await app.waitFor(`text:Offset ${address}`);
-    await app.waitFor(`text:Value 0x${byte}`);
+    await app.waitFor(`text:/^(Offset|偏移量) ${address}$/`);
+    await app.waitFor(`text:/^(Value|值) 0x${byte}$/`);
   };
   await app.setViewport(1440, 960);
-  await app.press("RTON Editor");
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-json");
+  await launchEditor(app, "rton");
+  await createRtonDocument(app, "json");
   await app.type("id:rton-code-editor-1", '{"ok":true}');
-  await app.press("id:tool-drawer-handle");
-  await app.press("id:rton-mode-select");
-  await app.keyboard.press("home");
-  await app.keyboard.press("enter");
-  await app.press("id:tool-drawer-close");
-  await app.waitFor("id:tool-drawer-panel", { state: "gone" });
+  await app.press("id:rton-view-rton");
   await app.waitFor(rtonByte(0));
 
   await app.press(rtonByte(0));

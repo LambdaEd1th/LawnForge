@@ -202,37 +202,51 @@ pub fn shift_texture_ranges_after(
     packet_index: usize,
     delta: i64,
 ) -> Result<ArchiveDocument, String> {
-    if delta == 0 {
+    shift_texture_ranges(archive, edits, BTreeMap::from([(packet_index, delta)]))
+}
+
+/// Apply all changed PTX counts in one pass over the packet tables, including
+/// unsaved additions. The offset of a packet depends only on earlier deltas.
+pub(crate) fn shift_texture_ranges(
+    archive: &ArchiveDocument,
+    edits: &mut PacketEdits,
+    mut changes: BTreeMap<usize, i64>,
+) -> Result<ArchiveDocument, String> {
+    changes.retain(|_, delta| *delta != 0);
+    if changes.is_empty() {
         return Ok(archive.clone());
     }
-
+    let mut total = 0_i64;
+    for delta in changes.values_mut() {
+        total = total.checked_add(*delta).ok_or("全局 PTX 数量溢出")?;
+        *delta = total;
+    }
+    let before = |index| changes.range(..index).next_back().map_or(0, |(_, &n)| n);
     let mut updated = archive.clone();
-    updated.header.ptx_number = shift_u32(updated.header.ptx_number, delta, "全局 PTX 数量")?;
-    let mut records = updated.packets.as_ref().clone();
-    for record in &mut records {
-        if record.index == packet_index
-            && let Some(edit) = edits.get(&packet_index)
+    updated.header.ptx_number = shift_u32(updated.header.ptx_number, total, "全局 PTX 数量")?;
+    for record in Arc::make_mut(&mut updated.packets) {
+        if changes.contains_key(&record.index)
+            && let Some(edit) = edits.get(&record.index)
         {
             record.info.ptx_number = edit.document.record.info.ptx_number;
         }
-        if record.index > packet_index {
-            record.info.ptx_before_number =
-                shift_u32(record.info.ptx_before_number, delta, "PTX 起始序号")?;
-        }
-    }
-    updated.packets = Arc::new(records);
-
-    for (&index, edit) in edits.iter_mut() {
-        if index <= packet_index {
-            continue;
-        }
-        let mut document = edit.document.as_ref().clone();
-        document.record.info.ptx_before_number = shift_u32(
-            document.record.info.ptx_before_number,
-            delta,
-            "已编辑 RSG 的 PTX 起始序号",
+        record.info.ptx_before_number = shift_u32(
+            record.info.ptx_before_number,
+            before(record.index),
+            "PTX 起始序号",
         )?;
-        edit.document = Arc::new(document);
+    }
+    for (&index, edit) in edits.iter_mut() {
+        let delta = before(index);
+        if delta != 0 {
+            let mut document = edit.document.as_ref().clone();
+            document.record.info.ptx_before_number = shift_u32(
+                document.record.info.ptx_before_number,
+                delta,
+                "已编辑 RSG 的 PTX 起始序号",
+            )?;
+            edit.document = Arc::new(document);
+        }
     }
     Ok(updated)
 }
@@ -353,10 +367,18 @@ pub fn packet_record(
     edits: &PacketEdits,
     packet_index: usize,
 ) -> Option<PacketRecord> {
+    packet_record_ref(archive, edits, packet_index).cloned()
+}
+
+pub fn packet_record_ref<'a>(
+    archive: &'a ArchiveDocument,
+    edits: &'a PacketEdits,
+    packet_index: usize,
+) -> Option<&'a PacketRecord> {
     edits
         .get(&packet_index)
-        .map(|edit| edit.document.record.clone())
-        .or_else(|| archive.packets.get(packet_index).cloned())
+        .map(|edit| &edit.document.record)
+        .or_else(|| archive.packets.get(packet_index))
 }
 
 pub fn next_added_packet_index(original_packet_count: usize, edits: &PacketEdits) -> usize {

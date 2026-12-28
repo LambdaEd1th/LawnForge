@@ -23,7 +23,24 @@ pub(crate) fn project_dir(name: &str) -> Option<PathBuf> {
         .map(|dirs| dirs.config_dir().to_path_buf())
 }
 
+// RTON used its own plain-text config files in Dioxus native builds.
+fn legacy_rton_root(os: &str, env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    match os {
+        "macos" => env("HOME").map(|home| home.join("Library").join("Application Support")),
+        "windows" => env("APPDATA"),
+        _ => env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|home| home.join(".config"))),
+    }
+}
+
 impl ConfigPaths {
+    pub(crate) fn for_rton() -> Self {
+        Self::for_host(|| {
+            legacy_rton_root(std::env::consts::OS, |key| {
+                std::env::var_os(key).map(PathBuf::from)
+            })
+        })
+    }
+
     pub(crate) fn for_host(legacy: impl FnOnce() -> Option<PathBuf>) -> Self {
         Self::resolve(
             override_dir(),
@@ -78,5 +95,34 @@ impl ConfigPaths {
             staging.persist(path)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PathBuf, legacy_rton_root};
+
+    #[test]
+    fn legacy_paths_match_native_hosts() {
+        let home = PathBuf::from("example-home");
+        let roaming = PathBuf::from("example-roaming");
+        let xdg = PathBuf::from("example-xdg");
+        let env = |key: &str| match key {
+            "HOME" => Some(home.clone()),
+            "APPDATA" => Some(roaming.clone()),
+            "XDG_CONFIG_HOME" => Some(xdg.clone()),
+            _ => None,
+        };
+        assert_eq!(
+            legacy_rton_root("macos", env),
+            Some(home.join("Library").join("Application Support"))
+        );
+        assert_eq!(legacy_rton_root("windows", env), Some(roaming.clone()));
+        assert_eq!(legacy_rton_root("linux", env), Some(xdg));
+        assert_eq!(
+            legacy_rton_root("linux", |key| (key == "HOME").then(|| home.clone())),
+            Some(home.join(".config"))
+        );
+        assert_eq!(legacy_rton_root("windows", |_| None), None);
     }
 }

@@ -117,7 +117,6 @@ function controls(page) {
   const tab = name => page.getByRole('tab', { name, exact: true });
   const dialog = id('rsb-resource-editor');
   const search = id('rsb-resource-search').locator('input');
-  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
   const ready = () => id('rsb-catalog-ready').waitFor();
   const row = name => page.getByTestId('rsb-resource-row').and(page.getByRole('button', { name, exact: true }));
   const pick = async (trigger, files) => {
@@ -132,10 +131,11 @@ function controls(page) {
     assert.equal(file.suggestedFilename(), name);
     return file;
   };
-  const extractPhysical = async (entry, name) => {
+  const rowAction = async (entry, name) => {
     await entry.click({ button: 'right' });
-    return download(page.getByRole('menuitem', { name: '提取', exact: true }), name);
+    return page.getByRole('menuitem', { name, exact: true });
   };
+  const extractPhysical = async (entry, name) => download(await rowAction(entry, '提取'), name);
   const select = async name => {
     await search.fill(name);
     await row(name).click();
@@ -149,11 +149,8 @@ function controls(page) {
     await ready();
     await select(to);
   };
-  const save = async (name, saveAs = false) => {
-    await drawer.click();
-    return download(id(saveAs ? 'rsb-save-as' : 'rsb-save'), name);
-  };
-  return { id, button, tab, dialog, search, ready, row, pick, select, rename, save, download, extractPhysical };
+  const save = (name, saveAs = false) => download(id(saveAs ? 'rsb-quick-save-as' : 'rsb-quick-save'), name);
+  return { id, button, tab, dialog, search, ready, row, pick, select, rename, save, download, extractPhysical, rowAction };
 }
 
 async function png(page, width, rgba) {
@@ -190,15 +187,12 @@ async function readPngBytes(page, bytes) {
   }, encoded);
 }
 
-async function emptyAndArchiveDrawer(page, engine) {
+async function archiveActions(page, engine) {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await setup(page);
   const { id, pick, tab } = controls(page);
   const nav = id('lawnforge-nav-toggle');
   if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
-  // Compact drawers are portaled to screen level; the handle stays in RSB.
-  const panel = id('tool-drawer-panel');
-  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
   const near = (actual, expected, label, tolerance = 2) => {
     assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: expected ${expected}px, got ${actual}px`);
   };
@@ -210,110 +204,74 @@ async function emptyAndArchiveDrawer(page, engine) {
   const height = (bounds, size, label) => near(bounds.height, size, label, 0.5);
   const bottom = bounds => bounds.y + bounds.height;
   const right = bounds => bounds.x + bounds.width;
-  const openDrawer = async () => {
-    await drawer.click();
-    await panel.waitFor();
-    await page.waitForFunction(async () => {
-      const panel = document.querySelector('[data-testid="tool-drawer-panel"]');
-      const workspace = document.querySelector('[data-testid="rsb-workspace"]');
-      if (!panel || !workspace) return false;
-      const start = panel.getBoundingClientRect().x;
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const end = panel.getBoundingClientRect().x;
-      return Math.abs(end - start) < 0.1 && Math.abs(end - workspace.getBoundingClientRect().x - 12) < 0.5;
-    });
-  };
-  const closeDrawer = async () => {
-    await panel.getByTestId('tool-drawer-close').click();
-    await panel.waitFor({ state: 'hidden' });
-  };
-  const controlsRow = async () => {
-    const [body, open, save, saveAs] = await Promise.all([
-      box(panel), box(id('rsb-drawer-open')), box(id('rsb-save')), box(id('rsb-save-as')),
-    ]);
-    near(open.x - body.x, 17, 'keyboard-accessible drawer begins at the legacy inset');
-    near(open.y - body.y, 69, 'drawer starts directly after its shared header');
-    height(open, 36, 'open action height');
-    height(save, 36, 'save action height');
-    height(saveAs, 36, 'Save As action height');
-    near(save.x - right(open), 5, 'open and save share an action row');
-    near(saveAs.x - right(save), 5, 'save and Save As share an action row');
-    near(saveAs.y, open.y, 'file actions align vertically');
-    return open;
-  };
-
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
     await id('rsb-empty').waitFor();
-    await page.waitForFunction(phone => {
-      const open = document.querySelector('[data-testid="rsb-open"]');
-      return open && (phone ? open.getBoundingClientRect().width < 40 : open.getBoundingClientRect().width > 60);
-    }, width === 390);
-    const [card, mark, title, caption, open, formats] = await Promise.all([
-      box(id('rsb-workspace-card')), box(id('rsb-empty-mark')), box(id('rsb-empty-title')),
-      box(id('rsb-empty-caption')), box(id('rsb-open')), box(id('rsb-empty-formats')),
-    ]);
-    near(mark.width, 58, 'legacy RSB empty badge width', 0.5);
-    height(mark, 58, 'legacy RSB empty badge height');
-    height(title, 24, 'empty title line height');
-    near(title.y - bottom(mark), 16, 'empty title spacing');
-    near(caption.y - bottom(title), 10, 'empty caption spacing');
-    near(open.y - bottom(caption), 14, 'empty button spacing');
-    near(formats.y - bottom(open), 14, 'empty format chips spacing');
-    height(formats, 30, 'shared legacy format chip height');
-    height(open, 36, 'empty Open button height');
-    near(open.width, width === 390 ? 36 : 71, 'compact Open omits only its visible caption', 4);
-    near(mark.x + mark.width / 2, card.x + card.width / 2, 'empty hero horizontal center');
-    near((mark.y + bottom(formats)) / 2, card.y + card.height / 2, 'empty hero vertical center');
+    const launchBounds = await page.waitForFunction(expected => {
+      const mark = document.querySelector('[data-testid="rsb-empty-mark"]');
+      const box = name => document.querySelector('[data-testid="rsb-workspace"] [data-testid="' + name + '"]')?.getBoundingClientRect().toJSON();
+      const card = box('rsb-workspace-card');
+      const art = box('workspace-visual');
+      if (!mark?.isConnected || mark.getBoundingClientRect().height !== expected || !art || !card
+        || card.right > innerWidth || art.width > card.width || art.height < expected) return false;
+      // Wait for the shell to resize as well as the illustration. The shared
+      // 8px launch inset sits inside the desktop shell's 12px margin.
+      const inset = 8 + (expected === 108 ? 0 : 12);
+      if (Math.abs(card.width - (innerWidth - 2 * inset)) > 1) return false;
+      return [card, box('rsb-empty-mark'), box('rsb-empty-title'), box('rsb-empty-caption'),
+        box('rsb-open'), box('rsb-empty-formats'), art, box('workspace-launch')];
+    }, width === 390 ? 108 : 192);
+    const [card, mark, title, caption, open, formats, visual, panel] = await launchBounds.jsonValue();
+    await launchBounds.dispose();
+    near(mark.width, Math.min(320, visual.width), 'RSB illustration width', 0.5);
+    height(mark, width === 390 ? 108 : 192, 'RSB illustration height');
+    height(title, width === 390 ? 28 : 36, 'empty title line height');
+    if (width === 390) {
+      assert.ok(bottom(open) < visual.y, 'file action above the stacked guide');
+      near(title.x, open.x, 'stacked launch controls share the leading inset');
+    } else assert.ok(right(title) < visual.x, 'title precedes desktop artwork');
+    near(caption.y - bottom(title), 11, 'empty caption spacing');
+    near(open.y - bottom(formats), 21, 'empty button spacing');
+    near(formats.y - bottom(caption), 13, 'empty format chips spacing');
+    height(formats, 29, 'shared format chip height');
+    height(open, 52, 'empty Open button height');
+    near(open.x, title.x, 'Open aligns with the heading');
+    assert.ok(open.width >= 290 && right(open) <= right(panel), 'open action fills the launch column');
+    await id('rsb-open').getByText('打开', { exact: true }).waitFor();
+    near(mark.x + mark.width / 2, visual.x + visual.width / 2, 'artwork horizontal center');
+    near(panel.y + panel.height / 2, card.y + card.height / 2, 'empty hero vertical center');
     assert.equal(await id('rsb-open').getAttribute('aria-label'), '打开');
-    await openDrawer();
-    const top = await controlsRow();
-    assert.ok(await id('rsb-save').isDisabled() && await id('rsb-save-as').isDisabled());
-    assert.equal(await id('rsb-add-packet').count(), 0, 'empty tool surface has no packet operations');
-    if (width > 460) {
-      await id('rsb-drawer-document').getByText('未打开归档', { exact: true }).waitFor();
-      const badge = await box(id('rsb-drawer-document'));
-      height(badge, 34, 'legacy empty document pill height');
-      near(badge.x, top.x, 'empty document pill starts the second row');
-      near(badge.y - bottom(top), 8, 'empty document pill row gap');
-    } else {
-      assert.equal(await id('rsb-drawer-document').count(), 0, 'compact drawer omits the pill');
+    for (const action of ['rsb-new-tab', 'rsb-quick-save', 'rsb-quick-save-as', 'rsb-new-item']) {
+      assert.equal(await id(action).count(), 0, action + ' needs an archive');
     }
     if (screenshots) {
       fs.mkdirSync(screenshots, { recursive: true });
-      await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-empty-drawer-${width}.png`) });
+      await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-empty-${width}.png`) });
     }
-    await closeDrawer();
   }
 
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.waitForFunction(() => document.querySelector('[data-testid="rsb-open"]')?.getBoundingClientRect().width > 60);
-  await openDrawer();
-  await pick(id('rsb-drawer-open'), fixture);
+  await pick(id('rsb-open'), fixture);
   const filename = path.basename(fixture);
   await tab(filename).waitFor();
   await id('rsb-file-browser').waitFor();
-  await panel.waitFor({ state: 'hidden' });
-  await openDrawer();
-  await controlsRow();
-  await id('rsb-drawer-document').getByText(filename, { exact: true }).waitFor();
-  assert.ok(await id('rsb-save').isDisabled() && await id('rsb-save-as').isEnabled());
-  const divider = id('rsb-drawer-divider');
-  assert.equal(await divider.count(), 2);
-  const [pill, first, add, second, extract] = await Promise.all([
-    box(id('rsb-drawer-document')), box(divider.first()), box(id('rsb-add-packet')),
-    box(divider.last()), box(id('rsb-packet-extract')),
-  ]);
-  height(first, 9, 'legacy divider plus vertical relief');
-  near(first.y - bottom(pill), 8, 'first divider follows the loaded pill');
-  near(add.y - bottom(first), 8, 'packet actions follow the first divider');
-  near(extract.y - bottom(second), 8, 'selection actions follow the second divider');
-  assert.ok(await id('rsb-replace-packet').isDisabled(), 'empty selection cannot replace a packet');
-  if (screenshots) {
-    await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-loaded-drawer-1440.png`) });
+  const strip = id('rsb-workspace').getByTestId('document-tab-strip');
+  for (const action of ['rsb-new-tab', 'rsb-quick-save-as', 'rsb-quick-save']) {
+    assert.equal(await id(action).count(), 1);
+    await strip.getByTestId(action).waitFor();
   }
-  await closeDrawer();
-  console.log(`${engine}: RSB empty hero, open picker, loaded and compact drawer geometry passed`);
+  assert.ok(await id('rsb-quick-save').isDisabled() && await id('rsb-quick-save-as').isEnabled());
+  const [open, saveAs, save] = await Promise.all(['rsb-new-tab', 'rsb-quick-save-as', 'rsb-quick-save']
+    .map(name => box(id(name))));
+  assert.ok(right(open) <= saveAs.x && right(saveAs) <= save.x, 'tab controls have their own space');
+  near(saveAs.y, save.y, 'save actions align');
+  await id('rsb-new-item').click({ trial: true });
+  assert.equal(await id('rsb-packet-add-files').count(), 0, 'the root only creates RSGs');
+  if (screenshots) {
+    await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-loaded-1440.png`) });
+  }
+  console.log(`${engine}: RSB empty hero, open picker, document actions passed`);
 }
 
 async function sortResources(page, engine) {
@@ -321,8 +279,11 @@ async function sortResources(page, engine) {
   const { id, button, search, ready, pick } = controls(page);
   const sample = path.join(__dirname, 'fixtures/rsb-sort.rsb');
   await pick(id('rsb-open'), sample);
+  await id('rsb-show-files').and(page.locator('[aria-pressed=true]')).waitFor();
   await id('rsb-show-resources').click();
   await ready();
+  assert.equal(await id('rsb-show-resources').getAttribute('aria-pressed'), 'true');
+  assert.equal(await id('rsb-show-files').getAttribute('aria-pressed'), 'false');
   await search.fill('resources');
   const rows = id('rsb-resource-list').getByTestId('rsb-resource-row');
   await page.waitForFunction(() => {
@@ -438,6 +399,12 @@ async function interactions(page, engine) {
   assert.ok(await openAs.isDisabled(), 'open-with is unavailable without an extractable resource');
   await id('rsb-resource-status').getByText('4 个文件夹 · 0 个资源', { exact: true }).waitFor();
   await id('rsb-resource-status').getByText('3 已映射 · 0 未找到 · 4 个包内文件', { exact: true }).waitFor();
+  const mapped = id('rsb-map-mapped');
+  await mapped.click();
+  assert.equal(await mapped.getAttribute('aria-pressed'), 'true');
+  await id('rsb-resource-status').getByText('3 个文件夹 · 0 个资源', { exact: true }).waitFor();
+  await mapped.click();
+  await id('rsb-resource-status').getByText('4 个文件夹 · 0 个资源', { exact: true }).waitFor();
   const manifestSummary = id('rsb-status').getByRole('button', { name: /已合并 2 份清单/ });
   await manifestSummary.press('Enter');
   assert.equal(await manifestSummary.getAttribute('aria-expanded'), 'true');
@@ -486,24 +453,44 @@ async function interactions(page, engine) {
     const label = document.querySelector('[data-testid="rsb-export-selected"]')?.getAttribute('aria-label');
     return Number(label?.match(/\((\d+)\)$/)?.[1]) >= 3;
   });
+  const master = list.getByTestId('archive-select-all');
+  assert.equal(await master.getAttribute('aria-checked'), 'true');
+  await id('archive-multi-inspector').getByText('已选 4 项').waitFor();
+  await batchButton(5).waitFor(); // four folders expand to five resources
   await page.keyboard.press('Escape');
   await batchButton(0).waitFor();
-  await folder('data').click();
-  await folder('images').click({ modifiers: ['Control'] });
+  assert.equal(await master.getAttribute('aria-checked'), 'false');
+  await folder('data').getByTestId('rsb-resource-check').press('Enter');
+  await batchButton(1).waitFor();
+  await folder('images').click({ modifiers: ['Shift'] });
   await batchButton(2).waitFor();
+  await id('archive-clear-selection').click();
+  await batchButton(0).waitFor();
+  await folder('data').click();
+  await folder('images').click({ modifiers: ['ControlOrMeta'] });
+  await batchButton(2).waitFor();
+  assert.equal(await master.getAttribute('aria-checked'), 'mixed');
+  await id('archive-multi-inspector').getByText('已选 2 项').waitFor();
   const checkImages = folder('images').getByTestId('rsb-resource-check');
+  assert.equal(await checkImages.getAttribute('aria-label'), '选择 images');
   await checkImages.click();
   await batchButton(1).waitFor();
+  await id('rsb-resource-details').getByText('data', { exact: true }).waitFor();
   await checkImages.click();
   await batchButton(2).waitFor();
 
   await id('rsb-view-grid').click();
   await id('rsb-resource-grid').waitFor();
+  assert.equal(await master.getAttribute('aria-checked'), 'mixed');
+  const byName = id('rsb-resource-grid-header').getByRole('button', { name: '名称', exact: true });
+  await byName.click();
+  assert.equal(await checkImages.getAttribute('aria-checked'), 'true');
+  await byName.click();
   await page.waitForFunction(() => {
     const tiles = Array.from(document.querySelectorAll('[data-testid="rsb-resource-grid"] [data-testid="rsb-resource-folder"]'));
     if (tiles.length < 2) return false;
     const [a, b] = tiles.map(tile => tile.getBoundingClientRect());
-    return Math.abs(a.top - b.top) < 1 && Math.abs(b.left - a.right) <= 1
+    return Math.abs(a.top - b.top) < 1 && Math.abs(b.left - a.right - 6) <= 1
       && Math.abs(a.width - b.width) <= 1;
   });
   await batchButton(2).waitFor();
@@ -597,13 +584,18 @@ async function interactions(page, engine) {
     id('rsb-resource-toolbar').boundingBox(),
     id('rsb-resource-operations').boundingBox(),
   ]);
-  assert.ok(operations.x + operations.width <= toolbar.x + toolbar.width - 13,
-    'narrow resource actions wrap within the toolbar padding');
+  assert.ok(operations.x >= toolbar.x && operations.x + operations.width <= toolbar.x + toolbar.width,
+    'selection actions stay inside the compact toolbar');
+  await id('rsb-toggle-filters').click();
+  await page.getByRole('combobox', { name: '映射状态' }).waitFor();
+  await id('rsb-toggle-filters').click();
+  await id('rsb-toggle-editor-actions').click();
   for (const action of ['新增定义', '删除定义']) {
     const bounds = await id('rsb-resource-operations').getByRole('button', { name: action, exact: true }).boundingBox();
     assert.ok(bounds.x + bounds.width <= toolbar.x + toolbar.width,
       `${action} stays inside the narrow toolbar`);
   }
+  await id('rsb-toggle-editor-actions').click();
   const headers = id('rsb-resource-table-header');
   for (const title of ['名称', '类型 / 子组', '文件大小', '映射状态']) {
     await headers.getByText(title, { exact: true }).waitFor();
@@ -614,12 +606,24 @@ async function interactions(page, engine) {
     id('rsb-resource-details').boundingBox(),
   ]);
   assert.equal(head.height, 38);
-  assert.equal(body.height, 50);
+  assert.equal(body.height, 56);
   assert.ok(detailsBox.y > head.y + head.height, 'narrow resource details follow the list');
   await row('LEAF').getByTestId('rsb-resource-size').waitFor();
   await row('LEAF').click();
   await batchButton(1).waitFor();
   assert.equal(await preview.count(), 0, 'changing views does not carry a press into the new layout');
+  assert.ok(operations.y >= detailsBox.y + detailsBox.height,
+    'selection actions follow the inspector without covering a record');
+  await page.setViewportSize({ width: 390, height: 460 });
+  await id('rsb-short-scroll').waitFor();
+  await id('rsb-toggle-details').click();
+  await id('rsb-details-sheet').getByText('LEAF', { exact: true }).waitFor();
+  await id('rsb-close-details').click();
+  await id('rsb-toggle-filters').click();
+  await page.getByRole('combobox', { name: '映射状态' }).waitFor();
+  assert.ok((await id('rsb-resource-table').boundingBox()).height >= 56, 'filters leave a full row on short phones');
+  await row('LEAF').click();
+  await batchButton(1).scrollIntoViewIfNeeded();
   console.log(engine, 'list + grid, matching clicks, open-with Select, recursive ZIP, cancel and physical file location: OK');
 }
 
@@ -707,7 +711,7 @@ async function resourceEditorLayout(page, engine) {
   await part('source-path').waitFor({ state: 'hidden' });
 
   // The old resource editor changes columns at exactly 540px, independent of
-  // how much horizontal room the underlying workspace/drawer has available.
+  // how much horizontal room the underlying workspace has available.
   for (const [width, height, panelHeight] of [[1440, 960, desktopEdit], [541, 960, desktopEdit], [540, 960, 928], [390, 844, 812]]) {
     await page.setViewportSize({ width, height });
     const panelWidth = Math.min(700, width - 24);
@@ -789,15 +793,15 @@ async function resourceEditorLayout(page, engine) {
   await page.setViewportSize({ width: 1440, height: 960 });
   await select('LEAF');
   for (const [action, caption, height, commit] of [
-    ['替换内容', '替换资源内容', 226.5, '应用修改'],
-    ['新增定义', '新增资源定义', 638.5 + 4 * fieldDelta + checkDelta + proseDelta, '应用修改'],
+    ['替换内容', '替换资源内容', 243, '应用修改'],
+    ['新增定义', '新增资源定义', 655 + 4 * fieldDelta + checkDelta + proseDelta, '应用修改'],
     ['删除定义', '删除资源定义', 244.5 + proseDelta, '确认删除定义'],
   ]) {
     await button(action).click();
     await opened();
     await dialog.getByText(caption, { exact: true }).waitFor();
     await dialog.getByRole('button', { name: commit, exact: true }).waitFor();
-    near((await box(dialog)).height, height, `${caption} legacy height`, 4);
+    near((await box(dialog)).height, height, `${caption} sheet height`, 4);
     if (action === '删除定义') await dialog.getByText('确定删除 LEAF 的资源定义吗？', { exact: true }).waitFor();
     else await id('rsb-pick-replacement').waitFor();
     await part('cancel').click();
@@ -870,8 +874,7 @@ async function small(page, engine) {
       return create.call(this, blob);
     };
   }, { filename, privateSaveError });
-  await id('rsb-workspace').getByTestId('tool-drawer-handle').click();
-  await id('rsb-save').click();
+  await id('rsb-quick-save').click();
   await id('rsb-status').getByText(privateSaveError).waitFor();
   assert.equal(await id('rsb-unsaved').count(), 1, 'a failed export leaves the live archive dirty');
   const saved = await save(filename);
@@ -894,6 +897,7 @@ async function small(page, engine) {
   await page.setViewportSize({ width: 390, height: 844 });
   await ready();
   await select('LEAF');
+  await id('rsb-toggle-editor-actions').click();
   await button('编辑定义').click();
   await dialog.getByRole('textbox', { name: '资源 ID', exact: true }).waitFor();
   await button('取消').click();
@@ -934,13 +938,7 @@ async function manifestImport(page, engine) {
   await id('rsb-show-resources').click();
   await ready();
   await select('CONFIG');
-  const importer = id('rsb-import-manifest');
-  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
-  const importManifest = async file => {
-    await drawer.click();
-    await pick(importer, file);
-    await id('tool-drawer-panel').waitFor({ state: 'hidden' });
-  };
+  const importManifest = file => pick(id('rsb-import-manifest'), file);
   const status = id('rsb-status');
   const json = (name, data) => ({ name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
 
@@ -972,7 +970,6 @@ async function manifestImport(page, engine) {
 
   const imports = () => page.evaluate(() => window.rsbWorkerOperations.external_manifest);
   const beforeRescan = await imports();
-  await drawer.click();
   await id('rsb-rescan-catalog').click();
   await page.waitForFunction(count => window.rsbWorkerOperations.external_manifest > count, beforeRescan);
   await ready();
@@ -992,25 +989,226 @@ async function manifestImport(page, engine) {
   console.log(engine, 'external RSB manifest, Worker validation, bounded read, read-only save and per-tab overlay: OK');
 }
 
+async function physicalSelection(page, engine) {
+  await setup(page);
+  const { id, button, pick, download, save, rowAction } = controls(page);
+  const row = name => page.getByRole('row', { name, exact: true });
+  const check = name => row(name).getByTestId('rsb-file-check');
+  const master = id('archive-select-all');
+  const count = id('archive-selection-count');
+  const search = page.getByPlaceholder('搜索当前位置');
+  const dialog = id('rsb-delete-selected-dialog');
+  const kind = id('rsb-file-kind').getByRole('combobox');
+  const chooseKind = async name => {
+    await kind.click();
+    await page.getByRole('option', { name, exact: true }).click();
+  };
+  const zip = async (trigger, filename) =>
+    storedZipEntries(fs.readFileSync(await (await download(trigger, filename)).path()));
+  const confirm = async action => {
+    await dialog.getByRole('button', { name: action, exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+  };
+  const renameOutOfFilter = async (entry, query, name, packet) => {
+    await search.fill(query);
+    await (await rowAction(entry, '重命名')).click();
+    const edit = id(packet ? 'rsb-packet-edit-dialog' : 'rsb-packet-file-dialog');
+    await edit.getByRole('textbox', { name: packet ? '新名称' : '文件名', exact: true }).fill(name);
+    await edit.getByRole('button', { name: packet ? '应用' : '确认重命名', exact: true }).click();
+    await edit.waitFor({ state: 'hidden' });
+    assert.equal(await search.inputValue(), query);
+    assert.equal(await count.count(), 0, 'a hidden row cannot participate in later batch actions');
+    assert.equal(await master.getAttribute('aria-checked'), 'false');
+    assert.ok(await id('rsb-extract-selected').isDisabled());
+    await search.fill('');
+    await check(name).waitFor();
+  };
+  const screenshot = async name => {
+    if (!screenshots) return;
+    fs.mkdirSync(screenshots, { recursive: true });
+    await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-selection-${name}.png`) });
+  };
+
+  await pick(id('rsb-open'), fixture);
+  const data = 'Data_Common';
+  let textures = 'Textures_768';
+  const manifest = '__MANIFESTGROUP__';
+  await check(data).waitFor();
+  await chooseKind('RSG 包');
+  assert.equal(await check(data).getAttribute('aria-label'), '选择 Data_Common');
+  const reads = await page.evaluate(() => window.rsbReads.calls);
+  await check(data).press('Enter');
+  assert.equal(await master.getAttribute('aria-checked'), 'mixed');
+  assert.equal(await row(data).getAttribute('aria-selected'), 'true');
+  await check(data).press('Space');
+  assert.equal(await master.getAttribute('aria-checked'), 'false');
+  await id('rsb-packet-row').first().click();
+  await id('rsb-packet-row').last().click({ modifiers: ['Shift'] });
+  assert.equal(await master.getAttribute('aria-checked'), 'true');
+  await row(manifest).click({ modifiers: ['ControlOrMeta'] });
+  await count.getByText('已选 2 项').waitFor();
+  assert.equal(await page.evaluate(() => window.rsbReads.calls), reads, 'multi-selection must not unpack RSG files');
+  await button('名称').click();
+  assert.equal(await check(data).getAttribute('aria-checked'), 'true');
+  assert.equal(await check(textures).getAttribute('aria-checked'), 'true');
+  await id('archive-multi-inspector').waitFor();
+  await screenshot('packets');
+  await row(data).click({ button: 'right' });
+  for (const name of ['打开', '重命名', '属性', '替换 RSG']) {
+    assert.ok(await page.getByRole('menuitem', { name, exact: true }).isDisabled(), name);
+  }
+  const packets = await zip(page.getByRole('menuitem', { name: '提取', exact: true }), path.basename(fixture).replace(/\.[^.]+$/, '-packets.zip'));
+  assert.deepEqual([...packets.keys()].sort(), ['Data_Common.rsg', 'Textures_768.rsg']);
+  const input = fs.readFileSync(fixture);
+  for (const bytes of packets.values()) assert.ok(bytes.length > 0 && input.includes(bytes));
+
+  // Hold the first raw slice, cancel, then release the read. No partial ZIP
+  // should appear, and the same selection should be ready for another action.
+  const downloads = [];
+  const record = download => downloads.push(download.suggestedFilename());
+  page.on('download', record);
+  await page.evaluate(() => {
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function () {
+      Blob.prototype.arrayBuffer = read;
+      return new Promise(resolve => { window.rsbResumeRaw = () => resolve(read.call(this)); });
+    };
+  });
+  await id('rsb-extract-selected').click();
+  await page.waitForFunction(() => window.rsbResumeRaw);
+  assert.ok(await master.isDisabled());
+  await id('rsb-cancel-extraction').click();
+  await page.evaluate(() => window.rsbResumeRaw());
+  await id('rsb-status').getByText('已取消导出，未保存文件', { exact: true }).waitFor();
+  page.off('download', record);
+  assert.deepEqual(downloads, []);
+  await count.getByText('已选 2 项').waitFor();
+  await id('archive-delete-selected').click();
+  await dialog.getByText(/2 个 RSG 包.*1 个 PTX/).waitFor();
+  await confirm('取消');
+  assert.equal(await id('rsb-unsaved').count(), 0);
+  await row(data).press('Enter');
+  await check(/^data$/i).waitFor();
+  assert.equal(await kind.innerText(), '全部项目');
+  await id('rsb-file-back').click();
+  await count.getByText('已选 2 项').waitFor();
+  assert.equal(await kind.innerText(), 'RSG 包');
+  await id('archive-clear-selection').click();
+  assert.ok(await id('rsb-extract-selected').isDisabled());
+  await renameOutOfFilter(row(textures), 'e', 'Atlas_768', true);
+  textures = 'Atlas_768';
+  await row(data).dblclick();
+  await check(/^data$/i).waitFor();
+  await chooseKind('文件夹');
+  await master.click();
+  await row(/^data$/i).press('Enter');
+  await check(/^config\.txt$/i).waitFor();
+  await id('rsb-file-up').click();
+  await check(/^data$/i).waitFor();
+  assert.equal(await kind.innerText(), '文件夹');
+  assert.equal(await master.getAttribute('aria-checked'), 'true');
+  await chooseKind('全部项目');
+
+  // A directory, a file and an unselected sibling. Repacking must happen once.
+  const file = (name, bytes) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
+  await id('rsb-new-item').click();
+  await pick(id('rsb-packet-add-files'), [file('readme.txt', 'read me'), file('other.txt', 'keep')]);
+  await id('rsb-packet-import-dialog').getByRole('button', { name: '添加', exact: true }).click();
+  await check(/^readme\.txt$/i).waitFor();
+  await renameOutOfFilter(row(/^other\.txt$/i), 'r', 'kept.txt', false);
+  await row(/^data$/i).click();
+  await check(/^readme\.txt$/i).click();
+  await count.getByText('已选 2 项').waitFor();
+  await screenshot('files');
+  const files = await zip(id('rsb-extract-selected'), 'Data_Common-files.zip');
+  assert.deepEqual([...files].map(([key, bytes]) => [key.toLowerCase(), bytes.toString()]).sort(),
+    [['data/config.txt', 'original config'], ['readme.txt', 'read me']]);
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await id('rsb-file-inspector').waitFor({ state: 'hidden' });
+  await count.getByText('2', { exact: true }).waitFor();
+  await screenshot('compact');
+  for (const name of ['archive-clear-selection', 'rsb-extract-selected', 'rsb-show-file-properties']) {
+    const box = await id(name).boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 320, `${name} is clipped: ${JSON.stringify(box)}`);
+  }
+  await id('rsb-show-file-properties').click();
+  await id('rsb-file-properties').getByTestId('archive-delete-selected').click();
+  await confirm('取消');
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await id('archive-multi-inspector').waitFor();
+  const before = await page.evaluate(() => window.rsbWorkerOperations.repack);
+  await (await rowAction(row(/^readme\.txt$/i), '删除')).click();
+  await dialog.getByText(/所选的 2 项.*2 个条目/).waitFor();
+  await confirm('删除');
+  await check(/^kept\.txt$/i).waitFor();
+  assert.equal(await page.evaluate(() => window.rsbWorkerOperations.repack), before + 1);
+  assert.equal(await id('rsb-file-check').count(), 1);
+  await id('rsb-file-archive-root').click();
+  await check(textures).click();
+  await check(manifest).click();
+  if (await check(data).getAttribute('aria-checked') === 'true') await check(data).click();
+  await id('archive-delete-selected').click();
+  await confirm('删除');
+  await check(data).waitFor();
+  assert.equal(await id('rsb-file-check').count(), 1);
+  const result = await save(path.basename(fixture));
+  await pick(id('rsb-new-tab'), file('selected-copy.rsb', fs.readFileSync(await result.path())));
+  await page.getByRole('tab', { name: 'selected-copy.rsb' }).waitFor();
+  await row(data).dblclick();
+  await check(/^kept\.txt$/i).waitFor();
+  assert.equal(await id('rsb-file-check').count(), 1);
+
+  // Virtualized rows, a filtered master checkbox and separate keyboard scopes.
+  await pick(id('rsb-new-tab'), navigationFixture);
+  await check('Nav_Packet_000').waitFor();
+  await search.fill('Nav_Packet');
+  await check(data).waitFor({ state: 'hidden' });
+  await search.press('ControlOrMeta+a');
+  assert.equal(await master.getAttribute('aria-checked'), 'false');
+  await master.click();
+  await count.getByText('已选 96 项').waitFor();
+  assert.ok(await id('rsb-file-check').count() < 96);
+  await search.fill('Nav_Packet_038');
+  await count.waitFor({ state: 'hidden' });
+  await row('Nav_Packet_038').dblclick();
+  await row(/^scroll$/i).dblclick();
+  const folder = row(/^aa_nested$/i);
+  await folder.press('Control+a');
+  await count.getByText('已选 129 项').waitFor();
+  await folder.press('Escape');
+  assert.equal(await master.getAttribute('aria-checked'), 'false');
+  await search.fill('item0');
+  await master.click();
+  await count.getByText('已选 100 项').waitFor();
+  const filtered = await zip(id('rsb-extract-selected'), 'Nav_Packet_038-files.zip');
+  assert.equal(filtered.size, 100);
+  for (const [name, bytes] of filtered) {
+    assert.match(name, /^scroll\/item0\d\d\.txt$/i);
+    assert.deepEqual(bytes, Buffer.from([Number(name.match(/\d+/)[0])]));
+  }
+  const logs = (await copyConverterLogs(page)).split('\n').filter(line => line.includes('[RSB] '));
+  const extractions = logs.filter(line => line.endsWith('[INFO] [ARCHIVE] Extracted selected archive entries'));
+  assert.equal(extractions.length, 3, 'the cancelled export must not count as a completed extraction');
+  assert.doesNotMatch(logs.join('\n'), /selected-copy\.rsb|Nav_Packet_038|readme\.txt|Exported selected resources/);
+  console.log(engine, 'physical RSG and folder/file multi-selection, filtered ZIP, compact inspector, delete and reopen: OK');
+}
+
 async function physicalFiles(page, engine) {
   await setup(page);
-  const { id, button, tab, pick, download, save, ready, select, extractPhysical } = controls(page);
+  const { id, button, tab, pick, download, save, ready, select, extractPhysical, rowAction } = controls(page);
   const status = id('rsb-status');
   const dialog = id('rsb-packet-file-dialog');
   const importer = id('rsb-packet-import-dialog');
-  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
   const original = path.basename(fixture);
   const file = (name, content) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(content) });
   const row = name => id('rsb-packet-file-row').filter({ has: page.getByText(name, { exact: true }) });
   const packet = name => id('rsb-packet-row').filter({ hasText: name });
   const folder = name => id('rsb-packet-directory-row').and(page.getByRole('row', { name }));
-  const add = id('rsb-packet-add-files');
-  const replace = id('rsb-packet-replace-file');
-  const remove = id('rsb-packet-delete-file');
-  const edit = async trigger => { await drawer.click(); await trigger.click(); };
-  const pickTool = async (trigger, files) => { await drawer.click(); await pick(trigger, files); };
+  const replaceFile = async (row, files) => pick(await rowAction(row, '替换文件'), files);
   const addOrdinary = async files => {
-    await pickTool(add, files);
+    await id('rsb-new-item').click();
+    await pick(id('rsb-packet-add-files'), files);
     await importer.getByRole('button', { name: '添加', exact: true }).click();
   };
   const config = () => row(/^config\.txt$/i);
@@ -1034,14 +1232,12 @@ async function physicalFiles(page, engine) {
   await bonus.waitFor();
   await keep.waitFor();
   assert.equal(await id('rsb-unsaved').count(), 1);
-  await config().click();
-  await pickTool(replace, file('unrelated-name.txt', 'changed config'));
+  await replaceFile(config(), file('unrelated-name.txt', 'changed config'));
   await status.getByText(/已替换 .*config\.txt/i).waitFor();
   const replaced = await extractPhysical(config(), 'config.txt');
   assert.equal(fs.readFileSync(await replaced.path()).toString(), 'changed config');
 
-  await bonus.click();
-  await edit(id('rsb-packet-rename-file'));
+  await (await rowAction(bonus, '重命名')).click();
   await dialog.getByRole('textbox', { name: '文件名', exact: true }).fill('KEEP.txt');
   await dialog.getByRole('button', { name: '确认重命名' }).click();
   await dialog.getByRole('alert').getByText(/已存在/).waitFor();
@@ -1055,11 +1251,10 @@ async function physicalFiles(page, engine) {
     await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-physical-file-edits.png`) });
   }
 
-  await keep.click();
-  await edit(remove);
+  await (await rowAction(keep, '删除')).click();
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
   await keep.waitFor();
-  await edit(remove);
+  await (await rowAction(keep, '删除')).click();
   await dialog.getByRole('button', { name: '确认删除', exact: true }).click();
   await dialog.waitFor({ state: 'hidden' });
   await keep.waitFor({ state: 'hidden' });
@@ -1067,12 +1262,11 @@ async function physicalFiles(page, engine) {
   await id('rsb-file-archive-root').click();
   await packet(/Textures_768/i).dblclick();
   await folder(/^atlases$/i).dblclick();
-  await atlas().click();
-  await pickTool(replace, file('invalid.ptx', [0]));
+  await replaceFile(atlas(), file('invalid.ptx', [0]));
   await status.getByText(/替换 PTX 与当前尺寸\/格式不匹配/).waitFor();
-  await pickTool(replace, file('matching-size.ptx', Array.from({ length: 64 }, (_, i) => [10, 20, 30, 255][i % 4])));
+  await replaceFile(atlas(), file('matching-size.ptx', Array.from({ length: 64 }, (_, i) => [10, 20, 30, 255][i % 4])));
   await status.getByText(/已替换 .*test\.ptx/i).waitFor();
-  await edit(remove);
+  await (await rowAction(atlas(), '删除')).click();
   await dialog.getByRole('button', { name: '确认删除', exact: true }).click();
   await atlas().waitFor({ state: 'hidden' });
 
@@ -1107,18 +1301,15 @@ async function compactFileSearch(page) {
   const field = id('rsb-file-search').locator('input');
   const activeSearch = id('rsb-file-search-open');
   const items = id('rsb-packet-row');
-  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
   await page.setViewportSize({ width: 390, height: 844 });
   await field.waitFor({ state: 'hidden' });
-  await activeSearch.waitFor({ state: 'hidden' });
-  await drawer.press('Enter');
+  await activeSearch.waitFor();
   const focused = name => page.evaluate(name => {
     return !!document.activeElement?.closest(`[data-testid="${name}"]`);
   }, name);
-  // Wait for the drawer's own autofocus before the keyboard traverses it.
-  await page.waitForFunction(() => document.activeElement?.closest('[data-testid="tool-drawer-close"]'));
-  const trigger = 'rsb-file-search-in-drawer';
-  for (let i = 0; i < 8 && !await focused(trigger); i++) await page.keyboard.press('Tab');
+  await id('rsb-file-archive-root').focus();
+  const trigger = 'rsb-file-search-open';
+  await page.keyboard.press('Tab');
   assert.ok(await focused(trigger), 'the compact file search is reachable with Tab');
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.activeElement?.closest('[data-testid="rsb-file-search"]'));
@@ -1128,13 +1319,11 @@ async function compactFileSearch(page) {
   assert.equal(await items.count(), 1);
   await field.press('Escape');
   await field.waitFor({ state: 'hidden' });
-  await id('tool-drawer-close').click();
-  await id('tool-drawer-panel').waitFor({ state: 'hidden' });
   await activeSearch.press('Enter');
   await field.waitFor();
   assert.equal(await field.inputValue(), 'Textures_768');
   await page.getByRole('button', { name: '清除搜索', exact: true }).click();
-  await activeSearch.waitFor({ state: 'hidden' });
+  await activeSearch.waitFor();
   await items.filter({ hasText: 'Data_Common' }).waitFor();
   assert.equal(await items.count(), 3);
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -1157,13 +1346,18 @@ async function fileNavigation(page, engine) {
   const checkGrid = async (row, narrow) => {
     const header = id('rsb-file-table-header');
     await row.waitFor();
+    await page.waitForFunction(() => {
+      const list = document.querySelector('[data-testid="rsb-file-table"]')?.getBoundingClientRect();
+      return list && list.right <= innerWidth && list.x >= 0;
+    });
     const [heading, entry, badge] = await Promise.all([
       header.boundingBox(), row.boundingBox(), row.getByTestId('rsb-file-badge').boundingBox(),
     ]);
-    assert.equal(heading.height, 38, 'legacy field header height');
-    assert.equal(entry.height, 50, 'legacy virtual row height');
-    assert.equal(badge.width, 30, 'legacy file-type badge');
-    assert.equal(badge.height, 30, 'legacy file-type badge');
+    assert.equal(heading.height, 38, 'file table header height');
+    assert.equal(entry.height, 56, 'physical virtual row height');
+    assert.equal(badge.width, 36, 'file-type badge');
+    assert.equal(badge.height, 36, 'file-type badge');
+    assert.ok(entry.x + entry.width <= page.viewportSize().width, JSON.stringify({ heading, entry, viewport: page.viewportSize() }));
     for (const name of ['名称', '类型', '压缩率']) {
       await header.getByText(name, { exact: true }).waitFor();
     }
@@ -1171,7 +1365,7 @@ async function fileNavigation(page, engine) {
       assert.equal(await header.getByText(name, { exact: true }).count(), narrow ? 0 : 1);
     }
     assert.equal(await row.getByRole('button', { name: /导出|打开/ }).count(), 0,
-      'row actions live in the shared toolbar and context menu');
+      'row actions live above the list and in context menus');
   };
   assert.ok(fs.existsSync(widePtxFixture), 'Generate the wide PTX fixture with scripts/ui-tests/build-nsh-fixtures.sh');
   const waitPixel = async (where, colors, rootId = 'rsb-file-browser') => {
@@ -1199,6 +1393,7 @@ async function fileNavigation(page, engine) {
   const data = packets(/^Data_Common$/i);
   await data.click();
   await details.getByText('压缩方式', { exact: true }).waitFor();
+  await id('rsb-enter-packet').waitFor();
   assert.equal(await id('rsb-packet-files').count(), 0, 'selecting a packet does not enter it');
   assert.equal(await before(), opens, 'reading attributes never unpacks the packet');
   await data.press('Enter');
@@ -1220,8 +1415,8 @@ async function fileNavigation(page, engine) {
   await id('lawnforge-settings-close').click();
   await id('lawnforge-settings').waitFor({ state: 'hidden' });
   await page.waitForFunction(() => {
-    const topbar = document.querySelector('[data-testid="lawnforge-topbar"]');
-    return topbar && getComputedStyle(topbar).backgroundColor.startsWith('rgba(255, 255, 255');
+    const brand = document.querySelector('[data-testid="lawnforge-brand-bar"]');
+    return brand && getComputedStyle(brand).backgroundColor.startsWith('rgba(255, 255, 255');
   });
   await details.getByText(/^data\/config\.txt$/i).waitFor();
   assert.equal(await config.getAttribute('aria-selected'), 'true');
@@ -1261,6 +1456,7 @@ async function fileNavigation(page, engine) {
   assert.deepEqual(await decodePng(await exportPng('test.png')), { size: [4, 4], pixel: [60, 40, 20, 255] });
   await atlas.press('Enter');
   await id('rsb-image-preview').waitFor();
+  await id('rsb-preview-format').getByText(/Apple 通道顺序/).waitFor();
   await button('关闭预览').click();
 
   await pick(id('rsb-new-tab'), {
@@ -1280,8 +1476,11 @@ async function fileNavigation(page, engine) {
   await modal.waitFor();
   await waitPixel(modal, [60, 40, 20, 255], 'rsb-file-properties');
   if (screenshots) await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-physical-compact-properties.png`) });
-  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  await thumb(modal).click();
   await modal.waitFor({ state: 'hidden' });
+  await id('rsb-image-preview').waitFor();
+  await id('rsb-preview-close').click();
+  await id('rsb-preview-dialog').waitFor({ state: 'hidden' });
 
   // A texture wider than the inspector's thumbnail cap proves that PNG export
   // actually decodes the source at full size instead of saving its thumbnail.
@@ -1293,14 +1492,16 @@ async function fileNavigation(page, engine) {
   await waitPixel(details, [20, 40, 60, 255]);
   const thumbnailWidth = await thumb(details).evaluate(node => (node instanceof HTMLImageElement ? node : node.querySelector('img')).naturalWidth);
   assert.equal(thumbnailWidth, 512);
+  await thumb(details).getByText('预览 512 × 2', { exact: true }).waitFor();
+  assert.equal(await details.getByRole('button', { name: '放大预览', exact: true }).count(), 1);
+  assert.equal(await details.getByText('1024 × 4', { exact: true }).count(), 1);
   assert.deepEqual(await decodePng(await exportPng('wide.png')), { size: [1024, 4], pixel: [20, 40, 60, 255] });
   console.log(engine, 'physical RSB tree, lazy selection, history, keyboard, channel pixels, original PNG size and compact properties: OK');
 }
 
 async function packetOperations(page, engine) {
   await setup(page);
-  const { id, pick, download, save, extractPhysical } = controls(page);
-  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
+  const { id, pick, download, save, extractPhysical, rowAction } = controls(page);
   const edit = id('rsb-packet-edit-dialog');
   const extract = id('rsb-extract-selected');
   const status = id('rsb-status');
@@ -1310,7 +1511,6 @@ async function packetOperations(page, engine) {
     await page.getByRole('combobox', { name: field, exact: true }).click();
     await page.getByRole('option', { name, exact: true }).click();
   };
-  const toggleEdit = async idName => { await drawer.click(); await id(idName).click(); };
   const confirm = name => edit.getByRole('button', { name, exact: true }).click();
   const selected = async name => {
     await packet(name).waitFor();
@@ -1322,13 +1522,11 @@ async function packetOperations(page, engine) {
   await choose('项目类型筛选', '文件');
   await packet('Data_Common').waitFor({ state: 'hidden' });
   await choose('项目类型筛选', 'RSG 包');
-  await packet('Textures_768').click();
-  await drawer.click();
-  await pick(id('rsb-replace-packet'), replacementRsg);
+  await pick(await rowAction(packet('Textures_768'), '替换 RSG'), replacementRsg);
   await status.getByText(/必须保持 1 个 Part 1/).waitFor();
   assert.equal(await id('rsb-unsaved').count(), 0);
 
-  await toggleEdit('rsb-add-packet');
+  await id('rsb-new-item').click();
   const name = edit.getByRole('textbox', { name: 'RSG 名称', exact: true });
   assert.equal(await name.inputValue(), 'NewRsg');
   await name.fill('DATA_COMMON');
@@ -1339,11 +1537,10 @@ async function packetOperations(page, engine) {
   await confirm('创建');
   await edit.waitFor({ state: 'hidden' });
   assert.equal(await selected('Inserted_Test'), 'true');
-  await drawer.click();
-  await pick(id('rsb-replace-packet'), replacementRsg);
+  await pick(await rowAction(packet('Inserted_Test'), '替换 RSG'), replacementRsg);
   await status.getByText(/已替换 Inserted_Test · 1 个文件/).waitFor();
 
-  await toggleEdit('rsb-rename-packet');
+  await (await rowAction(packet('Inserted_Test'), '重命名')).click();
   await edit.getByRole('textbox', { name: '新名称', exact: true }).fill('Review_Packet');
   await confirm('应用');
   await edit.waitFor({ state: 'hidden' });
@@ -1370,13 +1567,12 @@ async function packetOperations(page, engine) {
   await choose('项目类型筛选', '全部项目');
   await packet('Preview_Wide').click();
   const originalWide = fs.readFileSync(await (await download(extract, 'Preview_Wide.rsg')).path());
-  await packet('Textures_768').click();
-  await toggleEdit('rsb-delete-packet');
+  await (await rowAction(packet('Textures_768'), '删除')).click();
   await edit.getByText(/及其 1 个 PTX/).waitFor();
   await confirm('取消');
   await edit.waitFor({ state: 'hidden' });
   await packet('Textures_768').waitFor();
-  await toggleEdit('rsb-delete-packet');
+  await (await rowAction(packet('Textures_768'), '删除')).click();
   await confirm('确认删除');
   await edit.waitFor({ state: 'hidden' });
   await packet('Textures_768').waitFor({ state: 'hidden' });
@@ -1410,8 +1606,7 @@ async function packetOperations(page, engine) {
 
 async function packetContents(page, engine) {
   await setup(page);
-  const { id, pick, download, save, tab, extractPhysical } = controls(page);
-  const drawer = id('rsb-workspace').getByTestId('tool-drawer-handle');
+  const { id, pick, download, save, tab, extractPhysical, rowAction } = controls(page);
   const dialog = id('rsb-packet-file-dialog');
   const importer = id('rsb-packet-import-dialog');
   const attrs = id('rsb-packet-attributes-dialog');
@@ -1423,8 +1618,10 @@ async function packetContents(page, engine) {
   const at = name => id('rsb-file-path').getByRole('button', { name, exact: true }).waitFor();
   const button = (where, name) => where.getByRole('button', { name, exact: true });
   const field = (where, name) => where.getByRole('textbox', { name, exact: true });
-  const edit = async name => { await drawer.click(); await id(name).click(); };
-  const chooseFiles = async files => { await drawer.click(); await pick(id('rsb-packet-add-files'), files); };
+  const chooseFiles = async files => {
+    await id('rsb-new-item').click();
+    await pick(id('rsb-packet-add-files'), files);
+  };
   const file = (name, bytes, type = 'application/octet-stream') => ({ name, mimeType: type, buffer: Buffer.from(bytes) });
   const importFile = async (file, mode) => {
     await chooseFiles(file);
@@ -1433,7 +1630,8 @@ async function packetContents(page, engine) {
   };
   const enterPacket = async name => { await id('rsb-file-archive-root').click(); await packet(name).dblclick(); };
   const createFolder = async (name, collision) => {
-    await edit('rsb-packet-new-folder');
+    await id('rsb-new-item').click();
+    await id('rsb-packet-new-folder').click();
     if (collision) {
       await field(dialog, '文件夹名称').fill(collision);
       await button(dialog, '创建').click();
@@ -1454,8 +1652,7 @@ async function packetContents(page, engine) {
   await importFile(file('memo.txt', 'saved in a folder'));
   await row(/^memo\.txt$/i).waitFor();
   await id('rsb-file-up').click();
-  await folder(/^draft$/i).click();
-  await edit('rsb-packet-rename-file');
+  await (await rowAction(folder(/^draft$/i), '重命名')).click();
   await field(dialog, '文件夹名称').fill('reviewed');
   await button(dialog, '确认重命名').click();
   await dialog.waitFor({ state: 'hidden' });
@@ -1513,8 +1710,7 @@ async function packetContents(page, engine) {
   await row(/^wide\.ptx$/i).click();
   await details.getByText('#3', { exact: true }).waitFor();
   await enterPacket('Textures_768');
-  await folder(/^atlases$/i).click();
-  await edit('rsb-packet-delete-file');
+  await (await rowAction(folder(/^atlases$/i), '删除')).click();
   await button(dialog, '确认删除').click();
   await folder(/^atlases$/i).waitFor({ state: 'hidden' });
   await enterPacket('Preview_Wide');
@@ -1560,6 +1756,7 @@ async function menusAndScroll(page, engine) {
   await page.addInitScript(() => {
     Object.defineProperty(navigator.clipboard, 'write', {
       async value([item]) {
+        if (window.rsbFailCopy) throw new Error('Test clipboard unavailable');
         const active = navigator.userActivation?.isActive ?? true;
         const blob = await item.getType('image/png');
         const png = new DataView(await blob.arrayBuffer());
@@ -1724,10 +1921,21 @@ async function menusAndScroll(page, engine) {
   assert.deepEqual(await page.evaluate(() => window.rsbCopiedImage), {
     active: true, type: 'image/png', size: [1024, 4],
   });
+  const result = id('rsb-preview-result');
+  await result.getByText('已复制预览图像').waitFor();
   await openMenu(id('rsb-preview-canvas'), '导出 PNG');
   assert.deepEqual(await readPng(page, await download(menu('导出 PNG'), 'wide.png')), {
     size: [1024, 4], pixel: [20, 40, 60, 255],
   });
+  await result.getByText('已导出', { exact: true }).waitFor();
+  await result.waitFor({ state: 'hidden' });
+  await page.evaluate(() => { window.rsbFailCopy = true; });
+  await id('rsb-preview-copy').click();
+  await result.getByText(/复制图像失败/).waitFor();
+  await button('关闭预览').click();
+  await id('rsb-physical-ptx-thumbnail').click();
+  await id('rsb-preview-copy').waitFor();
+  assert.equal(await result.count(), 0, 'reopening a preview clears feedback for the previous action');
   await button('关闭预览').click();
   await openMenu(id('rsb-physical-ptx-thumbnail'), '复制图像');
   if (screenshots) {
@@ -1763,6 +1971,36 @@ async function menusAndScroll(page, engine) {
     }
   }
   console.log(engine, 'RSB context targeting, keyboard menu, texture clipboard/export and exact tab/history positions: OK');
+}
+
+// Check hit targets as well as geometry. A clipped button can have valid bounds.
+async function checkPreviewLayout(page, width, height, { cold = false } = {}) {
+  await page.mouse.move(0, 0);
+  await page.setViewportSize({ width, height });
+  await page.waitForFunction(({ width, height, cold }) => {
+    const find = name => document.querySelector(`[data-testid="rsb-preview-${name}"]`);
+    const box = name => find(name)?.getBoundingClientRect();
+    const panel = box('dialog'), header = box('header');
+    const bar = document.querySelector('[data-testid="lawnforge-topbar"]')?.getBoundingClientRect();
+    if (!bar || !panel || !header || innerWidth !== width || innerHeight !== height) return false;
+    if (width <= 640 || height <= 520) {
+      if (panel.x || panel.y || panel.width !== width || panel.height !== height) return false;
+    } else if (panel.top < bar.bottom || panel.bottom > height || Math.abs(box('scrim').top - bar.bottom) > 1) {
+      return false;
+    }
+    const actions = cold ? ['close'] : ['close', 'copy', 'export', 'fit', 'actual', 'in', 'out'];
+    for (const name of actions) {
+      const el = find(name), rect = box(name);
+      if (!rect || rect.width < 32 || rect.height < 32 || rect.left < 0 || rect.right > width
+          || rect.top < 0 || rect.bottom > height
+          || !el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) return false;
+    }
+    if (cold) return box('loading')?.top >= header.bottom;
+    const stage = box('canvas'), controls = box('controls'), summary = box('summary');
+    if (!stage || !controls || !summary || !summary.height || stage.top < header.bottom - 1
+        || stage.bottom > controls.top || stage.bottom > summary.top) return false;
+    return width <= 640 ? summary.bottom <= controls.top : summary.right <= controls.left;
+  }, { width, height, cold });
 }
 
 async function textureViewer(page, engine) {
@@ -1813,14 +2051,22 @@ async function textureViewer(page, engine) {
   const footer = id('rsb-preview-footer');
   const topbar = id('lawnforge-topbar');
   const scrim = id('rsb-preview-scrim');
-  const spinner = id('rsb-preview-spinner');
+  const spinner = dialog.getByTestId('rsb-preview-spinner');
   const promote = id('rsb-preview-loading-badge');
-  const copy = button('复制纹理到剪贴板');
+  const copy = button('复制图像');
   const exportPng = button('导出原始尺寸 PNG');
-  const fit = button('使纹理适应预览窗口');
-  const actual = button('以实际尺寸显示纹理');
-  const zoomOut = button('缩小纹理');
+  const fit = button('适应窗口');
+  const actual = button('实际尺寸');
+  const zoomOut = button('缩小');
   const thumb = id('rsb-physical-ptx-thumbnail');
+  const checkHint = async (trigger, caption) => {
+    await trigger.hover();
+    const hint = id('lawnforge-tooltip').filter({ visible: true });
+    await hint.waitFor();
+    assert.deepEqual(await hint.allTextContents(), [caption], 'only one tooltip per control');
+    await page.mouse.move(0, 0);
+    await hint.waitFor({ state: 'hidden' });
+  };
   const decodePixels = async (locator, expected) => {
     await locator.waitFor();
     for (let frame = 0; frame < 120; frame++) {
@@ -1838,16 +2084,21 @@ async function textureViewer(page, engine) {
     assert.ok(Math.abs(value - expected) <= tolerance, `${value} is not within ${tolerance} of ${expected}`);
   };
   const checkImagePlane = async mode => {
-    const { assetWidth, assetHeight, bounds, stageBounds } = await image.evaluate(node => {
+    // Resizing can change the fitted scale between two Playwright calls.
+    const { assetWidth, assetHeight, bounds, stageBounds, zoomLabel } = await image.evaluate(node => {
       const img = node instanceof HTMLImageElement ? node : node.querySelector('img');
       return {
         assetWidth: img.naturalWidth, assetHeight: img.naturalHeight,
         bounds: node.getBoundingClientRect().toJSON(),
         stageBounds: document.querySelector('[data-testid="rsb-preview-canvas"]').getBoundingClientRect().toJSON(),
+        zoomLabel: document.querySelector('[data-testid="rsb-preview-zoom"]').textContent,
       };
     });
-    const expectedWidth = mode === 'fit' ? stageBounds.width - 48 : assetWidth * mode;
-    // The 1024×4 fixture is only 1.25 CSS px tall when fit on a phone.
+    const scale = mode === 'fit' ? Math.min((stageBounds.width - 48) / assetWidth,
+      (stageBounds.height - 48) / assetHeight, 16) : mode;
+    const expectedWidth = assetWidth * scale;
+    assert.equal(zoomLabel, `${Math.round(scale * 100)}%`);
+    // The 1024×4 fixture is less than two CSS pixels tall on a phone.
     // Read the transformed bounds, not the integer layout box.
     near(bounds.width, expectedWidth, 0.02);
     near(bounds.height, assetHeight * expectedWidth / assetWidth, 0.02);
@@ -1859,23 +2110,41 @@ async function textureViewer(page, engine) {
   await page.getByRole('row', { name: 'Preview_Wide', exact: true }).dblclick();
   await page.getByRole('row', { name: /^wide\.ptx$/i }).click();
   await decodePixels(thumb, 512);
+  await checkHint(id('rsb-thumbnail-export'), '导出原始尺寸 PNG');
   await page.evaluate(() => { window.rsbPreviewMode = 'hold'; });
   await button('放大预览').click();
-  await loading.getByText('正在加载高分辨率预览').waitFor();
+  await loading.getByText('正在加载高清预览').waitFor();
   await decodePixels(image, 512);
-  await dialog.getByText('1024 × 4 · RGBA 8888', { exact: true }).waitFor();
+  await header.getByText('1024 × 4', { exact: true }).waitFor();
+  await header.getByText('RGBA 8888', { exact: true }).waitFor();
   await promote.waitFor();
   await footer.waitFor();
   near(await spinner.evaluate(el => el.offsetWidth), 14);
-  near((await promote.boundingBox()).height, 32);
-  assert.equal(await promote.evaluate(el => parseFloat(getComputedStyle(el).borderTopLeftRadius)), 999);
+  assert.ok((await promote.boundingBox()).y >= (await footer.boundingBox()).y);
+  for (const surface of [dialog, promote, exportPng, id('rsb-preview-fit')]) {
+    const style = await surface.evaluate(node => {
+      const css = getComputedStyle(node);
+      return [css.backgroundColor, css.backdropFilter];
+    });
+    assert.match(style[0], /^rgb\(/, 'preview surfaces use opaque theme colors');
+    assert.equal(style[1], 'none');
+  }
+  for (const surface of [id('rsb-preview-controls'), scrim]) {
+    assert.equal(await surface.evaluate(node => getComputedStyle(node).backdropFilter), 'none');
+  }
   assert.equal(await copy.count(), 0, 'only ready previews display the original-image copy action');
   await exportPng.waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
-  await zoom.getByText('63%', { exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-testid="rsb-preview-canvas"]')?.clientWidth === 390);
   await checkImagePlane('fit');
   await page.setViewportSize({ width: 1440, height: 960 });
-  await zoom.getByText('178%', { exact: true }).waitFor();
+  // The phone dialog may briefly occupy the whole desktop before NSH lays
+  // out the bounded desktop dialog.
+  await page.waitForFunction(() => {
+    const width = document.querySelector('[data-testid="rsb-preview-canvas"]')?.clientWidth;
+    return width > 1000 && width < window.innerWidth;
+  });
+  await checkImagePlane('fit');
   // Viewer fit reacts immediately, but the shell's toolbar animates to its
   // new height. Let it settle before testing the aligned scrim boundary.
   await page.waitForFunction(() => {
@@ -1890,8 +2159,8 @@ async function textureViewer(page, engine) {
   await copy.waitFor();
   const full = await dialog.boundingBox();
   const canvas = await stage.boundingBox();
-  near(full.width, 960);
-  near(full.height, 720);
+  await checkPreviewLayout(page, 1440, 960);
+  assert.ok(full.width > 1000 && full.height > 720);
   const topbarBounds = await topbar.boundingBox();
   near((await scrim.boundingBox()).y, topbarBounds.y + topbarBounds.height);
   near((await image.boundingBox()).width, canvas.width - 48);
@@ -1902,6 +2171,18 @@ async function textureViewer(page, engine) {
     await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-preview-fit.png`) });
   }
 
+  await checkHint(exportPng, '导出原始尺寸 PNG');
+  await checkHint(fit, '适应窗口');
+  await checkHint(actual, '实际尺寸');
+  await stage.focus();
+  await page.keyboard.press('1');
+  await checkImagePlane(1);
+  await page.keyboard.press('=');
+  await checkImagePlane(1.25);
+  await page.keyboard.press('-');
+  await checkImagePlane(1);
+  await page.keyboard.press('0');
+  await checkImagePlane('fit');
   await actual.click();
   await zoom.getByText('100%', { exact: true }).waitFor();
   const atActual = await image.boundingBox();
@@ -1935,11 +2216,7 @@ async function textureViewer(page, engine) {
   await stage.dblclick({ position: { x: 190, y: 90 } });
   await zoom.getByText('100%', { exact: true }).waitFor();
   await dialog.evaluate(el => { el.rsbResizeMarker = true; });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForFunction(() => {
-    const bounds = document.querySelector('[data-testid="rsb-preview-dialog"]')?.getBoundingClientRect();
-    return bounds && bounds.x >= 9.5 && bounds.width <= 370.5;
-  });
+  await checkPreviewLayout(page, 390, 844);
   await zoom.getByText('100%', { exact: true }).waitFor();
   assert.equal(await dialog.evaluate(el => el.rsbResizeMarker), true, 'resize must keep the same modal');
   assert.equal(await dialog.count(), 1);
@@ -1965,49 +2242,32 @@ async function textureViewer(page, engine) {
     }
   }
   await fit.click();
-  await zoom.getByText('31%', { exact: true }).waitFor();
   await checkImagePlane('fit');
   for (let i = 0; i < 11 && !await zoomOut.isDisabled(); i++) await zoomOut.click();
   await zoom.getByText('5%', { exact: true }).waitFor();
   await checkImagePlane(0.05);
   await fit.click();
-  await zoom.getByText('31%', { exact: true }).waitFor();
   assert.deepEqual(await readPng(page, await download(button('导出原始尺寸 PNG'), 'wide.png')), {
     size: [1024, 4], pixel: [20, 40, 60, 255],
   });
 
-  // On a short phone the underlying toolbar and the centered preview overlap.
-  // Only the paint/hit region is clipped: the dialog keeps its fit coordinates.
-  await page.setViewportSize({ width: 390, height: 460 });
-  await page.waitForFunction(() => {
-    const find = name => document.querySelector(`[data-testid="${name}"]`);
-    const panel = find('rsb-preview-dialog')?.getBoundingClientRect();
-    const bar = find('lawnforge-topbar')?.getBoundingClientRect();
-    const shade = find('rsb-preview-scrim')?.getBoundingClientRect();
-    if (!panel || !bar || !shade || panel.width !== 370 || panel.height !== 440) return false;
-    const x = panel.x + panel.width / 2;
-    const above = document.elementFromPoint(x, bar.bottom - 3);
-    const below = document.elementFromPoint(x, bar.bottom + 6);
-    return Math.abs(panel.y - 10) <= 1 && panel.y < bar.bottom
-      && Math.abs(shade.y - bar.bottom) <= 1
-      && !!above?.closest('[data-testid="rsb-preview-backdrop"]')
-      && !!below?.closest('[data-testid="rsb-preview-dialog"]');
-  });
-  const compactPanel = await dialog.boundingBox();
-  near(compactPanel.y, 10);
-  near(compactPanel.height, 440);
-  near((await image.boundingBox()).width, (await stage.boundingBox()).width - 48);
+  for (const [width, height] of [[390, 660], [320, 620], [390, 460], [844, 390],
+    [1024, 768], [1280, 800], [1366, 768]]) {
+    await checkPreviewLayout(page, width, height);
+    await checkImagePlane('fit');
+  }
+  assert.equal(await dialog.evaluate(el => el.rsbResizeMarker), true);
   const gear = await id('lawnforge-settings-open').boundingBox();
   const gearX = gear.x + gear.width / 2, gearY = gear.y + gear.height / 2;
   assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)
     ?.closest('[data-testid="rsb-preview-backdrop"]')?.dataset.testid, { x: gearX, y: gearY }),
   'rsb-preview-backdrop', 'the visible toolbar is still blocked by the modal');
-  if (screenshots) await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-preview-short-overlap.png`) });
+  if (screenshots) await page.screenshot({ path: path.join(screenshots, `rsb-${engine}-preview-laptop.png`) });
   await page.mouse.click(gearX, gearY);
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await id('lawnforge-settings').isVisible(), false, 'backdrop dismisses only the viewer, not the underlying Settings button');
 
-  // Detach the panel with a task in flight; its result must not open it again.
+  // A detached panel must stay closed when a pending task completes.
   await page.setViewportSize({ width: 1440, height: 960 });
   await decodePixels(thumb, 512);
   await page.evaluate(() => { window.rsbPreviewMode = 'hold'; });
@@ -2024,16 +2284,24 @@ async function textureViewer(page, engine) {
   const error = id('rsb-preview-error');
   await error.getByText(/Fixture decode failed/).waitFor();
   await error.getByText('无法预览此纹理', { exact: true }).waitFor();
-  await page.getByRole('alertdialog', { name: '纹理预览失败', exact: true }).waitFor();
-  const dismiss = error.getByRole('button', { name: '关闭', exact: true });
-  const errorBox = await error.boundingBox(), dismissBox = await dismiss.boundingBox();
-  near(errorBox.height, 718);
-  near(dismissBox.height, 30);
-  near(dismissBox.x + dismissBox.width / 2, errorBox.x + errorBox.width / 2);
+  await page.getByRole('alertdialog', { name: '无法预览此纹理', exact: true }).waitFor();
+  await error.getByText(/^wide\.ptx$/i).waitFor();
+  const dismiss = dialog.getByRole('button', { name: '关闭', exact: true });
+  const errorBox = await dialog.boundingBox(), dismissBox = await dismiss.boundingBox();
+  assert.ok(errorBox.width <= 460 && errorBox.height < 330 && errorBox.height > dismissBox.height);
+  near(dismissBox.height, 40);
+  assert.ok(dismissBox.y >= (await error.boundingBox()).y + (await error.boundingBox()).height);
   assert.equal(await header.count() + await footer.count() + await stage.count(), 0,
     'failed previews replace the viewer chrome rather than placing an error on the checkerboard');
   await page.waitForFunction(() => document.activeElement?.dataset.testid === 'rsb-preview-error-dismiss');
+  await page.setViewportSize({ width: 320, height: 460 });
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-testid="rsb-preview-error-dismiss"]');
+    const rect = button?.getBoundingClientRect();
+    return rect && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  });
   await dismiss.click();
+  await page.setViewportSize({ width: 1440, height: 960 });
   await dialog.waitFor({ state: 'hidden' });
 
   await id('rsb-show-resources').click();
@@ -2041,7 +2309,8 @@ async function textureViewer(page, engine) {
   await select('LEAF');
   await button('预览').click();
   await decodePixels(image, 2);
-  await dialog.getByText('2 × 2 · PNG', { exact: true }).waitFor();
+  await header.getByText('2 × 2', { exact: true }).waitFor();
+  await header.getByText('PNG', { exact: true }).waitFor();
   await actual.click();
   near((await image.boundingBox()).width, 2);
   await stage.click({ button: 'right', position: { x: 100, y: 30 } });
@@ -2061,19 +2330,12 @@ async function textureViewer(page, engine) {
   await coldEntry.click({ button: 'right' });
   await page.getByRole('menuitem', { name: '预览', exact: true }).click();
   await page.waitForFunction(() => window.rsbResumePreview);
-  await header.getByText('正在准备纹理预览', { exact: true }).waitFor();
-  await header.getByText('后台解码不会阻塞界面', { exact: true }).waitFor();
+  await header.getByText(/^wide\.ptx$/i).waitFor();
   await loading.getByText('正在解码 PTX', { exact: true }).waitFor();
-  await loading.getByText('可以随时关闭或切换文件', { exact: true }).waitFor();
-  assert.equal(await footer.count() + await copy.count() + await exportPng.count(), 0);
-  near(await spinner.evaluate(el => el.offsetHeight), 24);
-  near((await header.boundingBox()).height, 47);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForFunction(() => {
-    const dialog = document.querySelector('[data-testid="rsb-preview-dialog"]')?.getBoundingClientRect();
-    const heading = document.querySelector('[data-testid="rsb-preview-header"]')?.getBoundingClientRect();
-    return dialog?.width === 370 && heading?.height === 43;
-  });
+  await loading.getByText('关闭预览即可停止加载', { exact: true }).waitFor();
+  assert.equal(await footer.count() + await copy.count() + await exportPng.count() + await stage.count(), 0);
+  near(await spinner.evaluate(el => el.offsetHeight), 32);
+  await checkPreviewLayout(page, 390, 460, { cold: true });
   await id('rsb-preview-close').click();
   await dialog.waitFor({ state: 'hidden' });
   console.log(engine, 'RSB texture fit/actual, anchored wheel, pan, double click, compact original PNG, loading/cancel/error and resource PNG: OK');
@@ -2146,7 +2408,7 @@ async function resourceImageWorker(page, engine) {
   await page.evaluate(() => { window.rsbHoldImageWork = true; });
   await button('预览').click();
   await page.waitForFunction(() => window.rsbImageWork.some(job => job.held));
-  await id('rsb-preview-loading').waitFor();
+  await id('rsb-preview-loading').getByText('正在读取图片').waitFor();
   const held = (await work()).find(job => job.held);
   assert.equal(held.upload, expectedUpload);
   await close();
@@ -2160,6 +2422,16 @@ async function resourceImageWorker(page, engine) {
     const image = node instanceof HTMLImageElement ? node : node?.querySelector('img');
     return image?.complete && image.naturalWidth === 3072 && image.naturalHeight === 2048;
   });
+  await id('rsb-preview-format').getByText('PNG', { exact: true }).waitFor();
+  await id('rsb-preview-dimensions').getByText('3072 × 2048').waitFor();
+  const originalSize = page.viewportSize();
+  for (const size of [{ width: 390, height: 660 }, { width: 844, height: 390 }, originalSize]) {
+    await checkPreviewLayout(page, size.width, size.height);
+    const canvas = await id('rsb-preview-canvas').boundingBox();
+    const image = await atlasImage.boundingBox();
+    assert.ok(image.y >= canvas.y + 23 && image.y + image.height <= canvas.y + canvas.height - 23);
+    assert.ok(image.x >= canvas.x + 23 && image.x + image.width <= canvas.x + canvas.width - 23);
+  }
   const rendered = (await work()).at(-1);
   assert.equal(rendered.kind, 'resource_image');
   assert.equal(rendered.upload, expectedUpload);
@@ -2211,7 +2483,7 @@ async function resourceImageWorker(page, engine) {
     await dropArchive(page, reopened);
     await tab(filename).waitFor();
     await page.waitForFunction(() => document.querySelector('[data-testid="rsb-show-files"], [data-testid="rsb-show-resources"]'));
-    if (await id('rsb-show-resources').isVisible()) await id('rsb-show-resources').click();
+    if (await id('rsb-show-resources').getAttribute('aria-pressed') !== 'true') await id('rsb-show-resources').click();
     await ready();
     await select('LEAF');
     assert.deepEqual(await readPng(page, await extract('leaf.png')), { size: [2, 2], pixel });
@@ -2482,7 +2754,7 @@ async function resourceZipSplit(page, engine, cancelSecond = false) {
 async function large(page, engine, original, second, byteLengths) {
   const catalogWorkers = watchCatalogWorkers(page);
   await setup(page);
-  const { id, tab, search, ready, row, rename, save } = controls(page);
+  const { id, tab, search, ready, row, rename, save, download } = controls(page);
   await dropArchive(page, original);
   await tab('first.rsb').waitFor();
   await id('rsb-show-resources').click();
@@ -2536,8 +2808,7 @@ async function large(page, engine, original, second, byteLengths) {
   assert.ok(operations.definition_apply >= 1 && operations.repack >= 1 && operations.save_plan === 1, JSON.stringify(operations));
 
   await id('rsb-show-files').click();
-  await id('rsb-workspace').getByTestId('tool-drawer-handle').click();
-  await id('rsb-add-packet').click();
+  await id('rsb-new-item').click();
   await id('rsb-packet-edit-dialog').getByRole('button', { name: '创建', exact: true }).click();
   await id('rsb-packet-row').filter({ hasText: /NewRsg/ }).waitFor();
   const structural = await save('second.rsb');
@@ -2545,6 +2816,19 @@ async function large(page, engine, original, second, byteLengths) {
   await id('rsb-status').getByText('RSB 归档已保存并重新验证', { exact: true }).waitFor();
   await id('rsb-packet-row').filter({ hasText: /NewRsg/ }).waitFor();
   assert.equal(await page.evaluate(() => window.rsbWorkerOperations.save_plan), 2);
+
+  // Skip the oversized raw RSG before reading it. Its smaller sibling should
+  // still be extractable, with a report explaining the missing packet.
+  const textures = page.getByRole('row', { name: 'Textures_768', exact: true }).getByTestId('rsb-file-check');
+  await page.getByRole('row', { name: 'Data_Common', exact: true }).click();
+  await textures.click();
+  const partial = await download(id('rsb-extract-selected'), 'second-packets.zip');
+  const extracted = storedZipEntries(fs.readFileSync(await partial.path()));
+  assert.deepEqual([...extracted.keys()], ['Textures_768.rsg', '_export-errors.txt']);
+  assert.match(extracted.get('_export-errors.txt').toString(), /Data_Common\.rsg.*512 MiB/);
+  await textures.click();
+  const direct = await download(id('rsb-extract-selected'), 'Data_Common.rsg');
+  await direct.cancel().catch(() => {}); // Single selection streams the original slice without a ZIP.
 
   const stats = await page.evaluate(() => window.rsbReads);
   assert.equal(stats.rejected, 0);
@@ -2630,8 +2914,7 @@ async function real(page, engine, files, byteLengths) {
     phase = 'saving the original without a full read';
     await stage('save original');
     const before = await page.evaluate(() => ({ ...window.rsbReads }));
-    await id('rsb-workspace').getByTestId('tool-drawer-handle').click();
-    await id('rsb-save-as').click();
+    await id('rsb-quick-save-as').click();
     await page.waitForFunction(size => window.rsbReads.downloads[0] === size, byteLengths[1]);
     assert.equal(await page.evaluate(() => window.rsbReads.calls), before.calls,
       'Save As must reuse the original File');
@@ -2653,8 +2936,7 @@ async function real(page, engine, files, byteLengths) {
 
       phase = 'saving and reopening the modified archive';
       await stage('save edited');
-      await id('rsb-workspace').getByTestId('tool-drawer-handle').click();
-      await id('rsb-save').click();
+      await id('rsb-quick-save').click();
       await page.waitForFunction(() => window.rsbReads.downloads.length === 2);
       await id('rsb-status').getByText('RSB 归档已保存并重新验证', { exact: true }).waitFor();
       await ready();
@@ -2719,12 +3001,16 @@ async function check(engine, files, byteLengths) {
       await run(page => manifestImport(page, engine.name()));
       return;
     }
+    if (scope === 'selection') {
+      await run(page => physicalSelection(page, engine.name()));
+      return;
+    }
     if (scope === 'physical') {
       await run(page => physicalFiles(page, engine.name()));
       return;
     }
-    if (scope === 'drawer-layout') {
-      await run(page => emptyAndArchiveDrawer(page, engine.name()));
+    if (scope === 'action-layout') {
+      await run(page => archiveActions(page, engine.name()));
       return;
     }
     if (scope === 'editor-layout') {
@@ -2765,13 +3051,14 @@ async function check(engine, files, byteLengths) {
       return;
     }
     if (scope !== 'large') {
-      await run(page => emptyAndArchiveDrawer(page, engine.name()));
+      await run(page => archiveActions(page, engine.name()));
       await run(page => resourceEditorLayout(page, engine.name()));
       await run(page => small(page, engine.name()));
       await run(page => sortResources(page, engine.name()));
       await run(page => interactions(page, engine.name()));
       await run(page => manifestImport(page, engine.name()));
       await run(page => physicalFiles(page, engine.name()));
+      await run(page => physicalSelection(page, engine.name()));
       await run(page => fileNavigation(page, engine.name()));
       await run(page => packetOperations(page, engine.name()));
       await run(page => packetContents(page, engine.name()));
@@ -2787,7 +3074,7 @@ async function check(engine, files, byteLengths) {
 }
 
 (async () => {
-  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'drawer-layout', 'editor-layout', 'navigation', 'packets', 'contents', 'menus-scroll', 'viewer', 'images', 'zip-worker', 'zip-split', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
+  assert.ok(['all', 'large', 'small', 'interaction', 'import', 'physical', 'selection', 'action-layout', 'editor-layout', 'navigation', 'packets', 'contents', 'menus-scroll', 'viewer', 'images', 'zip-worker', 'zip-split', 'real'].includes(scope), `Unknown RSB_TEST_SCOPE: ${scope}`);
   if (scope !== 'real') assert.ok(fs.existsSync(fixture), `Generate the RSB edit fixture first: ${fixture}`);
   const realFiles = [process.env.RSB_REAL_FIRST, process.env.RSB_REAL_SECOND];
   if (scope === 'real') {

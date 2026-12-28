@@ -141,6 +141,19 @@ async function check(engine, browser, url, legacy, spec, sample) {
       await settle(page);
       const [card, doc, status, preview, grid] = await Promise.all([ui.card, ui.doc, ui.status, ui.preview, ui.grid].map(measure));
       near(card.height, width === 390 ? 687 : 792, `${name}: work area height`);
+      if (!legacy) {
+        near(right(card), right(status), name + ': status fits viewport');
+        near(bottom(card), bottom(status), name + ': status anchored to bottom');
+        near(status.y - bottom(doc), 7, name + ': status never covers a field');
+        assert.ok(status.height >= 32 && status.height < 80);
+        assert.equal(status.font, 12);
+        assert.equal(status.weight, 500);
+        assert.equal(status.color, color);
+        near(bottom(preview) - bottom(grid), width === 390 ? 13 : 18, name + ': panel padding');
+        if (checkFullGrid) assert.ok(grid.height >= 380, name + ': compare both lanes');
+        if (width === 1440) assert.ok(bottom(grid) < status.y, name + ': status clear of both previews');
+        return;
+      }
       near(doc.height, card.height - 2, `${name}: status never shrinks the document viewport`);
       near(right(card) - right(status), 15, `${name}: status right inset`);
       near(bottom(card) - bottom(status), 12, `${name}: status bottom inset`);
@@ -154,8 +167,7 @@ async function check(engine, browser, url, legacy, spec, sample) {
         near(bottom(preview), bottom(status), `${name}: status remains inside the preview's visual bottom edge`);
         if (checkFullGrid) near(grid.height, 191, `${name}: two-lane preview retains its own height`);
         assert.ok(bottom(grid) < status.y, `${name}: status does not overlap the hex grid`);
-      } else if (!legacy) {
-        near(bottom(preview) - bottom(grid), 14, `${name}: the narrow card encloses both stacked lanes`);
+
       }
     };
 
@@ -179,12 +191,12 @@ async function check(engine, browser, url, legacy, spec, sample) {
     const [card, busy] = await Promise.all([ui.card, ui.busy].map(measure));
     near(busy.y - card.y, 13, `${name}: busy top inset`);
     near(right(card) - right(busy), 15, `${name}: busy right inset`);
-    near(busy.width, 127, `${name}: busy width`, 4);
-    near(busy.height, 29, `${name}: busy height`);
+    near(busy.width, legacy ? 127 : 157, `${name}: busy width`, 4);
+    near(busy.height, legacy ? 29 : 32, `${name}: busy height`);
     near(busy.radius, 12, `${name}: busy radius`);
     assert.equal(busy.fill, dark ? 'rgb(31, 32, 35)' : 'rgb(255, 255, 255)');
     assert.equal(busy.line, dark ? 'rgb(48, 50, 53)' : 'rgb(221, 223, 226)');
-    assert.equal(busy.font, 8);
+    assert.equal(busy.font, legacy ? 8 : 11);
     assert.equal(busy.weight, 400);
     const spin = await ui.spinner.evaluate(node => {
       const css = getComputedStyle(node);

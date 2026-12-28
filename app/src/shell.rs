@@ -1,6 +1,6 @@
 use lawnforge_handoff::{ToolFile, ToolKind};
 use nsh_core::{
-    element::{LinkedSignal, StyleRefinement, linked_signal},
+    element::{LinkedSignal, linked_signal},
     prelude::*,
 };
 
@@ -9,7 +9,7 @@ use crate::{
     bnk_workspace::Workspace as BnkWorkspace,
     compiled_page, compiled_workspace,
     crypt_page::{CryptWorkspace, crypt_page},
-    home::{dashboard, libraries},
+    home::{Dashboard, dashboard, libraries},
     i18n::{self, I18n},
     navigation::AppRoute,
     newton_page,
@@ -21,8 +21,11 @@ use crate::{
     rsb_patch_page, rsb_patch_workspace,
     settings::{self, Settings},
     smf_page::{self, SmfWorkspace},
-    tool_registry::TOOLS,
-    ui::{Palette, appearance_motion, button, icon_with_stroke, island, label},
+    ui::{
+        Palette, appearance_motion,
+        dialog::{FILES_SHORTCUT, OPEN_SHORTCUT},
+        theme::Accent,
+    },
     wem_page,
     wem_workspace::Workspace as WemWorkspace,
     workspaces::archives::{
@@ -33,7 +36,11 @@ use crate::{
     workspaces::rton::{RtonWorkspace, rton_page},
 };
 
+pub(crate) mod desk;
+mod search;
+mod shortcuts;
 mod sidebar;
+mod topbar;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Shell {
@@ -41,6 +48,10 @@ pub(crate) struct Shell {
     sidebar: LinkedSignal<bool>,
     nav_focus: sidebar::Focus,
     settings: Settings,
+    search: topbar::Popup,
+    shortcuts: topbar::Popup,
+    pub(crate) dashboard: Dashboard,
+    pub(crate) desk: desk::Desk,
     appearance: Signal<Appearance>,
     locale: Signal<&'static str>,
     crypt: CryptWorkspace,
@@ -60,6 +71,17 @@ pub(crate) struct Shell {
 }
 
 impl Shell {
+    fn overlay_open(self) -> bool {
+        self.settings.visible.get()
+            || self.search.visible.get()
+            || self.shortcuts.visible.get()
+            || self.desk.sheet.get().is_some()
+    }
+
+    fn ready(self) -> bool {
+        !untracked(|| self.overlay_open()) && !self.desk.io.busy.get_untracked()
+    }
+
     pub(crate) fn open(self, route: AppRoute) {
         if route != AppRoute::Wem {
             self.wem.pause();
@@ -74,8 +96,9 @@ impl Shell {
                 self.pam.park_stage();
             }
         }
+        self.dashboard.visit(route);
         self.route.set(route);
-        if window().width.0 <= 1200.0 || TOOLS.iter().any(|tool| tool.route == route) {
+        if window().width.0 <= 1200.0 || route.tool().is_some() {
             self.sidebar.set(false);
         }
     }
@@ -106,63 +129,25 @@ impl Shell {
     }
 
     fn open_extracted(self, kind: ToolKind, files: Vec<ToolFile>) {
-        batch(|| match kind {
-            ToolKind::Rsb => {
-                self.open(AppRoute::Rsb);
-                self.rsb.open_extracted(files);
-            }
-            ToolKind::RsbPatch => {
-                self.open(AppRoute::RsbPatch);
-                self.rsb_patch.open_extracted(files);
-            }
-            ToolKind::Smf => {
-                self.open(AppRoute::Smf);
-                self.smf.open_extracted(files);
-            }
-            ToolKind::CryptData => {
-                self.open(AppRoute::CryptData);
-                self.crypt.open_extracted(files);
-            }
-            ToolKind::Wem => {
-                self.open(AppRoute::Wem);
-                self.wem.open_extracted(files);
-            }
-            ToolKind::Bnk => {
-                self.open(AppRoute::Bnk);
-                self.bnk.open_extracted(files);
-            }
-            ToolKind::Newton => {
-                self.open(AppRoute::Newton);
-                self.newton.open_extracted(files);
-            }
-            ToolKind::Particle => {
-                self.open(AppRoute::Particle);
-                self.particle.open_extracted(files);
-            }
-            ToolKind::Reanim => {
-                self.open(AppRoute::Reanim);
-                self.reanim.open_extracted(files);
-            }
-            ToolKind::Pak => {
-                self.open(AppRoute::Pak);
-                self.pak.open_extracted(files);
-            }
-            ToolKind::Dzip => {
-                self.open(AppRoute::Dzip);
-                self.dzip.open_extracted(files);
-            }
-            ToolKind::Rton => {
-                self.open(AppRoute::Rton);
-                self.rton
-                    .open_extracted(files, i18n::RtonI18n::new(self.locale.get_untracked()));
-            }
-            ToolKind::Pam => {
-                self.open(AppRoute::Pam);
-                self.pam.open_extracted(files);
-            }
-            ToolKind::CompiledText => {
-                self.open(AppRoute::CompiledText);
-                self.compiled.open_extracted(files);
+        batch(|| {
+            self.open(kind.into());
+            match kind {
+                ToolKind::Rsb => self.rsb.open_extracted(files),
+                ToolKind::RsbPatch => self.rsb_patch.open_extracted(files),
+                ToolKind::Smf => self.smf.open_extracted(files),
+                ToolKind::CryptData => self.crypt.open_extracted(files),
+                ToolKind::Wem => self.wem.open_extracted(files),
+                ToolKind::Bnk => self.bnk.open_extracted(files),
+                ToolKind::Newton => self.newton.open_extracted(files),
+                ToolKind::Particle => self.particle.open_extracted(files),
+                ToolKind::Reanim => self.reanim.open_extracted(files),
+                ToolKind::Pak => self.pak.open_extracted(files),
+                ToolKind::Dzip => self.dzip.open_extracted(files),
+                ToolKind::Rton => self
+                    .rton
+                    .open_extracted(files, i18n::RtonI18n::new(self.locale.get_untracked())),
+                ToolKind::Pam => self.pam.open_extracted(files),
+                ToolKind::CompiledText => self.compiled.open_extracted(files),
             }
         });
     }
@@ -195,8 +180,8 @@ pub(crate) fn shell() -> impl IntoElement {
     #[cfg(not(target_arch = "wasm32"))]
     preferences::window();
     let language = i18n::initialize();
+    Accent::load();
     let appearance = preferences::appearance();
-    crate::tool_drawer::provide_handle_position();
     let open_in_tool = OpenInTool::new();
     #[cfg(target_arch = "wasm32")]
     let viewport = {
@@ -231,6 +216,10 @@ pub(crate) fn shell() -> impl IntoElement {
         sidebar: linked_signal(move || !compact.get()),
         nav_focus: sidebar::Focus::new(),
         settings: Settings::new(),
+        search: topbar::Popup::new(),
+        shortcuts: topbar::Popup::new(),
+        dashboard: Dashboard::new(),
+        desk: desk::Desk::new(),
         appearance: signal(appearance),
         locale: signal(language),
         crypt: CryptWorkspace::new(),
@@ -246,8 +235,22 @@ pub(crate) fn shell() -> impl IntoElement {
         reanim: ReanimWorkspace::new(),
         smf: SmfWorkspace::new(),
         compiled: compiled_workspace::Workspace::new(),
-        pam: PamWorkspace::new(),
+        pam: PamWorkspace::new(height),
     };
+    search::bind_shortcut(shell);
+    shortcuts::bind(shell);
+    // A tool owns its own Cmd/Ctrl+O and its native picker filters.
+    effect(move || {
+        if matches!(
+            shell.route.get(),
+            AppRoute::Home | AppRoute::About | AppRoute::Libraries
+        ) {
+            on_key(OPEN_SHORTCUT, move |_| shell.browse());
+        }
+    });
+    on_key(FILES_SHORTCUT, move |_| {
+        shell.show_sheet(desk::Sheet::Documents)
+    });
     let theme_ready = appearance_motion::ready(shell.appearance);
     if appearance != Appearance::System {
         // A host appearance change can invalidate reactive component props.
@@ -278,8 +281,7 @@ pub(crate) fn shell() -> impl IntoElement {
         }
     });
     let content_width = computed(move || {
-        // The Dioxus content viewport is edge-to-edge whenever the sidebar
-        // overlays it. Only the floating top bar keeps its 12px margin.
+        // A compact rail overlays full-width content. A docked rail shares the row.
         if compact.get() {
             width.get()
         } else {
@@ -288,7 +290,7 @@ pub(crate) fn shell() -> impl IntoElement {
     });
     let rton_active = computed(move || shell.route.get() == AppRoute::Rton);
     let rton_shortcuts = computed(move || {
-        rton_active.get() && !shell.settings.visible.get() && !(open.get() && compact.get())
+        rton_active.get() && !shell.overlay_open() && !(open.get() && compact.get())
     });
     let compiled_active = computed(move || shell.route.get() == AppRoute::CompiledText);
     let smf_active = computed(move || shell.route.get() == AppRoute::Smf);
@@ -298,8 +300,6 @@ pub(crate) fn shell() -> impl IntoElement {
     let root = appearance_motion::colors(
         view()
             .test_id("lawnforge-shell")
-            // Match the original shell's grayscale text, including macOS,
-            // without changing font weights or native text measurements.
             .font_smoothing(nsh_core::FontSmoothing::Antialiased)
             .flex_1()
             .min_h(px(0.0))
@@ -313,8 +313,7 @@ pub(crate) fn shell() -> impl IntoElement {
         // content, overlays and the draggable handle on this same rail.
         .pb(move || px(if narrow.get() { 7.0 } else { 12.0 }))
         .gap(px(12.0))
-        .child(shell_backdrop(theme_ready))
-        .child(topbar(shell, open, compact, narrow, theme_ready))
+        .child(topbar::bar(shell, open, compact, narrow, theme_ready))
         .child(sidebar::backdrop(shell, open, compact, narrow))
         // Keep the sidebar before workspaces in the desktop's reading and Tab
         // order, but above them in the compact overlay's visual order.
@@ -352,7 +351,7 @@ pub(crate) fn shell() -> impl IntoElement {
                                     AppRoute::Home | AppRoute::Libraries | AppRoute::About
                                 )
                             },
-                            move || tool_backdrop(shell.route, compact, narrow, theme_ready),
+                            move || tool_backdrop(narrow),
                         ))
                         // Changing the route or shell layout never reconstructs a
                         // mounted RTON Editor, which owns the user's undo history.
@@ -361,6 +360,8 @@ pub(crate) fn shell() -> impl IntoElement {
                             rton_active,
                             rton_shortcuts,
                             content_width,
+                            width,
+                            height,
                             shell.locale,
                         ))
                         .child(compiled_page::page(
@@ -381,15 +382,11 @@ pub(crate) fn shell() -> impl IntoElement {
                             shell.particle,
                             particle_active,
                             content_width,
-                            width,
-                            height,
                         ))
                         .child(reanim_page::page(
                             shell.reanim,
                             reanim_active,
                             content_width,
-                            width,
-                            height,
                         ))
                         .child(dynamic(move || {
                             let palette = Palette::current();
@@ -404,23 +401,26 @@ pub(crate) fn shell() -> impl IntoElement {
                                         .into_element()
                                 }
                                 AppRoute::Libraries => {
-                                    libraries(palette, i18n, content_width, viewport_width)
+                                    libraries(shell, palette, i18n, content_width, viewport_width)
                                         .into_element()
                                 }
                                 AppRoute::About => {
-                                    crate::about::page(palette, i18n, content_width).into_element()
+                                    crate::about::page(shell, palette, i18n, content_width)
+                                        .into_element()
                                 }
                                 AppRoute::CryptData => {
                                     crypt_page(shell.crypt, palette, content_width).into_element()
                                 }
                                 AppRoute::Rsb => {
-                                    rsb_page(shell.rsb, palette, content_width).into_element()
+                                    rsb_page(shell.rsb, palette, content_width, height)
+                                        .into_element()
                                 }
                                 AppRoute::RsbPatch => rsb_patch_page::page(
                                     shell.rsb_patch,
                                     palette,
                                     content_width,
                                     viewport_width,
+                                    height,
                                 )
                                 .into_element(),
                                 AppRoute::Pak => {
@@ -441,15 +441,29 @@ pub(crate) fn shell() -> impl IntoElement {
                                     newton_page::page(shell.newton, palette, content_width)
                                         .into_element()
                                 }
-                                AppRoute::Pam => {
-                                    pam_page(shell.pam, palette, content_width, shell.locale.get())
-                                        .into_element()
-                                }
+                                AppRoute::Pam => pam_page(
+                                    shell.pam,
+                                    palette,
+                                    content_width,
+                                    height,
+                                    shell.locale.get(),
+                                )
+                                .into_element(),
                                 _ => view().hidden().into_element(),
                             }
                         })),
                 ),
         )
+        .child(dynamic(move || {
+            shell.desk.sheet.get().map(|page| {
+                desk::overlay(
+                    shell,
+                    page,
+                    Palette::current(),
+                    I18n::new(shell.locale.get()),
+                )
+            })
+        }))
         // The RSB table remounts when its columns change. Keep the viewer and
         // its modal focus scope mounted across that responsive layout change.
         .child(dynamic(move || {
@@ -458,6 +472,22 @@ pub(crate) fn shell() -> impl IntoElement {
             }
             let tab = shell.rsb.active.get()?;
             Some(preview_overlay(tab, Palette::current(), preview_narrow))
+        }))
+        .child(dynamic(move || {
+            shell
+                .search
+                .visible
+                .get()
+                .then(|| search::panel(shell, Palette::current(), I18n::new(shell.locale.get())))
+        }))
+        .child(dynamic(move || {
+            shell.shortcuts.visible.get().then(|| {
+                shortcuts::panel(
+                    shell.shortcuts,
+                    Palette::current(),
+                    I18n::new(shell.locale.get()),
+                )
+            })
         }))
         .child(dynamic(move || {
             shell.settings.visible.get().then(|| {
@@ -473,113 +503,16 @@ pub(crate) fn shell() -> impl IntoElement {
         }))
 }
 
-fn tertiary_wash() -> Rgba {
-    rgba(if dark() { 0x2c3f4f12 } else { 0xebf6ff12 })
-}
-
-// The original .ui-tool-page owns these two lights, independently of the
-// shell background. Clip just the decoration, never a drawer or its handle.
-fn tool_backdrop(
-    route: Signal<AppRoute>,
-    compact: Memo<bool>,
-    narrow: Memo<bool>,
-    theme_ready: Memo<bool>,
-) -> View {
-    let glow = |diameter| {
-        view()
-            .absolute()
-            .size(px(diameter))
-            .rounded_full()
-            .blur(px(70.0))
-    };
+fn tool_backdrop(narrow: Memo<bool>) -> View {
     view()
         .test_id("lawnforge-tool-backdrop")
         .absolute()
         .inset_0()
-        .left(move || {
-            let drawer = matches!(
-                route.get(),
-                AppRoute::Rsb
-                    | AppRoute::RsbPatch
-                    | AppRoute::Pak
-                    | AppRoute::Dzip
-                    | AppRoute::Rton
-                    | AppRoute::Pam
-                    | AppRoute::Bnk
-                    | AppRoute::Newton
-            );
-            px(if drawer && !compact.get() { -12.0 } else { 0.0 })
-        })
         .rounded(move || px(if narrow.get() { 22.0 } else { 28.0 }))
         .overflow_hidden()
         .pointer_events(PointerEvents::None)
         .accessible(false)
-        .child(
-            glow(260.0)
-                .left(percentage(0.12))
-                .top(px(-100.0))
-                .bg(rgba(0x33ccbb17)),
-        )
-        .child(appearance_motion::colors(
-            glow(320.0)
-                .right(percentage(0.04))
-                .bottom(px(-130.0))
-                .bg(tertiary_wash),
-            appearance_motion::BACKGROUND_MS,
-            theme_ready,
-        ))
-}
-
-fn shell_backdrop(theme_ready: Memo<bool>) -> View {
-    let wash = |x, y, radius: f32, color: fn() -> u32| {
-        // NSH's radial primitive reaches the farthest corner. In a square
-        // its 1/√2 stop gives the fixed circular radius used by Dioxus.
-        view()
-            .absolute()
-            .left(percentage(x))
-            .top(percentage(y))
-            .translate_x(px(-radius))
-            .translate_y(px(-radius))
-            .w(px(2.0 * radius))
-            .h(px(2.0 * radius))
-            .bg_radial()
-            .gradient_from(move || rgba(color()))
-            .gradient_to(move || rgba(color() & 0xffff_ff00))
-            .gradient_to_position(percentage(std::f32::consts::FRAC_1_SQRT_2))
-    };
-    let circle = |diameter| {
-        view()
-            .absolute()
-            .size(px(diameter))
-            .rounded_full()
-            .blur(px(4.0))
-    };
-    view()
-        .test_id("lawnforge-backdrop")
-        .absolute()
-        .inset_0()
-        .pointer_events(PointerEvents::None)
-        // Background layers are ordered back to front.
-        .child(wash(0.96, 1.08, 608.0, || {
-            if dark() { 0x2c3f4f12 } else { 0xebf6ff14 }
-        }))
-        .child(wash(0.16, -0.06, 544.0, || {
-            if dark() { 0x33ccbb17 } else { 0x33ccbb1a }
-        }))
-        .child(
-            circle(272.0)
-                .top(px(752.0))
-                .left(percentage(0.10))
-                .bg(rgba(0x33ccbb17)),
-        )
-        .child(appearance_motion::colors(
-            circle(400.0)
-                .top(px(240.0))
-                .right(px(-128.0))
-                .bg(tertiary_wash),
-            appearance_motion::BACKGROUND_MS,
-            theme_ready,
-        ))
+        .bg(|| rgb(Palette::current().background))
 }
 
 fn topbar_height(narrow: bool) -> f32 {
@@ -594,251 +527,12 @@ pub(crate) fn topbar_radius(narrow: bool) -> f32 {
     if narrow { 20.0 } else { 28.0 }
 }
 
-/// The shared drawer extends to the viewport's left margin. Only a
-/// sidebar docked beside the workspaces displaces that margin.
-pub(crate) fn drawer_workspace_origin(viewport_width: f32, content_width: f32) -> [f32; 2] {
+/// Position workspace sheets below the top bar and beside any pinned sidebar.
+pub(crate) fn workspace_origin(viewport_width: f32, content_width: f32) -> [f32; 2] {
     [
         (viewport_width - content_width - 24.0).max(0.0),
         topbar_bottom(viewport_width) + 12.0,
     ]
-}
-
-// Both header actions were IconButtons in the reference; leave the perimeter
-// clear for pointer interaction and show the accent only for visible focus.
-fn topbar_focus(style: StyleRefinement) -> StyleRefinement {
-    style
-        .outline(px(2.0))
-        .outline_color(|| rgb(Palette::current().accent))
-        .outline_offset(px(2.0))
-}
-
-fn topbar(
-    shell: Shell,
-    open: Memo<bool>,
-    compact: Memo<bool>,
-    narrow: Memo<bool>,
-    theme_ready: Memo<bool>,
-) -> View {
-    let focus = shell.nav_focus;
-    let keys = sidebar::overlay_keys();
-    let i18n = move || I18n::new(shell.locale.get());
-    appearance_motion::colors(island(), appearance_motion::CHROME_MS, theme_ready)
-        .test_id("lawnforge-topbar")
-        .rounded(move || px(topbar_radius(narrow.get())))
-        .capture_keys(move || {
-            if open.get() && compact.get() && !shell.settings.visible.get() {
-                keys.clone()
-            } else {
-                KeyCapture::None
-            }
-        })
-        .on_key_down(move |event: &KeyEvent| focus.key(shell, None, event))
-        .h(move || px(topbar_height(narrow.get())))
-        .flex_shrink_0()
-        .px(px(13.0))
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(
-            view()
-                .flex_row()
-                .min_w(px(0.0))
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    button("", move || {
-                        focus.toggle(shell, open.get_untracked(), compact.get_untracked());
-                    })
-                    .label(move || SharedString::from(i18n().t("topbar-toggle-navigation")))
-                    .test_id("lawnforge-nav-toggle")
-                    .group_named("nav-toggle")
-                    .element_ref(&focus.trigger)
-                    .focusable(true)
-                    .accessibility_controls(Some(focus.sidebar))
-                    .accessibility_state(move || AccessibilityState {
-                        expanded: Some(open.get()),
-                        ..Default::default()
-                    })
-                    .w(px(40.0))
-                    .h(px(40.0))
-                    .rounded(px(16.0))
-                    .focus_visible(topbar_focus)
-                    .transition_colors()
-                    .duration(160.0)
-                    .ease_bezier(0.25, 0.1, 0.25, 1.0)
-                    .style_when(reduce_motion, |s| s.transition_none())
-                    .hover(|s| s.bg(|| rgb(Palette::current().control_hover)))
-                    .active(|s| {
-                        s.opacity(1.0)
-                            .bg(|| rgb(if dark() { 0x303235 } else { 0xe2e4e6 }))
-                    })
-                    .child(
-                        view()
-                            .w(px(17.0))
-                            .gap(px(3.0))
-                            .children([17.0, 12.0, 17.0].map(|width| {
-                                view()
-                                    .w(px(width))
-                                    .h(px(1.5))
-                                    .rounded_full()
-                                    .bg(|| rgb(Palette::current().muted))
-                                    .group_hover_named("nav-toggle", |s| {
-                                        s.bg(|| rgb(Palette::current().ink))
-                                    })
-                            })),
-                    ),
-                )
-                .child(
-                    button("", move || shell.open(AppRoute::Home))
-                        .label(move || SharedString::from(i18n().t("app-name")))
-                        .test_id("lawnforge-home")
-                        // On narrow screens the legacy breadcrumb lives one
-                        // more appbar gap past the hidden brand.
-                        .ml(move || px(if narrow.get() { 10.0 } else { 0.0 }))
-                        .child(appearance_motion::colors(
-                            text(move || {
-                                let i18n = i18n();
-                                SharedString::from(if narrow.get() {
-                                    route_label(shell.route.get(), &i18n)
-                                } else {
-                                    i18n.t("app-name")
-                                })
-                            })
-                            .text_size(move || px(if narrow.get() { 12.0 } else { 13.0 }))
-                            .line_height(move || px(if narrow.get() { 16.2 } else { 17.55 }))
-                            .letter_spacing(move || px(if narrow.get() { 0.0 } else { -0.325 }))
-                            .style_with(move |style| {
-                                style.font_weight(FontWeight(if narrow.get() { 600 } else { 700 }))
-                            })
-                            .text_color(|| rgb(Palette::current().ink))
-                            .min_w(px(0.0))
-                            .number_of_lines(1),
-                            appearance_motion::CHROME_MS,
-                            theme_ready,
-                        )),
-                )
-                .child(when(
-                    move || !narrow.get(),
-                    move || {
-                        appearance_motion::colors(
-                            view()
-                                .h(px(24.0))
-                                .w(px(1.0))
-                                .mx(px(3.0))
-                                .bg(|| rgb(Palette::current().border)),
-                            appearance_motion::CHROME_MS,
-                            theme_ready,
-                        )
-                    },
-                ))
-                .child(when(
-                    move || !narrow.get(),
-                    move || {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .min_w(px(0.0))
-                            .child(appearance_motion::colors(
-                                text(move || {
-                                    let section = match shell.route.get() {
-                                        AppRoute::Home => "nav-overview",
-                                        AppRoute::Libraries | AppRoute::About => "nav-developer",
-                                        _ => "nav-workspaces",
-                                    };
-                                    SharedString::from(i18n().t(section))
-                                })
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight(400))
-                                .text_color(|| rgb(Palette::current().muted)),
-                                appearance_motion::CHROME_MS,
-                                theme_ready,
-                            ))
-                            .child(appearance_motion::colors(
-                                label("/", 12.0, 400, 0)
-                                    .text_color(|| rgb(Palette::current().faint)),
-                                appearance_motion::CHROME_MS,
-                                theme_ready,
-                            ))
-                            .child(appearance_motion::colors(
-                                text(move || {
-                                    SharedString::from(route_label(shell.route.get(), &i18n()))
-                                })
-                                .text_size(px(12.0))
-                                .line_height(px(16.2))
-                                .font_weight(FontWeight(600))
-                                .text_color(|| rgb(Palette::current().ink))
-                                .min_w(px(0.0))
-                                .number_of_lines(1),
-                                appearance_motion::CHROME_MS,
-                                theme_ready,
-                            ))
-                    },
-                )),
-        )
-        .child(
-            button("", move || shell.settings.toggle())
-                .label(move || SharedString::from(i18n().t("topbar-open-settings")))
-                .test_id("lawnforge-settings-open")
-                .group_named("settings-trigger")
-                .element_ref(&shell.settings.trigger)
-                .focusable(true)
-                .accessibility_state(move || AccessibilityState {
-                    expanded: Some(shell.settings.visible.get()),
-                    ..Default::default()
-                })
-                .w(px(42.0))
-                .h(px(36.0))
-                .rounded_full()
-                .focus_visible(topbar_focus)
-                .bg(move || {
-                    if shell.settings.visible.get() {
-                        rgb(Palette::current().accent_soft)
-                    } else {
-                        rgba(0)
-                    }
-                })
-                .transition_colors()
-                .duration(160.0)
-                .ease_bezier(0.25, 0.1, 0.25, 1.0)
-                .style_when(reduce_motion, |s| s.transition_none())
-                .active(|s| s.opacity(1.0))
-                .hover(|s| s.bg(|| rgb(Palette::current().accent_soft)))
-                .child(dynamic(move || {
-                    let palette = Palette::current();
-                    let selected = settings::selected_tab_ink(palette);
-                    let gear = |color| icon_with_stroke(settings::GEAR, color, 19.0, 2.0);
-                    view()
-                        .relative()
-                        .size(px(19.0))
-                        .accessibility_elements_hidden(true)
-                        .pointer_events(PointerEvents::None)
-                        .child(
-                            gear(palette.muted)
-                                .opacity(move || {
-                                    if shell.settings.visible.get() {
-                                        0.0_f32
-                                    } else {
-                                        1.0
-                                    }
-                                })
-                                .group_hover_named("settings-trigger", |s| s.opacity(0.0)),
-                        )
-                        .child(
-                            gear(selected)
-                                .absolute()
-                                .inset_0()
-                                .opacity(move || {
-                                    if shell.settings.visible.get() {
-                                        1.0_f32
-                                    } else {
-                                        0.0
-                                    }
-                                })
-                                .group_hover_named("settings-trigger", |s| s.opacity(1.0)),
-                        )
-                })),
-        )
 }
 
 fn route_label(route: AppRoute, i18n: &I18n) -> String {
@@ -846,9 +540,8 @@ fn route_label(route: AppRoute, i18n: &I18n) -> String {
         AppRoute::Home => i18n.t("nav-home"),
         AppRoute::Libraries => i18n.t("nav-libraries"),
         AppRoute::About => i18n.t("nav-about"),
-        _ => TOOLS
-            .iter()
-            .find(|tool| tool.route == route)
+        _ => route
+            .tool()
             .map_or_else(String::new, |tool| tool.label.to_owned()),
     }
 }

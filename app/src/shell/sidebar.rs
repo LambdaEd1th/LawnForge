@@ -7,10 +7,9 @@ use nsh_core::{
 use super::{Shell, available, route_label};
 use crate::{
     i18n::I18n,
-    navigation::AppRoute,
-    settings,
+    navigation::{AppRoute, NavGroup},
     tool_registry::TOOLS,
-    ui::{Palette, animated_presence, appearance_motion, island},
+    ui::{Palette, animated_presence, appearance_motion, floating_surface, icon, icons},
 };
 
 pub(super) const DOCKED_WIDTH: f32 = 256.0;
@@ -18,17 +17,13 @@ const SLIDE_MS: f32 = 420.0;
 const SLIDE_CURVE: [f32; 4] = [0.38, 1.21, 0.22, 1.0];
 const FADE_MS: f32 = 240.0;
 const BACKDROP_MS: f32 = 220.0;
-const LIBRARIES: usize = TOOLS.len() + 1;
-const ABOUT: usize = LIBRARIES + 1;
-const ENTRIES: usize = ABOUT + 1;
+const ENTRIES: usize = TOOLS.len() + 3;
 
 fn route_at(index: usize) -> AppRoute {
-    match index {
-        0 => AppRoute::Home,
-        LIBRARIES => AppRoute::Libraries,
-        ABOUT => AppRoute::About,
-        _ => TOOLS[index - 1].route,
-    }
+    std::iter::once(AppRoute::Home)
+        .chain(NavGroup::all().flat_map(NavGroup::routes))
+        .nth(index)
+        .expect("navigation row")
 }
 
 #[derive(Clone, Copy)]
@@ -103,7 +98,7 @@ impl Focus {
     }
 
     pub(super) fn key(self, shell: Shell, index: Option<usize>, event: &KeyEvent) {
-        if !event.default_prevented || shell.settings.visible.get_untracked() {
+        if !event.default_prevented || untracked(|| shell.overlay_open()) {
             return;
         }
         match event.key.as_str() {
@@ -183,8 +178,7 @@ pub(super) fn backdrop(
         })
         .pointer_events(move || pointer_events(active.get()))
         .accessibility_elements_hidden(move || !active.get())
-        .bg(rgba(0x0d161443))
-        .backdrop_blur(px(3.0))
+        .bg(crate::ui::dialog::scrim())
         .role(AccessibilityRole::Button)
         .label(move || {
             SharedString::from(I18n::new(shell.locale.get()).t("sidebar-close-navigation"))
@@ -250,7 +244,7 @@ pub(super) fn panel(
             }
         }
     });
-    let panel = island()
+    let panel = floating_surface()
         .test_id("lawnforge-sidebar")
         .element_ref(&focus.sidebar)
         .role(AccessibilityRole::Navigation)
@@ -269,17 +263,17 @@ pub(super) fn panel(
         .bind_opacity(&opacity)
         .absolute()
         .z_index(2)
-        .top(px(88.0))
+        .top(move || px(super::topbar_bottom(width.get()) + 12.0))
         .bottom(px(12.0))
         .left(px(12.0))
         .w(move || px(rail_width.get()))
         .min_h(px(0.0))
         .overflow_hidden()
         .px(px(10.0))
-        .pt(px(14.0))
+        .pt(px(11.0))
         .pb(px(11.0))
         .capture_keys(move || {
-            if open.get() && compact.get() && !shell.settings.visible.get() {
+            if open.get() && compact.get() && !shell.overlay_open() {
                 keys.clone()
             } else {
                 KeyCapture::None
@@ -302,56 +296,66 @@ pub(super) fn panel(
                 })
                 .child(
                     view()
-                        .gap(px(20.0))
-                        .child(group(shell, "nav-overview").child(row(shell, open, compact, 0)))
-                        .child(group(shell, "nav-workspaces").children(
-                            (1..=TOOLS.len()).map(|index| row(shell, open, compact, index)),
-                        ))
-                        .child(group(shell, "nav-developer").children(
-                            [LIBRARIES, ABOUT].map(|index| row(shell, open, compact, index)),
-                        )),
+                        .gap(px(10.0))
+                        .child(row(shell, open, compact, 0, AppRoute::Home))
+                        .children({
+                            let mut index = 0;
+                            NavGroup::all().map(move |section| {
+                                group(shell, section).children(section.routes().map(|route| {
+                                    index += 1;
+                                    row(shell, open, compact, index, route)
+                                }))
+                            })
+                        }),
                 ),
         );
     appearance_motion::colors(panel, appearance_motion::CHROME_MS, theme_ready)
 }
 
-fn group(shell: Shell, key: &'static str) -> View {
-    view().gap(px(4.0)).child(
-        chrome_text(
-            move || SharedString::from(I18n::new(shell.locale.get()).t(key).to_uppercase()),
-            11.0,
-            700,
-            || rgb(Palette::current().faint),
-        )
-        .line_height(px(13.0))
-        .letter_spacing(px(1.32))
-        .px(px(12.0))
-        .pb(px(6.0)),
+fn group(shell: Shell, section: NavGroup) -> View {
+    let key = section.key();
+    view().gap(px(1.0)).child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .pl(px(12.0))
+            .pr(px(13.0))
+            .child(view().w(px(11.0)).h(px(5.0)).rounded_full().bg(move || {
+                let p = Palette::current();
+                rgb(match section {
+                    NavGroup::Tools(family) => crate::home::family_colors(family, p).0,
+                    NavGroup::Developer => p.faint,
+                })
+            }))
+            .child(
+                chrome_text(
+                    move || SharedString::from(I18n::new(shell.locale.get()).t(key)),
+                    12.0,
+                    600,
+                    || rgb(Palette::current().muted),
+                )
+                .line_height(px(16.0)),
+            )
+            .child(
+                view()
+                    .h(px(1.0))
+                    .flex_1()
+                    .bg(|| rgb(Palette::current().border)),
+            ),
     )
 }
 
-fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize) -> View {
-    let route = route_at(index);
-    let (slug, glyph, glyph_size, experimental) = match index {
-        0 => ("home", "⌂", 13.0, false),
-        LIBRARIES => ("libraries", "◇", 13.0, false),
-        ABOUT => ("about", "i", 13.0, false),
-        _ => {
-            let tool = TOOLS[index - 1];
-            let size = match route {
-                AppRoute::Pam | AppRoute::Rton => 11.0,
-                AppRoute::CompiledText => 13.0,
-                _ => 12.0,
-            };
-            (tool.slug, tool.nav_glyph, size, tool.experimental)
-        }
-    };
+fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize, route: AppRoute) -> View {
+    let slug = route.slug();
+    let experimental = route.tool().is_some_and(|tool| tool.experimental);
     let focus = shell.nav_focus;
     let active = move || shell.route.get() == route;
+    let tabs = computed(move || shell.tab_count(route));
     let color = move || {
         let palette = Palette::current();
         rgb(if active() {
-            settings::selected_tab_ink(palette)
+            palette.on_soft
         } else {
             palette.muted
         })
@@ -389,14 +393,15 @@ fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize) -> Vie
         .cursor(Cursor::Pointer)
         .flex_row()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .w_full()
-        .h(px(42.0))
+        .h(px(40.0))
         .flex_shrink_0()
-        .rounded(px(12.0))
-        .px(px(10.0))
+        .rounded_full()
+        .pl(px(7.0))
+        .pr(px(13.0))
         .bg(background)
-        .transition()
+        .transition_colors()
         .duration(160.0)
         .ease_bezier(0.25, 0.1, 0.25, 1.0)
         .style_when(reduce_motion, |s| s.transition_none())
@@ -405,7 +410,7 @@ fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize) -> Vie
                 if active() {
                     background()
                 } else {
-                    rgba(0x72918c14)
+                    rgb(Palette::current().control_hover)
                 }
             })
         })
@@ -415,21 +420,26 @@ fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize) -> Vie
                 .outline_color(|| rgb(Palette::current().accent))
                 .outline_offset(px(-2.0))
         })
-        .active(|style| style.scale(0.985))
+        .active(|style| style.opacity(0.82))
+        .child(dynamic(move || {
+            let p = Palette::current();
+            if let Some(tool) = TOOLS.iter().find(|tool| tool.route == route) {
+                crate::home::tool_badge(p, *tool, 28.0).accessibility_elements_hidden(true)
+            } else {
+                view()
+                    .size(px(28.0))
+                    .items_center()
+                    .justify_center()
+                    .child(icon(
+                        icons::route(route),
+                        if active() { p.on_soft } else { p.muted },
+                        19.0,
+                    ))
+                    .accessibility_elements_hidden(true)
+            }
+        }))
         .child(
-            chrome_text(glyph, glyph_size, 700, color)
-                .font_family(if route == AppRoute::Rton {
-                    "monospace"
-                } else {
-                    "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
-                })
-                .w(px(28.0))
-                .flex_shrink_0()
-                .text_center()
-                .accessibility_elements_hidden(true),
-        )
-        .child(
-            chrome_text(title, 12.0, 600, color)
+            chrome_text(title, 14.0, 500, color)
                 .transition_colors()
                 .duration(160.0)
                 .ease_bezier(0.25, 0.1, 0.25, 1.0)
@@ -446,7 +456,27 @@ fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize) -> Vie
                 .flex_1()
                 .number_of_lines(1),
         )
-        .child(experimental.then(exp_badge))
+        .child(when(
+            move || tabs.get() > 0,
+            move || {
+                view()
+                    .test_id(&format!("lawnforge-nav-count-{slug}"))
+                    .min_w(px(23.0))
+                    .h(px(21.0))
+                    .px(px(6.0))
+                    .rounded_full()
+                    .bg(|| rgb(Palette::current().accent_soft))
+                    .items_center()
+                    .justify_center()
+                    .child(chrome_text(
+                        move || SharedString::from(tabs.get().to_string()),
+                        12.0,
+                        650,
+                        || rgb(Palette::current().on_soft),
+                    ))
+            },
+        ))
+        .child(when(move || experimental && tabs.get() == 0, exp_badge))
 }
 
 fn chrome_text<C>(value: C, size: f32, weight: u16, color: impl IntoReactive<AdaptiveColor>) -> Text
@@ -465,15 +495,13 @@ fn exp_badge() -> View {
     view()
         .test_id("lawnforge-nav-experimental")
         .rounded_full()
-        .border_1()
-        .border_color(|| rgb(if dark() { 0x6d5c30 } else { 0xc1b69e }))
-        .bg(|| rgba((Palette::current().warning << 8) | 0x14))
+        .bg(|| rgba((Palette::current().warning << 8) | 0x1e))
         .px(px(5.0))
         .py(px(3.0))
         .flex_shrink_0()
         .child(
-            chrome_text("EXP", 7.0, 850, || rgb(Palette::current().warning))
-                .line_height(px(8.0))
+            chrome_text("EXP", 10.0, 700, || rgb(Palette::current().warning))
+                .line_height(px(12.0))
                 .letter_spacing(px(0.42)),
         )
 }

@@ -24,7 +24,6 @@ function near(actual, expected, tolerance, description) {
 
 async function exercise(page, engine) {
   const id = name => page.getByTestId(name);
-  const button = name => page.getByRole('button', { name, exact: true });
   const nav = id('lawnforge-sidebar');
   const stage = id('pam-stage');
   const input = id('pam-stage-input');
@@ -32,8 +31,6 @@ async function exercise(page, engine) {
   const dimensions = id('pam-export-dimensions');
   const undo = id('pam-undo');
   const redo = id('pam-redo');
-  const handle = id('pam-workspace').getByTestId('tool-drawer-handle');
-  const drawer = id('pam-workspace').getByTestId('tool-drawer-panel');
   const boundary = id('pam-stage-boundary-toggle').and(page.getByRole('switch'))
     .or(id('pam-stage-boundary-toggle').getByRole('switch'));
   const expectBoundary = async (checked, change = false) => {
@@ -77,7 +74,7 @@ async function exercise(page, engine) {
   await page.goto(url);
   await nav.getByRole('button', { name: 'PAM Editor', exact: true }).click();
   await nav.waitFor({ state: 'hidden' });
-  await stage.evaluate((element, [document, filename]) => {
+  await id('pam-empty').evaluate((element, [document, filename]) => {
     const transfer = new DataTransfer();
     transfer.items.add(new File([JSON.stringify(document)], filename, { type: 'application/json' }));
     element.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
@@ -88,15 +85,14 @@ async function exercise(page, engine) {
   await heading(fixture.size).waitFor();
 
   await expectBoundary(true);
-  await handle.click();
-  await drawer.waitFor();
-  await drawer.getByTestId('pam-export-scale').click();
+  await id('pam-render-menu').click();
+  await id('pam-render-scale').click();
   await page.getByRole('option', { name: '2x', exact: true }).click();
   await dims(scaleBy(fixture.size, 2));
-  await handle.click();
-  await drawer.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Escape');
+  await id('pam-render-options').waitFor({ state: 'hidden' });
 
-  // Sidebar collapse and drawer dismissal can precede the browser's final
+  // Sidebar collapse and export dismissal can precede the browser's final
   // physical stage layout; don't derive pointer targets during that reflow.
   await input.evaluate(async element => {
     let previous = '';
@@ -109,7 +105,7 @@ async function exercise(page, engine) {
       if (stable === 3) return;
       previous = current;
     }
-    throw new Error('Stage geometry did not settle after closing the drawer');
+    throw new Error('Stage geometry did not settle after closing export options');
   });
   const [rect, hitRect] = await Promise.all([stage.boundingBox(), input.boundingBox()]);
   assert.ok(rect && hitRect && rect.width > 640, 'measurement uses the wide stage with a visible status bar');
@@ -145,10 +141,7 @@ async function exercise(page, engine) {
   await readCoordinate(cssToCanvas(sub(probe, pan)));
   await heading(fixture.size).waitFor();
   assert.ok(await undo.isDisabled(), 'panning never creates a document edit');
-  await handle.click();
-  await button('重置视图').click();
-  await handle.click();
-  await drawer.waitFor({ state: 'hidden' });
+  await id('pam-stage-fit').click();
   await expectBoundary(true, true);
 
   // The last event lands above the stage. A genuine captured pointer must still
@@ -199,15 +192,14 @@ async function exercise(page, engine) {
   const compact = await stage.boundingBox();
   assert.ok(compact && compact.x >= 0 && compact.width > 350 && compact.x + compact.width <= 390,
     'the docked inspector releases the stage width on compact reflow');
-  await handle.click();
-  const compactDrawer = id('tool-drawer-panel').and(page.locator(':visible'));
-  await compactDrawer.waitFor();
-  await compactDrawer.getByTestId('tool-drawer-close').click();
-  await compactDrawer.waitFor({ state: 'hidden' });
-  assert.deepEqual(await stage.boundingBox(), compact, 'the compact drawer overlays the responsive stage');
+  await id('pam-choose-clip').click();
+  await id('pam-scenes').waitFor();
+  await page.keyboard.press('Escape');
+  await id('pam-scenes').waitFor({ state: 'hidden' });
+  assert.deepEqual(await stage.boundingBox(), compact, 'the clip chooser leaves the stage in place');
 }
 
-async function emptyStage(browser, width, theme, scale) {
+async function launchScreen(browser, width, theme, scale) {
   const page = await browser.newPage({ locale: 'en-US', colorScheme: theme, deviceScaleFactor: scale,
     viewport: { width, height: width < 500 ? 844 : 960 }, reducedMotion: 'reduce' });
   try {
@@ -221,39 +213,25 @@ async function emptyStage(browser, width, theme, scale) {
     await nav.waitFor();
     if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
     await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
-    const stage = id('pam-stage');
-    await stage.getByTestId('pam-empty-checkerboard').waitFor();
-    // Read the Canvas itself, not the composited stage (which also has a
-    // drawer grip, text and shadows). Coordinates are physical pixels.
-    await page.waitForFunction(() => {
-      const host = document.querySelector('[data-testid="pam-empty-checkerboard"]');
-      const c = host instanceof HTMLCanvasElement ? host : host?.querySelector('canvas');
-      return c?.width > 100 && c?.height > 100 && c.getContext('2d').getImageData(2, 2, 1, 1).data[3] === 255;
+    const landing = id('pam-empty');
+    const card = landing.getByTestId('workspace-launch');
+    await card.waitFor();
+    assert.equal(await id('pam-stage').count(), 0, 'no editor canvas before a document is opened');
+    assert.equal(await landing.locator('canvas').count(), 0, 'the empty background has no checkerboard');
+    const appearance = await card.evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.borderTopLeftRadius, style.boxShadow, devicePixelRatio];
     });
-    const { pixels, size, css, stageSize } = await stage.evaluate(el => {
-      const host = el.querySelector('[data-testid="pam-empty-checkerboard"]');
-      const c = host instanceof HTMLCanvasElement ? host : host.querySelector('canvas');
-      const ctx = c.getContext('2d');
-      const bounds = e => [e.getBoundingClientRect().width, e.getBoundingClientRect().height];
-      return { size: [c.width, c.height], css: bounds(c), stageSize: bounds(el),
-        pixels: [[2,2],[9,2],[10,2],[19,2],[20,2],[2,9],[2,10],[12,12],[22,12],
-          [c.width-3, c.height-3]].map(([x,y]) => [x,y,[...ctx.getImageData(x,y,1,1).data]]) };
-    });
-    near(css, stageSize, 1, 'checkerboard fills the stage behind its inset content');
-    near(size, css.map(n => n * scale), 1, 'checkerboard backing store follows the screen scale');
-    const [base, alternate] = theme === 'dark' ? [[24,27,32],[33,35,39]] : [[250,250,250],[244,244,244]];
-    for (const [x,y,rgba] of pixels) {
-      const rgb = ((Math.floor(x/10) + Math.floor(y/10)) % 2) ? alternate : base;
-      assert.deepEqual(rgba, [...rgb, 255], `${theme} ${scale}× checker tile at physical (${x}, ${y})`);
-    }
-    const badge = stage.getByTestId('pam-empty-stage-icon');
-    const load = stage.getByTestId('pam-load-folder');
-    assert.deepEqual(await badge.evaluate(el => [el.offsetWidth, el.offsetHeight, getComputedStyle(el).borderRadius]),
-      [56, 56, '20px']);
+    assert.deepEqual(appearance, ['32px', 'none', scale], 'PAM uses the shared flat launch card at both scales');
+    const badge = landing.getByTestId('pam-empty-stage-icon');
+    const load = landing.getByTestId('pam-load-folder');
+    const art = await badge.boundingBox();
+    near([art.width, art.height], [320, width <= 560 ? 108 : width < 980 ? 148 : 192], 1, 'PAM artwork');
     const primary = await load.evaluate(el => ({ w: el.offsetWidth, h: el.offsetHeight, bg: getComputedStyle(el).backgroundColor }));
-    near([primary.w, primary.h], [93, 42], 1, 'legacy English Load button');
-    assert.equal(primary.bg, 'rgb(80, 211, 197)');
-    assert.equal(await stage.getByTestId('pam-empty-formats').isVisible(), width > 640);
+    assert.ok(primary.w > 240 && primary.h === 52, 'English Open folder action fits both icon and label');
+    assert.equal(await load.getAttribute('aria-label'), 'Open folder');
+    assert.equal(primary.bg, 'rgb(51, 204, 187)');
+    assert.match(await landing.getByTestId('pam-empty-formats').innerText(), /PAM.*JSON.*YAML.*TOML/);
   } finally { await page.close(); }
 }
 
@@ -261,7 +239,7 @@ async function check(engine, options) {
   const browser = await engine.launch(options);
   try {
     for (const [width, theme, scale] of [[390,'light',1],[390,'dark',2],[1440,'dark',1],[1440,'light',2]]) {
-      await emptyStage(browser, width, theme, scale);
+      await launchScreen(browser, width, theme, scale);
     }
     const page = await browser.newPage({
       locale: 'zh-CN', colorScheme: 'dark', viewport: { width: 1440, height: 960 }, deviceScaleFactor: 2,

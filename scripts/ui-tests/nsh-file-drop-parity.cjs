@@ -5,7 +5,7 @@ const { chromium, webkit } = require('playwright');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const tools = [
-  ['PAM Editor', 'pam-stage', 'Drop an animation folder here'],
+  ['PAM Editor', 'pam-empty', 'Drop an animation folder here'],
   ['RTON Editor', 'rton-workspace-card', 'Drop files or folders here'],
   ['RSB Archive', 'rsb-workspace-card', '释放以打开 RSB 归档'],
   ['Crypt-Data', 'crypt-card', '松开以打开原始文件或 .cdat'],
@@ -108,10 +108,10 @@ async function check(engine, width, theme) {
         `${name}: badge is anchored to the top center of the document: ${JSON.stringify(style)}`);
       assert.ok(Math.abs(style.h - 44) <= 1 && style.w <= style.root - 24 && style.radius === '18px',
         `${name}: compact, single-line badge, including on narrow screens: ${JSON.stringify(style)}`);
-      assert.ok(style.pointerTransparent && style.filter.includes('blur(18px)'), `${name}: glass badge cannot intercept a drop`);
-      const rgba = style.bg.match(/[\d.]+/g)?.map(Number);
-      assert.deepEqual(rgba?.slice(0,3), theme === 'dark' ? [24,42,42] : [233,250,248]);
-      assert.ok(Math.abs(rgba[3] - 0.743) < 0.006, 'translucent glass fill');
+      assert.ok(style.pointerTransparent, `${name}: feedback cannot intercept a drop`);
+      assert.equal(style.filter, 'none', `${name}: no backdrop filter on drag feedback`);
+      assert.equal(style.bg, theme === 'dark' ? 'rgb(32, 66, 64)' : 'rgb(224, 247, 245)',
+        `${name}: opaque selected surface`);
       await fileEvent(board, 'dragleave');
       await badge.waitFor({ state: 'hidden' });
     }

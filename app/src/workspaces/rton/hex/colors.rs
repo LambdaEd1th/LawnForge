@@ -1,4 +1,4 @@
-//! Paint rules for the legacy hex and ASCII cells, independent of row reuse.
+//! Choose the same state colors for both lanes, independent of row reuse.
 
 use nsh_core::prelude::{Rgba, rgb, rgba};
 
@@ -23,182 +23,95 @@ pub(super) enum Hit {
 pub(super) struct CellPaint {
     pub(super) fill: Rgba,
     pub(super) ink: Rgba,
-    pub(super) edge: Rgba,
-}
-
-pub(super) fn surface_raised(palette: Palette) -> u32 {
-    if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    }
-}
-
-pub(super) fn strong_border(palette: Palette) -> Rgba {
-    if palette.dark {
-        rgb(0x94a3b8).alpha(0.24)
-    } else {
-        rgb(0x334f4c).alpha(0.20)
-    }
-}
-
-pub(super) fn focus_ring(palette: Palette) -> Rgba {
-    if palette.dark {
-        rgb(0x62e0d3).alpha(0.40)
-    } else {
-        rgb(0x33ccbb).alpha(0.28)
-    }
 }
 
 pub(super) fn cell(
-    palette: Palette,
+    p: Palette,
     lane: Lane,
     highlight: Highlight,
     hit: Hit,
     focused: bool,
     hovered: bool,
+    muted: bool,
 ) -> CellPaint {
-    let hex = lane == Lane::Hex;
-    let transparent = rgba(0);
-    let raised = rgb(surface_raised(palette));
-    let accent = rgb(palette.accent);
-    let accent_ink = rgb(palette.accent_text);
-    let mut paint = CellPaint {
-        fill: transparent,
-        ink: rgb(match (lane, palette.dark) {
-            (Lane::Hex, false) => 0x6d28d9,
-            (Lane::Hex, true) => 0xc4b5fd,
-            (Lane::Ascii, false) => 0xb45309,
-            (Lane::Ascii, true) => 0xfdba74,
-        }),
-        edge: transparent,
+    let solid = |fill, ink| CellPaint {
+        fill: rgb(fill),
+        ink: rgb(ink),
     };
-
-    match highlight {
-        Highlight::None | Highlight::Caret if hovered || highlight == Highlight::Caret => {
-            paint.fill = raised;
-            if hex {
-                paint.edge = strong_border(palette);
-            } else {
-                paint.ink = accent_ink;
-            }
-        }
-        Highlight::Block => {
-            paint.fill = accent.alpha(if hex { 0.20 } else { 0.22 });
-            paint.ink = accent_ink;
-            if hex {
-                paint.edge = accent.alpha(0.50);
-            }
-        }
-        Highlight::RangeCaret => {
-            paint.fill = raised.blend(accent.alpha(if hex { 0.30 } else { 0.34 }));
-            paint.ink = accent_ink;
-            if hex {
-                paint.edge = accent;
-            }
-        }
-        Highlight::None | Highlight::Caret => {}
-    }
-
-    if focused {
-        paint.ink = accent_ink;
-        // The legacy combined block + caret selector outranks :focus.
-        if highlight != Highlight::RangeCaret {
-            paint.fill = rgb(palette.accent_soft);
-            if hex {
-                paint.edge = accent;
-            }
-        }
-    }
-
-    let amber = rgb(0xd9a441);
-    let border_warning = if palette.dark { amber } else { rgb(0xa56900) };
+    // A find operation selects the whole hit. Paint it as one unit even
+    // while focus is in the query field, or the pointer crosses a group.
     match hit {
-        Hit::None => {}
-        Hit::Match => {
-            if highlight != Highlight::RangeCaret {
-                paint.fill = amber.alpha(if hex { 0.22 } else { 0.24 });
-                if hex {
-                    paint.edge = border_warning.alpha(0.46);
-                }
-            }
-            if !hex {
-                paint.ink = rgb(palette.ink);
-            }
+        Hit::Current => return solid(p.accent, Palette::ON_ACCENT),
+        Hit::Match if highlight == Highlight::None => {
+            return solid(p.search_match(), p.ink);
         }
-        Hit::Current => {
-            // NSH keeps the full found range selected. Dioxus only moved its
-            // caret, so the entire current span should still look amber.
-            paint.fill = amber.alpha(if hex { 0.42 } else { 0.46 });
-            paint.ink = rgb(palette.ink);
-            if hex {
-                paint.edge = accent.blend(border_warning.alpha(0.72));
-            }
-        }
+        _ => {}
     }
-    paint
+    match highlight {
+        Highlight::RangeCaret => solid(p.accent, Palette::ON_ACCENT),
+        Highlight::Caret if focused => solid(p.accent, Palette::ON_ACCENT),
+        Highlight::Caret | Highlight::Block => solid(p.accent_soft, p.on_soft),
+        Highlight::None if hovered => solid(p.control_hover, p.ink),
+        Highlight::None => CellPaint {
+            fill: rgba(0),
+            ink: rgb(if muted {
+                p.muted
+            } else if lane == Lane::Hex {
+                p.ink
+            } else {
+                p.on_soft
+            }),
+        },
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const DARK: Palette = Palette {
-        dark: true,
-        background: 0x121314,
-        card: 0x151618,
-        surface: 0x1a1b1d,
-        control: 0x1f2023,
-        control_hover: 0x27292b,
-        ink: 0xeceef0,
-        muted: 0xa5a8ad,
-        faint: 0x8a8e94,
-        border: 0x303235,
-        accent: 0x33ccbb,
-        accent_text: 0x6cf8e6,
-        accent_soft: 0x204240,
-        warning: 0xfbbf24,
-        error: 0xff897d,
-    };
+    use crate::ui::theme::Accent;
 
     #[test]
-    fn hex_caret_keeps_number_ink_until_it_is_focused_or_part_of_a_block() {
-        let caret = cell(DARK, Lane::Hex, Highlight::Caret, Hit::None, false, false);
-        assert_eq!(caret.fill, rgb(DARK.control));
-        assert_eq!(caret.ink, rgb(0xc4b5fd));
-        assert_eq!(caret.edge, strong_border(DARK));
-
-        let focused = cell(DARK, Lane::Hex, Highlight::Caret, Hit::None, true, false);
-        assert_eq!(focused.ink, rgb(DARK.accent_text));
-        assert_eq!(focused.fill, rgb(DARK.accent_soft));
-
-        let block = cell(DARK, Lane::Hex, Highlight::Block, Hit::None, false, true);
-        assert_eq!(block.fill, rgb(DARK.accent).alpha(0.20));
-        assert_eq!(block.ink, rgb(DARK.accent_text));
+    fn focus_disambiguates_the_editable_lane_and_hover_preserves_selection() {
+        let p = Palette::for_accent(Accent::Mint, true);
+        for lane in [Lane::Hex, Lane::Ascii] {
+            let paired = cell(p, lane, Highlight::Caret, Hit::None, false, false, false);
+            assert_eq!(paired.fill, rgb(p.accent_soft));
+            assert_eq!(paired.ink, rgb(p.on_soft));
+            let focused = cell(p, lane, Highlight::Caret, Hit::None, true, true, false);
+            assert_eq!(focused.ink, rgb(Palette::ON_ACCENT));
+            assert_eq!(focused.fill, rgb(p.accent));
+            let block = cell(p, lane, Highlight::Block, Hit::None, false, true, true);
+            assert_eq!(block.fill, paired.fill);
+            assert_eq!(block.ink, paired.ink);
+        }
     }
 
     #[test]
     fn current_search_hit_colors_the_entire_selected_range_in_both_lanes() {
-        let hex = cell(
-            DARK,
-            Lane::Hex,
-            Highlight::RangeCaret,
-            Hit::Current,
-            true,
-            true,
-        );
-        let ascii = cell(
-            DARK,
-            Lane::Ascii,
-            Highlight::Block,
-            Hit::Current,
-            false,
-            true,
-        );
-        assert_eq!(hex.fill, rgb(0xd9a441).alpha(0.42));
-        assert_eq!(ascii.fill, rgb(0xd9a441).alpha(0.46));
-        assert_eq!(hex.ink, rgb(DARK.ink));
-        assert_eq!(ascii.ink, rgb(DARK.ink));
-        assert_eq!(ascii.edge, rgba(0));
+        for seed in Accent::ALL {
+            for dark in [true, false] {
+                let p = Palette::for_accent(seed, dark);
+                for lane in [Lane::Hex, Lane::Ascii] {
+                    let ordinary = cell(p, lane, Highlight::None, Hit::Match, false, false, false);
+                    assert_eq!(ordinary.fill, rgb(p.search_match()));
+                    assert_ne!(ordinary.fill, rgb(p.accent_soft));
+                    let selected = cell(p, lane, Highlight::Block, Hit::Match, false, true, false);
+                    assert_eq!(selected.fill, rgb(p.accent_soft));
+                    for state in [
+                        Highlight::None,
+                        Highlight::Caret,
+                        Highlight::RangeCaret,
+                        Highlight::Block,
+                    ] {
+                        let hit = cell(p, lane, state, Hit::Current, true, true, false);
+                        assert_eq!(hit.fill, rgb(p.accent));
+                        assert_eq!(hit.ink, rgb(Palette::ON_ACCENT));
+                        assert_ne!(hit.fill, ordinary.fill);
+                        assert_ne!(hit.fill, rgb(p.accent_soft));
+                        assert_ne!(hit.fill, rgb(p.warning));
+                    }
+                }
+            }
+        }
     }
 }

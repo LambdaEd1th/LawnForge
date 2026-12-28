@@ -10,7 +10,6 @@ use crate::{
     file_io::{FileIo, Tone},
     open_in_tool::OpenInTool,
     platform::files::{Input, SelectedFile, save_file},
-    tool_drawer::ToolDrawer,
 };
 
 const ACCEPT: &str = ".bnk,application/octet-stream";
@@ -77,13 +76,33 @@ impl Tab {
 #[derive(Clone, Copy)]
 pub(super) struct Workspace {
     pub io: FileIo,
-    pub drawer: ToolDrawer,
     pub tabs: Signal<Vec<Tab>>,
     pub active: Signal<Option<Tab>>,
+    pub show_details: Signal<bool>,
     pub discard: Signal<Option<Tab>>,
     owner: Owner,
     next_id: Signal<u64>,
     handoff: OpenInTool,
+}
+
+impl crate::session::Session for Workspace {
+    fn count(&self) -> usize {
+        self.tabs.with(Vec::len)
+    }
+    fn documents(&self) -> Vec<crate::session::Document> {
+        let workspace = *self;
+        self.tabs.with(|tabs| {
+            crate::session::ordered(tabs, self.active.get().map(|tab| tab.id), move |tab| {
+                let tab = *tab;
+                crate::session::Document::new(
+                    tab.id,
+                    tab.doc.with(|doc| doc.name.clone()),
+                    tab.dirty.get(),
+                    move || workspace.activate(tab),
+                )
+            })
+        })
+    }
 }
 
 impl Workspace {
@@ -96,9 +115,9 @@ impl Workspace {
         });
         Self {
             io: FileIo::new(),
-            drawer: ToolDrawer::new(),
             tabs,
             active: signal(None),
+            show_details: signal(true),
             discard: signal(None),
             owner: Owner::current(),
             next_id: signal(1),
@@ -238,7 +257,6 @@ impl Workspace {
             return;
         }
         if tab.has_changes() {
-            self.drawer.open.set(false);
             self.discard.set(Some(tab));
         } else {
             self.close(tab);

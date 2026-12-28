@@ -8,12 +8,13 @@ use super::{
 
 pub(crate) fn input_field(
     palette: Palette,
-    caption: &'static str,
+    caption: impl Into<String>,
     value: Signal<String>,
     changed: impl Fn() + 'static,
 ) -> Input {
+    let caption = caption.into();
     input()
-        .placeholder(caption)
+        .placeholder(caption.clone())
         .label(caption)
         .value(move || value.get())
         .on_change(move |text: &str| {
@@ -25,12 +26,13 @@ pub(crate) fn input_field(
         .h(px(32.0))
         .min_w(px(0.0))
         .px(px(9.0))
-        .rounded(px(6.0))
+        .rounded(px(11.0))
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.surface))
+        .focus(move |s| s.border_color(rgb(palette.accent_text)))
         .text_color(rgb(palette.ink))
-        .text_size(px(12.0))
+        .text_size(px(13.0))
 }
 
 pub(crate) fn select_field(

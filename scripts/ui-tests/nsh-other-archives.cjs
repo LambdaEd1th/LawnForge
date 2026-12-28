@@ -43,12 +43,10 @@ function controls(page, engine, workspace) {
   const id = name => app.getByTestId(name);
   const button = (name, scope = app) => scope.getByRole('button', { name, exact: true });
   const tab = name => app.getByRole('tab', { name, exact: true });
-  const panel = page.getByTestId('tool-drawer-panel').filter({ visible: true });
-  const handle = id('tool-drawer-handle');
   const inspector = id('archive-inspector');
   const search = id('archive-search').locator('input');
   const status = id('archive-status');
-  const dialog = page.getByTestId('archive-edit-dialog');
+  const dialog = page.getByTestId('archive-edit-dialog').or(id('archive-settings-panel'));
   const blank = id('archive-list-blank');
   const menu = page.getByRole('menu');
   const item = name => menu.getByRole('menuitem', { name, exact: true });
@@ -66,17 +64,6 @@ function controls(page, engine, workspace) {
     await trigger.click();
     await (await pending).setFiles(files);
   };
-  const drawer = async open => {
-    if (open !== await panel.isVisible()) {
-      await (open ? handle : panel.getByTestId('tool-drawer-close')).click();
-    }
-    await panel.waitFor({ state: open ? 'visible' : 'hidden' });
-  };
-  const run = async name => {
-    await drawer(true);
-    await button(name, panel).click();
-    if (await panel.isVisible()) await drawer(false);
-  };
   const download = async (trigger, name) => {
     const pending = page.waitForEvent('download');
     await trigger.click();
@@ -84,12 +71,7 @@ function controls(page, engine, workspace) {
     assert.equal(file.suggestedFilename(), name);
     return readFile(await file.path());
   };
-  const save = async (action, name) => {
-    await drawer(true);
-    const data = await download(button(action, panel), name);
-    await drawer(false);
-    return data;
-  };
+  const save = name => download(id('archive-quick-save'), name);
   const select = async (label, value, scope = dialog) => {
     await scope.getByRole('combobox', { name: label, exact: true }).click();
     await page.getByRole('option', { name: value, exact: true }).click();
@@ -101,16 +83,17 @@ function controls(page, engine, workspace) {
   const capture = async name => {
     if (screenshots) await page.screenshot({ path: resolve(screenshots, `${engine}-${name}.png`) });
   };
-  const expectEmpty = async message => {
-    const opener = id('archive-open-tab');
-    const notice = id('archive-idle-status');
+  const expectEmpty = async () => {
+    const opener = id('archive-open');
     await opener.waitFor();
-    assert.equal(await notice.innerText(), message);
+    assert.equal(await status.count(), 0, 'the initial card has no status bar');
+    assert.equal(await id('archive-idle-status').count(), 0);
     const [add, card] = await Promise.all([opener.boundingBox(), id('archive-workspace-card').boundingBox()]);
-    assert.ok(add && card && add.y + add.height <= card.y, 'the empty archive tab opener sits above the workspace');
+    assert.ok(add && card && add.y >= card.y && add.y + add.height < card.y + card.height, 'the launcher contains the file picker');
+    assert.equal(await id('archive-open-tab').count(), 0);
   };
-  return { page, app, id, button, tab, panel, inspector, search, status, dialog, blank, menu, item, row,
-    enter, route, pick, drawer, run, download, save, select, submit, capture, expectEmpty };
+  return { page, app, id, button, tab, inspector, search, status, dialog, blank, menu, item, row,
+    enter, route, pick, download, save, select, submit, capture, expectEmpty };
 }
 
 async function directoryTree(h, name) {
@@ -123,70 +106,53 @@ async function directoryTree(h, name) {
   await folder.getByRole('button', { name, exact: true }).click();
   await crumb.waitFor();
   assert.equal(await root.getAttribute('aria-expanded'), 'true');
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
 
   // Collapsing and reopening a directory never changes the active path.
   await toggle.click();
   await folder.waitFor({ state: 'hidden' });
   assert.equal(await root.getAttribute('aria-expanded'), 'false');
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
   await crumb.waitFor();
   await toggle.click();
   await folder.waitFor();
   assert.equal(await root.getAttribute('aria-expanded'), 'true');
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
   await crumb.waitFor();
 
   await root.getByRole('button', { name: '归档根目录', exact: true }).click();
   await crumb.waitFor({ state: 'hidden' });
 }
 
-async function drawerLayout(h, kind, { narrow = false, format = true } = {}) {
-  const pak = kind === 'PAK';
-  const actions = h.panel.getByTestId('archive-drawer-actions');
-  const divider = actions.getByTestId('archive-drawer-divider');
-  const pill = actions.getByTestId('archive-drawer-format');
-  await actions.waitFor();
-  await pill.waitFor({ state: format ? 'visible' : 'hidden' });
-  await divider.waitFor({ state: pak && narrow ? 'hidden' : 'visible' });
-  // Sample all boxes in one frame; the enclosing drawer can still be sliding.
-  const [bounds, rule, tree, open, up, extract, add] = await actions.evaluate((element, names) => {
-    const rect = node => node?.getBoundingClientRect().toJSON();
-    const buttons = [...element.querySelectorAll('button, [role="button"]')];
-    return [rect(element), rect(element.querySelector('[data-testid="archive-drawer-divider"]')),
-      ...names.map(name => rect(buttons.find(button => button.getAttribute('aria-label') === name)))];
-  }, [
-    '显示或隐藏目录', `打开 ${kind}`, '返回上级', '提取', '添加文件',
-  ]);
-  assert.ok([bounds, tree, open, up, extract, add].every(Boolean), `${kind} drawer and its opening actions are visible`);
-  const near = (actual, expected, what) => assert.ok(Math.abs(actual - expected) <= 1,
-    `${kind} ${narrow ? 'narrow' : 'wide'} ${what}: got ${actual}, expected ${expected}`);
-  for (const rect of [tree, open, up, extract, add]) {
-    near(rect.height, 36, 'compact button height');
-    assert.ok(rect.width < bounds.width / 2, `${kind} action does not fill the row`);
+async function checkActions(h, kind, narrow = false) {
+  for (const key of ['open-tab', 'quick-check', 'quick-save', 'quick-properties', 'add-files', 'extract']) {
+    const action = h.id('archive-' + key);
+    assert.equal(await action.count(), 1, kind + ' has one ' + key);
+    await action.click({ trial: true });
   }
-  near(tree.y, open.y, 'tree and open share one row');
-  near(tree.y, up.y, 'up stays in the opening row');
-  near(open.x - tree.x - tree.width, 8, 'gap before open');
-  near(up.x - open.x - open.width, 8, 'gap before up');
-  near(extract.y - tree.y, 44, 'extract wraps to the next row');
-  if (pak && narrow) {
-    near(extract.y, add.y, 'without a divider, add shares the extract row');
-  } else {
-    assert.ok(rule, `${kind} divider is visible`);
-    near(rule.width, bounds.width, 'divider spans the action group');
-    near(rule.y - extract.y - extract.height, 8, 'gap above divider');
-    near(add.y - rule.y - rule.height, 8, 'gap below divider');
+  assert.equal(await h.id('archive-create-folder').count(), kind === 'PAK' ? 1 : 0);
+  for (const key of ['folders', 'details']) {
+    const toggle = h.id('archive-toggle-' + key);
+    if (narrow) assert.equal(await toggle.count(), 0);
+    else assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  }
+  if (narrow) {
+    for (const [key, pane] of [['folders', 'directories'], ['properties', 'inspector'], ['entries', 'file-table']]) {
+      await h.id('archive-show-' + key).click();
+      await h.id('archive-' + pane).waitFor();
+    }
   }
 }
 
-async function workspaceLayout(h, kind, { widths = [], tree = true, inspector = true, summary = [4, 1] } = {}) {
+async function workspaceLayout(h, kind, { widths = [], tree = true, inspector = true } = {}) {
   const grid = h.id('archive-browser-grid');
   await grid.waitFor();
   await h.id('archive-file-table').waitFor();
   await h.id('archive-directories').waitFor({ state: tree ? 'visible' : 'hidden' });
   await h.inspector.waitFor({ state: inspector ? 'visible' : 'hidden' });
-  await h.id('archive-summary').waitFor({ state: summary[0] ? 'visible' : 'hidden' });
+  await h.id('archive-summary').waitFor();
   if (widths[0] != null) {
-    // Docking animates the available width as well as translating the drawer.
-    // A spring can cross its destination before it actually settles.
+    // Wait for the workspace width to settle after resizing.
     await h.page.waitForFunction(expected => {
       const node = document.querySelector('[data-testid="archive-browser-grid"]');
       if (!node) return false;
@@ -197,11 +163,11 @@ async function workspaceLayout(h, kind, { widths = [], tree = true, inspector = 
       return node.archiveTestFrame.frames >= 3;
     }, widths[0]);
   }
-  const [outer, directory, fileTable, properties, cards] = await h.id('archive-workspace-card').evaluate(card => {
+  const [outer, directory, fileTable, properties, summary] = await h.id('archive-workspace-card').evaluate(card => {
     const rect = node => node?.getBoundingClientRect().toJSON();
     const box = id => rect(card.querySelector(`[data-testid="${id}"]`));
     return [box('archive-browser-grid'), box('archive-directories'), box('archive-file-table'),
-      box('archive-inspector'), [...card.querySelectorAll('[data-testid="archive-summary-card"]')].map(rect)];
+      box('archive-inspector'), box('archive-summary')];
   });
   const near = (actual, expected, name) => assert.ok(Math.abs(actual - expected) <= 2,
     `${kind} ${name}: got ${actual}, expected ${expected}`);
@@ -211,27 +177,108 @@ async function workspaceLayout(h, kind, { widths = [], tree = true, inspector = 
   const panes = [directory, fileTable, properties].filter(Boolean);
   for (const [index, pane] of panes.entries()) {
     near(pane.y, outer.y, 'panes form one row');
-    if (index) near(pane.x - (panes[index - 1].x + panes[index - 1].width), 9, 'pane gap');
+    if (index) near(pane.x - (panes[index - 1].x + panes[index - 1].width), 12, 'pane divider');
   }
-  assert.equal(cards.length, summary[0], `${kind} summary card count`);
-  assert.equal(new Set(cards.map(card => Math.round(card.y))).size, summary[1], `${kind} summary row count`);
-  for (const card of cards) near(card.height, kind === 'PAK' ? 54 : 52, 'summary card height');
+  near(summary.width, outer.width, 'archive commands span the full board');
+  near(summary.height, tree ? 68 : 62, 'document header adapts to available width');
+  near(outer.y - summary.bottom, tree ? 9 : 60, 'compact pane switcher space');
+  if (tree && inspector) {
+    assert.ok(directory.width >= 174 && properties.width >= 238 && fileTable.width >= 316);
+    near(properties.x + properties.width, outer.x + outer.width, 'last pane ends inside the frame');
+  }
+}
+
+async function renameSearchResult(h, from, to) {
+  await h.search.fill(from);
+  await h.row(from).click({ button: 'right' });
+  await h.item('重命名').click();
+  await h.dialog.getByRole('textbox', { name: '新名称', exact: true }).fill(to);
+  await h.submit();
+  await h.row(to).waitFor();
+  assert.equal(await h.search.inputValue(), '');
+  assert.equal(await h.row(to).getAttribute('aria-selected'), 'true');
+}
+
+async function pakSelection(h) {
+  assert.equal(await h.id('archive-grid-mode').or(h.id('archive-list-mode')).count(), 0);
+  const master = h.id('archive-select-all');
+  const folder = h.row('assets', true);
+  const check = folder.getByTestId('archive-row-check');
+  assert.equal(await check.getAttribute('aria-label'), '选择 assets');
+  await check.press('Enter');
+  assert.equal(await check.getAttribute('aria-checked'), 'true');
+  assert.equal(await master.getAttribute('aria-checked'), 'mixed');
+  await check.press('Space');
+  assert.equal(await master.getAttribute('aria-checked'), 'false');
+  await folder.press('Enter');
+  await h.row('config.txt').waitFor();
+  await h.id('archive-breadcrumb').getByRole('button', { name: 'sample.pak' }).click();
+
+  await h.search.fill('.');
+  await h.row('config.txt').click();
+  await h.row('sample.rton').click({ modifiers: ['Shift'] });
+  assert.equal(await master.getAttribute('aria-checked'), 'true');
+  await h.row('sample.rton').click({ modifiers: ['ControlOrMeta'] });
+  await h.id('archive-selection-count').getByText('已选 2 项').waitFor();
+  await h.row('config.txt').click({ button: 'right' });
+  assert.ok(await h.item('重命名').isDisabled());
+  assert.ok(await h.item('打开').isDisabled());
+  const files = zipEntries(await h.download(h.item('提取'), 'sample-extracted.zip'));
+  assert.deepEqual([...files], [
+    ['assets/config.txt', Buffer.from('original config')],
+    ['assets_extra/keep.txt', Buffer.from('separate directory')],
+  ]);
+  await h.id('archive-delete-selected').click();
+  await h.dialog.getByText(/所选的 2 项/).waitFor();
+  await h.submit('取消');
+  await h.id('archive-multi-inspector').waitFor();
+  await h.row('keep.txt').press('Control+a');
+  assert.equal(await master.getAttribute('aria-checked'), 'true');
+  await h.row('keep.txt').press('Escape');
+  assert.equal(await master.getAttribute('aria-checked'), 'false');
+  await h.id('archive-clear-search').click();
+  assert.equal(await h.search.inputValue(), '');
+
+  // Save and reopen a copy to verify a filtered, non-contiguous deletion.
+  await h.pick(h.id('archive-open-tab'), payload('batch.pak', await readFile(path('sample.pak'))));
+  await h.tab('batch.pak').waitFor();
+  await renameSearchResult(h, 'config.txt', 'draft.txt');
+  const renamed = zipEntries(await h.download(h.id('archive-extract'), 'batch-extracted.zip'));
+  assert.deepEqual([...renamed.keys()], ['assets/draft.txt']);
+  await h.search.fill('.txt');
+  await h.row('keep.txt').waitFor();
+  await master.click();
+  await h.id('archive-delete-selected').click();
+  await h.submit('删除');
+  const saved = await h.save('batch.pak');
+  await h.button('关闭 batch.pak').click();
+  await h.pick(h.id('archive-open-tab'), payload('saved.pak', saved));
+  await h.tab('saved.pak').waitFor();
+  assert.deepEqual([...zipEntries(await h.download(h.id('archive-extract'), 'saved-extracted.zip')).keys()],
+    ['assets/sample.rton']);
+  await h.button('关闭 saved.pak').click();
 }
 
 async function pak(page, h) {
   await h.route('PAK Archive');
   await h.id('archive-open').waitFor();
-  await h.expectEmpty('打开或拖入一个 PAK 归档');
+  await h.expectEmpty();
   await h.capture('pak-empty');
-  await h.pick(h.id('archive-open-tab'), [path('sample.pak')]);
+  await h.pick(h.id('archive-open'), [path('sample.pak')]);
   await h.tab('sample.pak').waitFor();
-  await workspaceLayout(h, 'PAK', { widths: [1370, 203, 884, 265] });
-  await h.run('校验归档');
+  await pakSelection(h);
+  const largest = h.id('archive-largest-file');
+  await largest.first().getByText('sample.rton', { exact: true }).waitFor();
+  assert.equal(await largest.count(), 3, 'only real files appear in the size breakdown');
+  await largest.first().press('Enter');
+  await h.inspector.getByText('assets/sample.rton', { exact: true }).waitFor();
+  await h.row('config.txt').waitFor();
+  await h.id('archive-breadcrumb').getByRole('button', { name: 'sample.pak', exact: true }).click();
+  await workspaceLayout(h, 'PAK', { widths: [1396, 251, 786, 335] });
+  await h.id('archive-quick-check').click();
   await h.status.getByText('sample.pak 已通过结构与元数据校验', { exact: true }).waitFor();
-  await h.drawer(true);
-  await drawerLayout(h, 'PAK');
-  await workspaceLayout(h, 'PAK', { widths: [1046, 170, 648, 210] });
-  const treeToggle = h.button('显示或隐藏目录', h.panel);
+  await checkActions(h, 'PAK');
+  const treeToggle = h.id('archive-toggle-folders');
   assert.equal(await treeToggle.getAttribute('aria-pressed'), 'true');
   await treeToggle.click();
   await h.id('archive-native-tree').waitFor({ state: 'hidden' });
@@ -239,16 +286,19 @@ async function pak(page, h) {
   await treeToggle.click();
   await h.id('archive-native-tree').waitFor();
   assert.equal(await treeToggle.getAttribute('aria-pressed'), 'true');
-  await h.drawer(false);
+  const details = h.id('archive-toggle-details');
+  await details.click();
+  await h.inspector.waitFor({ state: 'hidden' });
+  assert.equal(await details.getAttribute('aria-pressed'), 'false');
+  await details.click();
+  await h.inspector.waitFor();
   await page.setViewportSize({ width: 980, height: 844 });
   await page.waitForFunction(() => Math.abs(document.querySelector('[data-testid="pak-workspace"]').getBoundingClientRect().width - 980) <= 1);
-  await workspaceLayout(h, 'PAK', { inspector: false, summary: [4, 2] });
+  await workspaceLayout(h, 'PAK', {});
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.querySelector('[data-testid="pak-workspace"]').getBoundingClientRect().width <= 390);
-  await workspaceLayout(h, 'PAK', { widths: [368, null, 368], tree: false, inspector: false, summary: [0, 0] });
-  await h.drawer(true);
-  await drawerLayout(h, 'PAK', { narrow: true, format: false });
-  await h.drawer(false);
+  await workspaceLayout(h, 'PAK', { widths: [386,null,386], tree:false, inspector:false });
+  await checkActions(h, 'PAK', true);
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.waitForFunction(() => document.querySelector('[data-testid="pak-workspace"]').getBoundingClientRect().width > 800);
   await directoryTree(h, 'assets');
@@ -267,12 +317,10 @@ async function pak(page, h) {
   await h.dialog.getByRole('textbox', { name: '新名称', exact: true }).fill('renamed.txt');
   await h.submit();
   await h.row('renamed.txt').waitFor();
-  // Without reselecting the renamed entry, toolbar Extract must not fall back
-  // to the whole archive, and the inspector must still target the same file.
-  await h.drawer(true);
-  const renamed = zipEntries(await h.download(h.button('提取', h.panel), 'sample-extracted.zip'));
+  // Renaming keeps the selection and the summary extracts just that entry.
+  assert.equal(await h.button('提取', h.inspector).count(), 0, 'one visible extraction action');
+  const renamed = zipEntries(await h.download(h.id('archive-extract'), 'sample-extracted.zip'));
   assert.deepEqual([...renamed], [['assets/renamed.txt', Buffer.from('original config')]]);
-  await h.drawer(false);
   await h.inspector.getByText('assets/renamed.txt', { exact: true }).waitFor();
   await h.pick(h.button('替换', h.inspector), payload('replacement.txt', changed));
   await h.status.getByText('已使用 replacement.txt 替换条目 · 尚未保存', { exact: true }).waitFor();
@@ -282,23 +330,28 @@ async function pak(page, h) {
   const rton = page.getByTestId('rton-workspace');
   await rton.getByTestId('rton-hex').waitFor();
   await selectRtonMode(page, 'json');
-  await rton.getByTestId('tool-drawer-handle').click();
-  const json = await h.download(rton.getByTestId('rton-save'), 'sample.json');
+  const json = await h.download(rton.getByTestId('rton-quick-save'), 'sample.json');
   assert.deepEqual(JSON.parse(json.toString()), { test: 'PAK → RTON', value: 42 });
   await h.route('PAK Archive');
   await h.id('archive-breadcrumb').getByText('assets', { exact: true }).waitFor();
   await h.row('renamed.txt').click();
-  assert.deepEqual(zipEntries(await h.download(h.button('提取', h.inspector), 'sample-extracted.zip'))
+  assert.deepEqual(zipEntries(await h.download(h.id('archive-extract'), 'sample-extracted.zip'))
     .get('assets/renamed.txt'), changed);
   await h.button('关闭 sample.pak').click();
   await h.dialog.getByText(/包含尚未保存/).waitFor();
   await h.submit('取消');
 
-  await h.run('归档属性');
+  await h.id('archive-quick-properties').click();
   await h.select('输出格式', 'PC XOR · zlib');
-  await h.select('压缩级别', '最佳');
+  const levels = h.dialog.getByRole('group', { name: '压缩级别' });
+  const best = levels.getByRole('button', { name: '最佳', exact: true });
+  await best.click();
+  assert.equal(await best.getAttribute('aria-pressed'), 'true');
+  assert.equal(await levels.locator('[aria-pressed=true]').count(), 1);
+  const paths = h.dialog.getByRole('group', { name: '路径分隔符' });
+  assert.equal(await paths.getByRole('button').count(), 3);
+  assert.equal(await paths.locator('[aria-pressed=true]').count(), 1);
   await h.submit();
-  await h.drawer(true);
   await page.evaluate(message => {
     const create = URL.createObjectURL;
     URL.createObjectURL = () => {
@@ -306,21 +359,21 @@ async function pak(page, h) {
       throw message;
     };
   }, privateSaveError);
-  await h.button('另存为', h.panel).click();
+  await h.id('archive-quick-save').click();
   await h.status.getByRole('alert').getByText(`保存失败：${privateSaveError}`, { exact: true }).waitFor();
   await h.id('archive-dirty-tab').waitFor();
-  const bytes = await h.save('另存为', 'sample.pak');
+  const bytes = await h.save('sample.pak');
   await h.pick(h.id('archive-open-tab'), payload('roundtrip.pak', bytes));
   await h.tab('roundtrip.pak').waitFor();
   await h.inspector.getByText('PC XOR · zlib', { exact: true }).first().waitFor();
   await h.enter('assets');
   await h.row('renamed.txt').click();
-  assert.deepEqual(zipEntries(await h.download(h.button('提取', h.inspector), 'roundtrip-extracted.zip'))
+  assert.deepEqual(zipEntries(await h.download(h.id('archive-extract'), 'roundtrip-extracted.zip'))
     .get('assets/renamed.txt'), changed);
 
   await h.pick(h.id('archive-open-tab'), [path('tvsample.zip')]);
   await h.tab('tvsample.zip').waitFor();
-  await h.run('归档属性');
+  await h.id('archive-quick-properties').click();
   await h.select('输出格式', 'Plain · Raw');
   await h.submit('应用', false);
   await h.dialog.getByRole('alert').filter({ hasText: /无法无损转换/ }).waitFor();
@@ -345,7 +398,7 @@ async function pak(page, h) {
   await h.submit('创建');
   await h.row('sub-dir', true).waitFor();
   await h.id('archive-breadcrumb').getByRole('button', { name: 'tvsample.zip', exact: true }).click();
-  const zip = await h.save('另存为', 'tvsample.zip');
+  const zip = await h.save('tvsample.zip');
   assert.ok(zip.includes(Buffer.from('keep the archive comment')));
   assert.ok(zip.includes(Buffer.from('keep this entry comment')));
   assert.equal(zipEntries(zip).get('stored.txt').toString(), 'TV metadata');
@@ -360,79 +413,98 @@ async function pak(page, h) {
 
 async function dzip(page, h) {
   await h.route('DZip Archive');
-  await h.expectEmpty('打开、拖入或新建一个 DZip 归档');
+  await h.expectEmpty();
   await h.capture('dzip-empty');
   await h.pick(h.id('archive-open'), [path('split.dz')]);
   await h.id('archive-volume-warning').waitFor();
   await h.enter('scene');
   await h.row('extra.txt').click();
-  await h.button('提取', h.inspector).click();
+  await h.id('archive-extract').click();
   await h.status.getByRole('alert').waitFor();
   await h.button('关闭 split.dz').click();
 
   await h.pick(h.id('archive-open'), [path('split.001'), path('split.dz')]);
   await h.tab('split.dz').waitFor();
   assert.equal(await h.id('archive-volume-warning').count(), 0);
-  await workspaceLayout(h, 'DZip', { widths: [1374, 218, 860, 278] });
-  await h.run('检查归档');
+  await workspaceLayout(h, 'DZip', { widths: [1396, 251, 786, 335] });
+  const volumes = h.id('archive-volume-filter');
+  await volumes.first().waitFor();
+  assert.equal(await volumes.count(), 2, 'the size breakdown covers both volumes');
+  await volumes.filter({ hasText: 'Volume 0' }).click();
+  await h.id('archive-scope').getByText('Volume 0', { exact: true }).waitFor();
+  assert.equal(await h.row('extra.txt').count(), 0, 'the main volume hides auxiliary entries');
+  await h.id('archive-scope').getByRole('combobox').click();
+  await page.getByRole('option', { name: 'Volume 1', exact:true }).click();
+  await h.row('extra.txt').click();
+  const volume = zipEntries(await h.download(h.id('archive-extract'), 'dzip-extracted.zip'));
+  assert.deepEqual([...volume.keys()], ['scene/extra.txt']);
+  assert.equal(volume.get('scene/extra.txt').toString(), 'auxiliary volume');
+  await h.id('archive-breadcrumb').getByRole('button', { name: 'split.dz', exact:true }).click();
+  await h.id('archive-quick-check').click();
   await h.status.getByText('split.dz 已通过路径、分卷和编辑状态检查', { exact: true }).waitFor();
-  await h.drawer(true);
-  await drawerLayout(h, 'DZip');
-  await workspaceLayout(h, 'DZip', { widths: [1050, 218, 536, 278] });
-  await h.drawer(false);
+  await checkActions(h, 'DZip');
   await directoryTree(h, 'scene');
   await h.enter('scene');
   await h.capture('dzip-loaded');
+  const checks = h.id('archive-row-check');
+  await h.row('extra.txt').getByTestId('archive-row-check').click();
+  await h.id('archive-grid-mode').click();
+  await h.row('local.txt').getByTestId('archive-row-check').click();
+  await h.id('archive-list-mode').click();
+  assert.deepEqual(await checks.evaluateAll(rows => rows.map(row => row.getAttribute('aria-checked'))),
+    ['true', 'true']);
+  const selected = zipEntries(await h.download(h.id('archive-extract'), 'dzip-extracted.zip'));
+  assert.deepEqual([...selected.keys()].sort(), ['scene/extra.txt', 'scene/local.txt']);
+  assert.equal(selected.get('scene/local.txt').toString(), 'base volume');
+  assert.equal(selected.get('scene/extra.txt').toString(), 'auxiliary volume');
+  await h.id('archive-clear-selection').click();
+  assert.equal(await h.id('archive-select-all').getAttribute('aria-checked'), 'false');
   await h.row('extra.txt').click();
-  assert.equal(zipEntries(await h.download(h.button('提取', h.inspector), 'dzip-extracted.zip'))
+  assert.equal(zipEntries(await h.download(h.id('archive-extract'), 'dzip-extracted.zip'))
     .get('scene/extra.txt').toString(), 'auxiliary volume');
   await h.pick(h.button('替换', h.inspector), payload('replacement.txt', changed));
   await h.select('压缩算法', 'Copy', h.inspector);
   await h.select('分卷', 'Volume 0', h.inspector);
 
-  await h.run('归档设置');
+  await h.id('archive-quick-properties').click();
   await h.dialog.getByRole('textbox', { name: '归档文件名', exact: true }).fill('roundtrip.dzip');
   await h.select('数据对齐', '512 B');
   await h.select('新增文件默认算法', 'LZMA');
+  const shared = h.dialog.getByRole('switch', { name: 'DZ Common Buffer' });
+  const initial = await shared.getAttribute('aria-checked');
+  await shared.click();
+  assert.equal(await shared.getAttribute('aria-checked'), String(initial !== 'true'));
+  await shared.press('Space');
+  assert.equal(await shared.getAttribute('aria-checked'), initial);
   await h.submit();
-  await h.drawer(true);
-  await h.pick(h.button('添加文件', h.panel), payload('added.txt', 'fresh LZMA entry'));
-  await h.drawer(false);
+  await h.pick(h.id('archive-add-files'), payload('added.txt', 'fresh LZMA entry'));
   await h.row('added.txt').waitFor();
-  const group = zipEntries(await h.save('保存', 'roundtrip-volumes.zip'));
+  const group = zipEntries(await h.save('roundtrip-volumes.zip'));
   assert.deepEqual([...group.keys()], ['roundtrip.dzip', 'roundtrip.001']);
   await h.button('关闭 roundtrip.dzip').click();
   await h.pick(h.id('archive-open'), [...group].map(([name, bytes]) => payload(name, bytes)));
   await h.tab('roundtrip.dzip').waitFor();
   await h.row('scene', true).click();
-  const checked = zipEntries(await h.download(h.button('提取', h.inspector), 'dzip-extracted.zip'));
+  const checked = zipEntries(await h.download(h.id('archive-extract'), 'dzip-extracted.zip'));
   assert.deepEqual(checked.get('scene/extra.txt'), changed);
   assert.equal(checked.get('scene/local.txt').toString(), 'base volume');
   assert.equal(checked.get('scene/added.txt').toString(), 'fresh LZMA entry');
   await page.setViewportSize({ width: 1100, height: 844 });
   await page.waitForFunction(() => Math.abs(document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width - 1100) <= 1);
-  await workspaceLayout(h, 'DZip', { widths: [null, 188, null, 240] });
+  await workspaceLayout(h, 'DZip', {});
   await page.setViewportSize({ width: 860, height: 844 });
   await page.waitForFunction(() => Math.abs(document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width - 860) <= 1);
-  await workspaceLayout(h, 'DZip', { tree: false, inspector: false, summary: [4, 2] });
+  await workspaceLayout(h, 'DZip', {});
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.querySelector('[data-testid="dzip-workspace"]').getBoundingClientRect().width <= 390);
-  await workspaceLayout(h, 'DZip', { widths: [370, null, 370], tree: false, inspector: false, summary: [2, 2] });
+  await workspaceLayout(h, 'DZip', { widths: [386,null,386], tree:false, inspector:false });
   await h.capture('dzip-narrow');
-  await h.drawer(true);
-  await drawerLayout(h, 'DZip', { narrow: true, format: false });
-  await h.drawer(false);
+  await checkActions(h, 'DZip', true);
   await h.button('关闭 roundtrip.dzip').click();
-  await h.drawer(true);
-  // A modal first focuses its close button on the next render. After that
-  // the two enabled actions on an empty DZip are Open and New Archive.
-  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'tool-drawer-close');
+  await h.id('archive-open').focus();
   await page.keyboard.press('Tab');
-  assert.ok(await h.button('打开 DZip', h.panel).evaluate(el => document.activeElement === el));
-  await page.keyboard.press('Tab');
-  assert.ok(await h.button('新建归档', h.panel).evaluate(el => document.activeElement === el));
+  assert.ok(await h.id('archive-new').evaluate(el => document.activeElement === el));
   await page.keyboard.press('Enter');
-  await h.panel.waitFor({ state: 'hidden' });
   await h.tab('archive.dz').waitFor();
   await h.blank.getByText('此目录为空', { exact: true }).waitFor();
   await h.blank.click({ button: 'right' });
@@ -442,17 +514,48 @@ async function dzip(page, h) {
   assert.equal(await h.item('新建文件夹').count(), 0);
   await page.keyboard.press('Escape');
   await h.menu.waitFor({ state: 'hidden' });
-  await h.drawer(true);
-  await h.pick(h.button('添加文件', h.panel), payload('small.txt', 'new DZip archive'));
-  await h.drawer(false);
+  await h.pick(h.id('archive-add-files'), [
+    payload('a.bin', 'remove'), payload('before.txt', 'new DZip archive'), payload('z.bin', 'remove'),
+  ]);
+  await h.row('before.txt').waitFor();
+  await renameSearchResult(h, 'before.txt', 'small.txt');
+  const one = zipEntries(await h.download(h.id('archive-extract'), 'dzip-extracted.zip'));
+  assert.deepEqual([...one.keys()], ['small.txt']);
+  await h.id('archive-clear-selection').click();
+  await h.row('a.bin').getByTestId('archive-row-check').click();
+  await h.row('z.bin').getByTestId('archive-row-check').click();
+  await h.row('a.bin').click({ button: 'right' });
+  await h.item('删除').click();
+  await h.dialog.getByText(/所选的 2 项/).waitFor();
+  await h.submit('删除');
   await h.row('small.txt').waitFor();
+  assert.equal(await h.id('archive-file-row').count(), 1);
+
+  // The DZip list initially exposes at most 300 rows. Select all matches
+  // beyond that limit while preserving the one unrelated entry.
+  const many = Array.from({ length: 301 }, (_, i) => payload(`bulk-${1000 + i}.bin`, String(i)));
+  await h.pick(h.id('archive-add-files'), many);
+  await h.row('bulk-1000.bin').waitFor();
+  await h.search.fill('bulk-');
+  await h.id('archive-select-all').click();
+  const bulk = zipEntries(await h.download(h.id('archive-extract'), 'dzip-extracted.zip'));
+  assert.equal(bulk.size, many.length);
+  assert.equal(bulk.get('bulk-1300.bin').toString(), '300');
+  assert.ok(!bulk.has('small.txt'));
+  await h.row('bulk-1000.bin').click({ button: 'right' });
+  await h.item('删除').click();
+  await h.dialog.getByText(/所选的 301 项/).waitFor();
+  await h.submit('删除');
+  await h.search.fill('');
+  await h.row('small.txt').waitFor();
+  assert.equal(await h.id('archive-file-row').count(), 1);
   await h.search.fill('wrong-name');
   await h.blank.getByText('没有匹配项', { exact: true }).waitFor();
   await h.blank.click({ button: 'right' });
   const archive = zipEntries(await h.download(h.item('提取'), 'dzip-extracted.zip'));
   assert.equal(archive.get('small.txt').toString(), 'new DZip archive');
   await h.search.fill('');
-  const single = await h.save('保存', 'archive.dz');
+  const single = await h.save('archive.dz');
   assert.equal(single.subarray(0, 4).toString(), 'DTRZ');
 }
 
@@ -479,14 +582,16 @@ async function archiveLogs(page) {
     '[DZIP] [INFO] [ARCHIVE] Create: succeeded',
     '[DZIP] [WARN] [ARCHIVE] Entry options: succeeded',
     '[DZIP] [WARN] [ARCHIVE] Import: succeeded',
+    '[DZIP] [WARN] [ARCHIVE] Delete: succeeded',
     '[DZIP] [ERROR] [ARCHIVE] Extract: failed',
   ]) assert.ok(lines.some(line => line.endsWith(event)), `Missing Settings log: ${event}`);
   const pakSaveEvents = lines.filter(line => /\[PAK\].*\[ARCHIVE\] Save:/.test(line));
   assert.deepEqual(pakSaveEvents.map(line => line.split('[ARCHIVE] ')[1]), [
+    'Save: started', 'Save: succeeded', // filtered batch deletion
     'Save: started', 'Save: failed', 'Save: started', 'Save: succeeded', 'Save: started', 'Save: succeeded',
   ]);
   for (const privateData of [
-    privateSaveError, 'sample.pak', 'split.dz', 'assets/renamed.txt', 'replacement.txt',
+    privateSaveError, 'sample.pak', 'batch.pak', 'split.dz', 'assets/renamed.txt', 'replacement.txt',
     'updated data from NSH', 'original config', 'fresh LZMA entry', '无法无损转换',
   ]) assert.ok(lines.every(line => !line.includes(privateData)), 'Archive logs exclude file names, contents and raw errors');
 }
@@ -513,6 +618,55 @@ async function nested(page, h) {
   console.log('RSB → PAK and DZip in-memory handoffs: OK');
 }
 
+// A long import label used to cover the adjacent create-folder button.
+async function narrowArchiveActions(browser) {
+  const page = await browser.newPage({
+    locale: 'fr-FR', viewport: { width: 320, height: 658 }, reducedMotion: 'reduce',
+  });
+  try {
+    await page.goto(url);
+    const id = key => page.getByTestId(key);
+    await id('lawnforge-nav-toggle').click();
+    await id('lawnforge-nav-pak').click();
+    const picker = page.waitForEvent('filechooser');
+    await id('archive-open').click();
+    await (await picker).setFiles(path('sample.pak'));
+    const add = id('archive-add-files');
+    const folder = id('archive-create-folder');
+    await folder.click();
+    await id('archive-dialog-input').waitFor();
+    await page.keyboard.press('Escape');
+    await id('archive-edit-dialog').waitFor({ state: 'hidden' });
+    await add.click({ trial: true });
+    assert.equal(await add.getAttribute('aria-label'), 'Ajouter des fichiers');
+    const [left, right] = await Promise.all([folder.boundingBox(), add.boundingBox()]);
+    assert.equal(right.x - left.x - left.width, 2);
+    assert.equal(right.width, 40);
+    await page.setViewportSize({ width: 600, height: 658 });
+    await add.getByText('Ajouter des fichiers', { exact: true }).waitFor();
+    await folder.click({ trial: true });
+    assert.equal(await add.count(), 1);
+    const header = id('archive-table-head');
+    for (const name of ['Nom', 'Type', 'Taille']) {
+      await header.getByRole('button', { name, exact: true }).waitFor();
+    }
+    const all = id('archive-select-all');
+    assert.equal(await all.getAttribute('aria-label'), 'Sélectionner tous les résultats');
+    await all.click();
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await id('archive-selection-count').getByText('Sélection (2)', { exact: true }).waitFor();
+    await id('archive-delete-selected').waitFor();
+    assert.doesNotMatch(await id('pak-workspace').innerText(), /fr-FR\.|%\{/);
+    await id('archive-delete-selected').click();
+    const dialog = id('archive-edit-dialog');
+    await dialog.getByRole('button', { name: 'Supprimer', exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Annuler', exact: true }).click();
+    assert.equal(await all.getAttribute('aria-checked'), 'true');
+  } finally {
+    await page.close();
+  }
+}
+
 async function check(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
     ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
@@ -530,12 +684,13 @@ async function check(engine) {
     await page.getByTestId('lawnforge-sidebar').waitFor();
     const helpers = workspace => controls(page, engine.name(), workspace);
     await pak(page, helpers('pak-workspace'));
-    console.log(engine.name(), 'PAK responsive drawer, edits, ZIP metadata, validated save/reopen, RTON handoff: OK');
+    console.log(engine.name(), 'PAK responsive actions, edits, ZIP metadata, validated save/reopen, RTON handoff: OK');
     await dzip(page, helpers('dzip-workspace'));
-    console.log(engine.name(), 'DZip responsive drawer and keyboard creation, partial/full volumes, edits and save: OK');
+    console.log(engine.name(), 'DZip responsive actions and keyboard creation, partial/full volumes, edits and save: OK');
     await archiveLogs(page);
     console.log(engine.name(), 'PAK and DZip operation logs, failed Save As and redaction: OK');
     await nested(page, helpers('pak-workspace'));
+    await narrowArchiveActions(browser);
     assert.deepEqual(errors, []);
   } catch (error) {
     if (screenshots && page) {

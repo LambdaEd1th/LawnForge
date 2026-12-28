@@ -20,8 +20,15 @@ pub(crate) enum InspectorSearch {
     Error(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InspectorSection {
+    Structure,
+    Properties,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct InspectorState {
+    pub section: Signal<InspectorSection>,
     pub query: Signal<String>,
     pub result: Signal<InspectorSearch>,
     pub jump_error: Signal<Option<String>>,
@@ -41,6 +48,7 @@ pub(crate) struct InspectorState {
 impl InspectorState {
     pub(super) fn new() -> Self {
         Self {
+            section: signal(InspectorSection::Structure),
             query: signal(String::new()),
             result: signal(InspectorSearch::Idle),
             jump_error: signal(None),
@@ -277,10 +285,11 @@ impl RtonWorkspace {
         path: String,
         i18n: I18n,
         panel_owner: Owner,
+        docked: bool,
     ) {
         if !panel_owner.is_live()
             || self.active.get_untracked() != Some(tab)
-            || !self.index_open.get_untracked()
+            || (!docked && !self.inspector_sheet_open.get_untracked())
             || tab.index.with_untracked(Option::is_none)
         {
             return;
@@ -299,7 +308,7 @@ impl RtonWorkspace {
                 let is_current = || {
                     panel_owner.is_live()
                         && tab.owner.is_live()
-                        && self.index_open.get_untracked()
+                        && (docked || self.inspector_sheet_open.get_untracked())
                         && inspector.generation.get_untracked() == generation
                         && self.active.get_untracked() == Some(tab)
                 };
@@ -326,8 +335,7 @@ impl RtonWorkspace {
                     return;
                 }
                 inspector.jump.replace(None);
-                // Like the original Inspector, show the source location
-                // without dismissing the panel or focusing the source editor.
+                // Keep focus in a sheet and resume editing after a docked jump.
                 match result {
                     Ok(WorkerInspectResponse::LocateText(Some(position))) => {
                         let Ok(line) = u32::try_from(position.line.saturating_sub(1)) else {
@@ -340,6 +348,9 @@ impl RtonWorkspace {
                             editor.set_selections(vec![EditorSelection::caret(
                                 EditorPosition::new(line, column),
                             )]);
+                            if docked {
+                                editor.focus();
+                            }
                         }
                         self.notice(
                             i18n.t_args(

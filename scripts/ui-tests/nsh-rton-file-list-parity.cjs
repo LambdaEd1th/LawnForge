@@ -16,7 +16,8 @@ const match = 'delta.json';
 const formats = ['RTON', 'JSON', 'YAML', 'TOML'];
 const compactHeights = { empty: 276.5, expanded: 556.5, collapsed: 286.5, filtered: 340.5, noMatch: 276.5 };
 const layouts = [
-  { width: 1440, height: 960, theme: 'dark' },
+  // Still wide enough for the side sheet, below the desktop docking threshold.
+  { width: 960, height: 960, theme: 'dark' },
   { width: 390, height: 844, theme: 'light' },
 ];
 
@@ -97,8 +98,8 @@ async function run(browser, url, legacy, layout, fixture) {
       : sidebar.getByRole('button', { name: 'RTON Editor', exact: true })).click();
 
     const tool = legacy ? page.locator('.tk-tool-slot--active') : id('rton-workspace');
-    const handle = legacy ? tool.locator('.ui-tool-drawer-handle') : tool.getByTestId('tool-drawer-handle');
-    const drawer = legacy ? tool.locator('.ui-tool-drawer-panel:visible') : id('tool-drawer-panel').filter({ visible: true });
+    const handle = tool.locator('.ui-tool-drawer-handle');
+    const drawer = tool.locator('.ui-tool-drawer-panel:visible');
     const inner = legacy ? page.locator('#rton-file-sheet') : id('rton-file-sheet');
     const sheet = legacy ? inner.locator('..') : inner;
     const header = legacy ? inner.locator('.panel-header') : inner.getByTestId('rton-files-header');
@@ -124,8 +125,8 @@ async function run(browser, url, legacy, layout, fixture) {
     const expectSelected = count => selection.filter({
       hasText: new RegExp(`^Selected[\\s\\u2066-\\u2069]+${count}[\\s\\u2066-\\u2069]*/[\\s\\u2066-\\u2069]*5[\\s\\u2066-\\u2069]+files$`),
     }).waitFor();
-    const listButton = () => legacy ? drawer.getByRole('button', { name: 'File List', exact: true }) : drawer.getByTestId('rton-drawer-files');
-    const openDrawer = async () => {
+    const listButton = () => legacy ? drawer.getByRole('button', { name: 'File List', exact: true }) : id('rton-toggle-files');
+    const openLegacyTools = async () => {
       if (!await drawer.isVisible()) await handle.click();
       await drawer.waitFor();
     };
@@ -174,8 +175,16 @@ async function run(browser, url, legacy, layout, fixture) {
       return list;
     };
 
-    await openDrawer();
-    await listButton().click();
+    if (legacy) {
+      await openLegacyTools();
+      await listButton().click();
+    } else {
+      // Removing the only row keeps the sheet open to show its empty state.
+      const choose = page.waitForEvent('filechooser');
+      await id('rton-open-empty').click();
+      await (await choose).setFiles({ name: 'empty.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+      await files.getByTestId('rton-file-remove').click();
+    }
     await empty.filter({ hasText: /^No file open$/ }).waitFor();
     assert.ok(await query.isDisabled(), `${name}: no files disables search`);
     for (const control of [all, none, ...exports]) assert.ok(await control.isDisabled(), `${name}: empty selection controls and exports are disabled`);
@@ -184,12 +193,12 @@ async function run(browser, url, legacy, layout, fixture) {
 
     // Use the real directory picker to preserve webkitRelativePath and
     // exercise the root folder and exactly five imported child rows.
-    await openDrawer();
     if (legacy) {
+      await openLegacyTools();
       await drawer.locator('input[webkitdirectory]').setInputFiles(fixture);
     } else {
       const pick = page.waitForEvent('filechooser');
-      await drawer.getByRole('button', { name: 'Folder', exact: true }).click();
+      await id('rton-open-folder-empty').click();
       await (await pick).setFiles(fixture);
     }
     await file(fileNames.at(-1)).waitFor();
@@ -265,15 +274,17 @@ async function run(browser, url, legacy, layout, fixture) {
     await expectSelected(5);
     for (const control of [none, ...exports]) assert.ok(await control.isEnabled(), `${name}: selection enables None and export`);
     const [headBox, allBox, noneBox, ...exportBoxes] = await Promise.all([header, all, none, ...exports].map(box));
-    near(allBox.width, compact ? 42 : 57, `${name}: All button width`, compact ? 1 : 2);
-    near(noneBox.width, compact ? 42 : 71, `${name}: None button width`, compact ? 1 : 2);
+    near(allBox.width, compact ? (legacy ? 42 : 40) : (legacy ? 57 : 54), `${name}: All button width`, compact ? 1 : 2);
+    near(noneBox.width, compact ? (legacy ? 42 : 40) : (legacy ? 71 : 69), `${name}: None button width`, compact ? 1 : 2);
     near(allBox.height, 34, `${name}: All button height`);
     near(noneBox.height, 34, `${name}: None button height`);
-    near(noneBox.x - allBox.x - allBox.width, 5, `${name}: selection button gap`);
+    near(noneBox.x - allBox.x - allBox.width, legacy ? 5 : 2, `${name}: selection button gap`);
     near(noneBox.y, headBox.y + 13, `${name}: selection button top inset`);
     near(noneBox.x + noneBox.width, headBox.x + headBox.width - 13, `${name}: selection button trailing inset`);
     for (const [i, option] of exportBoxes.entries()) {
-      rect(option, [headBox.x + 13 + i * 83.25, headBox.y + 59, 78.25, 34], `${name}: ${formats[i]} export button`);
+      const gap = legacy ? 5 : 2;
+      const width = (headBox.width - 26 - 3 * gap) / 4;
+      rect(option, [headBox.x + 13 + i * (width + gap), headBox.y + 59, width, 34], `${name}: ${formats[i]} export button`);
     }
     assert.equal(await hasPaintedCaption(all, 'All'), !compact, `${name}: All caption follows the narrow control breakpoint`);
     assert.equal(await hasPaintedCaption(none, 'None'), !compact, `${name}: None caption follows the narrow control breakpoint`);
@@ -354,7 +365,6 @@ async function run(browser, url, legacy, layout, fixture) {
       const modifier = await page.evaluate(() => /Mac/.test(navigator.platform) ? 'Meta' : 'Control');
       await page.keyboard.press(`${modifier}+a`);
       await page.keyboard.insertText('{"source":"changed-long-file"}');
-      await openDrawer();
       await listButton().click();
       await expectFilenameLane(true);
       if (screenshots) await page.screenshot({ path: join(screenshots, `rton-files-${name}-dirty-long-name.png`), animations: 'disabled' });

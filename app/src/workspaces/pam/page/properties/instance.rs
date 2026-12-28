@@ -228,15 +228,18 @@ fn addition(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoE
                     ..Default::default()
                 })
                 .focusable(true)
-                .h(px(12.0))
+                .h(px(34.0))
+                .rounded_full()
+                .px(px(11.0))
+                .bg(rgb(palette.control))
                 .justify_start()
                 .gap(px(5.0))
                 .child(
-                    label("▶", 7.0, 400, palette.accent_text)
+                    crate::ui::icon(crate::ui::icons::CHEVRON, palette.accent_text, 15.0)
                         .accessibility_elements_hidden(true)
                         .rotate(move || deg(if open.get() { 90.0 } else { 0.0 })),
                 )
-                .child(label(add.clone(), 10.0, 400, palette.accent_text).line_height(px(12.0))),
+                .child(label(add.clone(), 12.0, 560, palette.accent_text).line_height(px(16.0))),
         )
         .content(
             view()
@@ -364,18 +367,16 @@ fn edits(
             .self_start()
             .mt(px(10.0))
             .mb(px(1.0))
-            .h(px(12.0))
+            .h(px(34.0))
+            .rounded_full()
+            .px(px(11.0))
+            .bg(rgb(palette.control))
             .justify_start()
             .active(|s| s.opacity(1.0))
             .child(
-                label(
-                    remove,
-                    10.0,
-                    400,
-                    if palette.dark { 0xff6b6b } else { 0xc62836 },
-                )
-                .line_height(px(12.0))
-                .group_hover_named("pam-remove-instance", |s| s.underline()),
+                label(remove, 12.0, 580, palette.error)
+                    .line_height(px(16.0))
+                    .group_hover_named("pam-remove-instance", |s| s.underline()),
             ),
         )
 }
@@ -384,7 +385,7 @@ fn subheading(palette: Palette, text: String) -> View {
     view()
         .pt(px(15.0))
         .pb(px(9.0))
-        .child(label(text, 10.0, 500, palette.faint).line_height(px(12.0)))
+        .child(label(text, 12.0, 570, palette.muted).line_height(px(16.0)))
 }
 
 fn instance_field(

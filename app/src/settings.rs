@@ -6,9 +6,7 @@ use std::{
     time::Duration,
 };
 
-use nsh_base::{
-    SelectEntry, SelectEvent, SelectItem, SelectValue, editor, select, tab, tabs, toggle,
-};
+use nsh_base::{SelectItem, SelectValue, editor, tab, tabs, toggle};
 use nsh_core::{
     EventKind, EventPayload,
     animation::Easing,
@@ -23,20 +21,16 @@ use crate::{
     i18n::{self, I18n, LANGUAGES},
     preferences::{self, Preference},
     ui::editor::editor_styles,
-    ui::select::{SelectAppearance, select_caret, select_trigger_frame},
-    ui::{Palette, button, card, icon, icon_with_stroke, label},
+    ui::select::field_select,
+    ui::{
+        Palette, button, card, checked, icon, icon_with_stroke, icons, label, mix, theme::Accent,
+    },
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const API: &str = "https://api.github.com/repos/LambdaEd1th/LawnForge/releases/latest";
 const RELEASE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
 pub(crate) const GEAR: &str = "M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z";
-const CLOSE: &str = "M6 18 18 6M6 6l12 12";
-
-pub(crate) fn selected_tab_ink(palette: Palette) -> u32 {
-    if palette.dark { 0x55e4d2 } else { 0x005d54 }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     General,
@@ -79,6 +73,7 @@ pub(crate) struct Settings {
     update: Signal<Update>,
     close_button: ElementRef,
     tab_buttons: [ElementRef; 2],
+    swatches: [ElementRef; Accent::ALL.len()],
     focused_tab: Signal<Option<Page>>,
     pointer_tab_focus: Signal<Option<Page>>,
     tail_buttons: [ElementRef; 4],
@@ -98,6 +93,7 @@ impl Settings {
             update: signal(Update::Idle),
             close_button: element_ref(),
             tab_buttons: std::array::from_fn(|_| element_ref()),
+            swatches: std::array::from_fn(|_| element_ref()),
             focused_tab: signal(None),
             pointer_tab_focus: signal(None),
             tail_buttons: std::array::from_fn(|_| element_ref()),
@@ -287,39 +283,11 @@ fn capture_tab(binding: &str) -> KeyCapture {
     KeyCapture::keys([Keystroke::parse_with(binding, false).expect("valid Tab binding")])
 }
 
-fn settings_elevation(palette: Palette) -> [BoxShadow; 3] {
-    let [edge, contact, ambient] = if palette.dark {
-        [0xffffff14, 0x00000059, 0x00000073]
-    } else {
-        [0x141a260f, 0x141a261a, 0x141a2638]
-    };
-    [
-        (0.0, 0.0, 1.0, edge),
-        (4.0, 8.0, -2.0, contact),
-        (16.0, 32.0, -10.0, ambient),
-    ]
-    .map(|(y, blur, spread, color)| BoxShadow {
-        offset_y: px(y),
-        blur: px(blur),
-        spread: px(spread),
-        color: rgba(color).into(),
-        ..Default::default()
-    })
-}
-
 fn settings_focus(style: StyleRefinement, color: u32) -> StyleRefinement {
     style
         .outline(px(2.0))
         .outline_color(rgb(color))
         .outline_offset(px(2.0))
-}
-
-fn accent_border(palette: Palette, percent: u32) -> u32 {
-    [16, 8, 0].into_iter().fold(0, |color, shift| {
-        let a = (palette.accent >> shift) & 255;
-        let b = (palette.border >> shift) & 255;
-        color | (((percent * a + (100 - percent) * b + 50) / 100) << shift)
-    })
 }
 
 pub(crate) fn panel(
@@ -331,6 +299,7 @@ pub(crate) fn panel(
     narrow: bool,
 ) -> Dialog {
     let title = i18n.t("settings-title");
+    let wide = computed(|| window().width.0 >= 840.0 && window().height.0 >= 670.0);
     modal()
         .animation(ModalAnimation::None)
         .label(title.clone())
@@ -345,31 +314,30 @@ pub(crate) fn panel(
                 .test_id("lawnforge-settings-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(rgba(0x00000059))
+                .bg(crate::ui::dialog::scrim())
                 .bind_opacity(&state.backdrop_opacity)
                 .focusable(false)
                 .accessibility_elements_hidden(true)
                 .on_press(move || state.dismiss()),
         )
         .child(
-            card(palette, if narrow { 24.0 } else { 28.0 })
+            crate::ui::dialog::panel(palette)
+                .when(narrow, |panel| panel.rounded(px(24.0)))
                 .bind_opacity(&state.panel_progress)
                 .bind_translate_y(&state.panel_progress.mul(-10.0).add(10.0))
                 .bind_scale(&state.panel_progress.mul(0.05).add(0.95))
                 .w_full()
-                .max_w(px(448.0))
+                .max_w(move || px(if wide.get() { 760.0 } else { 448.0 }))
                 .h(move || {
                     let available = window().height.0;
-                    let cap = if narrow {
-                        available - 24.0
+                    let height = (available - 32.0).clamp(0.0, 560.0);
+                    px(if narrow || wide.get() {
+                        height
                     } else {
-                        0.8 * available
-                    };
-                    px(520.0_f32.min(available - 32.0).min(cap).max(0.0))
+                        height.min(0.8 * available)
+                    })
                 })
-                .bg(rgba((palette.card << 8) | 0xf0))
                 .overflow_hidden()
-                .shadow(settings_elevation(palette))
                 .test_id("lawnforge-settings")
                 .child(
                     view()
@@ -379,19 +347,23 @@ pub(crate) fn panel(
                         .justify_between()
                         .pl(px(20.0))
                         .pr(px(14.0))
-                        .py(px(13.0))
-                        .border_b_1()
-                        .border_color(rgb(palette.border))
-                        .bg_linear_to_r()
-                        .gradient_from(rgba((palette.accent << 8) | 0x19))
-                        .gradient_to(rgba(palette.accent << 8))
+                        .pt(px(18.0))
+                        .pb(px(2.0))
                         .child(
                             view()
                                 .flex_row()
                                 .items_center()
                                 .gap(px(9.0))
-                                .child(icon_with_stroke(GEAR, palette.accent_text, 17.0, 2.0))
-                                .child(label(title, 16.0, 700, palette.ink).line_height(px(24.0))),
+                                .child(
+                                    view()
+                                        .rounded(px(14.0))
+                                        .size(px(40.0))
+                                        .bg(rgb(palette.accent_soft))
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon_with_stroke(GEAR, palette.on_soft, 22.0, 1.8)),
+                                )
+                                .child(label(title, 21.0, 650, palette.ink).line_height(px(24.0))),
                         )
                         .child(
                             button(i18n.t("settings-close"), move || state.dismiss())
@@ -407,12 +379,13 @@ pub(crate) fn panel(
                                 })
                                 .test_id("lawnforge-settings-close")
                                 .focusable(true)
-                                .w(px(32.0))
-                                .h(px(32.0))
-                                .rounded(px(8.0))
+                                .size(px(38.0))
+                                .rounded(px(12.0))
                                 .hover(move |s| s.bg(rgb(palette.control_hover)))
-                                .focus(move |s| settings_focus(s, palette.accent))
-                                .child(icon(CLOSE, palette.muted, 16.0)),
+                                .focus_visible(move |s| {
+                                    s.outline(px(0.0)).bg(rgb(palette.control_hover))
+                                })
+                                .child(icon(icons::CLOSE, palette.muted, 20.0)),
                         ),
                 )
                 .child(
@@ -420,10 +393,8 @@ pub(crate) fn panel(
                         .flex_row()
                         .flex_shrink_0()
                         .min_w(px(0.0))
-                        .rounded(px(12.0))
+                        .rounded_full()
                         .p(px(4.0))
-                        .border_1()
-                        .border_color(rgb(palette.border))
                         .bg(rgb(palette.control))
                         .gap(px(4.0))
                         .mx(px(20.0))
@@ -449,13 +420,18 @@ pub(crate) fn panel(
                     Page::General => scroll()
                         .flex_1()
                         .min_h(px(0.0))
-                        .w_full()
-                        .child(general(state, palette, i18n, locale, appearance).p(px(20.0)))
+                        .child(
+                            general(state, palette, i18n, locale, appearance, wide.get())
+                                .p(px(20.0)),
+                        )
                         .into_element(),
                     Page::Logs => log_page(state, palette, i18n).p(px(20.0)).into_element(),
                 })),
         )
 }
+
+const LABEL_WIDTH: f32 = 292.0;
+const COLUMN_GAP: f32 = 20.0;
 
 fn settings_tab(
     state: Settings,
@@ -466,7 +442,7 @@ fn settings_tab(
 ) -> impl IntoElement {
     tab()
         .selected(move || state.page.get() == page)
-        .selected_style(move |style| style.bg(rgb(palette.accent_soft)))
+        .selected_style(move |style| style.bg(rgb(palette.accent)))
         .accessibility_label(name.clone())
         .on_press(move || state.change_page(page))
         .element_ref(&state.tab_buttons[page.index()])
@@ -498,15 +474,15 @@ fn settings_tab(
         .min_w(px(0.0))
         .h(px(36.0))
         .px(px(12.0))
-        .rounded(px(8.0))
+        .rounded_full()
         .focus_visible(move |s| settings_focus(s, settings_primary(palette)))
         .child(dynamic(move || {
             label(
                 name.clone(),
-                12.0,
+                14.0,
                 600,
                 if state.page.get() == page {
-                    selected_tab_ink(palette)
+                    Palette::ON_ACCENT
                 } else {
                     palette.muted
                 },
@@ -523,11 +499,73 @@ fn settings_primary(palette: Palette) -> u32 {
 }
 
 fn segmented(palette: Palette) -> View {
-    card(palette, 12.0)
+    view()
+        .rounded_full()
         .flex_row()
         .flex_shrink_0()
         .p(px(4.0))
         .bg(rgb(palette.control))
+}
+
+fn swatches(state: Settings, palette: Palette, i18n: I18n) -> View {
+    let title = i18n.t("settings-accent");
+    view()
+        .flex_row()
+        .justify_between()
+        .role(AccessibilityRole::Group)
+        .label(title)
+        .children(Accent::ALL.into_iter().enumerate().map(|(i, accent)| {
+            let name = i18n.t(&format!("accent-{}", accent.key()));
+            let selected = accent.fill() == palette.accent;
+            let target = state.swatches[i];
+            button(name, move || {
+                if !selected {
+                    accent.select();
+                    state.focus_after_commit(true, target);
+                }
+            })
+            .test_id(&format!("lawnforge-accent-{}", accent.key()))
+            .element_ref(&target)
+            .accessibility_state(AccessibilityState {
+                pressed: Some(checked(selected)),
+                ..Default::default()
+            })
+            .focusable(true)
+            .rounded_full()
+            .size(px(40.0))
+            .border(px(2.0))
+            .border_color(if selected {
+                rgb(palette.accent_text)
+            } else {
+                rgba(0)
+            })
+            .hover(move |s| s.bg(rgb(palette.control_hover)))
+            .focus_visible(move |s| settings_focus(s, palette.accent_text))
+            .child(
+                view()
+                    .size(px(30.0))
+                    .rounded_full()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(accent.fill()))
+                    .child(selected.then(|| icon(icons::CHECK, Palette::ON_ACCENT, 19.0))),
+            )
+        }))
+}
+
+fn setting_field(palette: Palette, title: String, wide: bool, control: View) -> View {
+    if !wide {
+        return section(palette, title).child(control);
+    }
+    view()
+        .flex_row()
+        .min_h(px(74.0))
+        .items_center()
+        .gap(px(COLUMN_GAP))
+        .border_b_1()
+        .border_color(rgb(palette.border))
+        .child(label(title, 14.0, 600, palette.ink).w(px(LABEL_WIDTH)))
+        .child(control.flex_1().min_w(px(0.0)))
 }
 
 fn general(
@@ -536,153 +574,166 @@ fn general(
     i18n: I18n,
     locale: Signal<&'static str>,
     appearance: Signal<Appearance>,
+    wide: bool,
 ) -> View {
     view()
-        .gap(px(16.0))
+        .gap(px(if wide { 0.0 } else { 16.0 }))
         .role(AccessibilityRole::Group)
-        .child(
-            section(palette, i18n.t("settings-language"))
-                .child(language_select(palette, i18n, locale)),
-        )
-        .child(
-            section(palette, i18n.t("settings-appearance")).child(
-                segmented(palette)
-                    .test_id("lawnforge-settings-appearance")
-                    .role(AccessibilityRole::Group)
-                    .label(i18n.t("appearance-mode"))
-                    .children(
-                        [
-                            (
-                                Appearance::System,
-                                "appearance-system",
-                                "lawnforge-appearance-system",
-                            ),
-                            (
-                                Appearance::Light,
-                                "appearance-light",
-                                "lawnforge-appearance-light",
-                            ),
-                            (
-                                Appearance::Dark,
-                                "appearance-dark",
-                                "lawnforge-appearance-dark",
-                            ),
-                        ]
-                        .map(|(mode, key, id)| {
-                            let name = i18n.t(key);
-                            // Keep independent tab stops: Dark is the focus
-                            // wrap target while the update button is disabled.
-                            let control = toggle()
-                                .pressed(move || appearance.get() == mode)
-                                .pressed_style(move |style| style.bg(rgb(palette.accent)))
-                                .accessibility_label(name.clone())
-                                .on_change(move |_: &bool| {
-                                    appearance.set(mode);
-                                    set_color_scheme(mode);
-                                    preferences::save_appearance(mode);
-                                })
-                                .flex_row()
-                                .items_center()
-                                .justify_center()
-                                .cursor(Cursor::Pointer)
-                                .active(|style| style.opacity(0.75))
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .min_h(px(36.0))
-                                .px(px(4.0))
-                                .rounded(px(8.0))
-                                .focus_visible(move |s| {
-                                    settings_focus(s, settings_primary(palette))
-                                })
-                                .child(dynamic(move || {
-                                    label(
-                                        name.clone(),
-                                        12.0,
-                                        600,
-                                        if appearance.get() == mode {
-                                            0x17181a
-                                        } else {
-                                            palette.muted
-                                        },
-                                    )
-                                    .text_center()
-                                }))
-                                .test_id(id);
-                            // Each flex column has the same basis, including
-                            // the one that listens for Tab around Dark.
-                            let column = view().flex_1().min_w(px(0.0));
-                            if mode == Appearance::Dark {
-                                let tail = FocusTail::DarkAppearance;
-                                state.wrap_tail_tab(
-                                    column.child(
-                                        control.element_ref(&state.tail_buttons[tail as usize]),
-                                    ),
-                                    tail,
+        .child(setting_field(
+            palette,
+            i18n.t("settings-language"),
+            wide,
+            language_select(palette, i18n, locale),
+        ))
+        .child(setting_field(
+            palette,
+            i18n.t("settings-accent"),
+            wide,
+            swatches(state, palette, i18n),
+        ))
+        .child(setting_field(
+            palette,
+            i18n.t("settings-appearance"),
+            wide,
+            segmented(palette)
+                .test_id("lawnforge-settings-appearance")
+                .role(AccessibilityRole::Group)
+                .label(i18n.t("appearance-mode"))
+                .children(
+                    [
+                        (
+                            Appearance::System,
+                            "appearance-system",
+                            "lawnforge-appearance-system",
+                        ),
+                        (
+                            Appearance::Light,
+                            "appearance-light",
+                            "lawnforge-appearance-light",
+                        ),
+                        (
+                            Appearance::Dark,
+                            "appearance-dark",
+                            "lawnforge-appearance-dark",
+                        ),
+                    ]
+                    .map(|(mode, key, id)| {
+                        let name = i18n.t(key);
+                        // Keep independent tab stops: Dark is the focus
+                        // wrap target while the update button is disabled.
+                        let control = toggle()
+                            .pressed(move || appearance.get() == mode)
+                            .pressed_style(move |style| style.bg(rgb(palette.accent)))
+                            .accessibility_label(name.clone())
+                            .on_change(move |_: &bool| {
+                                appearance.set(mode);
+                                set_color_scheme(mode);
+                                preferences::save_appearance(mode);
+                            })
+                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .cursor(Cursor::Pointer)
+                            .active(|style| style.opacity(0.75))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(36.0))
+                            .px(px(4.0))
+                            .rounded_full()
+                            .focus_visible(move |s| settings_focus(s, settings_primary(palette)))
+                            .child(dynamic(move || {
+                                label(
+                                    name.clone(),
+                                    13.0,
+                                    600,
+                                    if appearance.get() == mode {
+                                        Palette::ON_ACCENT
+                                    } else {
+                                        palette.muted
+                                    },
                                 )
-                            } else {
-                                column.child(control)
-                            }
-                        }),
-                    ),
-            ),
-        )
-        .child(
-            section(palette, i18n.t("settings-app-info"))
-                .pt(px(16.0))
+                                .text_center()
+                            }))
+                            .test_id(id);
+                        // Each flex column has the same basis, including
+                        // the one that listens for Tab around Dark.
+                        let column = view().flex_1().min_w(px(0.0));
+                        if mode == Appearance::Dark {
+                            let tail = FocusTail::DarkAppearance;
+                            state.wrap_tail_tab(
+                                column
+                                    .child(control.element_ref(&state.tail_buttons[tail as usize])),
+                                tail,
+                            )
+                        } else {
+                            column.child(control)
+                        }
+                    }),
+                ),
+        ))
+        .child(app_info(state, palette, i18n, wide))
+}
+
+fn app_info(state: Settings, palette: Palette, i18n: I18n, wide: bool) -> View {
+    let row_height = px(if wide { 60.0 } else { 40.0 });
+    section(palette, i18n.t("settings-app-info"))
+        .test_id("lawnforge-settings-info")
+        .when(wide, |info| info.pt(px(24.0)))
+        .when(!wide, |info| {
+            info.pt(px(16.0))
                 .border_t_1()
                 .border_color(rgb(palette.border))
+        })
+        .child(
+            card(palette, 12.0)
+                .overflow_hidden()
+                .bg(rgb(palette.surface))
                 .child(
-                    card(palette, 12.0)
-                        .overflow_hidden()
-                        .bg(rgb(palette.surface))
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .content_center()
+                        .min_h(row_height)
+                        .items_center()
+                        .justify_between()
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .gap(px(8.0))
+                        .child(label(i18n.t("settings-version"), 12.0, 400, palette.muted))
                         .child(
                             view()
                                 .flex_row()
-                                .flex_wrap()
-                                .min_h(px(40.0))
                                 .items_center()
-                                .justify_between()
-                                .px(px(12.0))
-                                .py(px(7.0))
                                 .gap(px(8.0))
-                                .child(label(i18n.t("settings-version"), 12.0, 400, palette.muted))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(dynamic(move || {
-                                            let update = state.update.get();
-                                            let label = match &update {
-                                                Update::Idle => i18n.t("settings-check-updates"),
-                                                Update::Checking => {
-                                                    i18n.t("settings-checking-updates")
-                                                }
-                                                Update::Current => i18n.t("settings-up-to-date"),
-                                                Update::Available(version) => i18n.t_args(
-                                                    "settings-update-available",
-                                                    &[("version", version.clone())],
-                                                ),
-                                                Update::Failed => i18n.t("settings-update-failed"),
-                                            };
-                                            update_badge(state, palette, &update, label)
-                                        }))
-                                        .child(label(VERSION, 11.0, 700, palette.ink)),
-                                ),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.0))
-                                .min_h(px(40.0))
-                                .px(px(12.0))
-                                .border_t_1()
-                                .border_color(rgb(palette.border))
-                                .child(label(i18n.t("settings-license"), 12.0, 400, palette.muted))
-                                .child(label("AGPL-3.0-or-later", 11.0, 700, palette.ink)),
+                                .child(dynamic(move || {
+                                    let update = state.update.get();
+                                    let label = match &update {
+                                        Update::Idle => i18n.t("settings-check-updates"),
+                                        Update::Checking => i18n.t("settings-checking-updates"),
+                                        Update::Current => i18n.t("settings-up-to-date"),
+                                        Update::Available(version) => i18n.t_args(
+                                            "settings-update-available",
+                                            &[("version", version.clone())],
+                                        ),
+                                        Update::Failed => i18n.t("settings-update-failed"),
+                                    };
+                                    update_badge(state, palette, &update, label)
+                                }))
+                                .child(label(VERSION, 11.0, 700, palette.ink)),
                         ),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .min_h(row_height)
+                        .px(px(12.0))
+                        .border_t_1()
+                        .border_color(rgb(palette.border))
+                        .child(label(i18n.t("settings-license"), 12.0, 400, palette.muted))
+                        .child(label("AGPL-3.0-or-later", 11.0, 700, palette.ink)),
                 ),
         )
 }
@@ -694,7 +745,7 @@ fn update_badge(state: Settings, palette: Palette, update: &Update, name: String
         Update::Current | Update::Available(_) => (
             palette.accent_text,
             palette.accent_soft,
-            if palette.dark { 0x315e58 } else { 0xade0d7 },
+            mix(palette.border, palette.accent, 28),
         ),
         Update::Failed => (
             palette.error,
@@ -738,115 +789,34 @@ fn update_badge(state: Settings, palette: Palette, update: &Update, name: String
 }
 
 fn language_select(palette: Palette, i18n: I18n, locale: Signal<&'static str>) -> View {
-    let menu_open = signal(false);
     let mut languages = LANGUAGES;
     languages.sort_unstable_by_key(|(code, _)| *code);
     view().test_id("lawnforge-settings-language").child(
-        // Unlike the compact toolbar Select, the language popup follows the
-        // full trigger width; positioning, keyboard and focus stay with NSH.
-        select()
-            .accessibility_label(i18n.t("settings-language"))
-            .cover(false)
-            .offset(Points(7.0))
-            .open(move || Some(menu_open.get()))
-            .on_open_change(move |event: &SelectEvent| {
-                if let SelectEvent::OpenChange(open, _) = event {
-                    menu_open.set(*open);
-                }
-            })
-            .popup_style(move |style| {
-                style
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.card))
-                    .shadow(settings_elevation(palette))
-                    .max_h(px(210.0))
-                    .opacity(1.0)
-                    .translate_y(px(0.0))
-                    .scale(1.0)
-                    .origin_top()
-                    .transition()
-                    .duration(140.0)
-                    .ease_bezier(0.25, 0.1, 0.25, 1.0)
-            })
-            .popup_starting_style(|s| s.opacity(0.0).translate_y(px(-5.0)).scale(0.985))
-            .popup_ending_style(|s| s.opacity(0.0).translate_y(px(-5.0)).scale(0.985))
-            .list_style(|s| s.p(px(5.0)).max_h(px(208.0)))
-            .item_class("group")
-            .item_style(|s| s.flex_col().items_stretch().cursor(Cursor::Pointer))
-            .render_item(move |entry: &SelectEntry| {
-                view()
-                    .pb(px(if entry.index as usize + 1 == LANGUAGES.len() { 0.0 } else { 3.0 }))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .h(px(34.0))
-                            .px(px(10.0))
-                            .rounded(px(9.0))
-                            .app_class(format!(
-                                "group-focus:bg-[#{0:06x}] group-selected:bg-[#{0:06x}]",
-                                palette.accent_soft,
-                            ))
-                            .child(
-                                label(entry.title.clone(), 12.0, 650, palette.muted).app_class(
-                                    format!(
-                                        "group-focus:text-[#{0:06x}] group-selected:text-[#{0:06x}] group-selected:font-extrabold",
-                                        palette.accent_text,
-                                    ),
-                                ),
-                            )
-                            .child(
-                                label("✓", 12.0, 700, palette.accent_text)
-                                    .test_id("lawnforge-select-check")
-                                    .accessibility_elements_hidden(true)
-                                    .app_class("opacity-0 group-selected:opacity-100"),
-                            ),
-                    )
-            })
-            .items(languages.map(|(code, title)| SelectItem::new(code, title)).to_vec())
-            .value(move || SelectValue::from(locale.get()))
-            .trigger(
-                select_trigger_frame(palette, SelectAppearance::Form)
-                    .rounded(px(12.0))
-                    .h(px(42.0))
-                    .px(px(13.0))
-                    .bg(move || rgb(if menu_open.get() { palette.control } else { palette.background }))
-                    .border_color(move || rgb(if menu_open.get() {
-                        accent_border(palette, 38)
-                    } else {
-                        palette.border
-                    }))
-                    .ring(move || px(if menu_open.get() { 3.0 } else { 0.0 }))
-                    .ring_color(rgba((palette.accent << 8) | 0x24))
-                    .focus_visible(move |s| s.ring(px(3.0)).ring_color(rgba((palette.accent << 8) | 0x24)))
-                    .child(dynamic(move || {
-                        let code = locale.get();
-                        let title = LANGUAGES
-                            .iter()
-                            .find(|(value, _)| *value == code)
-                            .map_or(code, |(_, title)| *title);
-                        label(title, 12.0, 700, palette.ink).flex_1().truncate()
-                    }))
-                    .child(
-                        select_caret(palette)
-                            .rotate(move || deg(if menu_open.get() { 180.0 } else { 0.0 }))
-                            .transition_transform()
-                            .duration(160.0),
-                    ),
-            )
-            .on_change(move |value: &Option<SharedString>| {
-                let Some(value) = value.as_deref() else {
-                    return;
-                };
-                if let Some((code, _)) = LANGUAGES.iter().find(|(code, _)| *code == value) {
-                    preferences::save(Preference::Locale, code);
-                    i18n::set(code);
-                    locale.set(code);
-                }
-            }),
+        field_select(palette, 42.0, move || {
+            let code = locale.get();
+            LANGUAGES
+                .iter()
+                .find(|(value, _)| *value == code)
+                .map_or(code, |(_, title)| *title)
+                .into()
+        })
+        .accessibility_label(i18n.t("settings-language"))
+        .items(
+            languages
+                .map(|(code, title)| SelectItem::new(code, title))
+                .to_vec(),
+        )
+        .value(move || SelectValue::from(locale.get()))
+        .on_change(move |value: &Option<SharedString>| {
+            let Some(value) = value.as_deref() else {
+                return;
+            };
+            if let Some((code, _)) = LANGUAGES.iter().find(|(code, _)| *code == value) {
+                preferences::save(Preference::Locale, code);
+                i18n::set(code);
+                locale.set(code);
+            }
+        }),
     )
 }
 
@@ -921,11 +891,7 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
             card(palette, 12.0)
                 .bg(rgb(palette.background))
                 .overflow_hidden()
-                .focus_within(move |s| {
-                    s.border_color(rgb(accent_border(palette, 46)))
-                        .ring(px(3.0))
-                        .ring_color(rgba((palette.accent << 8) | 0x1f))
-                })
+                .focus_within(move |s| s.border_color(rgb(palette.accent_text)))
                 .min_w(px(0.0))
                 .min_h(px(0.0))
                 .flex_1()
@@ -1021,20 +987,18 @@ fn log_page(state: Settings, palette: Palette, i18n: I18n) -> View {
 }
 
 fn section(palette: Palette, title: String) -> View {
-    view().gap(px(12.0)).child(
-        label(title.to_uppercase(), 12.0, 500, palette.muted)
-            .line_height(px(16.0))
-            .letter_spacing(px(0.6)),
-    )
+    view()
+        .gap(px(8.0))
+        .child(label(title, 14.0, 600, palette.ink).line_height(px(20.0)))
 }
 
 fn action(palette: Palette, name: String, warning: bool, click: impl Fn() + 'static) -> View {
     button(name.clone(), click)
         .focusable(true)
         .gap(px(4.0))
-        .min_h(px(30.0))
-        .px(px(10.0))
-        .rounded(px(9.0))
+        .min_h(px(36.0))
+        .px(px(14.0))
+        .rounded_full()
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.control))
@@ -1047,7 +1011,16 @@ fn action(palette: Palette, name: String, warning: bool, click: impl Fn() + 'sta
                 }))
         })
         .disabled_style(|s| s.opacity(0.42))
-        .child(label(name, 11.0, 700, palette.muted))
+        .child(label(
+            name,
+            13.0,
+            600,
+            if warning {
+                palette.error
+            } else {
+                palette.muted
+            },
+        ))
 }
 
 async fn check_latest() -> Result<Update, String> {

@@ -30,86 +30,66 @@ async function emptyHero(workspace, phone) {
     const css = getComputedStyle(glyph);
     return { font: css.fontSize, weight: css.fontWeight, height: node.getBoundingClientRect().height };
   });
-  assert.equal(style.font, phone ? '18px' : '25px');
-  assert.equal(style.weight, '600');
-  near(style.height, phone ? 25 : 36, 'legacy CJK heading line box');
-  near((await bounds(workspace.getByTestId('crypt-empty-visual'))).width, 266, 'legacy empty hero icon strip');
-  const badges = await workspace.getByTestId('crypt-empty-badge').evaluateAll(nodes => nodes
-    .map(node => { const r = node.getBoundingClientRect(); return [r.width, r.height]; }));
-  assert.deepEqual(badges, [[58, 58], [66, 58], [58, 58]]);
+  assert.equal(style.font, phone ? '21px' : '27px');
+  assert.equal(style.weight, '650');
+  near(style.height, phone ? 28 : 36, 'CJK heading line box');
+  // Measure both boxes in the same frame during the workspace entrance.
+  const [art, open] = await workspace.evaluate(root => ['crypt-empty-visual', 'crypt-open']
+    .map(key => root.querySelector('[data-testid="' + key + '"]').getBoundingClientRect().toJSON()));
+  near(art.width, 320, 'responsive illustration width');
+  near(art.height, phone ? 108 : 192, 'illustration height');
+  near(open.height, 52, 'file button height');
+  if (phone) near(open.x + open.width / 2, art.x + art.width / 2, 'file button centered');
+  else assert.ok(open.right < art.x, 'file button precedes the illustration');
 }
 
 async function processingLook(workspace, dirty) {
   const button = workspace.getByTestId('crypt-process');
-  const paint = await button.evaluate(node => ({
-    fill: getComputedStyle(node).backgroundColor,
-    border: getComputedStyle(node.querySelector(':scope > .nsh-border') || node).borderTopColor,
-  }));
-  assert.deepEqual(paint, {
-    fill: dirty
-      ? (light ? 'rgb(226, 248, 245)' : 'rgb(32, 66, 64)')
-      : (light ? 'rgba(255, 255, 255, 0.76)' : 'rgba(31, 32, 35, 0.76)'),
-    border: dirty
-      ? (light ? 'rgb(129, 213, 205)' : 'rgb(50, 133, 125)')
-      : (light ? 'rgb(221, 223, 226)' : 'rgb(48, 50, 53)'),
-  }, 'conversion action shows clean/dirty state without a solid accent fill');
+  await button.evaluate(async el => { await new Promise(requestAnimationFrame); for (const animation of el.getAnimations()) animation.finish(); });
+  const [color,height] = await button.evaluate(node => [
+    getComputedStyle(node).backgroundColor, node.getBoundingClientRect().height,
+  ]);
+  near(height, 40, 'conversion target remains comfortable');
+  assert.equal(color, dirty ? 'rgb(51, 204, 187)' : light ? 'rgb(239, 240, 241)' : 'rgb(31, 32, 35)');
 }
 
 async function settingsLook(workspace, { phone, limit, dirty }) {
-  const panel = workspace.getByTestId('crypt-settings');
-  const caption = workspace.getByTestId('crypt-key-encoding');
-  const counter = workspace.getByTestId('crypt-range-bytes');
-  await counter.filter({ hasText: `${limit} bytes` }).waitFor();
-  assert.equal(clean(await caption.textContent()), 'UTF-8');
-  assert.equal(clean(await counter.textContent()), `${limit} bytes`);
-  const keyField = workspace.getByTestId('crypt-key-field');
-  const rangeField = workspace.getByTestId('crypt-range-field');
-  const presets = workspace.getByTestId('crypt-presets');
-  const process = workspace.getByTestId('crypt-process');
-  const flow = workspace.getByTestId('crypt-flow');
-  const heading = workspace.getByTestId('crypt-document-header');
-  const summary = workspace.getByTestId('crypt-summary-card').first();
-  const boxes = [panel, keyField, rangeField, presets, process, flow, heading, summary];
-  const [p, k, limitBox, presetsBox, action, fileFlow, header, metric] = await Promise.all(boxes.map(bounds));
-  near(header.height, phone ? 114 : 62, 'legacy document header height');
-  near(metric.height, phone ? 49 : 53, 'summary tile height');
-  near(k.height, 40, 'password field height');
-  near(limitBox.height, 40, 'range field height');
-  near(k.x - p.x, 14, 'settings content inset');
-  near(k.y - p.y, 85, 'settings first input position', 3);
-  near(limitBox.y - p.y, 156, 'settings second input position', 3);
-  near(presetsBox.y - limitBox.y - limitBox.height, 12, 'preset separation from range');
-  near(action.y - presetsBox.y - presetsBox.height, 11, 'process button separation from presets');
-  near(action.height, 36, 'process button height');
-  near(action.width, k.width, 'process button fills the settings card');
-  near(presetsBox.width, k.width, 'preset strip fills the settings card');
-  const preset = await panel.getByTestId('crypt-preset').evaluateAll(items => items.map(node => node.getBoundingClientRect().toJSON()));
-  assert.equal(preset.length, 3);
-  for (const [i, tile] of preset.entries()) {
-    near(tile.height, 30, 'preset height');
-    near(tile.width, (presetsBox.width - 12) / 3, 'equal preset widths');
-    if (i) near(tile.x - preset[i - 1].right, 6, 'preset gap');
+  const id = name => workspace.getByTestId('crypt-' + name);
+  const counter = id('range-bytes');
+  await counter.filter({ hasText: limit + ' bytes' }).waitFor();
+  assert.equal(clean(await id('key-encoding').textContent()), 'UTF-8');
+  assert.equal(clean(await counter.textContent()), limit + ' bytes');
+  const keyField = id('key-field');
+  const [panel, key, range, presets, meter, process, flow, preview, header] = await Promise.all([
+    id('settings'), keyField, id('range-field'), id('presets'), id('scope'), id('process'), id('flow'),
+    id('preview'),id('document-header')
+  ].map(bounds));
+  assert.ok(panel.y > header.y && key.y > panel.y && range.y > key.y + key.height);
+  near(key.height, 40, 'key height');
+  near(range.height, 40, 'range height');
+  near(range.width, key.width, 'field widths');
+  near(presets.width, key.width, 'preset group width');
+  assert.ok(meter.y > presets.y + presets.height && process.y > meter.y + meter.height);
+  near(process.width, presets.width, 'full-width process action');
+  const preset = id('preset');
+  assert.equal(await preset.count(), 3);
+  for (const control of await preset.all()) {
+    const selected = (await control.getAttribute('aria-label')) === String(limit);
+    assert.equal(await control.getAttribute('aria-pressed'), String(selected));
+    near((await bounds(control)).height, 34, 'preset target');
   }
-  for (const field of [keyField, rangeField]) {
-    const paint = await field.evaluate(node => {
-      const input = node.querySelector('input');
-      const stroke = node.querySelector(':scope > .nsh-border') || node;
-      const font = getComputedStyle(input);
-      return { fill: getComputedStyle(node).backgroundColor, radius: getComputedStyle(node).borderRadius,
-        stroke: getComputedStyle(stroke).borderTopColor, size: font.fontSize, weight: font.fontWeight };
-    });
-    assert.deepEqual(paint, { fill: light ? 'rgb(255, 255, 255)' : 'rgb(21, 22, 24)', radius: '12px',
-      stroke: 'rgb(138, 142, 148)', size: '9px', weight: '700' });
-  }
-  assert.equal(await keyField.locator('input').getAttribute('type'), 'password');
-  assert.equal(await keyField.locator('input').getAttribute('autocomplete'), 'off', 'the masked key does not ask for autofill');
+  await id('scope').filter({hasText: limit + ' B'}).waitFor();
+  const input = keyField.locator('input');
+  assert.equal(await input.getAttribute('type'), 'password');
+  assert.equal(await input.getAttribute('autocomplete'), 'off');
+  near(flow.x, panel.x, 'output attached to settings');
+  near(flow.y, panel.y + panel.height + 10, 'output follows settings');
   if (phone) {
-    near(p.x, fileFlow.x, 'settings and flow share the phone left edge');
-    near(p.y - fileFlow.y - fileFlow.height, 9, 'settings stacks below the flow');
+    near(preview.width, panel.width, 'full-width phone column');
+    near(preview.y, flow.y + flow.height + 10, 'phone stacks preview below output');
   } else {
-    near(p.y, fileFlow.y, 'settings and flow panels align');
-    near(p.x - fileFlow.x - fileFlow.width, 9, 'flow/settings column gap');
-    near(p.width, (p.width + fileFlow.width) * 0.41, 'settings consumes 0.82 of the 2fr grid');
+    near(preview.y, panel.y, 'desktop previews start beside settings');
+    near(preview.x, panel.x + panel.width + 10, 'desktop preview gutter');
   }
   await processingLook(workspace, dirty);
 }
@@ -135,20 +115,20 @@ async function previewLanes(ui, data) {
     .map(value => value >= 32 && value <= 126 ? String.fromCharCode(value) : '·').join(''));
   const colors = await Promise.all([offset, hex, ascii].map(lane => lane.evaluate(node =>
     getComputedStyle(node.querySelector('span') || node).color)));
-  assert.deepEqual(colors, [light ? 'rgb(0, 126, 114)' : 'rgb(108, 248, 230)',
-    light ? 'rgb(90, 94, 100)' : 'rgb(165, 168, 173)', 'rgb(138, 142, 148)']);
+  assert.deepEqual(colors, [light ? 'rgb(0, 117, 104)' : 'rgb(108, 248, 230)',
+    light ? 'rgb(90, 94, 100)' : 'rgb(165, 168, 173)', light ? 'rgb(118, 123, 130)' : 'rgb(147, 151, 158)']);
   const [scrollX, scrollY] = await Promise.all([
     ui.region.evaluate(node => node.scrollLeft), ui.vertical.evaluate(node => node.scrollTop),
   ]);
   near(line.x - frame.x + scrollX, 11, 'first row inset');
   near(line.y - frame.y + scrollY, 9, 'first row top inset');
-  const pitch = Math.max(20, 74 / count);
+  const pitch = 26;
   near(line.height, pitch, 'row pitch');
   near(address.width, 62, 'offset lane width');
   near(bytes.x - (address.x + address.width), 10, 'offset/hex gutter');
   near(characters.x - (bytes.x + bytes.width), 10, 'hex/ASCII gutter');
-  near(characters.width, 105, 'ASCII lane width');
-  near(frame.height, Math.max(92, pitch * count - 17), 'preview viewport height');
+  near(characters.width, 114, 'ASCII lane width');
+  near(frame.height, Math.min(168, Math.max(92, pitch * count + 18)), 'preview viewport height');
   return frame;
 }
 
@@ -250,8 +230,9 @@ async function roundTrip(engine, options) {
     const initialBox = await previewLanes(inputPreview, raw);
     const placeholder = await bounds(pending);
     near(initialBox.width, placeholder.width, 'desktop columns have equal width');
-    near(placeholder.x - initialBox.x - initialBox.width, 9, 'desktop preview column gap');
-    near(placeholder.height, 191, 'desktop pending output aligns with the input column');
+    near(placeholder.x, initialBox.x, 'pending data aligns with source');
+    near(placeholder.y - initialBox.y - initialBox.height, 18, 'output follows input');
+    near(placeholder.height, 172, 'output reserves space for comparison');
     assert.equal(await pending.evaluate(node => getComputedStyle(node.querySelector(':scope > .nsh-border') || node)
       .borderTopStyle), 'dashed');
     assert.equal(await outputPreview.region.count(), 0);
@@ -276,8 +257,14 @@ async function roundTrip(engine, options) {
     assert.equal(await pending.count(), 0);
     assert.equal(await pendingMark.count(), 0, 'processing clears the pending tab marker');
     const [inputBox, outputBox] = await Promise.all([previewLanes(inputPreview, raw), previewLanes(outputPreview, encrypted)]);
-    near(inputBox.y, outputBox.y, 'desktop preview headers align');
-    near(outputBox.x - inputBox.x - inputBox.width, 9, 'actual desktop preview column gap');
+    near(inputBox.x, outputBox.x, 'offset lanes align');
+    near(outputBox.y - inputBox.y, 208, 'output follows input');
+    const switchView = mode => workspace.getByTestId('workspace-view-' + mode).click();
+    await switchView('secondary');
+    const [a, b] = await Promise.all([inputPreview.frame, outputPreview.frame].map(bounds));
+    near(a.y, b.y, 'full preview aligns input and output');
+    near(b.x - a.x - a.width, 16, 'full preview gutter');
+    await switchView('all');
     assert.equal(clean(await inputPreview.rows.last().getByTestId('crypt-hex-offset').textContent()), '00000070');
     await wheelPreview(page, inputPreview, outputPreview);
     if (screenshots && engine === chromium) {
@@ -285,7 +272,7 @@ async function roundTrip(engine, options) {
     }
 
     await page.getByRole('button', { name: "LawnForge", exact: true }).click();
-    await page.getByRole('button', { name: '打开加密工具', exact: true }).click();
+    await page.getByRole('button', { name: '返回 Crypt-Data', exact: true }).click();
     await page.getByRole('tab', { name: 'synthetic.bin', exact: true }).waitFor();
     assert.ok(await exportButton.isEnabled());
 
@@ -332,16 +319,8 @@ async function roundTrip(engine, options) {
     await sidebar.waitFor({ state: 'hidden' });
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     assert.ok(await sidebar.evaluate((node, previous) => node === previous, mounted));
-    const stats = await page.getByTestId('crypt-summary-card').evaluateAll(cards =>
-      cards.map(card => card.getBoundingClientRect().toJSON()));
-    assert.equal(stats.length, 4);
-    assert.ok(Math.abs(stats[0].y - stats[1].y) <= 1 && stats[1].x > stats[0].x);
-    assert.ok(Math.abs(stats[2].y - stats[3].y) <= 1 && stats[2].y > stats[0].y);
-    const flow = await page.getByTestId('crypt-flow-step').evaluateAll(cards =>
-      cards.map(card => card.getBoundingClientRect().toJSON()));
-    assert.equal(flow.length, 3);
-    assert.ok(flow[0].bottom < flow[1].top && flow[1].bottom < flow[2].top, 'the compact file flow stacks its stages');
-    assert.equal((await exportButton.textContent()).trim(), '', 'the compact export is visually icon-only');
+    await workspace.getByTestId('crypt-output-file').filter({hasText: 'synthetic.bin.cdat'}).waitFor();
+    assert.equal(clean(await exportButton.textContent()).trim(), '导出结果');
     assert.ok(await exportButton.isEnabled(), 'the icon control retains its accessible label and saved result');
     await settingsLook(workspace, { phone: true, limit: 128, dirty: false });
     if (screenshots && engine === chromium) {
@@ -352,8 +331,8 @@ async function roundTrip(engine, options) {
     const [compactInput, compactOutput] = await Promise.all([previewLanes(inputPreview, raw), previewLanes(outputPreview, encrypted)]);
     near(compactInput.width, compactOutput.width, 'stacked preview widths match');
     near(compactInput.x, compactOutput.x, 'stacked previews start on the same left edge');
-    near(compactOutput.y - compactInput.y, 200, 'stacked Crypt-Data preview spacing');
-    assert.ok(compactOutput.width < 490, 'the compact row needs horizontal scrolling to reveal ASCII');
+    near(compactOutput.y - compactInput.y, 208, 'stacked Crypt-Data preview spacing');
+    assert.ok(compactOutput.width < 556, 'the compact row needs horizontal scrolling to reveal ASCII');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
       'the preview scrolls inside the viewport and never widens the page');
     await wheelPreview(page, outputPreview, inputPreview, { horizontal: true });

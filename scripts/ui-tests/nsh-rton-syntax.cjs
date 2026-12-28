@@ -1,15 +1,41 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { chromium, webkit } = require('playwright');
-const { withRtonDrawer } = require('./rton-mode.cjs');
+const { activeRtonMode } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const cases = [
-  ['json', 'JSONCOLOR', '{"name": "JSONCOLOR", "number": 317159}'],
+  ['json', 'JSONCOLOR', '{"JSONKEY": "JSONCOLOR", "number": 317159,\n  "DRAFT"\n'],
   ['yaml', 'YAMLCOLOR', 'name: "YAMLCOLOR"\nnumber: 317159'],
   ['toml', 'TOMLCOLOR', 'name = "TOMLCOLOR"\nnumber = 317159'],
 ];
 const syntaxAsset = /^nsh-syntaxes\.[0-9a-f]{10}\.bin$/;
+
+async function tokenColors(page, editor, marker, previous = {}) {
+  const result = await page.waitForFunction(({ id, marker, previous }) => {
+    const root = document.querySelector(`[data-testid="${id}"]`);
+    if (!root) return false;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const colors = {};
+    for (let token = walker.nextNode(); token; token = walker.nextNode()) {
+      if (token.data.includes(marker)) colors.value = getComputedStyle(token.parentElement).color;
+      if (token.data.includes('317159')) colors.number = getComputedStyle(token.parentElement).color;
+      if (token.data.includes('JSONKEY')) colors.key = getComputedStyle(token.parentElement).color;
+    }
+    if (!colors.value || !colors.number || colors.value === colors.number) return false;
+    if (Object.keys(previous).some(key => previous[key] === colors[key])) return false;
+    return colors;
+  }, { id: await editor.getAttribute('data-testid'), marker, previous });
+  const colors = await result.jsonValue();
+  await result.dispose();
+  return colors;
+}
+
+function assertJsonColors({ key, value, number }, theme) {
+  assert.ok(key, `JSON key rendered in ${theme} mode`);
+  assert.notEqual(key, value, `JSON key and string value differ in ${theme} mode`);
+  assert.notEqual(key, number, `JSON key and number differ in ${theme} mode`);
+}
 
 async function check(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
@@ -32,24 +58,24 @@ async function check(engine) {
     for (const [format, marker, source] of cases) {
       await workspace.getByTestId('rton-new-menu').click();
       await page.getByTestId(`rton-new-${format}`).click();
-      await withRtonDrawer(page, mode => mode.getByText(format.toUpperCase(), { exact: true }).waitFor());
+      await activeRtonMode(page, format);
       await editor.click({ position: { x: 220, y: 13 } });
       await page.keyboard.insertText(source);
-      await page.waitForFunction(({ id, marker }) => {
-        const root = document.querySelector(`[data-testid="${id}"]`);
-        if (!root) return false;
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        let stringColor;
-        let numberColor;
-        for (let token = walker.nextNode(); token; token = walker.nextNode()) {
-          if (token.data.includes(marker)) stringColor = getComputedStyle(token.parentElement).color;
-          if (token.data.includes('317159')) numberColor = getComputedStyle(token.parentElement).color;
-        }
-        return stringColor && numberColor && stringColor !== numberColor;
-      }, { id: await editor.getAttribute('data-testid'), marker });
+      const colors = await tokenColors(page, editor, marker);
+      if (format === 'json') {
+        assertJsonColors(colors, 'dark');
+        // Typing a colon on a later line must recolor the preceding string.
+        const draft = await tokenColors(page, editor, 'DRAFT');
+        assert.equal(draft.value, colors.value);
+        await page.keyboard.insertText(': true}');
+        const named = await tokenColors(page, editor, 'DRAFT', { value: draft.value });
+        assert.equal(named.value, colors.key);
+        await page.emulateMedia({ colorScheme: 'light' });
+        assertJsonColors(await tokenColors(page, editor, marker, colors), 'light');
+      }
     }
     assert.deepEqual(errors, [], 'no browser errors while loading and parsing the syntax bundle');
-    assert.equal(grammar.length, 1, 'the three editors share one syntax bundle');
+    assert.equal(grammar.length, 1, 'YAML and TOML share one syntax bundle');
     const [response] = grammar;
     assert.ok(response.ok(), 'the syntax asset loaded successfully');
     const body = await response.body();
@@ -57,7 +83,7 @@ async function check(engine) {
     const digest = createHash('sha256').update(body).digest('hex').slice(0, 10);
     assert.equal(response.url(), new URL(`nsh-syntaxes.${digest}.bin`, url).href,
       'the content-addressed grammar is served below the app base path');
-    console.log(`${engine.name()}: RTON highlights JSON, YAML and TOML from the shared syntax bundle`);
+    console.log(`${engine.name()}: distinct JSON key and value colors in both themes, shared YAML/TOML grammar`);
   } finally {
     await browser.close();
   }

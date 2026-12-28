@@ -1,7 +1,11 @@
 //! Transactional RSG-level operations. The original archive remains the source
 //! of unchanged bytes; the new index and PTX table are published together.
 
-use std::{collections::BTreeSet, io::Cursor, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Cursor,
+    sync::Arc,
+};
 
 use rsb_archive::{RsbPtxInfo, RsgHeader, UnpackedFile};
 
@@ -35,18 +39,21 @@ pub enum PacketChange {
     Remove {
         index: usize,
     },
+    RemoveMany {
+        indices: RemovedPackets,
+    },
 }
 
 pub struct PacketCommit {
     pub edit: PacketEdit,
     pub focus: Option<usize>,
-    pub removed: Option<usize>,
+    pub removed: RemovedPackets,
     pub message: String,
 }
 
 impl PacketEdit {
     pub async fn apply(mut self, change: PacketChange) -> Result<PacketCommit, String> {
-        let mut removed = None;
+        let mut removed = RemovedPackets::new();
         let (focus, message) = match change {
             PacketChange::Add { name, flags } => {
                 let name = self.check_name(&name, None)?;
@@ -124,41 +131,12 @@ impl PacketEdit {
                 (Some(index), format!("已替换 {name} · {count} 个文件"))
             }
             PacketChange::Remove { index } => {
-                let record = self.record(index)?;
-                // Discarding an addition should also work without touching the
-                // original family of records (no read or unpack is necessary).
-                let original = index < self.archive.packets.len();
-                if original {
-                    self.validate_structure()?;
-                }
-                let range = self.texture_range(&record)?;
-                let count = range.len();
-                self.edits.remove(&index);
-                if original {
-                    self.removed.insert(index);
-                }
-                if count != 0 {
-                    let start = range.start;
-                    self.ptx.drain(range);
-                    for (i, info) in self.ptx.iter_mut().enumerate().skip(start) {
-                        info.ptx_index = i32::try_from(i).map_err(|_| "全局 PTX 序号超过 i32")?;
-                    }
-                    let delta = -i64::try_from(count).map_err(|_| "RSG PTX 数量超出范围")?;
-                    self.archive = Arc::new(editing::shift_texture_ranges_after(
-                        &self.archive,
-                        &mut self.edits,
-                        index,
-                        delta,
-                    )?);
-                }
-                removed = Some(index);
-                let name = record.info.name;
-                let message = if count == 0 {
-                    format!("已删除 RSG {name}")
-                } else {
-                    format!("已删除 RSG {name} 及 {count} 个 PTX · 索引已重排")
-                };
-                (None, message)
+                removed.insert(index);
+                (None, self.remove_packets(&removed)?)
+            }
+            PacketChange::RemoveMany { indices } => {
+                removed = indices;
+                (None, self.remove_packets(&removed)?)
             }
         };
         Ok(PacketCommit {
@@ -166,6 +144,67 @@ impl PacketEdit {
             focus,
             removed,
             message: format!("{message} · 尚未保存"),
+        })
+    }
+
+    fn remove_packets(&mut self, indices: &RemovedPackets) -> Result<String, String> {
+        let &first = indices.first().ok_or("没有选择 RSG 包")?;
+        let name = self.record(first)?.info.name;
+        // Discarding only unsaved additions never rewrites original records.
+        if first < self.archive.packets.len() {
+            self.validate_structure()?;
+        }
+        let mut changes = BTreeMap::new();
+        let mut ranges = Vec::new();
+        let mut count = 0;
+        for &index in indices {
+            let range = self.texture_range(&self.record(index)?)?;
+            if !range.is_empty() {
+                changes.insert(
+                    index,
+                    -i64::try_from(range.len()).map_err(|_| "RSG PTX 数量超出范围")?,
+                );
+                count += range.len();
+                ranges.push(range);
+            }
+        }
+        ranges.sort_unstable_by_key(|range| range.start);
+        if ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
+            return Err("所选 RSG 的 PTX 范围重叠".into());
+        }
+        for &index in indices {
+            self.edits.remove(&index);
+            if index < self.archive.packets.len() {
+                self.removed.insert(index);
+            }
+        }
+        if count != 0 {
+            // Both tables are rebuilt once, without unpacking any RSG payload.
+            let mut deleted = ranges.into_iter().flatten().peekable();
+            let mut index = 0;
+            self.ptx.retain(|_| {
+                let keep = deleted.next_if_eq(&index).is_none();
+                index += 1;
+                keep
+            });
+            for (i, info) in self.ptx.iter_mut().enumerate() {
+                info.ptx_index = i32::try_from(i).map_err(|_| "全局 PTX 序号超过 i32")?;
+            }
+            self.archive = Arc::new(editing::shift_texture_ranges(
+                &self.archive,
+                &mut self.edits,
+                changes,
+            )?);
+        }
+        let label = if indices.len() == 1 {
+            format!("RSG {name}")
+        } else {
+            format!("{} 个 RSG 包", indices.len())
+        };
+        Ok(if count == 0 {
+            format!("已删除 {label}")
+        } else {
+            format!("已删除 {label} 及 {count} 个 PTX · 索引已重排")
         })
     }
 
@@ -356,7 +395,7 @@ mod tests {
         );
         assert!(flags.edit.edits[&new].original_paths.is_empty());
         let remove = apply(flags.edit, PacketChange::Remove { index: old_atlas });
-        assert_eq!(remove.removed, Some(old_atlas));
+        assert_eq!(remove.removed, BTreeSet::from([old_atlas]));
         let edit = remove.edit;
         assert_eq!(edit.ptx.len(), 1);
         assert_eq!(edit.ptx[0].ptx_index, 0);
@@ -396,6 +435,96 @@ mod tests {
                 archive.read_packet_raw(index(&archive, name)).unwrap().1
             );
         }
+    }
+
+    #[test]
+    fn removing_multiple_packets_rebuilds_texture_indices_and_discards_unsaved_additions() {
+        let original = fixture();
+        let archive = original.archive.clone();
+        let add = apply(
+            original,
+            PacketChange::Add {
+                name: "Temporary".into(),
+                flags: 0,
+            },
+        );
+        let temporary = add.focus.unwrap();
+        let keep = apply(
+            add.edit,
+            PacketChange::Add {
+                name: "Keep".into(),
+                flags: 2,
+            },
+        );
+        let remaining = keep.focus.unwrap();
+        let indices = BTreeSet::from([
+            index(&archive, "Textures_768"),
+            index(&archive, "Preview_Wide"),
+            temporary,
+        ]);
+        let result = apply(
+            keep.edit,
+            PacketChange::RemoveMany {
+                indices: indices.clone(),
+            },
+        );
+        assert_eq!(result.removed, indices);
+        let edit = result.edit;
+        assert!(!edit.removed.contains(&temporary));
+        assert!(!edit.edits.contains_key(&temporary));
+        assert_eq!(
+            edit.edits[&remaining]
+                .document
+                .record
+                .info
+                .ptx_before_number,
+            0
+        );
+        assert!(edit.ptx.is_empty());
+        assert_eq!(edit.archive.header.ptx_number, 0);
+        let delta = editing::archive_edit(
+            &edit.edits,
+            &edit.removed,
+            edit.archive.packets.len(),
+            &edit.ptx,
+            &edit.archive.ptx_infos,
+        );
+        let bytes = archive_save::rebuild_native(&edit.archive, &delta).unwrap();
+        let saved = loader::open_memory("remaining.rsb".into(), bytes).unwrap();
+        assert!(saved.ptx_infos.is_empty());
+        assert_eq!(saved.packets.len(), 3);
+        assert!(
+            saved
+                .load_packet(index(&saved, "Keep"))
+                .unwrap()
+                .files
+                .is_empty()
+        );
+        for name in ["Data_Common", "__MANIFESTGROUP__"] {
+            assert_eq!(
+                saved.read_packet_raw(index(&saved, name)).unwrap().1,
+                archive.read_packet_raw(index(&archive, name)).unwrap().1
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_batch_with_a_missing_packet_or_overlapping_texture_ranges() {
+        let mut edit = fixture();
+        let first = index(&edit.archive, "Textures_768");
+        let last = index(&edit.archive, "Preview_Wide");
+        assert!(
+            edit.remove_packets(&BTreeSet::from([first, usize::MAX]))
+                .is_err()
+        );
+        assert!(edit.removed.is_empty());
+        let document = Arc::make_mut(&mut edit.archive);
+        Arc::make_mut(&mut document.packets)[last]
+            .info
+            .ptx_before_number = 0;
+        assert!(edit.remove_packets(&BTreeSet::from([first, last])).is_err());
+        assert!(edit.removed.is_empty());
+        assert_eq!(edit.ptx.len(), 2);
     }
 
     #[test]

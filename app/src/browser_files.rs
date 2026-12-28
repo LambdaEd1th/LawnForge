@@ -118,10 +118,6 @@ pub(crate) fn named_file(file: File) -> (String, File) {
 }
 
 /// Keep the browser's File handles. Each tool chooses how much of a file to read.
-pub(crate) fn pick() -> Result<impl Future<Output = Vec<File>>, String> {
-    pick_filtered("", false)
-}
-
 pub(crate) fn pick_filtered(
     accept: &str,
     directory: bool,

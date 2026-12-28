@@ -1,10 +1,9 @@
 //! Shared visual primitives for document workspaces.
 
-use nsh_core::prelude::*;
+use nsh_core::{LiveRegion, prelude::*};
 
 use crate::{
     file_io::{FileIo, Tone},
-    tool_drawer::ToolDrawer,
     ui::{Palette, button, card, icon, label},
 };
 
@@ -20,7 +19,7 @@ pub const SETTINGS: &str = "M4 7h16M4 17h16M8 4v6m8 4v6";
 pub const CODE: &str = "M9 6L3 12L9 18M15 6L21 12L15 18M14 4L10 20";
 pub const SHIELD: &str = "M12 3 5 6v6c0 5 7 9 7 9s7-4 7-9V6l-7-3Zm-3 9 2 2 4-4";
 
-/// The legacy tool card's edge, contact shadow and ambient shadow.
+/// The edge, contact shadow and ambient shadow of elevated panels.
 pub(crate) fn document_shadow(dark: bool) -> [BoxShadow; 3] {
     let shadow = |offset_y, blur, spread, tint| BoxShadow {
         offset_y: px(offset_y),
@@ -41,19 +40,20 @@ pub(crate) fn document_shadow(dark: bool) -> [BoxShadow; 3] {
     ]
 }
 
-pub fn frame(width: f32, inset: f32) -> View {
-    view()
-        .flex_1()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .pl(px(if width < 720.0 { 8.0 } else { inset }))
-        .pr(px(if width < 720.0 { 8.0 } else { 12.0 }))
-        .py(px(10.0))
-        .gap(px(9.0))
+pub(crate) fn busy_badge(p: Palette) -> View {
+    card(p, 24.0)
+        .min_h(px(44.0))
+        .max_w(percentage(1.0))
+        .px(px(16.0))
+        .py(px(8.0))
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .shadow(document_shadow(p.dark))
+        .pointer_events(PointerEvents::None)
 }
 
-/// The legacy workspaces that don't reserve a track for a tool drawer.
-pub(crate) fn drawerless_frame() -> View {
+pub(crate) fn frame() -> View {
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -62,33 +62,13 @@ pub(crate) fn drawerless_frame() -> View {
         .p(px(12.0))
 }
 
-/// A tool drawer starts at the screen/sidebar edge. Only on a desktop does
-/// that edge extend left of the common content viewport.
-pub(crate) fn drawer_margin(viewport: f32) -> f32 {
-    if viewport > 1200.0 { -12.0 } else { 0.0 }
-}
-
-pub fn drawer_frame(width: f32, inset: f32, drawer: ToolDrawer) -> View {
-    let resting = if width < 720.0 { 8.0 } else { inset };
-    let origin = drawer_margin(untracked(window).width.0);
-    frame(width, inset)
-        .element_ref(&drawer.content_ref())
-        .pl(move || drawer.content_padding(width, resting, origin))
-}
-
-/// Document tools whose card runs to within two points of the edge on
-/// the compact host, with room for the drawer track on desktop.
-pub(crate) fn document_frame(width: f32, viewport: f32, drawer: ToolDrawer) -> View {
+pub(crate) fn document_frame(viewport: f32) -> View {
     let edge = viewport <= 1200.0;
     let inset = if edge { 2.0 } else { 10.0 };
-    let origin = drawer_margin(viewport);
-    frame(width, inset)
-        .element_ref(&drawer.content_ref())
+    frame()
         .pt(px(if edge { 0.0 } else { 4.0 }))
         .pb(px(inset))
-        .pr(px(inset))
-        .pl(move || drawer.content_padding(width, inset, origin))
-        .gap(px(10.0))
+        .px(px(inset))
 }
 
 pub(crate) fn document_card(
@@ -108,7 +88,8 @@ fn workspace_card_with_hint(
     io: FileIo,
     prompt: impl Fn() -> &'static str + 'static,
 ) -> View {
-    card(palette, 23.0)
+    card(palette, 24.0)
+        .bg(rgb(palette.tool_surface()))
         .flex_1()
         .min_h(px(0.0))
         .overflow_hidden()
@@ -118,122 +99,98 @@ fn workspace_card_with_hint(
         ))
 }
 
-/// Center launch screens while there is room. On short windows let the
-/// illustration and actions scroll together, with no clipped first row.
-pub fn centered_landing(content: View) -> View {
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .justify_center()
-        .items_center()
-        .child(
-            scroll()
-                .w_full()
-                .max_h(percentage(1.0))
-                .child(content.w_full().items_center()),
-        )
-}
-
-/// The larger empty-workspace controls use a 17px glyph, independent of
-/// the compact commands in a toolbar. Each workspace supplies its own fill.
-pub fn landing_action(
-    title: &'static str,
-    glyph: Option<&'static str>,
-    ink: u32,
-    font: (f32, u16),
-    press: impl Fn() + 'static,
-) -> View {
-    button(title, press)
-        .focusable(true)
-        .flex_shrink_0()
-        .h(px(38.0))
-        .px(px(14.0))
-        .gap(px(7.0))
-        .rounded(px(13.0))
-        .border_1()
-        .border_color(rgba(0))
-        .disabled_style(|s| s.opacity(0.38).cursor(Cursor::Default))
-        .child(glyph.map(|path| icon(path, ink, 17.0)))
-        .child(label(title, font.0, font.1, ink).number_of_lines(1))
-}
-
-pub(crate) const STAGE_FOLDER: &str = "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2";
-
-/// PAM's passive illustration and RTON's open button share the same plate.
-pub(crate) fn stage_folder(host: View, palette: Palette, size: f32) -> View {
-    host.size(px(56.0))
-        .mb(px(2.0))
-        .flex_shrink_0()
-        .rounded(px(20.0))
-        .border_1()
-        .items_center()
-        .justify_center()
-        .border_color(rgba(if palette.dark { 0x59d0c462 } else { 0xa6d9d5ed }))
-        .bg(rgb(if palette.dark { 0x203c3b } else { 0xe4f7f4 }))
-        .shadow([
-            BoxShadow {
-                offset_y: px(12.0),
-                blur: px(28.0),
-                color: rgb(palette.accent).alpha(0.15).into(),
-                ..Default::default()
-            },
-            BoxShadow {
-                offset_y: px(1.0),
-                inset: true,
-                color: rgb(0xffffff).alpha(0.42).into(),
-                ..Default::default()
-            },
-        ])
-        .child(super::icon_with_stroke(
-            STAGE_FOLDER,
-            palette.accent_text,
-            size,
-            2.0,
-        ))
-}
-
-pub(crate) fn stage_formats(palette: Palette, format: &'static str) -> View {
+pub(crate) fn formats<const N: usize>(palette: Palette, names: [&'static str; N]) -> View {
     view()
         .flex_row()
         .flex_wrap()
         .justify_center()
-        .gap(px(5.0))
+        .gap(px(6.0))
         .mt(px(2.0))
         .accessibility_elements_hidden(true)
-        .children([format, "JSON", "YAML", "TOML"].map(|name| {
-            card(palette, 8.0)
-                .h(px(30.0))
-                .px(px(12.0))
+        .children(names.map(|name| {
+            view()
+                .rounded(px(9.0))
+                .h(px(29.0))
+                .px(px(11.0))
                 .justify_center()
                 .bg(rgb(palette.control))
-                .child(label(name, 11.0, 600, palette.muted))
+                .child(label(name, 12.0, 550, palette.muted))
         }))
 }
 
-pub fn status(io: FileIo, palette: Palette) -> View {
-    view().px(px(12.0)).flex_shrink_0().child(dynamic(move || {
-        io.status.get().map(|(message, tone)| {
-            let color = match tone {
-                Tone::Normal => palette.muted,
-                Tone::Warning => palette.warning,
-                Tone::Error => palette.error,
-            };
-            label(message, 11.0, 580, color)
-                .py(px(7.0))
-                .number_of_lines(2)
-                .role(if tone == Tone::Error {
-                    AccessibilityRole::Alert
-                } else {
-                    AccessibilityRole::Summary
-                })
-        })
-    }))
+/// Use a second cue besides color when a file operation reports a problem.
+pub(crate) fn notice_mark(ink: u32, tone: Tone, busy: bool) -> Svg {
+    let glyph = match tone {
+        Tone::Normal if busy => "M5 3h14M5 21h14M7 3v4l5 5-5 5v4M17 3v4l-5 5 5 5v4",
+        Tone::Normal => "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20Zm0 9v6m0-10v.3",
+        Tone::Warning => "M12 3 2 21h20L12 3M12 9v5M12 17h.01",
+        Tone::Error => "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20ZM9 9l6 6m0-6-6 6",
+    };
+    icon(glyph, ink, 18.0).flex_shrink_0()
 }
 
-pub fn tab_row(palette: Palette, contents: impl FnOnce(View) -> View) -> View {
-    super::document_tabs::strip(palette).child(
-        super::document_tabs::scroll("打开的文件").child(contents(super::document_tabs::list())),
-    )
+/// Reserve space below the board. A persistent notice over the bottom edge
+/// would cover pagination, add buttons and the last editable field.
+pub(crate) fn board_status(io: FileIo, p: Palette, id: &'static str) -> impl IntoElement {
+    board_status_or(io, p, id, || None)
+}
+
+/// A document summary can occupy the same space as a transient notice,
+/// keeping the editor and its scroll positions stable as the notice clears.
+pub(crate) fn board_status_or(
+    io: FileIo,
+    p: Palette,
+    id: &'static str,
+    fallback: impl Fn() -> Option<String> + 'static,
+) -> impl IntoElement {
+    dynamic(move || {
+        let status = io.status.get();
+        let idle = status.is_none();
+        status
+            .or_else(|| fallback().map(|text| (text, Tone::Normal)))
+            .map(|(message, tone)| {
+                let (color, role) = match tone {
+                    Tone::Normal => (p.accent_text, AccessibilityRole::Summary),
+                    Tone::Warning => (p.warning, AccessibilityRole::Summary),
+                    Tone::Error => (p.error, AccessibilityRole::Alert),
+                };
+                view()
+                    .test_id(&format!("{id}-card"))
+                    .tooltip(crate::ui::tooltip(message.clone()))
+                    .flex_shrink_0()
+                    .flex_row()
+                    .items_center()
+                    .mx(px(10.0))
+                    .mb(px(10.0))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .gap(px(9.0))
+                    .min_h(px(34.0))
+                    .rounded(px(14.0))
+                    .bg(rgb(crate::ui::mix(p.tool_surface(), color, 7)))
+                    .child(notice_mark(color, tone, io.busy.get()))
+                    .child(
+                        label(message, 12.0, 550, color)
+                            .test_id(id)
+                            .role(role)
+                            .when(!idle, |s| {
+                                s.accessibility_live_region(|| LiveRegion::Polite)
+                            })
+                            .flex_1()
+                            .line_height(px(17.0))
+                            .number_of_lines(3),
+                    )
+            })
+    })
+}
+
+pub fn tab_row(palette: Palette, tabs: impl IntoElement, actions: impl IntoElement) -> View {
+    use super::document_tabs;
+    document_tabs::strip(palette).child(document_tabs::with_actions(
+        document_tabs::scroll("打开的文件"),
+        document_tabs::list().child(tabs),
+        actions,
+    ))
 }
 
 /// Edited documents light the leading dot; pending conversions and
@@ -284,27 +241,13 @@ pub fn action(
     strong: bool,
     action: impl Fn() + 'static,
 ) -> View {
-    let ink = if strong {
-        if palette.dark {
-            palette.accent_text
-        } else {
-            0x00584e
-        }
-    } else {
-        palette.ink
-    };
+    let ink = if strong { palette.on_soft } else { palette.ink };
     button(title, action)
         .h(px(34.0))
         .px(px(10.0))
         .gap(px(6.0))
         .focusable(true)
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(rgb(if strong {
-            palette.accent
-        } else {
-            palette.border
-        }))
+        .rounded_full()
         .bg(rgb(if strong {
             palette.accent_soft
         } else {
@@ -312,8 +255,8 @@ pub fn action(
         }))
         .hover(|s| s.opacity(0.85))
         .disabled_style(|s| s.opacity(0.45))
-        .child(glyph.map(|glyph| icon(glyph, ink, 14.0)))
-        .child(label(title, 11.0, 650, ink).number_of_lines(1))
+        .child(glyph.map(|glyph| icon(glyph, ink, 16.0)))
+        .child(label(title, 12.0, 600, ink).number_of_lines(1))
 }
 
 pub fn badge(palette: Palette, glyph: &'static str, size: f32) -> View {
@@ -326,42 +269,6 @@ pub fn badge(palette: Palette, glyph: &'static str, size: f32) -> View {
         .justify_center()
         .bg(rgb(palette.accent_soft))
         .child(icon(glyph, palette.accent_text, size * 0.46))
-}
-
-pub fn kicker(palette: Palette, title: &'static str) -> Text {
-    label(title, 9.0, 760, palette.accent_text).letter_spacing(px(1.4))
-}
-
-/// File heading shared by the SMF and Crypt-Data document layouts.
-pub(crate) fn converter_heading(
-    palette: Palette,
-    tool: &'static str,
-    id: &'static str,
-    name: String,
-    summary: String,
-) -> View {
-    view()
-        .min_w(px(0.0))
-        .pt(px(7.0))
-        .child(
-            label(tool, 9.0, 800, palette.accent_text)
-                .font_family("ui-monospace, SFMono-Regular, Menlo, monospace")
-                .line_height(px(11.0))
-                .letter_spacing(px(1.44)),
-        )
-        .child(
-            label(name, 17.0, 600, palette.ink)
-                .test_id(id)
-                .mt(px(5.0))
-                .line_height(px(20.0))
-                .truncate(),
-        )
-        .child(
-            label(summary, 9.0, 400, palette.muted)
-                .mt(px(2.0))
-                .line_height(px(13.0))
-                .truncate(),
-        )
 }
 
 pub fn fact(palette: Palette, key: &'static str, value: String) -> View {

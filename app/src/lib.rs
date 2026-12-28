@@ -25,12 +25,12 @@ mod reanim_page;
 mod reanim_workspace;
 mod rsb_patch_page;
 mod rsb_patch_workspace;
+mod session;
 mod settings;
 mod sheet_motion;
 mod shell;
 mod smf_page;
 mod tab_order;
-mod tool_drawer;
 mod tool_registry;
 mod ui;
 #[cfg(target_arch = "wasm32")]
@@ -68,7 +68,7 @@ fn register_linux_components(components: &nsh_platform_linux::Components) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    ui::editor::install_scrollbars();
+    ui::editor::install();
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         use nsh_core::{

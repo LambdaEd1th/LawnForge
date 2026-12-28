@@ -47,10 +47,6 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
     assert.ok(await id('rsb-open-resource').isEnabled());
     assert.equal(await id('rsb-unsaved').count(), 0);
   };
-  const drawer = async workspace => {
-    await id(workspace).getByTestId('tool-drawer-handle').click();
-    return id('tool-drawer-panel').filter({ visible: true });
-  };
 
   const inner = 'nested-inner.rsb';
   await handoff(inner, '自动 · RSB', inner);
@@ -59,8 +55,7 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
   assert.equal(await search.inputValue(), '', 'each archive has its own search state');
   await search.fill('config');
   await rsb.getByTestId('rsb-resource-row').filter({ hasText: 'config.txt' }).waitFor();
-  await drawer('rsb-workspace');
-  assert.deepEqual(await download(id('rsb-save-as'), inner), await readFile(resolve(archiveFixtures, inner)));
+  assert.deepEqual(await download(id('rsb-quick-save-as'), inner), await readFile(resolve(archiveFixtures, inner)));
   await returnToSource(inner, false);
   await tab(inner).click();
   await ready();
@@ -72,7 +67,7 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
   await handoff(patch, '自动 · RSB Patch', patchName);
   await id('rsb-patch-records-table').getByText('Patch_Fixture_Common', { exact: true }).waitFor();
   assert.deepEqual(
-    await download(button('导出补丁', await drawer('rsb-patch-workspace')), patchName),
+    await download(id('patch-quick-export'), patchName),
     await readFile(resolve(archiveFixtures, patch)),
   );
   await returnToSource(patch, true);
@@ -158,15 +153,12 @@ async function check(engine) {
     await tab('resources.rton').waitFor();
     await rton.getByTestId('rton-hex').waitFor();
     assert.equal(downloads, 0, 'handoff does not download a temporary file');
-    const handle = rton.getByTestId('tool-drawer-handle');
     await selectRtonMode(page, 'json');
     const editor = rton.locator('[data-testid^="rton-code-editor-"]:visible');
     await editor.waitFor();
-    await handle.click();
-    const resources = JSON.parse((await download(rton.getByTestId('rton-save'), 'resources.json')).toString());
+    const resources = JSON.parse((await download(rton.getByTestId('rton-quick-save'), 'resources.json')).toString());
     assert.deepEqual(resources.unknown, { keep: true });
     assert.equal(resources.slot_count, 4);
-    await handle.click();
     await restoredRsb('resources.rton');
 
     await search.fill('SPROUT');

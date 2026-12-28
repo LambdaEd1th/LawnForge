@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
+const { rtonPicker, openRtonFile } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 // Same-line non-BMP text before duplicate keys makes the jump sensitive to
@@ -13,8 +14,6 @@ const other = source.replace('deep_value', 'other_deep').replace(/(first|second)
 async function controls(page) {
   const id = name => page.getByTestId(name);
   const app = id('rton-workspace');
-  const toolbar = id('tool-drawer-panel').filter({ visible: true });
-  const action = name => toolbar.getByTestId(name);
   const sheet = id('rton-inspector-sheet');
   const index = sheet.getByTestId('rton-index-panel');
   const list = index.getByTestId('rton-index-rows');
@@ -24,33 +23,28 @@ async function controls(page) {
   const tab = name => app.getByRole('tab', { name, exact: true });
   const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
   const sink = editor.locator('textarea');
-  const query = index.getByRole('textbox', { name: 'Search', exact: true });
+  const query = index.getByRole('textbox', { name: 'Search keys, paths or values', exact: true });
   const row = label => list.getByTestId('rton-index-row').filter({ has: page.getByText(label, { exact: true }) });
   const preview = text => list.getByTestId('rton-index-row').filter({ hasText: text });
-  const drawer = async () => {
-    if (!await toolbar.isVisible()) await app.getByTestId('tool-drawer-handle').click();
-    await toolbar.waitFor();
-  };
   const load = async (name, value) => {
-    const empty = app.getByTestId('rton-open-empty');
-    const first = await empty.isVisible();
-    if (!first) await drawer();
+    const picker = await rtonPicker(page);
     const pending = page.waitForEvent('filechooser');
-    await (first ? empty : action('rton-open')).click();
+    await picker.click();
     await (await pending).setFiles({ name, mimeType: 'application/json', buffer: Buffer.from(value) });
-    const files = id('rton-file-sheet');
-    await files.getByRole('button', { name, exact: true }).click();
-    await page.keyboard.press('Escape');
-    await files.waitFor({ state: 'hidden' });
+    await openRtonFile(page, name);
     await tab(name).waitFor();
     await editor.waitFor();
   };
   const open = async (validate = false) => {
-    await drawer();
-    await (validate ? toolbar.getByRole('button', { name: 'Validate', exact: true }) : action('rton-inspector')).click();
+    if (validate) {
+      await id('rton-quick-check').click();
+      await id('rton-feedback').filter({ hasText: 'Document parsed successfully' }).waitFor();
+      assert.equal(await sheet.count(), 0, 'validation keeps a closed inspector closed');
+    }
+    await id('rton-toggle-outline').click();
     await sheet.waitFor();
-    await properties.waitFor();
-    assert.equal(await propertiesTab.getAttribute('aria-selected'), 'true', 'File Properties is the default section');
+    await index.waitFor();
+    assert.equal(await indexTab.getAttribute('aria-selected'), 'true', 'Outline is the default section');
   };
   const showIndex = async () => {
     await indexTab.click();
@@ -70,9 +64,8 @@ async function controls(page) {
     await button.and(container.locator(`[aria-expanded="${expanded}"]`)).waitFor();
   };
   const save = async name => {
-    await drawer();
     const pending = page.waitForEvent('download');
-    await action('rton-save').click();
+    await id('rton-quick-save').click();
     const file = await pending;
     assert.equal(file.suggestedFilename(), name);
     return readFile(await file.path(), 'utf8');
@@ -160,7 +153,7 @@ async function treeAfterEdit(page, h) {
 
   await h.open();
   await h.showIndex();
-  await h.index.getByText('No RTON value', { exact: true }).waitFor();
+  await h.index.getByTestId('rton-refresh-index').waitFor();
   assert.equal(await h.preview('stale_tree_value').count(), 0, 'a late expansion cannot repopulate an edited document');
   await h.close();
   await h.open(true);
@@ -214,14 +207,16 @@ async function testTree(page) {
   // Opening mounts the sheet before its slide and scale are finished.
   await page.waitForFunction(() => {
     const box = document.querySelector('[data-testid="rton-inspector-sheet"]')?.getBoundingClientRect();
-    return box && Math.abs(box.left - 1038) <= 2 && Math.abs(box.width - 390) <= 2
+    return box && Math.abs(box.left - (innerWidth - 402)) <= 2 && Math.abs(box.width - 390) <= 2
       && Math.abs(box.top - 88) <= 4 && Math.abs(box.bottom - 948) <= 4;
   });
   const desktop = await h.sheet.boundingBox();
-  assert.ok(Math.abs(desktop.x - 1038) <= 2 && Math.abs(desktop.width - 390) <= 2
+  assert.ok(Math.abs(desktop.x - 558) <= 2 && Math.abs(desktop.width - 390) <= 2
     && Math.abs(desktop.y - 88) <= 4 && Math.abs(desktop.y + desktop.height - 948) <= 4,
-  `Inspector uses the right desktop sheet: ${JSON.stringify(desktop)}`);
-  assert.equal(await h.index.isVisible(), false, 'tree/search are not the default section');
+  `Inspector uses the right tablet sheet: ${JSON.stringify(desktop)}`);
+  await h.sheet.getByTestId('rton-inspector-properties-tab').click();
+  await h.properties.waitFor();
+  assert.equal(await h.index.count(), 0, 'switching to Properties releases the tree and search');
   const property = name => h.properties.getByTestId(`rton-inspector-property-${name}`);
   await property('name').filter({ hasText: first }).waitFor();
   assert.equal((await property('name').innerText()).trim(), first);
@@ -302,12 +297,16 @@ async function testTree(page) {
     assert.ok(gap >= 6 && gap <= 16 && box.height <= (844 - 82 - gap) * 0.78 + 2,
       `Inspector is bottom-aligned and capped at 78% of the workspace: ${JSON.stringify(box)}`);
   };
-  await compactHeight(492); // legacy Properties size with parsed statistics
-  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-properties-tab');
+  await compactHeight(166 + 36 * 11);
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-index-tab');
   await page.keyboard.press('ArrowRight');
+  await h.properties.waitFor();
+  await compactHeight(490); // Properties with one category of scalar values
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-properties-tab');
+  await page.keyboard.press('ArrowLeft');
   await h.index.waitFor();
   await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-index-tab');
-  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowRight');
   await h.properties.waitFor();
   await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-properties-tab');
   for (const key of ['Shift+Tab', 'Tab', 'Tab', 'Tab', 'Tab']) {
@@ -317,17 +316,18 @@ async function testTree(page) {
   await page.keyboard.press('Escape');
   await h.sheet.waitFor({ state: 'hidden' });
 
-  await h.open();
+  await page.getByTestId('rton-toggle-outline').click();
+  await h.properties.waitFor(); // Opening the same document restores its section.
   await h.showIndex();
   // The first tab had 11 projected rows; closing the root hides descendants
   // but not their remembered disclosure. The compact sheet shrinks/grows too.
-  await compactHeight(247 + 28 * 11);
+  await compactHeight(166 + 36 * 11);
   await h.toggle(h.row('$'), false);
   await h.row('nested').waitFor({ state: 'hidden' });
-  await compactHeight(247 + 28);
+  await compactHeight(166 + 36);
   await h.toggle(h.row('$'), true);
   await h.row('nested').waitFor();
-  await compactHeight(247 + 28 * 11);
+  await compactHeight(166 + 36 * 11);
   await h.query.fill('.');
   const longResults = h.index.getByTestId('rton-index-matches');
   await longResults.waitFor();
@@ -358,10 +358,10 @@ async function treeKeyboard(page) {
   assert.ok(await h.query.evaluate(node => node === document.activeElement), 'typing immediately after clicking Index retains search focus');
   await h.query.fill('');
   await h.showIndex();
-  await page.keyboard.press('Home');
+  await page.keyboard.press('End');
   await h.properties.waitFor();
   await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-properties-tab');
-  await page.keyboard.press('End');
+  await page.keyboard.press('Home');
   await h.index.waitFor();
   await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'rton-inspector-index-tab');
   const branch = h.row('branch');
@@ -397,7 +397,7 @@ async function run(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
     ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
   try {
-    const page = await browser.newPage({ locale: 'en-US', colorScheme: 'dark', viewport: { width: 1440, height: 960 }, acceptDownloads: true });
+    const page = await browser.newPage({ locale: 'en-US', colorScheme: 'dark', viewport: { width: 960, height: 960 }, acceptDownloads: true });
     page.setDefaultTimeout(15_000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));

@@ -202,7 +202,7 @@ pub enum BrowserLocation {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RowSelection {
     Packet(usize),
     Directory(Vec<String>),

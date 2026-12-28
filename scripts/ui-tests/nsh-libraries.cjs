@@ -63,95 +63,62 @@ async function test(browser) {
     await page.mouse.move(page.viewportSize().width - 1, 1);
     const path = resolve(screenshots, `nsh-${engine}-libraries-${state}`);
     await page.screenshot({ path: path + '.png', animations: 'disabled' });
-    const entries = await Promise.all(['hero', 'hero-glow', 'summary', 'stat', 'catalog', 'grid', 'principles', 'footer'].map(async key =>
+    const entries = await Promise.all(['hero', 'summary', 'stat', 'catalog', 'grid', 'principles', 'footer'].map(async key =>
       [key, await id(`lawnforge-libraries-${key}`).first().boundingBox()]));
     entries.push(['firstCard', await id('lawnforge-library-card').first().boundingBox()]);
     await writeFile(path + '.json', JSON.stringify(Object.fromEntries(entries), null, 2) + '\n');
   }
 
-  async function checkLegacyAppearance({ page, id }, narrow, dark) {
+  async function checkAppearance({ page, id }, narrow, dark) {
     await page.mouse.move(page.viewportSize().width - 1, 1);
-    const paint = node => {
-      const css = getComputedStyle(node);
-      return {
-        background: css.backgroundColor, gradient: css.backgroundImage,
-        shadow: css.boxShadow, filter: css.filter, radius: css.borderRadius,
-      };
-    };
-    const near = (actual, expected, tolerance, name) => {
-      assert.ok(Math.abs(actual - expected) <= tolerance, `${name}: ${actual}, expected ${expected}±${tolerance}`);
-    };
-    const hero = id('lawnforge-libraries-hero');
-    const glow = id('lawnforge-libraries-hero-glow');
-    const summary = id('lawnforge-libraries-stat').first();
-    const card = id('lawnforge-library-card').first();
-    const [frame, glowBox, title, firstStat, catalog, grid, firstCard, principles, footer] = await page.evaluate(async () => {
-      const id = key => document.querySelector(`[data-testid="${key}"]`);
-      const hero = id('lawnforge-libraries-hero');
-      const nodes = [hero, id('lawnforge-libraries-hero-glow'), hero.querySelector('[aria-level="1"]'),
-        id('lawnforge-libraries-stat'), id('lawnforge-libraries-catalog'), id('lawnforge-libraries-grid'),
-        id('lawnforge-library-card'), id('lawnforge-libraries-principles'), id('lawnforge-libraries-footer')];
+    const state = await page.evaluate(async () => {
       await document.fonts.ready;
-      // Resizing also animates the shell's rail. Sample one frame at a time
-      // so intermediate parent/child positions cannot be mixed together.
-      let previous, consistent = 0;
-      for (let attempt = 0; attempt < 90; attempt++) {
-        await new Promise(resolve => requestAnimationFrame(resolve));
-        const boxes = nodes.map(node => node.getBoundingClientRect().toJSON());
-        const current = JSON.stringify(boxes);
-        consistent = current === previous ? consistent + 1 : 0;
-        if (consistent >= 3) return boxes;
-        previous = current;
+      for (const animation of document.getAnimations()) {
+        if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
       }
-      throw new Error('The Libraries layout did not settle');
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const el = key => document.querySelector('[data-testid="lawnforge-' + key + '"]');
+      const hero = el('libraries-hero');
+      const title = hero.querySelector('[aria-level="1"]');
+      const grid = el('libraries-grid');
+      const read = node => {
+        const css = getComputedStyle(node);
+        return { ...node.getBoundingClientRect().toJSON(), radius: css.borderTopLeftRadius,
+          fill: css.backgroundColor, shadow: css.boxShadow,
+          size: getComputedStyle(node.querySelector('.nsh-run') || node).fontSize };
+      };
+      return [hero, title, el('libraries-summary'), el('libraries-stat'), el('libraries-catalog'),
+        el('library-search'), grid, el('library-card'), el('library-tag'),
+        el('libraries-principles'), el('libraries-footer')].map(read);
     });
-    const [heroPaint, glowPaint, summaryPaint, cardPaint, tag] = await Promise.all([
-      hero.evaluate(paint), glow.evaluate(paint), summary.evaluate(paint), card.evaluate(paint),
-      card.getByTestId('lawnforge-library-tag').first().evaluate(paint),
-    ]);
-    assert.equal(heroPaint.radius, narrow ? '24px' : '30px');
-    assert.match(heroPaint.gradient, /^radial-gradient\(circle[^,]+82% 18%,/);
-    assert.match(heroPaint.gradient, /35%\)$/);
-    assert.match(heroPaint.gradient, dark ? /32, 66, 64/ : /226, 248, 245/);
-    assert.equal(glowPaint.filter, 'blur(20px)');
-    assert.match(glowPaint.background, dark ? /109, 190, 255/ : /0, 117, 177/);
-    assert.deepEqual([glowBox.width, glowBox.height], [330, 330]);
-    near(glowBox.x + glowBox.width - frame.x - frame.width, 89, 2, 'highlight right overhang');
-    near(glowBox.y + glowBox.height - frame.y - frame.height, 149, 2, 'highlight bottom overhang');
-    for (const shadow of [heroPaint.shadow, summaryPaint.shadow, cardPaint.shadow]) {
-      assert.match(shadow, /0px 0px 0px 1px/);
-      assert.match(shadow, /0px 1px 2px 0px/);
-      assert.match(shadow, dark ? /rgba\(255, 255, 255,/ : /rgba\(20, 26, 38,/);
-    }
-    assert.match(heroPaint.shadow, /0px 4px 12px -4px/);
-    assert.doesNotMatch(summaryPaint.shadow, /0px 4px 12px -4px/);
-    assert.equal(tag.background, dark ? 'rgb(34, 45, 46)' : 'rgb(221, 233, 231)');
-    near(title.x - frame.x, narrow ? 23 : 59, 1, 'headline left inset');
-    near(title.y - frame.y, narrow ? 50 : 82, 1, 'headline top inset');
-    near(frame.height, narrow ? 606 : 427, 2, 'hero height');
-    near(firstStat.height, 68, 0.5, 'summary tile height');
-    near(catalog.y - frame.y - frame.height, 34, 1, 'hero-to-catalog gap');
-    // The legacy intro wraps to two lines on Linux and three on macOS at 390px.
-    // Measure its CSS with the host font, keeping the surrounding gaps fixed.
-    const [intro, legacyHeight] = await id('lawnforge-libraries-grid').evaluate(grid => {
-      const paragraph = grid.previousElementSibling;
-      const font = getComputedStyle(paragraph.firstElementChild ?? paragraph).fontFamily;
-      const probe = document.createElement('p');
-      probe.textContent = paragraph.textContent;
-      probe.style.cssText = 'position:fixed;visibility:hidden;margin:0;padding:0;white-space:normal;'
-        + `font:400 11px/1.7 ${font};max-width:760px;width:${grid.getBoundingClientRect().width - 14}px`;
-      document.body.append(probe);
-      const height = probe.getBoundingClientRect().height;
-      probe.remove();
-      return [paragraph.getBoundingClientRect().toJSON(), height];
-    });
-    near(intro.y - catalog.y, narrow ? 131 : 59, 3, 'catalog intro top');
-    near(intro.height, legacyHeight, 1, 'legacy intro line wrapping');
-    near(grid.y - intro.bottom, 21, 1, 'intro-to-grid gap');
-    near(firstCard.y, grid.y, 1, 'first card aligns with grid top');
-    near(firstCard.height, narrow ? 205 : 215, 1, 'repository card height');
-    near(principles.height, narrow ? 467 : 158, 2, 'principles panel height');
-    near(footer.height, 45, 1, 'footer height');
+    const [hero, title, summary, stat, catalog, search, grid, card, tag, principles, footer] = state;
+    const near = (actual, expected, label) =>
+      assert.ok(Math.abs(actual - expected) <= 1, label + ': expected ' + expected + ', got ' + actual);
+    assert.equal(hero.fill, dark ? 'rgb(32, 66, 64)' : 'rgb(224, 247, 245)');
+    assert.equal(hero.radius, narrow ? '24px' : '30px');
+    assert.equal(title.size, narrow ? '27px' : '36px');
+    assert.equal(stat.fill, dark ? 'rgb(26, 27, 29)' : 'rgb(255, 255, 255)');
+    assert.equal(card.fill, stat.fill);
+    assert.equal(card.radius, '20px');
+    assert.equal(stat.radius, '16px');
+    assert.equal(tag.radius, '9px');
+    assert.equal(tag.fill, dark ? 'rgb(31, 32, 35)' : 'rgb(239, 240, 241)');
+    for (const surface of [hero, summary, card]) assert.equal(surface.shadow, 'none');
+    near(title.x - hero.x, narrow ? 20 : 32, 'headline left inset');
+    near(title.y - hero.y, narrow ? 51 : 63, 'headline follows the section label');
+    near(stat.height, 48, 'summary tile height');
+    near(summary.right, hero.right - (narrow ? 20 : 32), 'summary right inset');
+    assert.ok(summary.bottom <= hero.bottom - (narrow ? 19 : 31), 'summary fits the hero');
+    near(catalog.top - hero.bottom, 26, 'hero-to-catalog gap');
+    near(search.height, 48, 'library filter height');
+    near(grid.top - search.bottom, 16, 'filter-to-grid gap');
+    near(card.top, grid.top, 'first card aligns with grid top');
+    near(card.width, narrow ? grid.width : (grid.width - 12) / 2, 'repository card width');
+    near(tag.height, 26, 'tag height');
+    assert.ok(tag.bottom <= card.bottom - 18, 'the tags fit inside their card');
+    near(principles.top - grid.bottom, 26, 'principles follow the last row');
+    near(footer.top - principles.bottom, 26, 'footer separation');
+    near(footer.width, hero.width, 'footer alignment');
   }
 
   const en = await pageFor({ width: 1440, height: 960 }, 'en-US', 'dark');
@@ -159,9 +126,9 @@ async function test(browser) {
     assert.ok(await layout(en, true, false, true) >= 1070, 'wide hero uses the available content');
     assert.equal(await en.libraries.getByRole('link').count(), 15);
     assert.equal(await en.id('lawnforge-libraries-stat').count(), 3);
-    await en.libraries.getByText('14 REPOSITORIES', { exact: true }).waitFor();
+    await en.libraries.getByText('14 repositories', { exact: true }).waitFor();
     await en.libraries.getByText('Read, validate and rebuild RSB/RSG archives with zlib streams and PTX texture codecs.', { exact: true }).waitFor();
-    await checkLegacyAppearance(en, false, true);
+    await checkAppearance(en, false, true);
     await screenshot(en, 'desktop-dark');
     const color = node => getComputedStyle(node).backgroundColor;
     const dark = await en.id('lawnforge-libraries-hero').evaluate(color);
@@ -178,16 +145,28 @@ async function test(browser) {
     await popup(() => repository.click(), github + 'LawnForge');
     await repository.focus();
     await en.page.keyboard.press('Tab');
-    assert.equal(await rsb.evaluate(node => node === document.activeElement), true, 'first card follows hero in tab order');
+    const query = en.id('lawnforge-library-search').locator('input');
+    assert.ok(await query.evaluate(node => node === document.activeElement), 'filter follows hero in tab order');
+    await en.page.keyboard.press('Tab');
+    assert.equal(await rsb.evaluate(node => node === document.activeElement), true, 'first link follows the empty filter');
     await popup(() => en.page.keyboard.press('Enter'), github + 'rsb-archive');
     await rsb.blur();
+    await query.fill(' .pTx ');
+    await en.id('lawnforge-library-count').getByText('1 / 14').waitFor();
+    assert.equal(await en.id('lawnforge-library-card').count(), 1);
+    assert.ok(await rsb.isVisible());
+    await query.fill('unlikely-library-name');
+    await en.libraries.getByText('No matches', { exact: true }).waitFor();
+    await en.id('lawnforge-library-clear').click();
+    await en.page.waitForFunction(() => document.activeElement?.closest('[data-testid="lawnforge-library-search"]'));
+    assert.equal(await query.inputValue(), '');
 
     await en.page.setViewportSize({ width: 800, height: 960 });
     assert.ok(await layout(en, true, true, false) < 800, 'medium hero stacks above the 3-column summary');
     await screenshot(en, 'medium-dark');
     await en.page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await layout(en, false, false, false) <= 390, 'narrow cards fit the page');
-    await checkLegacyAppearance(en, true, true);
+    await checkAppearance(en, true, true);
     await screenshot(en, 'mobile-dark');
     const principles = en.id('lawnforge-libraries-principles');
     assert.equal(await principles.getByRole('heading', { level: 2 }).count(), 3);
@@ -202,13 +181,17 @@ async function test(browser) {
     const light = await pageFor({ width: 1440, height: 960 }, 'en-US', 'light');
     try {
       await layout(light, true, false, true);
-      await checkLegacyAppearance(light, false, false);
+      await checkAppearance(light, false, false);
       assert.notEqual(await light.id('lawnforge-libraries-hero').evaluate(color), dark, 'light and dark hero backgrounds differ');
       await screenshot(light, 'desktop-light');
       await light.page.setViewportSize({ width: 390, height: 844 });
       await layout(light, false, false, false);
-      await checkLegacyAppearance(light, true, false);
+      await checkAppearance(light, true, false);
       await screenshot(light, 'mobile-light');
+      const search = light.id('lawnforge-library-search').locator('input');
+      await search.fill('hirc');
+      await light.id('lawnforge-library-launch-bnk').click();
+      await light.id('bnk-workspace').waitFor();
       assert.deepEqual(light.errors, []);
     } finally {
       await light.context.close();
@@ -217,25 +200,20 @@ async function test(browser) {
     const zh = await pageFor({ width: 390, height: 844 }, 'zh-CN', 'light');
     try {
       await layout(zh, false, false, false);
-      // The original uses the browser's natural line box here. Measure the
-      // host font rather than assuming the same CJK fallback on every OS.
       const kicker = zh.libraries.getByText('开发者格式库', { exact: true });
-      const [actual, expected] = await kicker.evaluate(node => {
-        const probe = document.createElement('span');
-        const style = getComputedStyle(node);
-        probe.style.cssText = 'position:fixed;visibility:hidden;white-space:nowrap';
-        probe.style.font = style.fontWeight + ' ' + style.fontSize + '/normal ' + style.fontFamily;
-        probe.textContent = node.textContent;
-        document.body.append(probe);
-        const heights = [node.getBoundingClientRect().height, probe.getBoundingClientRect().height];
-        probe.remove();
-        return heights;
-      });
-      assert.ok(Math.abs(actual - expected) <= 1,
-        `Chinese library caption uses fallback font metrics: ${actual} vs ${expected}`);
+      assert.equal(await kicker.evaluate(node => getComputedStyle(node).fontSize), '14px');
+      const first = zh.id('lawnforge-library-card').first();
+      const lastTag = await first.getByTestId('lawnforge-library-tag').last().boundingBox();
+      const box = await first.boundingBox();
+      assert.ok(lastTag.y + lastTag.height <= box.y + box.height - 18, 'the Chinese copy leaves room for tags');
       assert.equal(await zh.libraries.getByRole('link', { name: '在 GitHub 上打开 rsb-archive', exact: true }).count(), 1);
       await zh.libraries.getByText('读取、校验和重建 RSB/RSG 归档，并提供 zlib 数据流与 PTX 纹理编解码能力。', { exact: true }).waitFor();
       await screenshot(zh, 'mobile-light-zh');
+      const search = zh.id('lawnforge-library-search').locator('input');
+      await search.fill('serde-rton');
+      await zh.id('lawnforge-library-count').getByText('1 / 14').waitFor();
+      await search.press('Enter');
+      await zh.id('rton-workspace').waitFor();
       assert.deepEqual(zh.errors, []);
     } finally {
       await zh.context.close();

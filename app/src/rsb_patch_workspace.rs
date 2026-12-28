@@ -9,7 +9,6 @@ use crate::{
     app_logs::push_application_log,
     file_io::{ExportOutcome, FileIo, Tone, log_file_name},
     platform::files::{Input as OpenInput, SelectedFile, read_file, save_file},
-    tool_drawer::ToolDrawer,
 };
 
 pub const PATCH_ACCEPT: &str = ".rsbpatch,.rsbp,.patch";
@@ -36,6 +35,7 @@ pub struct Tab {
     owner: Owner,
     document: Signal<Document>,
     pub query: Signal<String>,
+    pub changed: Signal<Option<bool>>,
     pub selected: Signal<Option<usize>>,
     pub limit: Signal<usize>,
 }
@@ -127,12 +127,32 @@ pub struct Draft {
 #[derive(Clone, Copy)]
 pub struct Workspace {
     pub io: FileIo,
-    pub drawer: ToolDrawer,
     pub tabs: Signal<Vec<Tab>>,
     pub active: Signal<Option<Tab>>,
+    pub show_details: Signal<bool>,
     pub draft: Draft,
     owner: Owner,
     next: Signal<u64>,
+}
+
+impl crate::session::Session for Workspace {
+    fn count(&self) -> usize {
+        self.tabs.with(Vec::len)
+    }
+    fn documents(&self) -> Vec<crate::session::Document> {
+        let workspace = *self;
+        self.tabs.with(|tabs| {
+            crate::session::ordered(tabs, self.active.get().map(|tab| tab.id), move |tab| {
+                let tab = *tab;
+                crate::session::Document::new(
+                    tab.id,
+                    tab.summary().name.clone(),
+                    false,
+                    move || workspace.activate(tab),
+                )
+            })
+        })
+    }
 }
 
 impl Workspace {
@@ -145,9 +165,9 @@ impl Workspace {
         });
         Self {
             io: FileIo::new(),
-            drawer: ToolDrawer::new(),
             tabs,
             active: signal(None),
+            show_details: signal(true),
             draft: Draft {
                 workflow: signal(None),
                 before: signal(None),
@@ -156,6 +176,13 @@ impl Workspace {
             },
             owner: Owner::current(),
             next: signal(1),
+        }
+    }
+
+    pub(crate) fn activate(self, tab: Tab) {
+        self.active.set(Some(tab));
+        if !self.io.busy.get_untracked() {
+            self.io.status.set(None);
         }
     }
 
@@ -239,6 +266,7 @@ impl Workspace {
                     created_mode,
                 }),
                 query: signal(String::new()),
+                changed: signal(None),
                 selected: signal(None),
                 limit: signal(RECORD_PAGE),
             })
@@ -296,7 +324,6 @@ impl Workspace {
             .filter(|_| workflow == Workflow::Apply)
             .map(|tab| tab.document.get_untracked());
         batch(|| {
-            self.drawer.open.set(false);
             self.draft.before.set(None);
             self.draft.mode.set(
                 doc.as_ref()

@@ -1,13 +1,16 @@
-//! Shared legacy confirmation chrome for discarding a tab or removing files.
+//! Shared confirmation dialog for discarding a tab or removing files.
 
 use std::rc::Rc;
 
 use nsh_core::{keymap::Keystroke, prelude::*};
 
-use super::{CLOSE, I18n, Palette, RtonWorkspace, button, card, label};
+use super::{CLOSE, I18n, Palette, RtonWorkspace, button, label};
 use crate::{
     sheet_motion::LEGACY_SPRING,
-    ui::{dialog::toolbar_shade, icon_with_stroke},
+    ui::{
+        dialog::{self, Action},
+        icon_with_stroke,
+    },
     workspaces::rton::workspace::FileListKey,
 };
 
@@ -15,7 +18,6 @@ const WARNING: &str =
     "M21.73 18l-8-14a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3ZM12 9v4m0 4h.01";
 const ENTER_MS: f32 = 220.0;
 const EXIT_MS: f32 = 150.0;
-const SCRIM: u32 = 0x081614;
 
 pub(super) enum Request {
     Tab(u64),
@@ -121,7 +123,7 @@ pub(super) fn dialog(
     let for_backdrop = Rc::clone(&close);
     let for_close = Rc::clone(&close);
     let for_cancel = Rc::clone(&close);
-    let modal = nsh_core::element::modal()
+    let modal = crate::ui::dialog::workspace_modal()
         .animation(ModalAnimation::None)
         .pointer_events(PointerEvents::Auto)
         .role(AccessibilityRole::AlertDialog)
@@ -156,28 +158,11 @@ pub(super) fn dialog(
                         .inset_0()
                         .focusable(false)
                         .on_press(move || for_backdrop(false))
-                        .child(
-                            // Dioxus paints the scrim below the shell toolbar.
-                            // Keep that chrome sharp without making it active
-                            // while this native modal owns input.
-                            view()
-                                .test_id(&format!("{prefix}-scrim"))
-                                .absolute()
-                                .inset_0()
-                                .top(move || px(crate::shell::topbar_bottom(window().width.0)))
-                                .pointer_events(PointerEvents::None)
-                                .bg(rgb(SCRIM).alpha(0.34))
-                                .backdrop_blur(px(9.0)),
-                        )
-                        .child(toolbar_shade(
-                            rgb(SCRIM).alpha(0.34),
-                            // Some of the scrim shows through the Dioxus
-                            // light toolbar's translucent surface.
-                            rgb(SCRIM).alpha(if palette.dark { 0.0 } else { 0.075 }),
-                        )),
+                        .child(dialog::workspace_scrim().test_id(&format!("{prefix}-scrim")))
+                        .child(dialog::toolbar_shade()),
                 )
                 .child(
-                    card(palette, 28.0)
+                    dialog::panel(palette)
                         .test_id(&format!("{prefix}-dialog"))
                         .bind_motion(&entrance)
                         .w_full()
@@ -190,7 +175,6 @@ pub(super) fn dialog(
                             }
                         })
                         .overflow_hidden()
-                        .shadow(panel_shadow(palette.dark))
                         .capture_keys(KeyCapture::keys(
                             ["tab", "shift+tab", "escape"]
                                 .into_iter()
@@ -292,25 +276,25 @@ pub(super) fn dialog(
                                 .border_t_1()
                                 .border_color(rgb(palette.border))
                                 .child(
-                                    action(
+                                    dialog::action(
                                         palette,
-                                        closing,
                                         i18n.t("unsaved-changes-cancel"),
-                                        false,
+                                        Action::Cancel,
                                         move || for_cancel(false),
                                     )
+                                    .disabled(move || closing.get())
                                     .test_id(&format!("{prefix}-cancel"))
                                     .element_ref(&buttons[1])
                                     .on_focus(move || focused.set(1)),
                                 )
                                 .child(
-                                    action(
+                                    dialog::action(
                                         palette,
-                                        closing,
                                         i18n.t("unsaved-changes-discard"),
-                                        true,
+                                        Action::Destructive,
                                         move || close(true),
                                     )
+                                    .disabled(move || closing.get())
                                     .test_id(&format!("{prefix}-discard"))
                                     .element_ref(&buttons[2])
                                     .on_focus(move || focused.set(2)),
@@ -339,92 +323,9 @@ fn dialog_button(
         .disabled(move || closing.get())
         .disabled_style(|style| style.opacity(0.46).cursor(Cursor::Default))
         .focus_visible(move |style| {
-            let ring = if palette.dark {
-                rgb(0x62e0d3).alpha(0.40)
-            } else {
-                rgb(palette.accent).alpha(0.28)
-            };
             style
                 .outline(px(2.0))
                 .outline_offset(px(1.0))
-                .outline_color(ring)
+                .outline_color(rgb(palette.accent_text))
         })
-}
-
-fn action(
-    palette: Palette,
-    closing: Signal<bool>,
-    title: String,
-    discard: bool,
-    press: impl Fn() + 'static,
-) -> View {
-    dialog_button(palette, closing, title.clone(), press)
-        .px(px(16.0))
-        .border_1()
-        .border_color(if palette.dark {
-            rgb(0x646669).alpha(0.314)
-        } else {
-            rgb(palette.border).alpha(0.922)
-        })
-        .bg(rgb(palette.control))
-        .shadow(control_shadow(palette.dark))
-        .group()
-        .hover(move |style| style.bg(rgb(palette.control_hover)))
-        .child(
-            label(
-                title,
-                12.0,
-                600,
-                if discard { palette.muted } else { palette.ink },
-            )
-            .line_height(px(12.0))
-            .group_hover(move |style| style.text_color(rgb(palette.accent_text))),
-        )
-}
-
-fn control_shadow(dark: bool) -> [BoxShadow; 2] {
-    let ink = rgb(if dark { 0 } else { 0x141a26 });
-    [
-        BoxShadow {
-            spread: px(1.0),
-            color: if dark {
-                rgb(0xffffff).alpha(0.08)
-            } else {
-                ink.alpha(0.06)
-            }
-            .into(),
-            ..Default::default()
-        },
-        BoxShadow {
-            offset_y: px(1.0),
-            blur: px(2.0),
-            color: ink.alpha(if dark { 0.30 } else { 0.06 }).into(),
-            ..Default::default()
-        },
-    ]
-}
-
-fn panel_shadow(dark: bool) -> [BoxShadow; 3] {
-    let ink = rgb(if dark { 0 } else { 0x141a26 });
-    let ink_shadow = |y, blur, spread, alpha| BoxShadow {
-        offset_y: px(y),
-        blur: px(blur),
-        spread: px(spread),
-        color: ink.alpha(alpha).into(),
-        ..Default::default()
-    };
-    [
-        BoxShadow {
-            spread: px(1.0),
-            color: if dark {
-                rgb(0xffffff).alpha(0.08)
-            } else {
-                ink.alpha(0.06)
-            }
-            .into(),
-            ..Default::default()
-        },
-        ink_shadow(4.0, 8.0, -2.0, if dark { 0.35 } else { 0.10 }),
-        ink_shadow(16.0, 32.0, -10.0, if dark { 0.45 } else { 0.22 }),
-    ]
 }

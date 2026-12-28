@@ -71,6 +71,51 @@ async function referenceShellReady(page) {
   }
 }
 
+async function studioGeometry(page, ui, spec, name) {
+  const id = key => page.getByTestId('smf-' + key);
+  const [card, strip, tab, open, doc, header, title, actions, data, smf, tag, summary, files, main, settings, preview] =
+    await Promise.all([ui.card, ui.strip, ui.tab, ui.open, ui.doc, ui.header, ui.title, ui.exports, ui.data, ui.smf,
+      ui.tag, id('comparison'), id('files'), ui.main, ui.settings, ui.preview].map(box));
+  rect(card, spec.card, name + ': work area');
+  rect(strip, [card.x, card.y - 44, card.width, 34], name + ': tabs');
+  rect(tab, [strip.x + 8, strip.y, spec.tabWidth, 33], name + ': selected tab');
+  rect(open, [right(tab) + 4, strip.y + 1, 34, 32], name + ': add file');
+  await ui.open.click({ trial: true });
+  near(header.y, card.y, name + ': header at top');
+  near(doc.y, bottom(header) + 10, name + ': content below exports');
+  near(main.width, header.width, name + ': detail spans available width');
+  assert.ok(title.x > header.x && bottom(title) < bottom(header));
+  for (const control of [data, smf, tag]) {
+    assert.ok(control.x >= actions.x - 1 && right(control) <= right(actions) + 1 && control.height >= 36);
+    assert.ok(bottom(control) <= bottom(header) && control.y >= header.y);
+  }
+  assert.ok(right(data) < tag.x && right(tag) < smf.x, name + ': export actions never overlap');
+  if (spec.width <= 720) assert.ok(actions.y >= bottom(title));
+  else assert.ok(actions.x >= right(title));
+  near(summary.x, main.x, name + ': comparison at leading edge');
+  near(summary.y, main.y, name + ': comparison first');
+  near(preview.width, summary.width, name + ': preview spans comparison width');
+  near(preview.y, bottom(summary) + 10, name + ': container bytes follow the sizes');
+  if (spec.width > 920) {
+    near(settings.y, summary.y, name + ': settings at top right');
+    near(settings.x, right(summary) + 10, name + ': inspector gutter');
+    near(right(settings), right(main), name + ': inspector at right edge');
+  } else {
+    near(settings.y, bottom(preview) + 10, name + ': settings follow preview on phones');
+    near(settings.width, main.width, name + ': single column on phones');
+  }
+  near(files.y, bottom(settings) + 10, name + ': output file names below settings');
+  near(files.width, settings.width, name + ': output column width');
+  await id('comparison').getByText('20 B', { exact: true }).waitFor();
+  await id('comparison').getByText(file.buffer.length + ' B', { exact: true }).waitFor();
+  await id('files').getByText('sample.txt.tag.smf', { exact: true }).waitFor();
+  await id('view-encoded').click();
+  await ui.bytes(ui.rows.first()).filter({ hasText: 'D4 FE AD DE' }).waitFor();
+  await id('view-payload').click();
+  await ui.ascii(ui.rows.first()).filter({ hasText: 'Example' }).waitFor();
+  assert.ok(await id('restore').isDisabled());
+}
+
 async function geometry(ui, spec, name, webkitReference) {
   const [card, strip, tab, open, doc, header, title, exports, data, smf, tag, metrics, main, flow, stages, settings, preview] =
     await Promise.all([ui.card, ui.strip, ui.tab, ui.open, ui.doc, ui.header, ui.title, ui.exports, ui.data, ui.smf,
@@ -176,10 +221,11 @@ async function previewAndSettings(page, ui, spec, name, legacy) {
   const [preview, hex, row, offset, bytes, ascii] = await Promise.all([
     ui.preview, ui.hex, lines[0], ui.offset(lines[0]), ui.bytes(lines[0]), ui.ascii(lines[0]),
   ].map(box));
-  near(hex.x, preview.x + 14, `${name}: preview inset`);
-  near(hex.width, preview.width - 28, `${name}: preview inner width`);
+  const inset = legacy ? 14 : spec.width <= 520 ? 13 : 18;
+  near(hex.x, preview.x + inset, `${name}: preview inset`);
+  near(hex.width, preview.width - 2 * inset, `${name}: preview inner width`);
   assert.ok(hex.height >= 91, `${name}: preview scroller has a usable vertical viewport`);
-  near(row.width, Math.max(680, hex.width - 22), `${name}: row is at least 680px and fills wider viewports`);
+  near(row.width, legacy ? Math.max(680, hex.width - 22) : Math.max(634, hex.width - 24), name + ': fixed minimum lane extents');
   assert.ok(row.height >= 20, `${name}: hex row has room for its text`);
   near(offset.x, row.x, `${name}: offset lane starts the row`);
   near(offset.width, 78, `${name}: offset lane width`);
@@ -239,14 +285,17 @@ async function checkBoundedPreview(page, ui, spec, name, legacy) {
   assert.equal(clean(await last.textContent()), '000000F0', `${name}: last row starts at byte 0xF0`);
   assert.equal(await ui.hex.getByText('00000100', { exact: true }).count(), 0, `${name}: no row at byte 0x100`);
   const [previewCard, doc] = await Promise.all([box(ui.preview), box(ui.doc)]);
-  if (spec.width === 390) near(previewCard.height, 220, `${name}: long preview does not stretch the phone card`);
+  if (!legacy) {
+    assert.ok(previewCard.height >= 240 && previewCard.height <= 430, name + ': long preview stays bounded');
+    assert.ok(previewCard.width <= doc.width + 1);
+  } else if (spec.width === 390) near(previewCard.height, 220, `${name}: long preview does not stretch the phone card`);
   else near(bottom(previewCard), bottom(doc) - 11, `${name}: long preview still fills the desktop grid`, 2);
   await visibleAtCenter(ui.hex, ui.card, `${name}: long preview`);
   const [hex, initialX, [initialY, scrollable]] = await Promise.all([
     box(ui.hex), ui.hex.evaluate(node => node.scrollLeft),
     vertical.evaluate(node => [node.scrollTop, node.scrollHeight - node.clientHeight]),
   ]);
-  const minScroll = spec.width === 390 ? 100 : 80;
+  const minScroll = !legacy || spec.width === 390 ? 100 : 80;
   assert.ok(scrollable >= minScroll, `${name}: long preview really overflows vertically, got ${scrollable}px`);
   const scroller = await vertical.elementHandle();
   const outer = await ui.hex.elementHandle();
@@ -333,11 +382,17 @@ async function run(browser, rawUrl, legacy, spec) {
     }
     await settle(page);
     try {
-      await geometry(ui, spec, name, legacy && browser.browserType().name() === 'webkit');
+      if (!legacy) await studioGeometry(page, ui, spec, name);
+      else await geometry(ui, spec, name, legacy && browser.browserType().name() === 'webkit');
     } finally {
       if (screenshots) await page.screenshot({ path: join(screenshots, `smf-layout-${name}.png`), animations: 'disabled' });
     }
     await previewAndSettings(page, ui, spec, name, legacy);
+    if (!legacy) {
+      await id('smf-restore').click();
+      assert.equal(await ui.level.getAttribute('aria-valuenow'), '9');
+      assert.ok(await ui.smf.isEnabled() && await ui.tag.isEnabled(), 'restore enables built outputs');
+    }
     if (spec.width === 1440 || spec.width === 390) await checkBoundedPreview(page, ui, spec, name, legacy);
     assert.deepEqual(errors, [], `${name}: no browser exceptions`);
     console.log(`${name}: SMF layout, data lanes, scrolling and settings passed`);

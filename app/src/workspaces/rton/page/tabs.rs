@@ -10,62 +10,57 @@ use crate::{
     workspaces::rton::workspace::{RtonTab, RtonWorkspace, mode_name},
 };
 
-const CHEVRON: &str = "m6 9 6 6 6-6";
-
 pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f32) -> View {
+    use crate::ui::commands as bar;
     let tab_width = document_tabs::width(width);
     let reorder = TabOrder::new(state.tabs, |tab| tab.id, tab_width, document_tabs::GAP);
     let insertion = reorder.insertion();
     document_tabs::strip(palette)
         .test_id("rton-tab-strip")
-        .child(
-            reorder
-                .viewport(document_tabs::scroll(i18n.t("tabs-open-files")))
-                .child(
-                    document_tabs::list()
-                        .child(each(
-                            state.tabs,
-                            |tab| tab.id,
-                            move |tab, _| {
-                                header(
-                                    state,
-                                    tab.get_untracked(),
-                                    reorder,
-                                    insertion,
-                                    tab_width,
-                                    palette,
-                                    i18n,
-                                )
-                            },
-                        ))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .flex_shrink_0()
-                                .child(
-                                    document_tabs::add_button(
-                                        palette,
-                                        move || {
-                                            let format = mode_name(
-                                                state
-                                                    .indicated_mode()
-                                                    .unwrap_or(WorkerEditorMode::RtonHex),
-                                            );
-                                            SharedString::from(i18n.t_args(
-                                                "tabs-new-file",
-                                                &[("format", format.to_owned())],
-                                            ))
-                                        },
-                                        move || state.new_default_document(i18n),
-                                    )
-                                    .test_id("rton-new")
-                                    .disabled(move || state.busy.get()),
-                                )
-                                .child(super::new_menu(state, palette, i18n, CHEVRON)),
-                        ),
-                ),
-        )
+        .child(document_tabs::with_actions(
+            reorder.viewport(document_tabs::scroll(i18n.t("tabs-open-files"))),
+            document_tabs::list().child(each(
+                state.tabs,
+                |tab| tab.id,
+                move |tab, _| {
+                    header(
+                        state,
+                        tab.get_untracked(),
+                        reorder,
+                        insertion,
+                        tab_width,
+                        palette,
+                        i18n,
+                    )
+                },
+            )),
+            create(state, palette, i18n),
+        ))
+        .child(bar::group(state.active, move |tab, row| {
+            let blocked = move || state.busy.get() || tab.opening_mode().is_some();
+            row.child(
+                bar::command(
+                    palette,
+                    "rton-quick-check",
+                    nsh_core::t!("desk-validate"),
+                    bar::CHECK,
+                    bar::Action::First,
+                    move || state.validate(i18n),
+                )
+                .disabled(blocked),
+            )
+            .child(
+                bar::command(
+                    palette,
+                    "rton-quick-save",
+                    i18n.t("toolbar-save-source"),
+                    bar::SAVE,
+                    bar::Action::Primary,
+                    move || state.save(None, i18n),
+                )
+                .disabled(blocked),
+            )
+        }))
 }
 
 fn header(
@@ -112,4 +107,29 @@ fn header(
         palette,
         "rton-tab-insertion-marker",
     ))
+}
+
+/// Keep the same default format and picker in the launcher and the tab list.
+pub(super) fn create(state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .flex_shrink_0()
+        .child(
+            document_tabs::new_button(
+                palette,
+                move || {
+                    let format =
+                        mode_name(state.indicated_mode().unwrap_or(WorkerEditorMode::RtonHex));
+                    SharedString::from(
+                        i18n.t_args("tabs-new-file", &[("format", format.to_owned())]),
+                    )
+                },
+                move || state.new_default_document(i18n),
+            )
+            .test_id("rton-new")
+            .disabled(move || state.busy.get()),
+        )
+        .child(super::new_menu(state, palette, i18n, true))
 }

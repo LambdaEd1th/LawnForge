@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { platform } from "process";
+import { launchEditor } from "./test-utils/editors";
 
 const appKitTest = platform === "macos" ? test : test.skip;
 
@@ -16,19 +17,15 @@ appKitTest("RTON Hex Find keeps AppKit query focus and replaces selected bytes",
   // Native LawnForge locale can follow the OS rather than the test host's locale.
   const selectedRange = /([0-9A-F]{8}) - [0-9A-F]{8} · 3\b/;
   const selectMode = async (mode: "hex" | "json") => {
-    await app.press("id:tool-drawer-handle");
-    await app.press("id:rton-mode-select");
-    await app.keyboard.press("home");
-    if (mode === "json") await app.keyboard.press("down");
-    await app.keyboard.press("enter");
-    await app.press("id:tool-drawer-close");
-    await app.waitFor("id:tool-drawer-panel", { state: "gone" });
+    await app.press(mode === "json" ? "id:rton-view-json" : "id:rton-view-rton");
   };
 
   await app.setViewport(1440, 960);
-  await app.press("RTON Editor");
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-json");
+  await launchEditor(app, "rton");
+  await selectMode("json");
+  await app.press("id:rton-new");
+  await app.waitFor(editor);
+  await app.clear(editor);
   await app.type(editor, original);
   await app.waitUntil(() => app.value(editor) === original);
   await selectMode("hex");

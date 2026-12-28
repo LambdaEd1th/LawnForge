@@ -1,11 +1,15 @@
 //! Browser history and pointer interaction for the physical RSB file list.
 
-use std::time::Duration;
+use std::{
+    collections::{BTreeSet, HashMap},
+    time::Duration,
+};
 
 use nsh_core::{element::PressEvent, time::Instant};
 use rsb_tool::{
     domain::{BrowserLocation, PacketDocument, RowSelection},
-    view_model::BrowserSort,
+    packet_edit::VirtualDirectories,
+    view_model::{BrowserSort, Selection},
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -17,35 +21,55 @@ pub(super) struct Bookmark {
     /// None is a new location: reveal its selection, if any. A visited
     /// location keeps the actual point offset, not the focused row index.
     pub scroll_y: Option<f32>,
-    pub selection: Option<Selection>,
+    pub selection: Selection<SavedTarget>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Selection {
+pub(super) type FileSelection = Selection<RowSelection>;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum SavedTarget {
     Packet(usize),
     Directory(Vec<String>),
     /// Packing can reorder indices, so never keep a file index in history.
     File(String),
 }
 
-impl Selection {
-    pub fn capture(selection: RowSelection, packet: Option<&PacketDocument>) -> Option<Self> {
+impl SavedTarget {
+    pub fn capture(selection: &RowSelection, packet: Option<&PacketDocument>) -> Option<Self> {
         Some(match selection {
-            RowSelection::Packet(index) => Self::Packet(index),
-            RowSelection::Directory(path) => Self::Directory(path),
-            RowSelection::File(index) => Self::File(packet?.files.get(index)?.path.clone()),
+            RowSelection::Packet(index) => Self::Packet(*index),
+            RowSelection::Directory(path) => Self::Directory(path.clone()),
+            RowSelection::File(index) => Self::File(packet?.files.get(*index)?.path.clone()),
         })
     }
+}
 
-    pub fn restore(self, packet: Option<&PacketDocument>) -> Option<RowSelection> {
-        Some(match self {
-            Self::Packet(index) => RowSelection::Packet(index),
-            Self::Directory(path) => RowSelection::Directory(path),
-            Self::File(path) => {
-                RowSelection::File(packet?.files.iter().position(|file| file.path == path)?)
-            }
-        })
-    }
+pub(super) fn restore_selection(
+    saved: &Selection<SavedTarget>,
+    packet: Option<&PacketDocument>,
+    folders: &VirtualDirectories,
+) -> FileSelection {
+    // Build the lookup at most once, even when the entire packet was selected.
+    let mut files = None;
+    saved.map_keys(|key| match key {
+        SavedTarget::Packet(index) if packet.is_none() => Some(RowSelection::Packet(*index)),
+        SavedTarget::Directory(path) => (packet?.directory_index.has_directory(path)
+            || folders.iter().any(|candidate| candidate.starts_with(path)))
+        .then(|| RowSelection::Directory(path.clone())),
+        SavedTarget::File(path) => {
+            let packet = packet?;
+            let lookup = files.get_or_insert_with(|| {
+                packet
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(i, file)| (file.path.as_str(), i))
+                    .collect::<HashMap<_, _>>()
+            });
+            lookup.get(path.as_str()).copied().map(RowSelection::File)
+        }
+        _ => None,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -69,14 +93,17 @@ impl History {
             .find(|snapshot| &snapshot.location == location)
     }
 
-    pub fn forget_packet(&mut self, removed: usize) {
+    pub fn forget_packets(&mut self, removed: &BTreeSet<usize>) {
         for stack in [&mut self.back, &mut self.forward] {
             stack.retain_mut(|entry| {
-                if matches!(entry.location, BrowserLocation::Packet { packet_index, .. } if packet_index == removed) {
+                if matches!(entry.location, BrowserLocation::Packet { packet_index, .. } if removed.contains(&packet_index)) {
                     return false;
                 }
-                if entry.selection == Some(Selection::Packet(removed)) {
-                    entry.selection = None;
+                if entry.location == BrowserLocation::Archive {
+                    entry.selection = entry.selection.map_keys(|key| match key {
+                        SavedTarget::Packet(index) if !removed.contains(index) => Some(key.clone()),
+                        _ => None,
+                    });
                 }
                 true
             });
@@ -215,7 +242,7 @@ mod tests {
             scroll_y: Some(118.5),
             sort: Some(BrowserSort::default()),
             kind: Some("packet".into()),
-            selection: Some(Selection::Packet(7)),
+            selection: Selection::one(SavedTarget::Packet(7)),
             ..Bookmark::default()
         };
         let packet = Bookmark {
@@ -233,6 +260,70 @@ mod tests {
         assert_eq!(history.destination(Visit::Forward), Some(&packet));
         history.record(Visit::New, archive);
         assert!(history.destination(Visit::Forward).is_none());
+    }
+
+    #[test]
+    fn history_resolves_reordered_files_and_keeps_the_range_anchor_by_path() {
+        let packet = |paths: &[&str]| {
+            let base = rsb_tool::editing::create_empty_packet(0, "Test".into(), 4, 0).unwrap();
+            let files = paths
+                .iter()
+                .map(|path| rsb_archive::UnpackedFile {
+                    path: path.to_string(),
+                    data: vec![0],
+                    is_part1: false,
+                    part1_info: None,
+                })
+                .collect();
+            PacketDocument::new(base.record, Vec::new(), files)
+        };
+        let before = packet(&["first", "removed", "third"]);
+        let rows = [
+            RowSelection::File(0),
+            RowSelection::File(1),
+            RowSelection::File(2),
+        ];
+        let mut selected = FileSelection::default();
+        selected.select(&rows, 0, false, false);
+        selected.select(&rows, 2, false, true);
+        let saved = selected.map_keys(|key| SavedTarget::capture(key, Some(&before)));
+        let after = packet(&["third", "new", "first"]);
+        let mut restored = restore_selection(&saved, Some(&after), &VirtualDirectories::new());
+        assert_eq!(
+            restored.targets,
+            BTreeSet::from([RowSelection::File(0), RowSelection::File(2)])
+        );
+        assert_eq!(restored.focused, Some(RowSelection::File(0)));
+        restored.select(&rows, 1, false, true);
+        assert_eq!(
+            restored.targets,
+            BTreeSet::from([RowSelection::File(1), RowSelection::File(2)])
+        );
+    }
+
+    #[test]
+    fn removing_packets_prunes_both_history_stacks_and_retains_other_checks() {
+        let archive = Bookmark {
+            selection: Selection::all(&[RowSelection::Packet(2), RowSelection::Packet(7)])
+                .map_keys(|key| SavedTarget::capture(key, None)),
+            ..Bookmark::default()
+        };
+        let packet = |index| Bookmark {
+            location: BrowserLocation::Packet {
+                packet_index: index,
+                directory: vec![],
+            },
+            ..Bookmark::default()
+        };
+        let mut history = History {
+            back: vec![archive.clone(), packet(2)],
+            forward: vec![archive, packet(3)],
+        };
+        history.forget_packets(&BTreeSet::from([2, 3]));
+        for stack in [&history.back, &history.forward] {
+            assert_eq!(stack.len(), 1);
+            assert_eq!(stack[0].selection.only(), Some(&SavedTarget::Packet(7)));
+        }
     }
 
     #[test]

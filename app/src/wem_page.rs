@@ -1,3 +1,4 @@
+use crate::ui::{sections::Sections, studio};
 use nsh_base::{SelectItem, SliderValue, slider};
 use nsh_core::{keymap::Keystroke, prelude::*};
 use wem_audio_worker::ExportTarget;
@@ -6,7 +7,7 @@ use wem_tool::model::{self, TargetOption};
 use crate::{
     file_io::{Tone, with_drop},
     ui::workspace::{self as ui, DOWNLOAD},
-    ui::{Palette, button, card, icon, label},
+    ui::{Palette, button, card, icon, label, launch, mix},
     wem_playback::{BARS, Playback},
     wem_workspace::{Document, Tab, Workspace},
 };
@@ -61,25 +62,6 @@ impl WemLayout {
     fn tight(self) -> bool {
         self == Self::Tight
     }
-
-    fn columns(self) -> &'static str {
-        match self {
-            Self::Wide => "270px minmax(330px, 1fr) 300px",
-            Self::Medium => "210px minmax(280px, 1fr) 235px",
-            Self::Tablet => "minmax(0px, 1fr) minmax(230px, 0.65fr)",
-            Self::Phone | Self::Tight => "minmax(0px, 1fr)",
-        }
-    }
-
-    fn rows(self, available: f32) -> SharedString {
-        match self {
-            Self::Phone | Self::Tight => SharedString::from("330px 350px 330px"),
-            Self::Tablet => {
-                SharedString::from(format!("390px {}px", (available - 400.0).max(270.0)))
-            }
-            _ => SharedString::from(format!("{}px", available.max(365.0))),
-        }
-    }
 }
 
 pub(super) fn page(
@@ -89,16 +71,22 @@ pub(super) fn page(
     viewport_height: Memo<f32>,
     host_width: Memo<f32>,
 ) -> View {
+    let sections = Sections::new();
     let layout = computed(move || WemLayout::at(host_width.get()));
     let scroll_ref = element_ref();
     effect(move || {
         let selected = state.active.get();
+        // A view change can remove the previous scroll position on phones.
+        let _ = sections.all();
         if shown.get() && selected.is_some() {
-            // Match the Dioxus page's scroll reset for new source audio.
             after_answer(move || scroll_ref.scroll_to(point(px(0.0), px(0.0)), false));
         }
     });
-    let page = ui::drawerless_frame()
+    let page = ui::frame()
+        .style_when(
+            move || state.active.get().is_none(),
+            crate::ui::launch::frame,
+        )
         .style_with(move |style| {
             if shown.get() {
                 style.flex().flex_col()
@@ -110,38 +98,47 @@ pub(super) fn page(
             ui::workspace_card(Palette::current(), state.io, "松开以打开音频")
                 .relative()
                 .bg(rgba(0))
+                .rounded(px(0.0))
                 .border(px(0.0))
                 .child(when(
                     move || state.active.get().is_some(),
                     move || {
-                        scroll()
-                            .test_id("wem-scroll")
-                            .element_ref(&scroll_ref)
+                        view()
                             .flex_1()
                             .min_h(px(0.0))
-                            .w_full()
+                            .gap(px(10.0))
+                            .child(dynamic(move || {
+                                tabs(state, Palette::current(), viewport.get())
+                                    .child(sections.audio(Palette::current()))
+                            }))
                             .child(
-                                view()
-                                    .min_w(px(0.0))
-                                    .gap(px(10.0))
-                                    .child(dynamic(move || {
-                                        tabs(state, Palette::current(), viewport.get())
-                                    }))
-                                    .child(dynamic(move || {
-                                        state.active.get().map(|tab| {
-                                            loaded(
-                                                state,
-                                                tab,
-                                                Palette::current(),
-                                                layout,
-                                                viewport,
-                                                viewport_height,
-                                            )
-                                        })
-                                    }))
-                                    .child(dynamic(move || {
-                                        status_footer(state, Palette::current())
-                                    })),
+                                scroll()
+                                    .test_id("wem-scroll")
+                                    .element_ref(&scroll_ref)
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .w_full()
+                                    .child(
+                                        view()
+                                            .min_w(px(0.0))
+                                            .gap(px(10.0))
+                                            .child(dynamic(move || {
+                                                state.active.get().map(|tab| {
+                                                    loaded(
+                                                        sections,
+                                                        state,
+                                                        tab,
+                                                        Palette::current(),
+                                                        layout,
+                                                        viewport,
+                                                        viewport_height,
+                                                    )
+                                                })
+                                            }))
+                                            .child(dynamic(move || {
+                                                status_footer(state, Palette::current())
+                                            })),
+                                    ),
                             )
                     },
                 ))
@@ -152,14 +149,8 @@ pub(super) fn page(
                             .flex_1()
                             .min_h(px(0.0))
                             .gap(px(10.0))
-                            .child(dynamic(move || {
-                                empty(state, Palette::current(), host_width.get())
-                            }))
-                            // Preserve the empty footer track and its 10px gap
-                            // even when there is no status text.
-                            .child(dynamic(move || {
-                                status_footer(state, Palette::current()).unwrap_or_else(view)
-                            }))
+                            .child(dynamic(move || empty(state, Palette::current())))
+                            .child(dynamic(move || status_footer(state, Palette::current())))
                     },
                 )),
         );
@@ -173,14 +164,9 @@ pub(super) fn page(
 fn status_footer(state: Workspace, palette: Palette) -> Option<View> {
     state.io.status.get().map(|(message, tone)| {
         let tint = match tone {
-            Tone::Normal => 0x50bd80,
-            Tone::Warning => 0xe0a64a,
-            Tone::Error => 0xe46e77,
-        };
-        let surface = if palette.dark {
-            palette.control
-        } else {
-            palette.card
+            Tone::Normal => palette.accent_text,
+            Tone::Warning => palette.warning,
+            Tone::Error => palette.error,
         };
         card(palette, 12.0)
             .test_id("wem-status")
@@ -195,7 +181,7 @@ fn status_footer(state: Workspace, palette: Palette) -> Option<View> {
             .gap(px(8.0))
             .flex_row()
             .items_center()
-            .bg(rgb(surface).alpha(0.87))
+            .bg(rgb(palette.strong_surface()))
             .child(
                 view()
                     .size(px(6.0))
@@ -203,13 +189,14 @@ fn status_footer(state: Workspace, palette: Palette) -> Option<View> {
                     .bg(rgb(tint))
                     .flex_shrink_0(),
             )
-            .child(label(message, 9.0, 400, palette.muted).number_of_lines(2))
+            .child(label(message, 11.0, 400, palette.muted).number_of_lines(2))
     })
 }
 
 fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
-    ui::tab_row(palette, |row| {
-        row.child(each(
+    ui::tab_row(
+        palette,
+        each(
             state.tabs,
             |tab| tab.id(),
             move |tab, _| {
@@ -236,148 +223,114 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                     )
                 })
             },
-        ))
-        .child(
-            ui::add_tab(palette, move || state.choose())
-                .test_id("wem-open-tab")
-                .ml(px(3.0))
-                .disabled(move || state.io.busy.get()),
-        )
-    })
-}
-
-fn empty(state: Workspace, palette: Palette, width: f32) -> View {
-    let stacked = width <= 820.0;
-    let phone = width <= 560.0;
-    let viewport = window().width.0.max(width);
-    let padding = (viewport * 0.07).clamp(30.0, 90.0);
-    let gap = (viewport * 0.07).clamp(30.0, 100.0);
-    let track = ((width - 26.0 - 2.0 * padding - gap) * (8.0 / 17.0)).max(220.0);
-    let title_size = if phone {
-        25.0
-    } else {
-        (viewport * 0.03).clamp(22.0, 38.0)
-    };
-    let panel_color = palette.strong_surface();
-    let card = card(palette, 24.0)
-        .bg(rgba(panel_color << 8 | 0xde))
-        .inline_style(background(if palette.dark {
-            "radial-gradient(circle at 27% 50%, #204240, transparent 31%)"
-        } else {
-            "radial-gradient(circle at 27% 50%, #e2f8f5, transparent 31%)"
-        }))
-        .test_id("wem-empty");
-    let art = empty_visual(palette, stacked, viewport);
-    let copy = empty_copy(state, palette, stacked, title_size);
-
-    if stacked {
-        view().flex_1().min_h(px(0.0)).child(
-            scroll().flex_1().min_h(px(0.0)).child(
-                card.min_h(px(if phone {
-                    610.0
-                } else {
-                    (window().height.0 - 122.0).max(540.0)
-                }))
-                .px(px(if phone { 18.0 } else { 30.0 }))
-                .py(px(if phone { 24.0 } else { 30.0 }))
-                .gap(px(10.0))
-                .child(view().flex_grow(1.0).justify_center().child(art.w_full()))
-                .child(
-                    view()
-                        .flex_grow(1.0)
-                        .justify_center()
-                        .items_center()
-                        .child(copy),
-                ),
-            ),
-        )
-    } else {
-        card.flex_1()
-            .min_h(px(0.0))
-            .flex_row()
-            .items_center()
-            .gap(px(gap))
-            .px(px(padding))
-            .child(art.w(px(track)).flex_shrink_0())
-            .child(copy.flex_1())
-    }
-}
-
-fn background(css: &str) -> nsh_core::element::Style {
-    let key = nsh_core::StyleKey::BackgroundImage;
-    nsh_core::element::Style::default().with(
-        key,
-        key.parse_value(nsh_core::StyleValue::Str(css))
-            .expect("valid WEM background gradient"),
+        ),
+        ui::add_tab(palette, move || state.choose())
+            .test_id("wem-open-tab")
+            .ml(px(3.0))
+            .disabled(move || state.io.busy.get()),
     )
 }
 
-fn empty_visual(palette: Palette, stacked: bool, viewport: f32) -> View {
-    // The legacy artwork is a grooved record and a translucent wave, not a file icon.
-    let disc = if stacked {
-        190.0
-    } else {
-        (viewport * 0.23).clamp(180.0, 270.0)
-    };
-    let panel = if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    };
-    let shadow = |y, blur, spread, color| BoxShadow {
-        offset_y: px(y),
-        blur: px(blur),
-        spread: px(spread),
-        color,
-        ..Default::default()
-    };
-    let elevation = if palette.dark {
-        [
-            shadow(0.0, 0.0, 1.0, rgba(0xffffff14).into()),
-            shadow(4.0, 8.0, -2.0, rgba(0x00000059).into()),
-            shadow(16.0, 32.0, -10.0, rgba(0x00000073).into()),
-        ]
-    } else {
-        [
-            shadow(0.0, 0.0, 1.0, rgba(0x141a260f).into()),
-            shadow(4.0, 8.0, -2.0, rgba(0x141a261a).into()),
-            shadow(16.0, 32.0, -10.0, rgba(0x141a2638).into()),
-        ]
-    };
-    let wave_inset = percentage(if stacked { 0.15 } else { 0.03 });
-    let bar_color = rgba(palette.accent << 8 | 0xb8);
-    const LEGACY_WAVE: [u8; 17] = [
+fn empty(state: Workspace, palette: Palette) -> View {
+    launch::landing_with_art(
+        palette,
+        launch::AppRoute::Wem,
+        "wem-empty-mark",
+        empty_visual(palette),
+        view()
+            .test_id("wem-empty-copy")
+            .child(launch::title(palette, "打开音频，立即播放或转换"))
+            .child(launch::description(
+                palette,
+                "WEM 可按内部编码导出为 WAV、Ogg 或 AAC。WAV、Ogg 与 AAC 也可以重新封装为 WEM。",
+            ))
+            .child(ui::formats(palette, ["WEM", "WAV", "OGG", "M4A / AAC"]))
+            .child(
+                launch::action(palette, "选择音频", Some(OPEN_AUDIO), true, move || {
+                    state.choose()
+                })
+                .mt(px(10.0))
+                .test_id("wem-open")
+                .disabled(move || state.io.busy.get()),
+            )
+            .child(launch::note(palette, "也可以将文件拖到此处")),
+    )
+    .test_id("wem-empty")
+}
+
+fn empty_visual(palette: Palette) -> View {
+    let disc = launch::art_height() * 0.91;
+    let ink = Palette::ON_ACCENT;
+    let groove = crate::ui::mix(ink, palette.accent, 28);
+    let wave_inset = percentage(0.14);
+    const WAVE: [u8; 17] = [
         24, 42, 68, 36, 76, 52, 88, 45, 64, 30, 74, 56, 92, 48, 70, 34, 24,
     ];
-    view().h(px(if stacked { 220.0 } else { 300.0 })).flex_shrink_0()
-        .items_center().justify_center().pointer_events(PointerEvents::None)
+    view()
+        .h_full()
+        .w_full()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
+        .child(
+            view()
+                .absolute()
+                .size(px(disc * 0.85))
+                .rounded(px(disc * 0.27))
+                .rotate(deg(-15.0))
+                .top(px(disc * 0.065))
+                .bg(rgb(palette.accent_soft)),
+        )
         .child(record_drift(
-            view().w(px(disc)).h(px(disc)).rounded_full().border_1()
-                .border_color(rgb(if palette.dark { 0x316d68 } else { 0x9ceade }))
-                .inline_style(background(if palette.dark {
-                    "repeating-radial-gradient(circle, transparent 0px 12px, #33ccbb14 13px 14px), radial-gradient(circle, #204240, transparent 68%)"
-                } else {
-                    "repeating-radial-gradient(circle, transparent 0px 12px, #33ccbb14 13px 14px), radial-gradient(circle, #e2f8f5, transparent 68%)"
+            view()
+                .size(px(disc))
+                .rounded_full()
+                .bg(rgb(ink))
+                .items_center()
+                .justify_center()
+                .shadow(ui::document_shadow(palette.dark))
+                .test_id("wem-record")
+                .children([0.91, 0.83, 0.75, 0.67, 0.59, 0.51].map(|ratio| {
+                    view()
+                        .absolute()
+                        .inset(percentage((1.0 - ratio) * 0.5))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(groove))
                 }))
-                .shadow(elevation).items_center().justify_center().test_id("wem-record")
-                .child(view().w(percentage(0.28)).h(percentage(0.28)).rounded_full().border_1()
-                    .border_color(rgb(if palette.dark { 0x327c73 } else { 0x85d9ce }))
-                    .bg(rgb(palette.accent_soft)))
-                .child(view().absolute().w(percentage(0.08)).h(percentage(0.08))
-                    .left(percentage(0.46)).top(percentage(0.46)).rounded_full()
-                    .bg(rgb(palette.accent)).shadow([shadow(0.0, 28.0, 0.0, rgb(palette.accent).into())])),
+                .child(
+                    view()
+                        .size(px(disc * 0.4))
+                        .rounded_full()
+                        .bg(rgb(palette.accent))
+                        .items_center()
+                        .justify_center()
+                        .child(view().size(px(disc * 0.09)).rounded_full().bg(rgb(ink))),
+                ),
         ))
         .child(
-            view().absolute().left(wave_inset).right(wave_inset)
-                .bottom(percentage(if stacked { 0.04 } else { 0.16 }))
-                .h(px(82.0)).rounded(px(20.0)).border_1().border_color(rgb(palette.border))
-                .bg(rgba(panel << 8 | 0xd4)).backdrop_blur(px(18.0)).shadow(elevation)
-                .flex_row().justify_center().items_center().gap(px(6.0))
+            view()
+                .absolute()
+                .left(wave_inset)
+                .right(wave_inset)
+                .bottom(percentage(0.09))
+                .h(px(disc * 0.31))
+                .rounded_full()
+                .bg(rgb(palette.accent))
+                .shadow(ui::document_shadow(palette.dark))
+                .flex_row()
+                .justify_center()
+                .items_center()
+                .gap(px(4.0))
                 .test_id("wem-empty-wave")
-                .children(LEGACY_WAVE.map(|height| {
-                    view().w(px(4.0)).h(percentage(f32::from(18 + height / 3) / 100.0))
-                        .rounded(px(4.0)).bg(bar_color)
+                .children(WAVE.map(|height| {
+                    view()
+                        .w(px(4.0))
+                        .h(percentage(f32::from(8 + height / 2) / 100.0))
+                        .rounded_full()
+                        .bg(rgb(ink))
                 })),
         )
 }
@@ -408,91 +361,8 @@ fn record_drift(record: View) -> View {
     record.bind_translate_y(&y).bind_rotate(&angle)
 }
 
-fn empty_copy(state: Workspace, palette: Palette, stacked: bool, title_size: f32) -> View {
-    let format = |name| {
-        view()
-            .h(px(30.0))
-            .px(px(12.0))
-            .justify_center()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.control))
-            .child(
-                label(name, 11.0, 600, palette.muted)
-                    .font_family("ui-monospace, SFMono-Regular, Menlo, monospace")
-                    .number_of_lines(1),
-            )
-    };
-    const CHOOSE: &str = "选择音频";
-    const BUTTON_INK: u32 = 0x072925;
-    view()
-        .min_w(px(0.0))
-        .max_w(px(470.0))
-        .items_start()
-        .when(stacked, |view| view.items_center())
-        .test_id("wem-empty-copy")
-        .child(
-            label("AUDIO WORKSPACE", 8.0, 800, palette.accent_text)
-                .line_height(px(10.0))
-                .letter_spacing(px(1.2)),
-        )
-        .child(
-            label("打开音频，立即播放或转换", title_size, 600, palette.ink)
-                .line_height(px(title_size * 1.18))
-                .letter_spacing(px(-title_size * 0.035))
-                .mt(px(8.0))
-                .mb(px(12.0))
-                .role(AccessibilityRole::Header)
-                .when(stacked, |text| text.text_center()),
-        )
-        .child(
-            label(
-                "WEM 可按内部编码导出为 WAV、Ogg 或 AAC；WAV、Ogg 与 AAC 也可以重新封装为 WEM。",
-                11.0,
-                400,
-                palette.muted,
-            )
-            .line_height(px(19.25))
-            .when(stacked, |text| text.text_center()),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(7.0))
-                .items_center()
-                .my(px(20.0))
-                .when(stacked, |view| view.justify_center())
-                .child(format("WEM"))
-                .child(label("↔", 11.0, 400, palette.faint))
-                .children(["WAV", "OGG", "M4A / AAC"].map(format)),
-        )
-        .child(
-            button(CHOOSE, move || state.choose())
-                .h(px(42.0))
-                .w(px(132.0))
-                .rounded(px(14.0))
-                .focusable(true)
-                .bg_linear(deg(135.0))
-                .gradient_from(rgb(palette.accent))
-                .gradient_to(rgb(palette.accent_text))
-                .shadow([BoxShadow {
-                    offset_y: px(10.0),
-                    blur: px(24.0),
-                    color: rgba(palette.accent << 8 | 0x2b).into(),
-                    ..Default::default()
-                }])
-                .test_id("wem-open")
-                .disabled(move || state.io.busy.get())
-                .disabled_style(|s| s.opacity(0.48))
-                .child(icon(OPEN_AUDIO, BUTTON_INK, 17.0))
-                .child(label(CHOOSE, 10.0, 800, BUTTON_INK)),
-        )
-        .child(label("也可以将文件拖到此处", 8.0, 400, palette.faint).mt(px(9.0)))
-}
-
 fn loaded(
+    sections: Sections,
     state: Workspace,
     tab: Tab,
     palette: Palette,
@@ -501,36 +371,10 @@ fn loaded(
     viewport_height: Memo<f32>,
 ) -> View {
     let doc = tab.document.get();
-    let side_padding = computed(move || if layout.get().wide() { 16.0 } else { 13.0 });
-    let status_visible = computed(move || state.io.status.with(Option::is_some));
     view()
         .test_id("wem-loaded")
-        .grid()
-        .min_w(px(0.0))
         .gap(px(10.0))
-        .grid_template_columns(move || SharedString::from(layout.get().columns()))
-        .grid_template_rows(move || {
-            let outer = if viewport.get() <= 720.0 {
-                157.0
-            } else {
-                168.0
-            };
-            let footer = if status_visible.get() { 39.0 } else { 0.0 };
-            layout.get().rows(viewport_height.get() - outer - footer)
-        })
-        // Relocate the grid items without remounting playback, focus or the
-        // target Select as the viewport goes through the tablet arrangement.
-        .child(
-            source(tab, &doc, palette, side_padding)
-                .col_start(1i16)
-                .row_start(move || {
-                    if layout.get() == WemLayout::Tablet {
-                        2i16
-                    } else {
-                        1
-                    }
-                }),
-        )
+        .min_w(px(0.0))
         .child(
             player(
                 tab.playback,
@@ -540,201 +384,90 @@ fn loaded(
                 viewport,
                 viewport_height,
             )
-            .col_start(move || if layout.get().stacked() { 1i16 } else { 2 })
-            .col_end(move || if layout.get().phone() { 2i16 } else { 3 })
-            .row_start(move || if layout.get().phone() { 2i16 } else { 1 }),
+            .style_when(move || sections.secondary(), |s| s.hidden()),
         )
         .child(
-            converter(state, tab, &doc, palette, side_padding)
-                .col_start(move || match layout.get() {
-                    WemLayout::Tablet => 2i16,
-                    WemLayout::Phone | WemLayout::Tight => 1,
-                    _ => 3,
-                })
-                .row_start(move || match layout.get() {
-                    WemLayout::Tablet => 2i16,
-                    WemLayout::Phone | WemLayout::Tight => 3,
-                    _ => 1,
-                }),
+            view()
+                .test_id("wem-details")
+                .min_w(px(0.0))
+                .gap(px(10.0))
+                .style_when(move || sections.primary(), |s| s.hidden())
+                .style_when(move || !layout.get().phone(), |s| s.flex_row())
+                .style_when(
+                    move || sections.secondary(),
+                    |s| s.w_full().max_w(px(950.0)).self_center(),
+                )
+                .child(
+                    converter(state, tab, &doc, palette)
+                        .style_when(move || !layout.get().phone(), |s| s.flex_1()),
+                )
+                .child(
+                    source(tab, &doc, palette)
+                        .style_when(
+                            move || sections.secondary() && layout.get().phone(),
+                            |s| s.hidden(),
+                        )
+                        .style_when(move || !layout.get().phone(), |s| s.w(percentage(0.42))),
+                ),
         )
 }
 
-fn box_panel(palette: Palette) -> View {
-    card(palette, 16.0)
-        .relative()
-        .min_h(px(0.0))
-        .shadow(ui::document_shadow(palette.dark))
-}
-
-fn source(tab: Tab, doc: &Document, palette: Palette, padding: Memo<f32>) -> View {
+fn source(tab: Tab, doc: &Document, p: Palette) -> View {
     let info = doc.info.clone();
     let channels = doc
         .info
         .channels
         .map_or_else(|| "未知".into(), model::channel_label);
-    let sample_rate = doc
+    let rate = doc
         .info
         .sample_rate
         .map_or_else(|| "未知".into(), model::sample_rate_label);
-    let panel_height = signal(0.0_f32);
-    box_panel(palette)
+    studio::panel(p)
         .test_id("wem-source")
         .role(AccessibilityRole::Region)
         .label("源音频")
-        .child(
-            wem_side_scroll("wem-source-scroll")
-                .on_layout(move |bounds: &Bounds<Points>| {
-                    let height = bounds.size.height.0;
-                    if height != panel_height.get_untracked() {
-                        panel_height.set(height);
-                    }
-                })
-                .child(
-                    view()
-                        .min_w(px(0.0))
-                        .w_full()
-                        // Stretch the route to the bottom on desktop, but
-                        // let the entire contents scroll on shorter panels.
-                        .min_h(move || px(panel_height.get()))
-                        .p(move || px(padding.get()))
-                        .child(
-                            wem_side_heading(palette, "SOURCE", "源音频", AUDIO)
-                                .test_id("wem-source-heading"),
-                        )
-                        .child(wem_source_identity(doc, palette))
-                        .child(
-                            view()
-                                .test_id("wem-source-metadata")
-                                .mt(px(14.0))
-                                .flex_shrink_0()
-                                .children(
-                                    [
-                                        ("编码", doc.info.codec.clone()),
-                                        ("声道", channels),
-                                        ("采样率", sample_rate),
-                                        ("文件大小", wem_display_bytes(doc.info.byte_size)),
-                                    ]
-                                    .map(|(name, value)| wem_source_fact(palette, name, value)),
-                                ),
-                        )
-                        .child(view().min_h(px(18.0)).flex_grow(1.0))
-                        .child(
-                            view()
-                                .test_id("wem-source-route")
-                                .flex_row()
-                                .flex_shrink_0()
-                                .justify_center()
-                                .items_center()
-                                .gap(px(9.0))
-                                .child(wem_route_pill(
-                                    palette,
-                                    model::format_short(doc.info.format),
-                                ))
-                                .child(
-                                    label("→", 16.0, 400, palette.faint)
-                                        .accessibility_elements_hidden(true),
-                                )
-                                .child(dynamic(move || {
-                                    wem_route_pill(
-                                        palette,
-                                        model::target_short(tab.target.get(), &info),
-                                    )
-                                })),
-                        ),
-                ),
-        )
-}
-
-fn wem_side_scroll(id: &'static str) -> Scroll {
-    scroll().test_id(id).flex_1().min_h(px(0.0)).w_full()
-}
-
-fn wem_side_heading(
-    palette: Palette,
-    eyebrow: &'static str,
-    title: &'static str,
-    glyph: &'static str,
-) -> View {
-    view()
-        .h(px(32.0))
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
-        .justify_between()
         .gap(px(12.0))
+        .child(studio::heading(p, AUDIO, "源音频").test_id("wem-source-heading"))
         .child(
             view()
-                .min_w(px(0.0))
-                .gap(px(3.0))
-                .child(
-                    label(eyebrow, 8.0, 800, palette.accent_text)
-                        .line_height(px(10.0))
-                        .letter_spacing(px(1.2)),
-                )
-                .child(
-                    label(title, 13.0, 600, palette.ink)
-                        .line_height(px(16.25))
-                        .role(AccessibilityRole::Header),
-                ),
-        )
-        .child(
-            view()
-                .w(px(32.0))
-                .h(px(32.0))
-                .flex_shrink_0()
-                .rounded(px(12.0))
+                .test_id("wem-source-identity")
+                .flex_row()
                 .items_center()
-                .justify_center()
-                .bg(rgb(palette.accent_soft))
-                .child(icon(glyph, palette.accent_text, 17.0)),
+                .gap(px(11.0))
+                .child(
+                    wem_file_mark(model::format_short(doc.info.format), 45.0, 14.0, p)
+                        .test_id("wem-source-mark"),
+                )
+                .child(wem_file_labels(
+                    doc.name.clone(),
+                    model::format_label(doc.info.format).to_owned(),
+                    p,
+                )),
         )
-}
-
-fn wem_source_identity(doc: &Document, palette: Palette) -> View {
-    let mark = match doc.info.format {
-        wem_audio_worker::SourceFormat::Wem => "W",
-        wem_audio_worker::SourceFormat::Wav => "∿",
-        wem_audio_worker::SourceFormat::Ogg => "O",
-        wem_audio_worker::SourceFormat::Aac => "A",
-    };
-    view()
-        .test_id("wem-source-identity")
-        .mt(px(22.0))
-        .pb(px(16.0))
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
-        .gap(px(11.0))
-        .child(wem_file_mark(mark, 44.0, 15.0, palette).test_id("wem-source-mark"))
-        .child(wem_file_labels(
-            doc.name.clone(),
-            format!(
-                "{} · {}",
-                model::format_label(doc.info.format),
-                doc.info.codec
-            ),
-            palette,
-        ))
-}
-
-fn wem_source_fact(palette: Palette, name: &'static str, value: String) -> View {
-    view()
-        .h(px(35.0))
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .border_b_1()
-        .border_color(rgb(palette.border).alpha(0.72))
         .child(
-            label(name, 9.0, 400, palette.muted)
-                .flex_shrink_0()
-                .number_of_lines(1),
+            view().test_id("wem-source-metadata").children(
+                [
+                    ("编码", doc.info.codec.clone()),
+                    ("声道", channels),
+                    ("采样率", rate),
+                    ("文件大小", wem_display_bytes(doc.info.byte_size)),
+                ]
+                .map(|(title, value)| studio::fact(p, title, value)),
+            ),
         )
-        .child(label(value, 9.0, 700, palette.ink).text_right().truncate())
+        .child(view().flex_1())
+        .child(
+            view()
+                .test_id("wem-source-route")
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(studio::badge(p, model::format_short(doc.info.format)))
+                .child(icon(crate::ui::icons::ARROW, p.muted, 17.0))
+                .child(dynamic(move || {
+                    studio::badge(p, model::target_short(tab.target.get(), &info))
+                })),
+        )
 }
 
 fn wem_display_bytes(bytes: u64) -> String {
@@ -758,13 +491,13 @@ fn wem_file_labels(name: String, detail: String, palette: Palette) -> View {
         .flex_1()
         .gap(px(4.0))
         .child(
-            label(name, 11.0, 700, palette.ink)
-                .line_height(px(13.0))
+            label(name, 14.0, 640, palette.ink)
+                .line_height(px(19.0))
                 .truncate(),
         )
         .child(
-            label(detail, 9.0, 400, palette.muted)
-                .line_height(px(11.0))
+            label(detail, 11.0, 400, palette.muted)
+                .line_height(px(14.0))
                 .truncate(),
         )
 }
@@ -780,21 +513,7 @@ fn wem_file_mark(mark: &'static str, size: f32, radius: f32, palette: Palette) -
         .accessibility_elements_hidden(true)
         .bg(rgb(palette.accent_soft))
         .child(
-            label(mark, 9.0, 900, palette.muted)
-                .font_family("ui-monospace, SFMono-Regular, Menlo, monospace"),
-        )
-}
-
-fn wem_route_pill(palette: Palette, name: &'static str) -> View {
-    view()
-        .min_w(px(48.0))
-        .h(px(25.0))
-        .rounded(px(10.0))
-        .items_center()
-        .justify_center()
-        .bg(rgb(palette.accent_soft))
-        .child(
-            label(name, 8.0, 800, palette.accent_text)
+            label(mark, 11.0, 650, palette.muted)
                 .font_family("ui-monospace, SFMono-Regular, Menlo, monospace"),
         )
 }
@@ -808,37 +527,16 @@ fn player(
     viewport_height: Memo<f32>,
 ) -> View {
     let sizes = computed(move || wem_player_sizes(viewport_height.get(), layout.get()));
-    box_panel(palette)
+    studio::panel(palette)
         .test_id("wem-player")
-        .relative()
-        .justify_center()
-        .overflow_hidden()
-        .p(move || px(if layout.get().wide() { 34.0 } else { 20.0 }))
+        .gap(px(13.0))
         .child(
             view()
-                .absolute()
-                .top(px(18.0))
-                .left(px(20.0))
-                .right(px(20.0))
+                .test_id("wem-player-heading")
                 .flex_row()
-                .justify_between()
                 .items_center()
                 .gap(px(12.0))
-                .test_id("wem-player-heading")
-                .child(
-                    view()
-                        .gap(px(3.0))
-                        .child(
-                            label("PLAYER", 8.0, 800, palette.accent_text)
-                                .line_height(px(10.0))
-                                .letter_spacing(px(1.2)),
-                        )
-                        .child(
-                            label("预听", 13.0, 700, palette.ink)
-                                .line_height(px(16.25))
-                                .role(AccessibilityRole::Header),
-                        ),
-                )
+                .child(wem_now_playing(doc, palette))
                 .child(dynamic(move || {
                     let (value, key) = playback.state.with(|state| {
                         if state.failed.is_some() {
@@ -867,19 +565,21 @@ fn player(
                                 .w(px(6.0))
                                 .h(px(6.0))
                                 .rounded_full()
-                                .bg(rgb(palette.accent))
-                                .shadow([wem_shadow(
-                                    0.0,
-                                    0.0,
-                                    4.0,
-                                    palette.accent_soft << 8 | 0xff,
-                                )]),
+                                .bg(rgb(palette.accent)),
                         )
-                        .child(label(value, 8.0, 700, palette.muted).line_height(px(11.0)))
+                        .child(label(value, 11.0, 650, palette.muted).line_height(px(14.0)))
                 })),
         )
-        .child(waveform(palette, playback, sizes).mt(px(30.0)).mb(px(22.0)))
-        .child(wem_now_playing(doc, palette).mb(px(11.0)))
+        .child(
+            view()
+                .test_id("wem-monitor")
+                .rounded(px(19.0))
+                .overflow_hidden()
+                .bg_linear_to_r()
+                .gradient_from(rgb(mix(palette.accent_soft, palette.tool_surface(), 56)))
+                .gradient_to(rgb(mix(palette.accent_soft, palette.control, 30)))
+                .child(waveform(palette, playback, sizes)),
+        )
         .child(controls(palette, playback, layout, viewport, sizes))
         .child(
             doc.warning
@@ -894,52 +594,70 @@ fn player(
         }))
 }
 
-fn wem_now_playing(doc: &Document, palette: Palette) -> View {
-    use wem_audio_worker::SourceFormat;
-
-    let mark = match doc.info.format {
-        SourceFormat::Wem => "W",
-        SourceFormat::Wav => "∿",
-        SourceFormat::Ogg => "O",
-        SourceFormat::Aac => "A",
-    };
+fn wem_now_playing(doc: &Document, p: Palette) -> View {
     let channels = doc
         .info
         .channels
         .map_or_else(|| "未知声道".into(), model::channel_label);
     view()
-        .h(px(36.0))
-        .flex_shrink_0()
+        .test_id("wem-now-playing")
         .flex_row()
+        .flex_1()
         .min_w(px(0.0))
         .items_center()
-        .gap(px(10.0))
-        .test_id("wem-now-playing")
+        .gap(px(12.0))
         .child(
             view()
-                .w(px(36.0))
-                .h(px(36.0))
+                .test_id("wem-now-playing-mark")
+                .size(px(48.0))
+                .rounded_full()
                 .flex_shrink_0()
-                .rounded(px(10.0))
                 .items_center()
                 .justify_center()
-                .bg(rgba(palette.accent << 8 | 0x38))
-                .test_id("wem-now-playing-mark")
-                .child(label(mark, 9.0, 800, palette.muted).font_family("monospace")),
+                .bg(rgb(Palette::ON_ACCENT))
+                .accessibility_elements_hidden(true)
+                .children([32.0, 40.0].map(|size| {
+                    view()
+                        .absolute()
+                        .size(px(size))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(p.accent).alpha(0.32))
+                }))
+                .child(
+                    view()
+                        .size(px(20.0))
+                        .rounded_full()
+                        .bg(rgb(p.accent))
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            view()
+                                .size(px(5.0))
+                                .rounded_full()
+                                .bg(rgb(Palette::ON_ACCENT)),
+                        ),
+                ),
         )
         .child(
             view()
                 .min_w(px(0.0))
-                .gap(px(4.0))
-                .child(label(doc.name.clone(), 11.0, 700, palette.ink).number_of_lines(1))
+                .flex_1()
+                .gap(px(3.0))
+                .child(
+                    label(doc.name.clone(), 20.0, 660, p.ink)
+                        .role(AccessibilityRole::Header)
+                        .truncate()
+                        .tooltip(crate::ui::tooltip(doc.name.clone())),
+                )
                 .child(
                     label(
-                        format!("{} · {channels}", doc.info.codec),
-                        9.0,
-                        400,
-                        palette.muted,
+                        format!("{}  ·  {channels}", doc.info.codec),
+                        13.0,
+                        490,
+                        p.muted,
                     )
-                    .number_of_lines(1),
+                    .truncate(),
                 ),
         )
 }
@@ -957,23 +675,25 @@ fn wem_player_warning(palette: Palette, warning: String, failed: bool) -> View {
         .gap(px(8.0))
         .when(failed, |view| view.role(AccessibilityRole::Alert))
         .child(icon("M12 4 3 20h18L12 4Zm0 5v5m0 3h.01", color, 14.0))
-        .child(label(warning, 9.0, 400, color).line_height(px(13.5)))
+        .child(label(warning, 11.0, 400, color).line_height(px(13.5)))
 }
 
 fn wem_player_sizes(viewport_height: f32, layout: WemLayout) -> (f32, f32) {
-    let wave = (viewport_height * 0.22).clamp(112.0, 210.0);
-    if !layout.phone() {
-        return (wave, 50.0);
-    }
-
-    // The 350px panel leaves 209px for the wave and the two-row controls
-    // after borders, padding, waveform margins and the track identity.
-    // CSS weights shrink by the controls' content basis, without its 18px
-    // of vertical padding/border; mirror that allocation without moving rows.
-    let controls = if layout.tight() { 94.0 } else { 95.0 };
-    let overflow = (wave + controls - 209.0).max(0.0);
-    let wave_shrink = overflow * wave / (wave + controls - 18.0);
-    (wave - wave_shrink, controls - (overflow - wave_shrink))
+    let wave = if layout.phone() {
+        (viewport_height * 0.15).clamp(90.0, 145.0)
+    } else if layout.wide() {
+        (viewport_height * 0.21).clamp(125.0, 245.0)
+    } else {
+        (viewport_height * 0.18).clamp(115.0, 195.0)
+    };
+    let controls = if layout.tight() {
+        138.0
+    } else if layout.stacked() {
+        96.0
+    } else {
+        54.0
+    };
+    (wave, controls)
 }
 
 fn wem_shadow(y: f32, blur: f32, spread: f32, color: u32) -> BoxShadow {
@@ -1058,8 +778,8 @@ fn waveform_bars(accent: u32, width: f32, height: f32, levels: [f32; BARS]) -> P
             y: px(0.0),
         },
     );
-    let gap = (width / 165.0).clamp(2.0, 6.0);
-    let bar = ((width - gap * (BARS - 1) as f32).max(1.0) / BARS as f32).clamp(2.0, 5.0);
+    let gap = (width / 185.0).clamp(1.5, 8.0);
+    let bar = ((width - gap * (BARS - 1) as f32).max(1.0) / BARS as f32).clamp(1.5, 10.0);
     let start = (width - (bar * BARS as f32 + gap * (BARS - 1) as f32)) * 0.5;
     levels
         .into_iter()
@@ -1112,8 +832,8 @@ fn controls(
         .gap(move || px(if layout.get().tight() { 6.0 } else { 8.0 }))
         .min_w(px(0.0))
         .test_id("wem-player-timeline")
-        .col_start(move || if layout.get().phone() { 1i16 } else { 2 })
-        .col_end(3i16)
+        .col_start(move || if layout.get().stacked() { 1i16 } else { 2 })
+        .col_end(move || if layout.get().tight() { 2i16 } else { 3 })
         .row_start(1i16)
         .child(dynamic(move || {
             wem_time_label(palette, playback.state.with(|s| s.position), layout, true)
@@ -1147,28 +867,24 @@ fn controls(
             })
         })
         .focusable(true)
-        .w(px(36.0))
-        .h(px(36.0))
-        .rounded(px(13.0))
+        .size(px(52.0))
+        .rounded(px(19.0))
         .flex_shrink_0()
-        .bg_linear(deg(135.0))
-        .gradient_from(rgb(palette.accent))
-        .gradient_to(rgb(palette.accent_text))
-        .shadow([wem_shadow(8.0, 22.0, 0.0, palette.accent << 8 | 0x38)])
-        .hover(move |style| style.gradient_from(rgb(0x4bd2c3)))
-        .active(|style| style.scale(0.94))
+        .bg(rgb(palette.accent))
+        .hover(move |style| style.bg(rgb(mix(palette.accent, Palette::ON_ACCENT, 8))))
+        .active(|style| style.opacity(0.8))
         .focus_visible(move |style| style.shadow([focus_ring]))
         .disabled(move || !playback.active.get())
         .test_id("wem-play")
         .child(dynamic(move || {
             if playback.desired.get() {
-                view().child(icon(PAUSE, 0x062824, 17.0))
+                view().child(icon(PAUSE, Palette::ON_ACCENT, 17.0))
             } else {
                 view().child(
                     canvas(
                         Painter::new()
                             .scale(17.0 / 24.0, 17.0 / 24.0)
-                            .fill_color(rgb(0x062824))
+                            .fill_color(rgb(Palette::ON_ACCENT))
                             .fill_svg(PLAY),
                     )
                     .w(px(17.0))
@@ -1184,8 +900,25 @@ fn controls(
         .justify_end()
         .gap(px(4.0))
         .min_w(px(0.0))
-        .col_start(move || if layout.get().phone() { 2i16 } else { 3 })
-        .row_start(move || if layout.get().phone() { 2i16 } else { 1 })
+        .col_start(move || {
+            if layout.get().tight() {
+                1i16
+            } else if layout.get().stacked() {
+                2
+            } else {
+                3
+            }
+        })
+        .row_start(move || {
+            if layout.get().tight() {
+                3i16
+            } else if layout.get().stacked() {
+                2
+            } else {
+                1
+            }
+        })
+        .style_when(move || layout.get().tight(), |s| s.justify_center())
         .child(
             wem_transport_button(button("", move || playback.toggle_mute()), palette)
                 .label(move || {
@@ -1211,11 +944,18 @@ fn controls(
         )
         .child(
             view()
-                .w(px(62.0))
+                .w(move || {
+                    px(if layout.get().tight() {
+                        113.0
+                    } else if layout.get().wide() {
+                        118.0
+                    } else {
+                        73.0
+                    })
+                })
                 .h(px(36.0))
                 .flex_shrink_0()
                 .test_id("wem-volume-control")
-                .style_when(move || layout.get().tight(), |style| style.hidden())
                 .child(bar(
                     palette,
                     "音量",
@@ -1236,18 +976,34 @@ fn controls(
             .px(px(9.0))
             .test_id("wem-rate")
             .child(dynamic(move || {
-                label(format!("{}×", playback.rate.get()), 9.0, 800, palette.muted)
+                label(format!("{}×", playback.rate.get()), 12.0, 650, palette.ink)
                     .font_family("monospace")
                     .number_of_lines(1)
             })),
         );
+    let skip = move |delta: f64, id, caption| {
+        let path = if delta < 0.0 {
+            "M3 11a9 9 0 1 1 3 8M3 5v6h6M14 9h-4v3h2a2 2 0 1 1-2 3"
+        } else {
+            "M21 11a9 9 0 1 0-3 8m3-14v6h-6m-1-2h-4v3h2a2 2 0 1 1-2 3"
+        };
+        studio::icon_action(palette, caption, path, move || {
+            playback.relative_seek(delta)
+        })
+        .test_id(id)
+        .disabled(move || playback.state.with(|s| s.duration <= 0.0))
+    };
     let transport = view()
-        .h(px(36.0))
+        .h(px(52.0))
         .flex_row()
         .items_center()
+        .gap(px(8.0))
         .col_start(1i16)
-        .row_start(move || if layout.get().phone() { 2i16 } else { 1 })
-        .child(play);
+        .row_start(move || if layout.get().stacked() { 2i16 } else { 1 })
+        .style_when(move || layout.get().tight(), |s| s.justify_center())
+        .child(skip(-5.0, "wem-backward", nsh_core::t!("studio-back5")))
+        .child(play)
+        .child(skip(5.0, "wem-forward", nsh_core::t!("studio-forward5")));
     let focused = signal(false);
     let shortcuts = KeyCapture::keys(
         [
@@ -1255,61 +1011,33 @@ fn controls(
         ]
         .map(|key| Keystroke::parse_with(key, false).expect("WEM playback shortcut")),
     );
-    card(palette, 17.0)
-        .bg(rgba(
-            (if palette.dark {
-                palette.control
-            } else {
-                palette.card
-            }) << 8
-                | 0xdb,
-        ))
-        .backdrop_blur(px(18.0))
-        .shadow([
-            wem_shadow(
-                0.0,
-                0.0,
-                1.0,
-                if palette.dark { 0xffffff14 } else { 0x141a260f },
-            ),
-            wem_shadow(
-                1.0,
-                2.0,
-                0.0,
-                if palette.dark { 0x0000004d } else { 0x141a260f },
-            ),
-        ])
-        .focus_visible(move |style| style.border_color(rgb(palette.accent)).shadow([focus_ring]))
+    view()
+        .min_w(px(0.0))
+        .rounded(px(16.0))
+        .focus_visible(move |style| style.shadow([focus_ring]))
         .grid()
         .grid_template_columns(move || {
-            SharedString::from(if layout.get().phone() {
-                "minmax(0, 1fr) auto"
+            SharedString::from(if layout.get().tight() {
+                "minmax(0px, 1fr)"
+            } else if layout.get().stacked() {
+                "minmax(0px, 1fr) auto"
             } else {
                 "auto minmax(120px, 1fr) auto"
             })
         })
         .grid_template_rows(move || {
-            SharedString::from(if layout.get().phone() {
-                "36px 36px"
+            SharedString::from(if layout.get().tight() {
+                "36px 52px 36px"
+            } else if layout.get().stacked() {
+                "36px 52px"
             } else {
-                "36px"
+                "52px"
             })
         })
-        .items_start()
-        .gap_x(move || {
-            let responsive = layout.get();
-            px(if responsive.tight() {
-                7.0
-            } else if responsive.phone() {
-                10.0
-            } else {
-                (viewport.get() * 0.014).clamp(10.0, 18.0)
-            })
-        })
-        .gap_y(move || px(if layout.get().tight() { 4.0 } else { 5.0 }))
+        .items_center()
+        .gap_y(px(7.0))
+        .gap_x(move || px((viewport.get() * 0.014).clamp(9.0, 19.0)))
         .h(move || px(sizes.get().1))
-        .px(px(8.0))
-        .py(move || px(if layout.get().phone() { 8.0 } else { 6.0 }))
         .flex_shrink_0()
         .test_id("wem-player-controls")
         .focusable(true)
@@ -1357,7 +1085,7 @@ fn wem_transport_button(control: View, palette: Palette) -> View {
         .flex_shrink_0()
         .focusable(true)
         .hover(move |style| style.bg(rgb(palette.accent_soft)))
-        .active(|style| style.scale(0.94))
+        .active(|style| style.opacity(0.8))
         .focus_visible(move |style| {
             style.shadow([wem_shadow(0.0, 0.0, 3.0, palette.accent_soft << 8 | 0xff)])
         })
@@ -1373,7 +1101,7 @@ fn wem_transport_motion(control: View) -> View {
 
 fn wem_time_label(palette: Palette, seconds: f64, layout: Memo<WemLayout>, current: bool) -> View {
     view()
-        .w(move || px(if layout.get().tight() { 34.0 } else { 38.0 }))
+        .w(move || px(if layout.get().tight() { 44.0 } else { 55.0 }))
         .h(px(24.0))
         .flex_shrink_0()
         .justify_center()
@@ -1388,7 +1116,7 @@ fn wem_time_label(palette: Palette, seconds: f64, layout: Memo<WemLayout>, curre
         .child(
             label(
                 time(seconds),
-                9.0,
+                12.0,
                 400,
                 if current { palette.ink } else { palette.muted },
             )
@@ -1422,31 +1150,17 @@ fn bar(
                 .track_style(|style| style.h(px(36.0)).justify_center())
                 .indicator_style(move |style| {
                     style
-                        .h(px(4.0))
+                        .h(px(if seek { 8.0 } else { 6.0 }))
                         .rounded_full()
-                        .bg(rgba(palette.muted << 8 | if seek { 0x66 } else { 0x33 }))
+                        .bg(rgb(mix(palette.control, palette.muted, 24)))
                 })
-                .range_style(move |style| {
-                    let style = style.rounded_full().bg(rgb(palette.accent));
-                    if seek {
-                        style
-                            .bg_linear(deg(90.0))
-                            .gradient_from(rgb(palette.accent_text))
-                            .gradient_to(rgb(palette.accent))
-                            .shadow([wem_shadow(0.0, 10.0, 0.0, palette.accent << 8 | 0x3d)])
-                    } else {
-                        style
-                    }
-                })
+                .range_style(move |style| style.rounded_full().bg(rgb(palette.accent)))
                 .thumb_style(move |style| {
                     style
-                        .w(px(12.0))
-                        .h(px(12.0))
+                        .w(px(6.0))
+                        .h(px(if seek { 24.0 } else { 20.0 }))
                         .rounded_full()
-                        .border(px(2.0))
-                        .border_color(rgb(if palette.dark { 0x1b1e23 } else { 0xced0d3 }))
-                        .bg(rgb(palette.accent))
-                        .shadow([wem_shadow(2.0, 8.0, 0.0, 0x020c1259)])
+                        .bg(rgb(palette.accent_text))
                 })
                 .on_change(move |value: &SliderValue| {
                     if let SliderValue::Single(value) = value {
@@ -1469,83 +1183,46 @@ fn time(seconds: f64) -> String {
     }
 }
 
-fn converter(
-    state: Workspace,
-    tab: Tab,
-    doc: &Document,
-    palette: Palette,
-    padding: Memo<f32>,
-) -> View {
+fn converter(state: Workspace, tab: Tab, doc: &Document, p: Palette) -> View {
     let choices = model::available_targets(&doc.info);
     let description = choices.clone();
     let busy = move || state.io.busy.get();
-    box_panel(palette)
+    studio::panel(p)
         .test_id("wem-converter")
         .role(AccessibilityRole::Region)
         .label("转换与导出")
-        .child(
-            wem_side_scroll("wem-converter-scroll").child(
-                view()
-                    .min_w(px(0.0))
-                    .w_full()
-                    .p(move || px(padding.get()))
-                    .child(
-                        wem_side_heading(palette, "CONVERT", "转换与导出", CONVERT)
-                            .test_id("wem-converter-heading"),
-                    )
-                    .child(wem_target_field(state, tab, palette, choices))
-                    .child(dynamic(move || {
-                        label(
-                            selected_target(&description, tab.target.get()).detail,
-                            9.0,
-                            400,
-                            palette.muted,
-                        )
-                        .test_id("wem-target-detail")
-                        .mx(px(1.0))
-                        .mt(px(10.0))
-                        .mb(px(14.0))
-                        .min_h(px(43.0))
-                        .flex_shrink_0()
-                        .line_height(px(13.95))
-                    }))
-                    .child(
-                        button("开始转换", move || state.convert(tab))
-                            .test_id("wem-convert")
-                            .label(move || SharedString::from(wem_conversion_label(busy())))
-                            .focusable(true)
-                            .h(px(40.0))
-                            .flex_shrink_0()
-                            .w_full()
-                            .rounded(px(14.0))
-                            .bg_linear(deg(135.0))
-                            .gradient_from(rgb(palette.accent))
-                            .gradient_to(rgb(palette.accent_text))
-                            .shadow([BoxShadow {
-                                offset_y: px(10.0),
-                                blur: px(24.0),
-                                color: rgb(palette.accent).alpha(0.17).into(),
-                                ..Default::default()
-                            }])
-                            .focus_visible(move |style| {
-                                style.inset_ring(px(2.0)).inset_ring_color(rgb(0x072925))
-                            })
-                            .disabled_style(|style| style.opacity(0.48).cursor(Cursor::Default))
-                            .disabled(busy)
-                            .child(icon(CONVERT, 0x072925, 17.0))
-                            .child(dynamic(move || {
-                                label(wem_conversion_label(busy()), 10.0, 800, 0x072925)
-                            })),
-                    )
-                    .child(dynamic(move || {
-                        if let Some(output) = tab.output.get() {
-                            wem_generated_output(state, tab, output, palette)
-                        } else {
-                            wem_output_placeholder(palette)
-                        }
-                    })),
-            ),
-        )
+        .child(studio::heading(p, CONVERT, "转换与导出").test_id("wem-converter-heading"))
+        .child(wem_target_field(state, tab, p, choices))
+        .child(dynamic(move || {
+            label(
+                selected_target(&description, tab.target.get()).detail,
+                13.0,
+                460,
+                p.muted,
+            )
+            .test_id("wem-target-detail")
+            .mt(px(9.0))
+            .mb(px(15.0))
+            .line_height(px(19.0))
+        }))
+        .child(dynamic(move || {
+            studio::action(
+                p,
+                wem_conversion_label(busy()),
+                CONVERT,
+                tab.output.with(Option::is_none),
+                move || state.convert(tab),
+            )
+            .test_id("wem-convert")
+            .disabled(busy)
+        }))
+        .child(dynamic(move || {
+            if let Some(output) = tab.output.get() {
+                wem_generated_output(state, tab, output, p)
+            } else {
+                wem_output_placeholder(p)
+            }
+        }))
 }
 
 fn wem_conversion_label(busy: bool) -> &'static str {
@@ -1562,235 +1239,42 @@ fn wem_target_field(
     palette: Palette,
     choices: Vec<TargetOption>,
 ) -> View {
-    use crate::ui::select::select_control;
+    use crate::ui::select::field_select;
 
     const CAPTION: &str = "输出格式";
     let current = choices.clone();
     let caption = choices.clone();
-    let open = signal(false);
     let values = choices
         .iter()
         .map(|choice| SelectItem::new(target_key(choice.target), choice.label))
         .collect::<Vec<_>>();
     view()
         .test_id("wem-output-format")
-        .mt(px(22.0))
+        .mt(px(14.0))
         .gap(px(8.0))
         .min_w(px(0.0))
         .flex_shrink_0()
-        .child(label(CAPTION, 9.0, 700, palette.muted).line_height(px(12.0)))
+        .child(label(CAPTION, 13.0, 560, palette.muted).line_height(px(14.0)))
         .child(
-            select_control(palette)
-                .accessibility_label(CAPTION)
-                .items(values)
-                .value(move || {
-                    nsh_base::SelectValue::from(target_key(
-                        selected_target(&current, tab.target.get()).target,
-                    ))
-                })
-                .disabled(move || state.io.busy.get())
-                .offset(px(7.0))
-                .popup_class("rounded-[17px] border shadow-lg")
-                .popup_style(move |style| {
-                    style
-                        .border_color(rgb(palette.border).alpha(0.8))
-                        .bg(rgb(wem_panel_fill(palette)).alpha(0.9))
-                        .backdrop_blur(px(24.0))
-                        .backdrop_saturate(1.5)
-                })
-                // Give each virtual option its 34px legacy highlight and a
-                // 3px gap without replacing the Select's keyboard/list logic.
-                .list_style(|style| style.px(px(7.0)).py(px(5.5)).max_h(px(280.0)))
-                .item_class("group disabled:opacity-[0.4]")
-                .item_style(|style| {
-                    style
-                        .h(px(37.0))
-                        .flex_col()
-                        .items_stretch()
-                        .pt(px(1.5))
-                        .cursor(Cursor::Pointer)
-                })
-                .render_item(move |entry: &nsh_base::SelectEntry| {
-                    wem_target_option(palette, tab.target, entry)
-                })
-                .trigger(wem_target_trigger(palette, open, move || {
-                    selected_target(&caption, tab.target.get()).label
-                }))
-                .on_change(move |value: &Option<SharedString>| {
-                    if let Some(choice) = choices
-                        .iter()
-                        .find(|choice| value.as_deref() == Some(target_key(choice.target)))
-                    {
-                        state.select_target(tab, choice.target);
-                    }
-                })
-                .on_open_change(move |event: &nsh_base::SelectEvent| {
-                    if let nsh_base::SelectEvent::OpenChange(next, _) = event {
-                        open.set(*next);
-                    }
-                }),
-        )
-}
-
-fn wem_target_option(
-    palette: Palette,
-    target: Signal<ExportTarget>,
-    entry: &nsh_base::SelectEntry,
-) -> View {
-    let value = entry.value.clone();
-    view()
-        .test_id("wem-target-option-row")
-        .w_full()
-        .h(px(34.0))
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .px(px(9.0))
-        .rounded(px(11.0))
-        .app_class(format!(
-            "group-hover:bg-[#{surface:06x}b8] group-focus:bg-[#{surface:06x}b8] group-selected:bg-[#{:06x}]",
-            palette.accent_soft,
-            surface = wem_panel_fill(palette),
-        ))
-        .child(
-            view()
-                .w(px(12.0))
-                .h(px(17.0))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .accessibility_elements_hidden(true)
-                .child(
-                    view()
-                        .test_id("wem-option-dot")
-                        .w(px(7.0))
-                        .h(px(7.0))
-                        .rounded_full()
-                        .bg(rgb(palette.muted).alpha(0.34))
-                        .style_when(
-                            move || value.as_ref() == target_key(target.get()),
-                            move |style| {
-                                style.bg(rgb(palette.accent)).shadow([BoxShadow {
-                                    blur: px(8.0),
-                                    color: rgb(palette.accent).alpha(0.45).into(),
-                                    ..Default::default()
-                                }])
-                            },
-                        ),
-                ),
-        )
-        .child(
-            text(entry.title.clone())
-                .flex_1()
-                .min_w(px(0.0))
-                .truncate()
-                .text_size(px(9.0))
-                .line_height(px(11.0))
-                .font_weight(FontWeight(750))
-                .app_class(format!(
-                    "text-[#{:06x}] group-hover:text-[#{ink:06x}] group-focus:text-[#{ink:06x}] group-selected:text-[#{accent:06x}]",
-                    palette.muted,
-                    ink = palette.ink,
-                    accent = palette.accent_text,
-                )),
-        )
-        .child(
-            view()
-                .test_id("lawnforge-select-check")
-                .w(px(17.0))
-                .h(px(17.0))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .accessibility_elements_hidden(true)
-                .app_class("opacity-0 group-selected:opacity-100")
-                .child(crate::ui::icon_with_stroke(
-                    "m5 12 4 4L19 6",
-                    palette.accent_text,
-                    14.0,
-                    2.2,
-                )),
-        )
-}
-
-fn wem_target_trigger(
-    palette: Palette,
-    open: Signal<bool>,
-    caption: impl Fn() -> &'static str + 'static,
-) -> View {
-    let active_fill = wem_mix(wem_panel_fill(palette), palette.accent_soft, 12);
-    let active_border = wem_mix(palette.border, palette.accent, 50);
-    let highlight = if palette.dark {
-        0x44474a
-    } else {
-        palette.control_hover
-    };
-    card(palette, 14.0)
-        .w_full()
-        .h(px(42.0))
-        .px(px(12.0))
-        .gap(px(12.0))
-        .flex_row()
-        .items_center()
-        .cursor(Cursor::Pointer)
-        .border_color(rgb(palette.border).alpha(0.78))
-        .bg(rgb(wem_panel_fill(palette)).alpha(0.74))
-        .shadow([BoxShadow {
-            offset_y: px(1.0),
-            color: rgb(highlight).into(),
-            inset: true,
-            ..Default::default()
-        }])
-        .style_when(
-            move || open.get(),
-            move |style| style.border_color(active_border).bg(active_fill),
-        )
-        .hover(move |style| style.border_color(active_border).bg(active_fill))
-        .focus_visible(move |style| {
-            style
-                .outline(px(3.0))
-                .outline_color(rgb(palette.accent_soft))
-        })
-        .disabled_style(|style| style.opacity(0.48).cursor(Cursor::Default))
-        .child(
-            view()
-                .w(px(18.0))
-                .h(px(18.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .bg(rgb(palette.accent_soft))
-                .mr(px(-3.0))
-                .child(
-                    view()
-                        .w(px(7.0))
-                        .h(px(7.0))
-                        .rounded_full()
-                        .bg(rgb(palette.accent))
-                        .shadow([BoxShadow {
-                            blur: px(9.0),
-                            color: rgb(palette.accent).alpha(0.55).into(),
-                            ..Default::default()
-                        }]),
-                ),
-        )
-        .child(dynamic(move || {
-            label(caption(), 10.0, 800, palette.ink).flex_1().truncate()
-        }))
-        .child(
-            view()
-                .w(px(20.0))
-                .h(px(20.0))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .child(
-                    icon("m8 10 4 4 4-4", palette.muted, 15.0)
-                        .rotate(move || deg(if open.get() { 180.0 } else { 0.0 }))
-                        .transition_transform()
-                        .duration(180.0),
-                ),
+            field_select(palette, 42.0, move || {
+                selected_target(&caption, tab.target.get()).label.into()
+            })
+            .accessibility_label(CAPTION)
+            .items(values)
+            .value(move || {
+                nsh_base::SelectValue::from(target_key(
+                    selected_target(&current, tab.target.get()).target,
+                ))
+            })
+            .disabled(move || state.io.busy.get())
+            .on_change(move |value: &Option<SharedString>| {
+                if let Some(choice) = choices
+                    .iter()
+                    .find(|choice| value.as_deref() == Some(target_key(choice.target)))
+                {
+                    state.select_target(tab, choice.target);
+                }
+            }),
         )
 }
 
@@ -1798,7 +1282,7 @@ fn wem_output_frame(palette: Palette) -> View {
     card(palette, 16.0)
         .mt(px(13.0))
         .flex_shrink_0()
-        .bg(rgb(wem_panel_fill(palette)).alpha(0.7))
+        .bg(rgb(palette.control))
 }
 
 fn wem_output_placeholder(palette: Palette) -> View {
@@ -1821,9 +1305,9 @@ fn wem_output_placeholder(palette: Palette) -> View {
             view()
                 .min_w(px(0.0))
                 .gap(px(4.0))
-                .child(label("输出将在这里出现", 9.0, 700, palette.muted).line_height(px(12.0)))
+                .child(label("输出将在这里出现", 11.0, 650, palette.muted).line_height(px(14.0)))
                 .child(
-                    label("转换完成后可直接导出", 8.0, 400, palette.faint).line_height(px(10.0)),
+                    label("转换完成后可直接导出", 11.0, 400, palette.faint).line_height(px(14.0)),
                 ),
         )
 }
@@ -1865,44 +1349,16 @@ fn wem_generated_output(
                         .justify_center()
                         .accessibility_elements_hidden(true)
                         .bg(rgb(palette.accent_soft))
-                        .child(label("✓", 10.0, 900, palette.accent_text)),
+                        .child(label("✓", 11.0, 650, palette.accent_text)),
                 ),
         )
         .child(
-            button("导出文件", move || state.export(tab))
-                .test_id("wem-save")
-                .h(px(34.0))
-                .w_full()
-                .rounded(px(14.0))
-                .focusable(true)
-                .bg(rgb(palette.accent_soft))
-                .focus_visible(move |style| {
-                    style
-                        .inset_ring(px(2.0))
-                        .inset_ring_color(rgb(palette.accent_text))
-                })
-                .disabled_style(|style| style.opacity(0.48).cursor(Cursor::Default))
-                .disabled(move || state.io.busy.get())
-                .child(icon(DOWNLOAD, palette.accent_text, 17.0))
-                .child(label("导出文件", 10.0, 800, palette.accent_text)),
+            studio::action(palette, "导出文件", DOWNLOAD, true, move || {
+                state.export(tab)
+            })
+            .test_id("wem-save")
+            .disabled(move || state.io.busy.get()),
         )
-}
-
-fn wem_panel_fill(palette: Palette) -> u32 {
-    if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    }
-}
-
-fn wem_mix(base: u32, accent: u32, amount: u32) -> Rgba {
-    let component = |shift: u32| {
-        let base = (base >> shift) & 0xff;
-        let accent = (accent >> shift) & 0xff;
-        (base * (100 - amount) + accent * amount + 50) / 100
-    };
-    rgb((component(16) << 16) | (component(8) << 8) | component(0))
 }
 
 fn selected_target(choices: &[TargetOption], target: ExportTarget) -> TargetOption {

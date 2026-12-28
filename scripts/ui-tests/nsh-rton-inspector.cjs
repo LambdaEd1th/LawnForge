@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { mkdir, readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { rtonPicker, closeRtonFiles } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
@@ -20,14 +21,13 @@ async function run(engine) {
     await page.goto(url);
     const id = name => page.getByTestId(name);
     const app = id('rton-workspace');
-    const toolbar = id('tool-drawer-panel').filter({ visible: true });
-    const action = name => toolbar.getByTestId(name);
-    const handle = app.getByTestId('tool-drawer-handle');
     const sheet = id('rton-inspector-sheet');
+    const dock = id('rton-inspector-dock');
+    const inspector = dock.or(sheet);
     const index = id('rton-index-panel');
     const tab = name => app.getByRole('tab', { name, exact: true });
     const editor = () => app.locator('[data-testid^="rton-code-editor-"]:visible');
-    const query = () => index.getByRole('textbox', { name: 'Search', exact: true });
+    const query = () => index.getByRole('textbox', { name: 'Search keys, paths or values', exact: true });
     const result = token => index.getByTestId('rton-index-match').filter({ hasText: token });
     const summary = text => index.getByTestId('rton-index-search-summary').filter({ hasText: text });
     const scrollToEnd = async list => {
@@ -44,43 +44,40 @@ async function run(engine) {
       }), 'the virtual list has offscreen rows');
     };
 
+    const menu = id('lawnforge-nav-toggle');
+    if (await menu.getAttribute('aria-expanded') === 'false') await menu.click();
     await id('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
-    const openToolbar = async () => {
-      if (!await toolbar.isVisible()) await handle.click();
-      await toolbar.waitFor();
-    };
     const load = async (name, text) => {
-      const empty = app.getByTestId('rton-open-empty');
-      let picker = empty;
-      if (!await empty.isVisible()) {
-        await openToolbar();
-        picker = action('rton-open');
-      }
+      const picker = await rtonPicker(page);
       const pending = page.waitForEvent('filechooser');
       await picker.click();
       await (await pending).setFiles({ name, mimeType: 'application/json', buffer: Buffer.from(text) });
       await id('rton-files').getByRole('button', { name, exact: true }).click();
       await tab(name).waitFor();
-      await page.keyboard.press('Escape');
-      await id('rton-file-sheet').waitFor({ state: 'hidden' });
+      await closeRtonFiles(page);
       await editor().waitFor();
     };
-    const inspect = async label => {
-      await openToolbar();
-      await toolbar.getByRole('button', { name: label, exact: true }).click();
-      await sheet.getByTestId('rton-inspector-index-tab').click();
+    const inspect = async (validate = false) => {
+      if (validate) {
+        const wasDocked = await dock.isVisible();
+        await id('rton-quick-check').click();
+        await id('rton-feedback').filter({ hasText: 'Document parsed successfully' }).waitFor();
+        assert.equal(await sheet.count(), 0, 'validation never presents a sheet');
+        assert.equal(await dock.isVisible(), wasDocked, 'validation preserves the dock setting');
+      }
+      if (!await dock.isVisible()) await id('rton-toggle-outline').click();
+      await inspector.waitFor();
+      assert.equal(await inspector.count(), 1, 'only one inspector mounts at a time');
       await index.waitFor();
-      await index.getByRole('textbox', { name: 'Search', exact: true, disabled: false }).waitFor();
-      await toolbar.waitFor({ state: 'hidden' });
+      await index.getByRole('textbox', { name: 'Search keys, paths or values', exact: true, disabled: false }).waitFor();
     };
     const closeInspector = async () => {
-      await sheet.getByTestId('rton-close-index').click();
-      await sheet.waitFor({ state: 'hidden' });
+      await inspector.getByTestId('rton-close-index').click();
+      await inspector.waitFor({ state: 'hidden' });
     };
     const save = async expected => {
-      await openToolbar();
       const pending = page.waitForEvent('download');
-      await action('rton-save').click();
+      await id('rton-quick-save').click();
       const download = await pending;
       assert.equal(download.suggestedFilename(), expected);
       return readFile(await download.path(), 'utf8');
@@ -88,11 +85,10 @@ async function run(engine) {
 
     await load('inspected.json', documentText);
     const originalEditor = await editor().elementHandle();
-    await inspect('Validate');
+    await inspect(true);
     const mountedSearch = await query().elementHandle();
     await query().fill('nested.leaves[0]');
-    // The restored path column can paint an ellipsis. Its action still
-    // exposes the entire path as its accessible name.
+    // Truncated paths still expose the full accessible name.
     await result('deep token').and(index.getByRole('button', { name: '$.nested.leaves[0]', exact: true })).waitFor();
     assert.ok(await query().evaluate((node, previous) => node === previous, mountedSearch), 'live results do not remount the query input');
     await query().fill('does_not_exist');
@@ -106,7 +102,7 @@ async function run(engine) {
     await load('many.json', JSON.stringify(Object.fromEntries(
       Array.from({ length: 320 }, (_, number) => [`entry${number}`, 'only_other']),
     )));
-    await inspect('Inspector sections');
+    await inspect();
     assert.equal(await query().inputValue(), '', 'search text belongs to its document tab');
     const rows = index.getByTestId('rton-index-rows');
     const lastRow = rows.getByRole('button', { name: 'entry319', exact: true });
@@ -126,7 +122,7 @@ async function run(engine) {
     await tab('inspected.json').click();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForFunction(() => document.querySelector('[data-testid="lawnforge-sidebar"]')?.getBoundingClientRect().width === 280);
-    await inspect('Inspector sections');
+    await inspect();
     assert.equal(await query().inputValue(), 'SECOND_UNIQUE');
     const hit = result('second_unique').and(index.getByRole('button', { name: '$.dup', exact: true }));
     await hit.waitFor();

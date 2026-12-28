@@ -74,16 +74,16 @@ async function checkLegacyRail(page, strip, engineName) {
     assert.ok(Math.abs(actual - expected) <= 1, `${message}: expected ${expected}, got ${actual}`);
   };
   const { rail, list, tabs } = geometry;
-  near(rail.height, 34, 'legacy rail height');
+  near(rail.height, 34, 'document rail height');
   near(list.left - rail.left, 8, 'list inset');
   near(tabs[0].box.left, list.left, 'first tab and list share a left edge');
   near(rail.bottom - list.bottom, 1, 'list sits above the divider');
   for (const [index, tab] of tabs.entries()) {
-    near(tab.box.height, 33, 'legacy tab height');
+    near(tab.box.height, 33, 'document tab height');
     near(tab.box.bottom, list.bottom, 'tab is bottom-aligned');
     if (index > 0) near(tab.box.left - tabs[index - 1].box.right, 1, 'gap between tabs');
     assert.deepEqual(tab.border, ['0px', '0px', '0px', '0px']);
-    assert.deepEqual(tab.corners, ['8px', '8px', '0px', '0px']);
+    assert.deepEqual(tab.corners, ['12px', '12px', '12px', '12px']);
     near(tab.dot.left - tab.box.left, 13, 'dot inset');
     near(tab.dot.width, 6, 'dot width');
     near(tab.dot.height, 6, 'dot height');
@@ -92,13 +92,13 @@ async function checkLegacyRail(page, strip, engineName) {
     near(tab.box.right - tab.close.right, 3, 'close inset');
     assert.equal(tab.closeOpacity, Number(tab.active), 'close button is hidden on unhovered inactive tabs');
     if (tab.active) {
-      assert.equal(tab.background, 'rgb(39, 41, 43)');
+      assert.equal(tab.background, 'rgb(32, 66, 64)');
       assert.equal(tab.accentColor, 'rgb(51, 204, 187)');
-      assert.equal(tab.dotColor, 'rgb(51, 204, 187)');
-      near(tab.accent.left - tab.box.left, 10, 'accent start inset');
-      near(tab.box.right - tab.accent.right, 10, 'accent end inset');
+      assert.equal(tab.dotColor, 'rgb(108, 248, 230)');
+      near(tab.accent.left - tab.box.left, 15, 'accent start inset');
+      near(tab.box.right - tab.accent.right, 15, 'accent end inset');
       near(tab.accent.height, 3, 'accent height');
-      near(tab.accent.bottom - list.bottom, 1, 'accent extends past the clipped edge');
+      near(tab.accent.bottom - list.bottom, 0, 'accent stays within the tab');
     } else {
       assert.equal(tab.background, 'rgba(0, 0, 0, 0)', 'inactive tab has no card background');
       assert.equal(tab.accentOpacity, 0);
@@ -129,10 +129,21 @@ async function touchScroll(browser) {
     const strip = id('rton-tab-strip');
     const list = strip.getByRole('tablist');
     assert.ok(await list.evaluate(el => el.scrollWidth > el.clientWidth), 'the tab strip overflows at 390 px');
+    await page.waitForFunction(() => {
+      const list = document.querySelector('[data-testid="rton-tab-strip"] [role=tablist]');
+      const selected = list.querySelector('[aria-selected=true]')?.parentElement;
+      const view = list.getBoundingClientRect(), tab = selected?.getBoundingClientRect();
+      return list.scrollLeft > 0 && tab && tab.left >= view.left - 1 && tab.right <= view.right + 1;
+    });
+    const add = await id('rton-new').boundingBox();
     await list.evaluate(el => { el.scrollLeft = 0; });
     const initial = await strip.getByRole('tab').allTextContents();
     const box = await id('rton-tab-2').boundingBox();
-    const x = box.x + box.width * 0.8;
+    // The command buttons are fixed while the tab list scrolls. Start on
+    // the visible part of tab two so the swipe belongs to the list.
+    const viewport = await list.boundingBox();
+    const x = Math.min(box.x + box.width * 0.8, viewport.x + viewport.width - 12);
+    assert.ok(x > box.x && x - 132 > viewport.x, 'a full swipe fits on the visible tab rail');
     const y = box.y + box.height * 0.5;
     const cdp = await page.context().newCDPSession(page);
     try {
@@ -150,6 +161,7 @@ async function touchScroll(browser) {
     }
     await page.waitForFunction(() => document.querySelector('[data-testid="rton-tab-strip"] [role="tablist"]')
       ?.scrollLeft > 10);
+    assert.deepEqual(await id('rton-new').boundingBox(), add, 'new file stays pinned during a swipe');
     assert.deepEqual(await strip.getByRole('tab').allTextContents(), initial, 'a finger scrolls rather than reordering tabs');
     console.log('chromium RTON compact touch scroll keeps tab order: OK');
   } finally {
@@ -245,7 +257,7 @@ async function check(engine) {
     await strip.getByRole('button', { name: '关闭标签 ' + names[0], exact: true }).click();
     await page.getByText('放弃未保存的更改？', { exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    console.log(engine.name(), 'RTON legacy rail, stable-ID drag reorder, cancel, keyboard, compact layout and retained edits: OK');
+    console.log(engine.name(), 'RTON document rail, stable-ID drag reorder, cancel, keyboard, compact layout and retained edits: OK');
     if (engine === chromium) await touchScroll(browser);
   } finally {
     await browser.close();

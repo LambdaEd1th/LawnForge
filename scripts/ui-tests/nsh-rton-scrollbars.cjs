@@ -2,6 +2,7 @@
 // and its legacy line-number gutter must not scroll with the text.
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
+const { openRtonFile } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL;
 assert.ok(url, 'Set UI_TEST_URL to the served NSH Web package');
@@ -92,10 +93,7 @@ async function check(browser) {
     await (await picking).setFiles({
       name: 'scrollbars.yaml', mimeType: 'application/octet-stream', buffer: Buffer.from(rows.join('\n')),
     });
-    const files = page.getByTestId('rton-file-sheet');
-    await files.getByRole('button', { name: 'scrollbars.yaml', exact: true }).click();
-    await page.keyboard.press('Escape');
-    await files.waitFor({ state: 'hidden' });
+    await openRtonFile(page, 'scrollbars.yaml');
 
     const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
     const firstLine = editor.getByText(first, { exact: true });
@@ -173,14 +171,10 @@ async function check(browser) {
       'the horizontal thumb stays in place as the document scrolls vertically');
 
     // Soft wrap removes horizontal overflow, without hiding the vertical bar.
-    const toolbar = page.getByTestId('tool-drawer-panel').filter({ visible: true });
     const toggleWrap = async (from) => {
-      await app.getByTestId('tool-drawer-handle').click();
-      const wrap = toolbar.getByTestId('rton-wrap');
-      assert.equal(await wrap.getAttribute('aria-checked'), String(from));
+      const wrap = app.getByTestId('rton-toggle-wrap');
+      assert.equal(await wrap.getAttribute('aria-pressed'), String(from));
       await wrap.click();
-      await toolbar.getByTestId('tool-drawer-close').click();
-      await toolbar.waitFor({ state: 'hidden' });
     };
     await toggleWrap(false);
     await scroller('x').waitFor({ state: 'detached' });

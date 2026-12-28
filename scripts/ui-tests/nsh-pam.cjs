@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { mkdir, readdir, readFile } = require('node:fs/promises');
 const { join } = require('node:path');
+const { openScenes, selectScene } = require('./pam-scenes.cjs');
 const { chromium, webkit } = require('playwright');
 const { chromiumGpuOptions } = require('./web-test-config.cjs');
 const { copyConverterLogs } = require('./converter-logs.cjs');
@@ -91,12 +92,11 @@ async function checkCloseConfirmation(page, trigger, engineName, sizeName) {
   await page.keyboard.press('Enter');
   await modal.waitFor();
   await waitFocus(cancel);
-  // The neutral button paint transitions in after the modal mounts.
+  // The actions animate in. Read colors only when both are opaque.
   await page.waitForFunction(() => ['pam-close-cancel', 'pam-close-discard'].every(id => {
     const button = document.querySelector(`[data-testid="${id}"]`);
-    return button && getComputedStyle(button).backgroundColor === 'rgb(31, 32, 35)';
+    return button && getComputedStyle(button).backgroundColor.startsWith('rgb(');
   }));
-
   const screen = page.viewportSize();
   const layer = modal.getByTestId('pam-close-layer');
   const card = modal.getByTestId('pam-close-dialog');
@@ -111,22 +111,23 @@ async function checkCloseConfirmation(page, trigger, engineName, sizeName) {
   const barBottom = bar.y + bar.height;
   assert.deepEqual(aroundBar, { x: 0, y: 0, width: screen.width, height: barBottom });
   assert.deepEqual(belowBar, { x: 0, y: barBottom, width: screen.width, height: screen.height - barBottom });
-  assert.equal(await scrim.evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0.533)');
+  assert.match(await scrim.evaluate(node => getComputedStyle(node).backgroundColor), /^rgba\(0, 0, 0, 0\.32\d?\)$/);
+  assert.equal(await scrim.evaluate(node => getComputedStyle(node).backdropFilter), 'none');
   const paintAfter = await topbarPaint(page, navBounds);
   assert.ok(paintAfter.ink >= paintBefore.ink * 0.90, 'the toolbar icon stays above the dark scrim');
-  assert.ok(paintAfter.margin >= paintBefore.margin * 0.36 && paintAfter.margin <= paintBefore.margin * 0.57,
+  assert.ok(paintAfter.margin >= paintBefore.margin * 0.60 && paintAfter.margin <= paintBefore.margin * 0.76,
     `the scrim still shades the outer toolbar margins (${paintBefore.margin} to ${paintAfter.margin})`);
-  near(panel.width, 284, 2);
-  near(panel.height, 123, 2);
+  near(panel.width, Math.min(360, screen.width - 32), 2);
+  near(panel.height, 130, 2);
   near(panel.x + panel.width / 2, screen.width / 2);
   near(panel.y + panel.height / 2, screen.height / 2);
-  near(dismiss.x - panel.x, 25);
+  near(panel.x + panel.width - confirm.x - confirm.width, 25);
   near(confirm.x - dismiss.x - dismiss.width, 8);
-  near(dismiss.height, 36);
-  near(confirm.height, 36);
-  assert.equal(await card.evaluate(node => getComputedStyle(node).borderRadius), '16px');
+  near(dismiss.height, 40);
+  near(confirm.height, 40);
+  assert.equal(await card.evaluate(node => getComputedStyle(node).borderRadius), '28px');
   assert.equal(await cancel.evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(31, 32, 35)');
-  assert.equal(await discard.evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(31, 32, 35)');
+  assert.equal(await discard.evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(255, 137, 125)');
   if (screenshots) {
     await page.screenshot({ path: join(screenshots, `pam-${engineName}-${sizeName}-discard.png`) });
   }
@@ -151,8 +152,26 @@ async function toolbarChrome(page, { compact = false, dirty = null, dark = true 
   const id = name => page.getByTestId(name);
   const toolbar = id('pam-editor-toolbar');
   const state = id('pam-save-state');
-  if (dirty === null) await state.waitFor({ state: 'hidden' });
-  else await id('pam-save-state-text').getByText(dirty ? '未保存' : '已保存', { exact: true }).waitFor();
+  if (dirty === null) {
+    await state.waitFor({ state: 'hidden' });
+    assert.equal(await toolbar.count(), 0);
+    assert.equal(await id('pam-tab-strip').count(), 0);
+    const launch = id('pam-empty-actions');
+    const landing = await id('pam-empty').boundingBox();
+    assert.equal(await id('pam-stage').count(), 0);
+    assert.equal(await id('pam-playback-dock').count(), 0);
+    for (const name of ['pam-load-folder', 'pam-start-open', 'pam-new']) {
+      const action = launch.getByTestId(name);
+      await action.waitFor();
+      const box = await action.boundingBox();
+      assert.equal(box.height, 52);
+      assert.ok(box.y >= landing.y && box.y + box.height <= landing.y + landing.height,
+        name + ' fits inside the launch screen');
+      await action.click({ trial: true });
+    }
+    return;
+  }
+  await id('pam-save-state-text').getByText(dirty ? '未保存' : '已保存', { exact: true }).waitFor();
   const { bar, group, identity, mark, text, save, order } = await toolbar.evaluate(node => {
     const box = el => {
       if (!el) return null;
@@ -163,7 +182,7 @@ async function toolbarChrome(page, { compact = false, dirty = null, dark = true 
     };
     const find = id => node.querySelector(`[data-testid="${id}"]`);
     const actions = find('pam-editor-command-group');
-    const labels = 'pam-new pam-editor-divider pam-undo pam-redo pam-properties-toggle pam-sprites-export pam-save'.split(' ');
+    const labels = 'pam-new pam-editor-divider pam-undo pam-redo pam-toggle-scenes pam-quick-images pam-quick-sprites pam-properties-toggle'.split(' ');
     const lookup = '[data-testid]';
     const commandNodes = [...actions.querySelectorAll(lookup)].filter(el => labels.includes(el.dataset.testid));
     const stateText = find('pam-save-state-text');
@@ -175,36 +194,37 @@ async function toolbarChrome(page, { compact = false, dirty = null, dark = true 
     assert.ok(Math.abs(value - expected) <= 1, `${name}: expected ${expected}, got ${value}`);
   };
   const orderNames = order.map(([name]) => name);
-  assert.equal(bar.height, 38, 'the toolbar maintains its 38px legacy height');
-  near(group.right, bar.right - 4, 'the command group has the legacy right inset');
-  if (dirty === null) {
-    assert.deepEqual(orderNames, ['pam-new']);
-    assert.equal(identity.width, 0, 'the empty editor reserves no space for saved status');
-    return;
-  }
+  assert.equal(bar.height, compact ? 50 : 62, 'toolbar keeps the document command row visible');
+  near(group.right, bar.right - (compact ? 8 : 12), 'end inset');
   assert.deepEqual(orderNames, ['pam-new', 'pam-editor-divider', 'pam-undo', 'pam-redo',
-    ...(compact ? ['pam-properties-toggle'] : []), 'pam-sprites-export', 'pam-save']);
-  const gap = compact ? 1 : 4;
+    ...(await id('pam-scenes').isVisible() ? ['pam-toggle-scenes'] : []),
+    'pam-quick-images', 'pam-quick-sprites', 'pam-properties-toggle']);
+  const files = id('pam-tab-strip').getByTestId('workspace-commands');
+  const outputs = ['pam-sprites-export', 'pam-render-menu', 'pam-save'];
+  assert.deepEqual(await files.getByRole('button').evaluateAll(buttons => buttons.map(b => b.dataset.testid)), outputs);
+  for (const key of outputs) assert.equal(await id(key).count(), 1, key + ' has one file action');
+  const gap = compact ? 3 : 6;
   const [, divider] = order[1];
-  assert.deepEqual([divider.width, divider.height], [1, 18]);
+  assert.deepEqual([divider.width, divider.height], [1, 20]);
   for (let i = 1; i < order.length; i += 1) {
     const [, prev] = order[i - 1];
     const [name, next] = order[i];
-    const extra = i <= 2 ? (compact ? 2 : 4) : (name === 'pam-save' ? 6 : 0);
-    near(next.x - prev.right, gap + extra, `spacing before ${name}`);
+    const connected = name === 'pam-redo' || name === 'pam-quick-sprites'
+      || (name === 'pam-quick-images' && order[i - 1][0] === 'pam-toggle-scenes');
+    near(next.x - prev.right, connected ? 2 : gap + (i <= 2 ? compact ? 1 : 4 : 0), 'spacing before ' + name);
   }
-  near(identity.x, bar.x + 4, 'the status starts at the legacy left inset');
-  near(identity.width, save.width, 'the identity is sized to its status, not all free space');
-  near(mark.x, identity.x, 'the saved-state dot is aligned with the identity');
-  near(mark.y + mark.height / 2, bar.y + bar.height / 2, 'the dot is centered vertically');
-  near(text.x - mark.right, 5, 'legacy dot-to-label gap');
-  assert.deepEqual([mark.width, mark.height, text.font, text.weight],
-    [5, 5, compact ? '9px' : '10px', '400']);
-  assert.ok(parseFloat(mark.radius) >= 2.5, 'the status dot is circular');
+  if (compact) near(identity.x, bar.x + 8, 'compact status aligned with leading inset');
+  else assert.ok(identity.x > bar.x + 150 && identity.right <= group.x, 'desktop status follows the document name');
+  near(identity.width, save.width, 'status fills its own column');
+  near(mark.x, identity.x, 'saved-state dot aligned with the identity');
+  near(mark.y + mark.height / 2, bar.y + bar.height / 2, 'status is centered');
+  near(text.x - mark.right, 6, 'dot-to-label gap');
+  assert.deepEqual([mark.width, mark.height, text.font, text.weight], [7, 7, '12px', '570']);
+  assert.ok(parseFloat(mark.radius) >= 3.5, 'the status dot is circular');
   const warning = dark ? 'rgb(217, 164, 65)' : 'rgb(165, 105, 0)';
   const saved = dark ? 'rgb(91, 210, 154)' : 'rgb(22, 121, 79)';
   assert.equal(mark.background, dirty ? warning : saved);
-  assert.equal(text.color, dirty ? warning : 'rgb(138, 142, 148)');
+  assert.equal(text.color, dirty ? warning : dark ? 'rgb(165, 168, 173)' : 'rgb(90, 94, 100)');
 }
 
 async function lightToolbar(browser) {
@@ -219,7 +239,7 @@ async function lightToolbar(browser) {
     await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
     await id('pam-load-folder').waitFor();
     await toolbarChrome(page, { compact: true, dark: false });
-    await id('pam-stage').evaluate((target, bytes) => {
+    await id('pam-empty').evaluate((target, bytes) => {
       const transfer = new DataTransfer();
       transfer.items.add(new File([new Uint8Array(bytes)], 'light-fixture.pam'));
       target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
@@ -269,12 +289,12 @@ async function check(engine, options) {
     const canvas = stage.locator('canvas[data-renderer="pam-wgpu"]');
     assert.equal(await canvas.count(), 1);
     await properties.waitFor();
-    assert.equal(await propertiesToggle.count(), 0, 'desktop Properties is docked without a toggle');
+    assert.equal(await propertiesToggle.getAttribute('aria-pressed'), 'true', 'desktop properties start docked');
     const [stageRect, panelRect] = await Promise.all([stage.boundingBox(), properties.boundingBox()]);
     assert.ok(stageRect && panelRect);
-    assert.equal(Math.round(panelRect.width), 292);
-    assert.ok(Math.abs(panelRect.x - stageRect.x - stageRect.width - 11) <= 1,
-      'desktop Properties leaves the original gap beside the WGPU stage');
+    assert.equal(Math.round(panelRect.width), 318);
+    assert.ok(Math.abs(panelRect.x - stageRect.x - stageRect.width - 12) <= 1,
+      'desktop Properties leaves the stage gap beside the WGPU stage');
     const documentFps = properties.getByTestId('pam-document-fps').getByRole('textbox');
     assert.equal(await documentFps.inputValue(), '30');
     await documentFps.fill('27');
@@ -329,16 +349,10 @@ async function check(engine, options) {
     }, total);
     await id('pam-play').click();
 
-    const handle = id('pam-workspace').getByTestId('tool-drawer-handle');
-    const drawer = id('pam-workspace').getByTestId('tool-drawer-panel');
-    await handle.click();
-    await drawer.waitFor();
-    await button('放大').click();
+    await id('pam-stage-zoom-in').click();
     await id('pam-zoom-percentage').getByText('125%', { exact: true }).waitFor();
-    await button('重置视图').click();
+    await id('pam-stage-fit').click();
     await id('pam-zoom-percentage').getByText('100%', { exact: true }).waitFor();
-    await handle.click();
-    await drawer.waitFor({ state: 'detached' });
 
     const zipButton = id('pam-sprites-export');
     const saveButton = id('pam-save');
@@ -441,7 +455,7 @@ async function check(engine, options) {
     }
 
     // A compact fixture has known ranges and special layers, independent of
-    // the corpus document. The same Selects must work inside the mobile drawer.
+    // the corpus document. Switch clips and layers in the mobile scene picker.
     await stage.evaluate(target => {
       const sprite = (name, frame, frame_rate = 30) => ({ name, frame, frame_rate });
       const model = {
@@ -458,45 +472,39 @@ async function check(engine, options) {
     });
     await page.getByRole('tab', { name: 'selectors.pam.json', exact: true }).waitFor();
     await frame.getByText('1/4', { exact: true }).waitFor();
-    await handle.click();
-    // Unlike the desktop dock the compact drawer is portaled into an NSH modal.
-    const compactDrawer = id('tool-drawer-panel').and(page.locator(':visible'));
-    await compactDrawer.waitFor();
+    const scenes = await openScenes(page, 'list');
+    await scenes.getByTestId('pam-scene-0').getByText('aux', { exact: true }).waitFor();
     if (screenshots) {
-      await page.screenshot({ path: join(screenshots, `pam-${engine.name()}-drawer-390.png`) });
-    }
-    const combo = name => compactDrawer.getByRole('combobox', { name, exact: true });
-    await combo('Sprite').click();
-    await option('aux').waitFor();
-    if (screenshots) {
-      await page.screenshot({ path: join(screenshots, `pam-${engine.name()}-select-390.png`) });
+      await page.screenshot({ path: join(screenshots, `pam-${engine.name()}-scenes-390.png`) });
     }
     await page.keyboard.press('Escape');
-    await option('aux').waitFor({ state: 'hidden' });
-    await compactDrawer.waitFor();
+    await scenes.waitFor({ state: 'hidden' });
+    const combo = name => scenes.getByRole('combobox', { name, exact: true });
     async function choose(name, title) {
       const select = combo(name);
       await select.click();
       await option(title).click();
       await select.getByText(title, { exact: true }).waitFor();
     }
-    await choose('标签', 'second');
-    assert.equal(await frame.innerText(), '2/4');
-    await choose('标签', '全部帧');
-    assert.equal(await frame.innerText(), '1/4');
-    await choose('Sprite', 'aux');
-    await choose('标签', 'child');
+    await selectScene(page, 'labels', 'range-0');
+    await frame.getByText('2/4', { exact: true }).waitFor();
+    await selectScene(page, 'labels', 'all');
+    await frame.getByText('1/4', { exact: true }).waitFor();
+    await selectScene(page, 'list', 0);
+    await selectScene(page, 'labels', 'range-0');
+    await openScenes(page, 'layers');
     await choose('植物层', 'custom_leaf');
     await choose('植物层', 'custom_root');
     await choose('植物层', '无');
     await choose('僵尸状态', 'butter');
     await choose('僵尸状态', 'ink');
     await choose('僵尸状态', '无');
-    const swatch = compactDrawer.getByRole('switch', { name: '地面色板', exact: true });
+    const swatch = scenes.getByRole('switch', { name: '地面色板', exact: true });
     assert.equal(await swatch.getAttribute('aria-checked'), 'true');
     await swatch.click();
     await swatch.and(page.locator('[aria-checked=false]')).waitFor();
-    await compactDrawer.getByTestId('tool-drawer-close').click();
+    await page.keyboard.press('Escape');
+    await scenes.waitFor({ state: 'hidden' });
     await frame.getByText('1/3', { exact: true }).waitFor();
     await id('pam-playback-settings').click();
     assert.equal(await playbackFps.inputValue(), '20', 'sprite selection sets its playback FPS');
@@ -509,10 +517,12 @@ async function check(engine, options) {
     const end = page.getByRole('textbox', { name: '结束帧', exact: true });
     await end.fill('0');
     await end.press('Enter');
-    await handle.click();
-    await combo('标签').getByText('自定', { exact: true }).waitFor();
-    await choose('标签', '全部帧');
-    await compactDrawer.getByTestId('tool-drawer-close').click();
+    await openScenes(page, 'labels');
+    for (const key of ['pam-scene-all', 'pam-scene-range-0']) {
+      assert.equal(await id(key).getAttribute('aria-pressed'), 'false', 'manual range clears label selection');
+    }
+    await id('pam-scene-all').click();
+    await scenes.waitFor({ state: 'hidden' });
     assert.equal(await end.inputValue(), '2', 'All frames resets a manually edited range');
 
     // A newly created animation is already dirty. Confirming its compact

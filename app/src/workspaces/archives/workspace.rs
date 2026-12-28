@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use dzip::Compression;
 use dzip_tool::processing;
 use lawnforge_handoff::{ToolFile, ToolKind};
@@ -14,14 +16,13 @@ use crate::{
     file_io::{FileIo, Tone},
     open_in_tool::OpenInTool,
     platform::files::{Input, SelectedFile},
-    tool_drawer::ToolDrawer,
 };
 
 use super::{
     io::{self, Files},
     model::{
-        Data, Document, DzipOptions, Kind, Target, contains_path, leaf, normalized, pak_indices,
-        parent,
+        Data, Document, DzipOptions, Kind, Scope, Selection, Target, contains_path, leaf,
+        normalized, parent,
     },
 };
 
@@ -31,19 +32,46 @@ pub(super) struct Tab {
     owner: Owner,
     pub doc: Signal<Document>,
     pub directory: Signal<String>,
+    pub collapsed: Signal<BTreeSet<String>>,
     pub query: Signal<String>,
-    pub selection: Signal<Option<Target>>,
+    pub selection: Signal<Selection>,
     pub sort: Signal<BrowserSort>,
     pub limit: Signal<usize>,
+    pub scope: Signal<Scope>,
+    pub tiles: Signal<bool>,
+    pub pane: Signal<crate::ui::sections::Pane>,
+    pub settings: super::forms::Settings,
 }
 
 impl Tab {
     pub fn navigate(self, kind: Kind, directory: String) {
         batch(|| {
+            // Reveal the path on navigation, without reopening a branch the
+            // user explicitly collapsed while browsing its descendants.
+            if !directory.is_empty() && self.collapsed.with_untracked(|set| !set.is_empty()) {
+                self.collapsed.update(|closed| {
+                    let mut path = directory.as_str();
+                    while !path.is_empty() {
+                        path = parent(path);
+                        closed.remove(path);
+                    }
+                });
+            }
             self.directory.set(directory);
+            self.scope.set(Scope::Directory);
+            self.pane.set(crate::ui::sections::Pane::Content);
             self.query.set(String::new());
-            self.selection.set(None);
+            self.selection.set(Selection::default());
             self.limit.set(kind.page_size());
+        });
+    }
+
+    pub fn set_scope(self, kind: Kind, scope: Scope) {
+        batch(|| {
+            self.scope.set(scope);
+            self.selection.set(Selection::default());
+            self.limit.set(kind.page_size());
+            self.pane.set(crate::ui::sections::Pane::Content);
         });
     }
 
@@ -60,7 +88,7 @@ impl Tab {
 pub(super) enum Dialog {
     Folder(Tab),
     Rename(Tab, Target, String),
-    Delete(Tab, Target, String),
+    Delete(Tab, Selection, String),
     Properties(Tab),
     Close(Tab),
 }
@@ -70,7 +98,6 @@ pub(crate) struct Workspace {
     pub(super) kind: Kind,
     pub(super) io: FileIo,
     pub(super) processing: Signal<bool>,
-    pub(super) drawer: ToolDrawer,
     pub(super) tabs: Signal<Vec<Tab>>,
     pub(super) active: Signal<Option<Tab>>,
     pub(super) dialog: Signal<Option<Dialog>>,
@@ -80,6 +107,26 @@ pub(crate) struct Workspace {
     owner: Owner,
     next_id: Signal<u64>,
     handoff: OpenInTool,
+}
+
+impl crate::session::Session for Workspace {
+    fn count(&self) -> usize {
+        self.tabs.with(Vec::len)
+    }
+    fn documents(&self) -> Vec<crate::session::Document> {
+        let workspace = *self;
+        self.tabs.with(|tabs| {
+            crate::session::ordered(tabs, self.active.get().map(|tab| tab.id), move |tab| {
+                let tab = *tab;
+                crate::session::Document::new(
+                    tab.id,
+                    tab.doc.with(|doc| doc.name.clone()),
+                    tab.doc.with(|doc| doc.dirty),
+                    move || workspace.activate(tab),
+                )
+            })
+        })
+    }
 }
 
 impl Workspace {
@@ -95,7 +142,6 @@ impl Workspace {
             handoff,
             io: FileIo::new(),
             processing: signal(false),
-            drawer: ToolDrawer::new(),
             tabs,
             active: signal(None),
             dialog: signal(None),
@@ -120,10 +166,15 @@ impl Workspace {
                 owner: Owner::current(),
                 doc: signal_with(document, SignalEquals::Never),
                 directory: signal(String::new()),
+                collapsed: signal(BTreeSet::new()),
                 query: signal(String::new()),
-                selection: signal(None),
+                selection: signal(Selection::default()),
                 sort: signal(BrowserSort::default()),
                 limit: signal(self.kind.page_size()),
+                scope: signal(Scope::Directory),
+                tiles: signal(false),
+                pane: signal(crate::ui::sections::Pane::Content),
+                settings: super::forms::Settings::new(self.kind),
             })
         });
         batch(|| {
@@ -132,12 +183,12 @@ impl Workspace {
         });
     }
 
-    pub(super) fn choose(self) {
+    pub(crate) fn choose(self) {
         self.io
             .pick(self.kind.accept(), move |files| self.drop_files(files));
     }
 
-    pub(super) fn drop_files(self, files: Vec<SelectedFile>) {
+    pub(crate) fn drop_files(self, files: Vec<SelectedFile>) {
         self.open(files.into_iter().map(Input::Selected).collect());
     }
 
@@ -162,10 +213,10 @@ impl Workspace {
                         match io::open_pak(file).await {
                             Ok(doc) => {
                                 if let Data::Pak(archive) = &doc.data {
-                                    opened_notice = Some(format!(
-                                        "已打开 {} · {} 个条目",
-                                        doc.name,
-                                        archive.len()
+                                    opened_notice = Some(nsh_core::t!(
+                                        "archive-opened-pak",
+                                        name = doc.name,
+                                        count = archive.len()
                                     ));
                                 }
                                 self.append(doc);
@@ -178,11 +229,11 @@ impl Workspace {
                 Kind::Dzip => match io::open_dzip(files).await {
                     Ok(doc) => {
                         if let Data::Dzip(draft) = &doc.data {
-                            opened_notice = Some(format!(
-                                "已打开 {} · {} 个文件 · {} 个分卷",
-                                doc.name,
-                                draft.entries.len(),
-                                draft.options.volumes,
+                            opened_notice = Some(nsh_core::t!(
+                                "archive-opened-dzip",
+                                name = doc.name,
+                                count = draft.entries.len(),
+                                volumes = draft.options.volumes
                             ));
                         }
                         self.append(doc);
@@ -218,7 +269,7 @@ impl Workspace {
         });
     }
 
-    pub(super) fn blank(self) {
+    pub(crate) fn blank(self) {
         if self.kind == Kind::Dzip && !self.io.busy.get_untracked() {
             self.append(Document::blank_dzip());
             self.log_action("Create", "succeeded", Tone::Normal);
@@ -302,17 +353,17 @@ impl Workspace {
         });
     }
 
-    fn edit(
+    fn edit<T>(
         self,
         tab: Tab,
-        edit: impl FnOnce(&mut Document) -> Result<(), String>,
-    ) -> Result<(), String> {
+        edit: impl FnOnce(&mut Document) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut candidate = tab.doc.get_untracked();
-        edit(&mut candidate)?;
+        let result = edit(&mut candidate)?;
         // Publish only validated edits. In particular, a failed rename or a
         // lossy PAK conversion leaves the old entries and dirty state intact.
         tab.doc.set(candidate);
-        Ok(())
+        Ok(result)
     }
 
     pub(super) fn save(self, tab: Tab) {
@@ -344,7 +395,7 @@ impl Workspace {
                         let saved = io::save_volumes(built.volumes).await;
                         if matches!(saved, Ok(Some(_))) {
                             batch(|| {
-                                tab.selection.set(None);
+                                tab.selection.set(Selection::default());
                                 tab.doc.set(rebuilt);
                             });
                         }
@@ -361,20 +412,25 @@ impl Workspace {
         });
     }
 
-    pub(super) fn extract(self, tab: Tab, target: Option<Target>) {
+    pub(super) fn extract(self, tab: Tab) {
         if !self.begin("Extract", "正在提取归档内容…") {
             return;
         }
         let doc = tab.doc.get_untracked();
+        // Resolve before starting the task. A later click must not retarget a pending export.
+        let indices = tab.selection.with_untracked(|selection| {
+            if selection.targets.is_empty() {
+                (0..doc.catalog.entries.len()).collect()
+            } else {
+                doc.catalog.selected_indices(selection)
+            }
+        });
         self.io.task(async move {
             let result: Result<Option<String>, String> = async {
                 let files = match doc.data {
-                    Data::Pak(archive) => {
-                        let indices = pak_indices(&archive, target.as_ref());
-                        Files::Pak(archive, indices)
-                    }
+                    Data::Pak(archive) => Files::Pak(archive, indices),
                     Data::Dzip(draft) => {
-                        let request = draft.materialize(target.as_ref());
+                        let request = draft.materialize(&indices);
                         Files::Dzip(processing::materialize_entries(request).await?)
                     }
                 };
@@ -411,6 +467,19 @@ impl Workspace {
         self.io.notice(result.0, result.1);
     }
 
+    pub(super) fn destination(path: &str) -> Option<ToolKind> {
+        ToolKind::from_path(path).filter(|kind| {
+            matches!(
+                kind,
+                ToolKind::Rton
+                    | ToolKind::Wem
+                    | ToolKind::Newton
+                    | ToolKind::Particle
+                    | ToolKind::Reanim
+            ) && OpenInTool::DESTINATIONS.contains(kind)
+        })
+    }
+
     pub(super) fn open_target(self, tab: Tab, target: Target) {
         match target {
             Target::Directory(path) => tab.navigate(self.kind, path),
@@ -427,16 +496,7 @@ impl Workspace {
                     tab.navigate(self.kind, path);
                     return;
                 }
-                let destination = ToolKind::from_path(&path).filter(|kind| {
-                    matches!(
-                        kind,
-                        ToolKind::Rton
-                            | ToolKind::Wem
-                            | ToolKind::Newton
-                            | ToolKind::Particle
-                            | ToolKind::Reanim
-                    ) && OpenInTool::DESTINATIONS.contains(kind)
-                });
+                let destination = Self::destination(&path);
                 if let Some(kind) = destination {
                     self.handoff.enqueue(
                         kind,
@@ -457,26 +517,48 @@ impl Workspace {
     pub(super) fn show(self, dialog: Dialog) {
         if !self.io.busy.get_untracked() {
             batch(|| {
-                self.drawer.open.set(false);
                 self.dialog_error.set(None);
                 self.dialog.set(Some(dialog));
             });
         }
     }
 
-    pub(super) fn ask_edit(self, tab: Tab, target: Target, delete: bool) {
+    pub(super) fn ask_rename(self, tab: Tab, target: Target) {
         if let Some(path) = tab.doc.with_untracked(|doc| doc.catalog.path(&target)) {
-            let name = if delete { path } else { leaf(&path).into() };
-            self.show(if delete {
-                Dialog::Delete(tab, target, name)
+            self.show(Dialog::Rename(tab, target, leaf(&path).into()));
+        }
+    }
+
+    pub(super) fn ask_delete(self, tab: Tab) {
+        let selection = tab.selection.get_untracked();
+        if selection.targets.is_empty() {
+            return;
+        }
+        let prompt = tab.doc.with_untracked(|doc| {
+            if let Some(target) = selection.only() {
+                let path = doc.catalog.path(target)?;
+                Some(match self.kind {
+                    Kind::Pak => nsh_core::t!("archive-delete-pak", path = path),
+                    Kind::Dzip => nsh_core::t!("archive-delete-dzip", path = path),
+                })
             } else {
-                Dialog::Rename(tab, target, name)
-            });
+                Some(nsh_core::t!(
+                    "archive-delete-confirm",
+                    selected = selection.targets.len(),
+                    count = doc.catalog.selected_indices(&selection).len()
+                ))
+            }
+        });
+        if let Some(prompt) = prompt {
+            self.show(Dialog::Delete(tab, selection, prompt));
         }
     }
 
     pub(super) fn cancel_dialog(self) {
         batch(|| {
+            if let Some(Dialog::Properties(tab)) = self.dialog.get_untracked() {
+                tab.settings.reset();
+            }
             self.dialog.set(None);
             self.dialog_error.set(None);
         });
@@ -492,35 +574,66 @@ impl Workspace {
     }
 
     pub(super) fn rename(self, tab: Tab, target: &Target, name: String) {
-        let result = self.edit(tab, |doc| doc.rename(target, &name));
-        // Renaming one PAK entry keeps its index; preserve its inspector and
-        // don't let the next Extract silently fall back to the entire archive.
-        if result.is_ok() && !matches!((self.kind, target), (Kind::Pak, Target::Entry(_))) {
-            self.adjust_dir(tab, target);
-        }
-        self.apply_dialog("Rename", result, "名称已更新 · 尚未保存");
+        batch(|| {
+            let result = self
+                .edit(tab, |doc| doc.rename(target, &name))
+                .map(|renamed| {
+                    // Keep Extract scoped to the renamed item. If it no longer matches
+                    // the search, reveal it in its own directory instead of hiding it.
+                    let query = tab.query.with_untracked(|q| q.trim().to_ascii_lowercase());
+                    let moved = matches!(target, Target::Directory(path)
+                    if tab.directory.with_untracked(|dir| contains_path(path, dir)));
+                    if (moved || !query.is_empty())
+                        && let Some(path) = tab.doc.with_untracked(|doc| doc.catalog.path(&renamed))
+                        && (moved || !path.to_ascii_lowercase().contains(&query))
+                    {
+                        tab.navigate(self.kind, parent(&path).into());
+                    }
+                    tab.selection.set(Selection::one(renamed));
+                });
+            self.apply_dialog("Rename", result, "名称已更新 · 尚未保存");
+        });
     }
 
-    pub(super) fn delete(self, tab: Tab, target: &Target) {
-        let result = self.edit(tab, |doc| doc.delete(target));
-        if result.is_ok() {
-            self.adjust_dir(tab, target);
-        }
-        self.apply_dialog("Delete", result, "项目已删除 · 尚未保存");
+    pub(super) fn delete(self, tab: Tab, selection: &Selection) {
+        batch(|| {
+            let result = self.edit(tab, |doc| doc.delete(selection));
+            if result.is_ok() {
+                tab.selection.set(Selection::default());
+                // Deleting the last entry of an implicit folder removes that folder too.
+                let mut dir = tab.directory.get_untracked();
+                tab.doc.with_untracked(|doc| {
+                    while !dir.is_empty() && !doc.catalog.directories.contains(&dir) {
+                        dir = parent(&dir).to_owned();
+                    }
+                });
+                tab.directory.set(dir);
+            }
+            self.apply_dialog("Delete", result, "项目已删除 · 尚未保存");
+        });
     }
 
-    fn adjust_dir(self, tab: Tab, target: &Target) {
-        tab.selection.set(None);
-        if let Target::Directory(path) = target
-            && tab.directory.with_untracked(|dir| contains_path(path, dir))
-        {
-            tab.navigate(self.kind, parent(path).into());
+    fn apply_settings(self, tab: Tab, result: Result<(), String>, message: &'static str) {
+        if !tab.settings.shown.get_untracked() {
+            self.apply_dialog("Archive options", result, message);
+            return;
         }
+        batch(|| match result {
+            Ok(()) => {
+                tab.settings.reset();
+                self.log_action("Archive options", "succeeded", Tone::Warning);
+                self.io.notice(message, Tone::Warning);
+            }
+            Err(error) => {
+                self.log_action("Archive options", "failed", Tone::Error);
+                tab.settings.error.set(Some(error));
+            }
+        });
     }
 
     pub(super) fn pak_properties(self, tab: Tab, options: EncodeOptions) {
-        self.apply_dialog(
-            "Archive options",
+        self.apply_settings(
+            tab,
             self.edit(tab, |doc| doc.pak_options(options)),
             "归档输出属性已更新 · 尚未保存",
         );
@@ -532,11 +645,18 @@ impl Workspace {
         name: String,
         options: Result<DzipOptions, String>,
     ) {
-        self.apply_dialog(
-            "Archive options",
+        self.apply_settings(
+            tab,
             options.and_then(|options| self.edit(tab, |doc| doc.dzip_options(&name, options))),
             "归档设置已更新 · 尚未保存",
         );
+        if let Scope::Volume(volume) = tab.scope.get_untracked()
+            && tab.doc.with_untracked(
+                |doc| matches!(&doc.data,Data::Dzip(d) if usize::from(volume) >= d.options.volumes),
+            )
+        {
+            tab.set_scope(self.kind, Scope::Directory);
+        }
     }
 
     pub(super) fn dzip_entry(
@@ -549,6 +669,12 @@ impl Workspace {
         if !self.io.busy.get_untracked() {
             match self.edit(tab, |doc| doc.dzip_entry(id, compression, volume)) {
                 Ok(()) => {
+                    if let (Scope::Volume(active), Some(volume)) =
+                        (tab.scope.get_untracked(), volume)
+                        && active != volume
+                    {
+                        tab.scope.set(Scope::Volume(volume));
+                    }
                     self.log_action("Entry options", "succeeded", Tone::Warning);
                     self.io.notice("文件设置已更新 · 尚未保存", Tone::Warning);
                 }

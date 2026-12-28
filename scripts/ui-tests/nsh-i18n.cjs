@@ -18,7 +18,29 @@ async function check(engine) {
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(20_000);
     const id = name => page.getByTestId(name);
-    const text = name => page.getByText(name, { exact: true });
+    const checkFooter = async (libraries, about) => {
+      const footer = id('lawnforge-home-footer');
+      await footer.getByRole('button', { name: libraries, exact: true }).waitFor();
+      await footer.getByRole('button', { name: about, exact: true }).waitFor();
+      assert.equal((await footer.textContent()).replace(/\s/g, ''), (libraries + about).replace(/\s/g, ''),
+        'only the two navigation links remain in the footer');
+    };
+    const checkHint = async (trigger, caption, dark) => {
+      await trigger.hover();
+      const hint = id('lawnforge-tooltip').filter({ hasText: caption, visible: true });
+      await hint.waitFor();
+      const colors = await hint.evaluate(node => {
+        const run = node.querySelector('.nsh-run') || node.firstElementChild;
+        const style = getComputedStyle(node);
+        return [getComputedStyle(run).color, style.backgroundColor, style.pointerEvents];
+      });
+      assert.deepEqual(colors, dark
+        ? ['rgb(18, 19, 20)', 'rgb(236, 238, 240)', 'none']
+        : ['rgb(244, 245, 246)', 'rgb(23, 24, 26)', 'none'],
+        'the tooltip uses an opaque inverse surface and leaves the trigger clickable');
+      await page.mouse.move(1, 1);
+      await hint.waitFor({ state: 'hidden' });
+    };
     const editor = id('rton-code-editor-1');
     const settings = id('lawnforge-settings');
     const languageSelect = id('lawnforge-settings-language').getByRole('combobox');
@@ -33,7 +55,7 @@ async function check(engine) {
 
     // System French region fallback without an app preference.
     await page.goto(url);
-    await text('Réunissez le traitement des ressources PvZ dans un seul espace.').waitFor();
+    await checkFooter('Bibliothèques', 'À propos');
     assert.equal(await page.title(), 'LawnForge');
     await page.getByRole('button', { name: 'LawnForge', exact: true }).waitFor();
     // Preserve the original Web app's localStorage values on upgrade.
@@ -42,9 +64,9 @@ async function check(engine) {
       localStorage.setItem('ed1ths-pvz-toolkit-appearance', 'light');
     });
     await page.reload();
-    await text('Reúne el trabajo con recursos de PvZ en un solo espacio.').waitFor();
-    const hero = id('lawnforge-topbar');
-    await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-testid="lawnforge-topbar"]')).backgroundColor.startsWith('rgba(255, 255, 255'));
+    await checkFooter('Bibliotecas', 'Acerca de');
+    const hero = id('lawnforge-brand-bar');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-testid="lawnforge-brand-bar"]')).backgroundColor.startsWith('rgba(255, 255, 255'));
     const lightBackground = await hero.evaluate(el => getComputedStyle(el).backgroundColor);
 
     await id('lawnforge-settings-open').click();
@@ -52,7 +74,13 @@ async function check(engine) {
     const list = page.getByRole('listbox');
     const selected = list.getByRole('option', { name: 'Español', exact: true, selected: true });
     await selected.waitFor();
-    assert.ok(await selected.evaluate(el => el.offsetHeight >= 34), 'shared menu row is at least 34px high');
+    assert.ok(await selected.evaluate(el => el.offsetHeight >= 44), 'form selector has a 44px target');
+    const colors = await selected.evaluate(node => {
+      const panel = getComputedStyle(node.closest('[role="listbox"]').parentElement);
+      return [panel.backgroundColor, panel.backdropFilter, getComputedStyle(node).backgroundColor];
+    });
+    assert.deepEqual(colors, ['rgb(255, 255, 255)', 'none', 'rgb(224, 247, 245)'],
+      'light language menu has a solid surface and keeps the selected tone under keyboard focus');
     const markOpacity = option => option.getByTestId('lawnforge-select-check')
       .evaluate(el => Number(getComputedStyle(el).opacity));
     assert.equal(await markOpacity(selected), 1, 'the selected row shows the shared check');
@@ -70,7 +98,14 @@ async function check(engine) {
     await settings.waitFor({ state: 'hidden' });
 
     await choose('中文', '设置');
-    await text('让 PvZ 资源处理回到一个工作区。').waitFor();
+    await checkFooter('格式库', '关于');
+    const help = id('lawnforge-shortcuts-open');
+    assert.equal(await help.getAttribute('aria-label'), '快捷键帮助');
+    await checkHint(help, '快捷键帮助 (/)', false);
+    await help.click();
+    await id('lawnforge-shortcuts').getByText('键盘快捷键', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await id('lawnforge-shortcuts').waitFor({ state: 'hidden' });
     await id('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true }).click();
     await id('rton-new-menu').click();
     await page.getByRole('menuitem', { name: '新建空白 YAML 文件', exact: true }).click();
@@ -86,18 +121,26 @@ async function check(engine) {
       await page.getByLabel(editorLabel, { exact: true }).waitFor();
       assert.equal(await editor.evaluate(el => el.localeTestInstance), true, 'keep the native editor instance');
     }
-    const drawer = id('rton-workspace').getByTestId('tool-drawer-handle');
-    await drawer.waitFor();
-    assert.equal(await drawer.getAttribute('aria-label'), 'Développer la barre d’outils');
+    const wrap = id('rton-toggle-wrap');
+    await wrap.waitFor();
+    assert.equal(await wrap.getAttribute('aria-label'), 'Retour ligne');
+    assert.equal(await help.getAttribute('aria-label'), 'Raccourcis clavier');
     await id('lawnforge-settings-open').click();
+    await id('lawnforge-accent-iris').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="lawnforge-accent-iris"]')
+      ?.getAttribute('aria-pressed') === 'true');
+    assert.equal(await editor.evaluate(el => el.localeTestInstance), true, 'accent changes preserve the live editor');
     await id('lawnforge-appearance-dark').click();
     await id('lawnforge-settings-close').click();
     // The NSH settings overlay traps navigation until its exit finishes.
     await id('lawnforge-settings').waitFor({ state: 'hidden' });
     await page.waitForFunction(light => {
-      const node = document.querySelector('[data-testid="lawnforge-topbar"]');
+      const node = document.querySelector('[data-testid="lawnforge-brand-bar"]');
       return getComputedStyle(node).backgroundColor !== light;
     }, lightBackground);
+    assert.equal(await editor.evaluate(el => el.localeTestInstance), true, 'dark mode preserves the live editor');
+    await checkHint(help, 'Raccourcis clavier (/)', true);
+    await checkHint(wrap, 'Retour ligne', true);
     assert.deepEqual(await page.evaluate(() => [
       localStorage.getItem('lawnforge-locale'),
       localStorage.getItem('lawnforge-appearance'),
@@ -105,9 +148,9 @@ async function check(engine) {
       localStorage.getItem('ed1ths-pvz-toolkit-appearance'),
     ]), ['fr-FR', 'dark', 'es-ES', 'light'], 'new settings leave the previous profile untouched');
     await page.reload();
-    await text('Réunissez le traitement des ressources PvZ dans un seul espace.').waitFor();
+    await checkFooter('Bibliothèques', 'À propos');
     await page.waitForFunction(light => {
-      const node = document.querySelector('[data-testid="lawnforge-topbar"]');
+      const node = document.querySelector('[data-testid="lawnforge-brand-bar"]');
       return getComputedStyle(node).backgroundColor !== light;
     }, lightBackground);
     assert.deepEqual(errors, []);

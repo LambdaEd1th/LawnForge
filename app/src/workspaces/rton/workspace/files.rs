@@ -32,6 +32,10 @@ impl RtonTab {
 }
 
 impl RtonWorkspace {
+    pub fn has_indexed_files(self) -> bool {
+        self.files.with(|files| !files.is_empty())
+    }
+
     pub fn file_list(self, i18n: I18n) -> Vec<FileListItem> {
         let tabs = self.tabs.get();
         let active = self.active.get();

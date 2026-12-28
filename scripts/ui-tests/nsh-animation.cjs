@@ -68,7 +68,8 @@ async function controls(page, engine) {
   const key = (suffix) => page.keyboard.press(`${modifier}+${suffix}`);
   const code = app => active(app, 'animation-code');
   const replace = async (app, value) => {
-    await code(app).click({ position: app === particle ? { x: 24, y: 21 } : { x: 16, y: 13 } });
+    await code(app).click({ position: { x: 91, y: 20 } });
+    assert.ok(await code(app).evaluate(node => node.contains(document.activeElement)), 'editor has focus');
     await key('a');
     await page.keyboard.insertText(value);
   };
@@ -81,70 +82,55 @@ async function particleGeometry(page, h, app) {
   const close = (got, want, name) => assert.ok(Math.abs(got - want) <= 2,
     `${name}: got ${got}, expected ${want}`);
   await h.code(app).evaluate(editor => { window.__particleEditor = editor; });
-  for (const [width, height] of [[1440, 960], [1440, 1080], [901, 844], [900, 844],
-    [621, 844], [620, 844], [390, 844]]) {
-    await page.setViewportSize({ width, height });
-    const geometry = await page.waitForFunction(({ width, height }) => {
-      const app = document.querySelector('[data-testid="particle-workspace"]');
-      const el = id => app?.querySelector(`[data-testid="${id}"]`);
-      const names = ['animation-workspace-card', 'particle-document', 'particle-header', 'particle-header-actions',
-        'particle-metrics', 'particle-main-grid', 'particle-emitters', 'particle-inspector',
-        'particle-source', 'animation-apply-source', 'animation-code'];
-      const elements = names.map(el);
-      if (elements.some(node => !node)) return false;
-      const [frame, doc, header, actions, summary, grid, list, inspector, source, apply, code] =
-        elements.map(e => e.getBoundingClientRect().toJSON());
-      const host = app.getBoundingClientRect();
-      const toolbar = document.querySelector('[data-testid="lawnforge-topbar"]').getBoundingClientRect();
-      const headerStacked = actions.y >= header.y + 44;
-      const panesStacked = inspector.y > list.y;
-      if ((width <= 1200 && Math.abs(host.width - width) > 2) ||
-          Math.abs(toolbar.height - (width <= 720 ? 58 : 64)) > 1 ||
-          Math.abs(frame.bottom - (height - (width <= 720 ? 19 : 24))) > 2 ||
-          (width > 900 && Math.abs(doc.height - Math.max(586, height - 170)) > 2) ||
-          headerStacked !== (width <= 620) || panesStacked !== (width <= 900) ||
-          code.width <= 0 || code.height <= 0) return false;
-      return { frame, doc, header, actions, summary, grid, list, inspector, source, apply, code,
-        editorMounted: window.__particleEditor === el('animation-code'),
-        codeRadius: getComputedStyle(el('animation-code')).borderRadius };
-    }, { width, height });
-    const s = await geometry.jsonValue();
-    await geometry.dispose();
-    const label = `Particle ${width}×${height}`;
-    close(s.frame.y, width <= 720 ? 138 : 144, `${label} outer top`);
-    close(s.header.x - s.frame.x, width <= 620 ? 12 : 16, `${label} content inset`);
-    close(s.header.height, width <= 620 ? 96 : 44, `${label} header height`);
-    close(s.summary.height, width <= 900 ? 112 : 52, `${label} metric block`);
-    close(s.source.y - s.grid.bottom, 10, `${label} source gutter`);
-    if (width <= 900) {
-      close(s.list.height, 260, `${label} emitter panel`);
-      close(s.inspector.height, 280, `${label} inspector panel`);
-      close(s.inspector.y - s.list.bottom, 10, `${label} stacked gutter`);
-      close(s.source.height, 300, `${label} source minimum`);
+  for (const [width, height] of [[1440, 960], [1440, 1080], [1000, 844], [900, 844],
+    [720, 844], [620, 844], [390, 844], [320, 620]]) {
+    await resizeWorkspace(page, width, height);
+    const rect = name => h.active(app, name).boundingBox();
+    const [header, actions, grid, list, inspector, source, apply, code, status] = await Promise.all(
+      ['particle-header','particle-header-actions','particle-main-grid','particle-emitters',
+        'particle-inspector','particle-source','animation-apply-source','animation-code','particle-status-card'].map(rect));
+    const label = 'Particle ' + width;
+    assert.ok(actions.x >= header.x && actions.x + actions.width < header.x + header.width, label + ': export actions inside the header');
+    close(apply.height, 40, label + ': apply target');
+    const split = width >= 955;
+    if (split) {
+      close(grid.y, source.y, label + ': XML and structure share the row');
+      close(grid.height, source.height, label + ': matching heights');
+      close(source.x - grid.x - grid.width, 9, label + ': gutter');
+      assert.ok(source.width > grid.width && code.height > 420);
+      assert.ok(status.y - source.y > 475, label + ": large visible XML area above status");
     } else {
-      close(s.list.width, Math.max(220, (s.grid.width - 10) * 0.36 / 1.36),
-        `${label} drawerless emitter track`);
-      close(s.inspector.x - s.list.right, 10, `${label} side-by-side gutter`);
-      const remaining = Math.max(430, height - 170 - 44 - 52 - 30 - 30);
-      close(s.grid.height, Math.max(190, remaining * 0.9 / 2.05), `${label} fluid structure row`);
+      close(grid.width, header.width, label + ': structure width');
+      close(source.width, grid.width, label + ': full-width XML');
+      close(source.y - grid.y - grid.height, 9, label + ': vertically stacked');
     }
-    if (width <= 620) close(s.apply.right, s.code.right, `${label} right-aligned apply button`);
-    assert.equal(s.codeRadius, '12px');
-    assert.ok(s.editorMounted, `${label} reflow must preserve the native XML editor`);
+    if (split || width < 650) {
+      close(inspector.width, list.width, label + ': tracks width');
+      close(inspector.y - list.y - list.height, 9, label + ': tracks below list');
+    } else {
+      close(inspector.x - list.x - list.width, 9, label + ': tracks beside list');
+      close(inspector.height, list.height, label + ': tracks height');
+    }
+    assert.ok(code.height >= 276 && code.width < source.width, label + ': text remains writable');
+    assert.ok(await h.code(app).evaluate(node => node === window.__particleEditor), label + ': keep the same editor across resizes');
   }
-  await page.setViewportSize({ width: 1440, height: 960 });
-  await page.waitForFunction(() => {
-    const app = document.querySelector('[data-testid="particle-workspace"]');
-    const rect = id => app?.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect();
-    const left = rect('particle-emitters'), right = rect('particle-inspector');
-    return left && right && right.left > left.right;
-  });
+  await resizeWorkspace(page,1440,960);
+  for (const option of ['lines','wrap']) {
+    const control = h.active(app, 'animation-' + option);
+    await control.click();
+    assert.equal(await control.getAttribute('aria-pressed'), 'false');
+    await control.click();
+    assert.equal(await control.getAttribute('aria-pressed'), 'true');
+  }
+  assert.ok(await h.code(app).evaluate(node => node === window.__particleEditor));
 }
 
 // The host applies resize events on a frame and rebuilds the tab row when
 // its width changes. Wait for the new layout before clicking its file picker.
 async function resizeWorkspace(page, width, height) {
   await page.setViewportSize({ width, height });
+  await page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
   await page.waitForFunction(({ width, height }) => {
     const card = [...document.querySelectorAll('[data-testid="animation-workspace-card"]')]
       .find(node => node.clientWidth > 0);
@@ -163,8 +149,7 @@ async function particleRetainsScroll(page, h) {
   const near = (a, b, label) => assert.ok(Math.abs(a - b) <= 1, `${label}: expected ${b}, got ${a}`);
   const wheel = async (scroll, delta) => {
     await scroll.scrollIntoViewIfNeeded();
-    const box = await scroll.boundingBox();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await scroll.hover();
     await page.mouse.wheel(0, delta);
     const element = await scroll.elementHandle();
     try {
@@ -187,8 +172,8 @@ async function particleRetainsScroll(page, h) {
     const last = h.button(app, 'Emitter 12');
     await rows.nth(1).waitFor();
     const [a, b] = await Promise.all([rows.nth(0).boundingBox(), rows.nth(1).boundingBox()]);
-    near(a.height, 41, `${layout}: emitter row height`);
-    near(b.y - a.y, 43, `${layout}: legacy emitter row pitch`);
+    near(a.height, 54, `${layout}: emitter row height`);
+    near(b.y - a.y, 56, `${layout}: emitter row pitch`);
     await wheel(emitters, 600);
     await last.click();
     await heading.getByText('Emitter 12', { exact: true }).waitFor();
@@ -233,15 +218,14 @@ async function particleAndTrail(page, h) {
     .filter({ hasText: value }).waitFor();
   await h.route(PARTICLE);
   await page.waitForFunction(() => {
-    const hero = document.querySelector('[data-testid="particle-orbits"]')?.getBoundingClientRect();
+    const hero = document.querySelector('[data-testid="particle-hero-mark"]')?.getBoundingClientRect();
     const picker = document.querySelector('[data-testid="particle-open"]')?.getBoundingClientRect();
-    // Dioxus's entry motion scales the panel before reaching its rest size.
-    return hero && picker && Math.abs(hero.width - 112) < 1 && Math.abs(hero.height - 112) < 1 &&
-      Math.abs(picker.height - 34) < 1;
+    return hero && picker && Math.abs(hero.width - 320) < 1 && Math.abs(hero.height - 192) < 1 &&
+      Math.abs(picker.height - 52) < 1 && picker.right < hero.left;
   });
-  const orbit = await h.id('particle-orbits').boundingBox();
+  const art = await h.id('particle-hero-mark').boundingBox();
   const shot = await page.screenshot();
-  const center = await page.evaluate(async ({ image, orbit }) => {
+  const center = await page.evaluate(async ({ image, art }) => {
     const source = new Image();
     source.src = 'data:image/png;base64,' + image;
     await source.decode();
@@ -250,12 +234,13 @@ async function particleAndTrail(page, h) {
     paint.height = source.height;
     const ctx = paint.getContext('2d');
     ctx.drawImage(source, 0, 0);
-    const x = Math.round((orbit.x + orbit.width / 2) * paint.width / innerWidth);
-    const y = Math.round((orbit.y + orbit.height / 2) * paint.height / innerHeight);
+    // The first pink particle is at (93, 42) on the centered 240 × 160 canvas.
+    const x = Math.round((art.x + art.width / 2 - art.height * 27 / 160) * paint.width / innerWidth);
+    const y = Math.round((art.y + art.height * 42 / 160) * paint.height / innerHeight);
     return Array.from(ctx.getImageData(x, y, 1, 1).data);
-  }, { image: shot.toString('base64'), orbit });
-  assert.deepEqual(center, [51, 204, 187, 255], 'the orbit core must paint, not just occupy space');
-  await h.capture('particle-orbit-hero');
+  }, { image: shot.toString('base64'), art });
+  assert.deepEqual(center, [250, 148, 176, 255], 'the particle must be painted inside the illustration');
+  await h.capture('particle-hero');
   await h.id('particle-new').click();
   await h.tab(app, 'untitled.particle.xml').waitFor();
   await particleGeometry(page, h, app);
@@ -273,7 +258,7 @@ async function particleAndTrail(page, h) {
   await h.route(REANIM);
   await h.route(PARTICLE);
   await h.code(app).getByText('<Unknown />', { exact: true }).waitFor();
-  await h.code(app).click({ position: { x: 24, y: 21 } });
+  await h.code(app).click({ position: { x: 95, y: 20 } });
   await h.key('z');
   await h.code(app).getByText('<Unknown />', { exact: true }).waitFor({ state: 'hidden' });
   await h.key('Shift+z');
@@ -285,6 +270,11 @@ async function particleAndTrail(page, h) {
   await h.status(app, 'particle', /XML 已通过校验并应用/);
   await h.active(app, 'particle-emitter-row').filter({ hasText: 'Snow' }).waitFor();
   await h.active(app, 'particle-inspector').getByText('SpawnRate', { exact: true }).waitFor();
+  await h.active(app, 'particle-track').filter({ hasText: 'SpawnRate' }).click();
+  await page.keyboard.insertText('125');
+  await h.code(app).filter({ hasText: /<SpawnRate>125<\/SpawnRate>/ }).waitFor();
+  await h.active(app, 'animation-revert-source').click();
+  await h.code(app).filter({ hasText: /<SpawnRate>12<\/SpawnRate>/ }).waitFor();
   const xml = await h.save(app, 'particle-export-xml', 'untitled.particle.xml');
   assert.match(xml.toString(), /<Name>Snow<\/Name>/);
   assert.match(xml.toString(), /<ParticleScale>1<\/ParticleScale>/);
@@ -301,10 +291,11 @@ async function particleAndTrail(page, h) {
   await h.drop(app, 'smoke.trail.xml', '<MaxPoints>20</MaxPoints>');
   await h.active(app, 'trail-properties').waitFor();
   assert.equal(await h.combo(app, 'Compiled 输出布局').count(), 0);
-  await h.replace(app, '<MaxPoints>42</MaxPoints><MinPointDistance>2.5</MinPointDistance><WidthOverLength>1</WidthOverLength>');
+  await h.replace(app, '<MaxPoints>42</MaxPoints><MinPointDistance>2.5</MinPointDistance><WidthOverLength>1 0,100</WidthOverLength>');
   await h.apply(app);
   await h.active(app, 'trail-properties').getByText('42', { exact: true }).waitFor();
   await h.active(app, 'trail-curves').getByText('WidthOverLength', { exact: true }).waitFor();
+  await h.active(app, 'particle-node-plot').waitFor();
   const trail = await h.save(app, 'particle-export-compiled', 'smoke.trail.compiled');
   await h.open(app, 'particle', 'roundtrip.trail.compiled', trail);
   await h.active(app, 'trail-properties').getByText('2.5', { exact: true }).waitFor();
@@ -335,22 +326,22 @@ async function reanimLayout(page, kind, fieldColumns) {
     const tracks = visible('reanim-tracks')?.getBoundingClientRect();
     const frames = visible('reanim-frames')?.getBoundingClientRect();
     const inspector = visible('reanim-inspector')?.getBoundingClientRect();
-    const summary = visible('reanim-summary-card')?.getBoundingClientRect();
+    const timeline = visible('reanim-scrubber')?.getBoundingClientRect();
     const exportButton = visible('reanim-export-compiled')?.getBoundingClientRect();
     const fields = [...(visible('reanim-transform-fields')?.children ?? [])]
       .map(node => node.getBoundingClientRect()).filter(box => box.width > 0);
     if (!grid || !tracks || !frames || !inspector || fields.length !== 8) return false;
-    if (summary?.height !== (innerWidth <= 560 ? 47 : 54) || exportButton?.height !== 32) return false;
+    if (!timeline || timeline.bottom > grid.top || exportButton?.height !== 40) return false;
     const near = (a, b) => Math.abs(a - b) <= 1.5;
     if (fields.filter(box => near(box.top, fields[0].top)).length !== fieldColumns) return false;
-    if (kind === 'wide') return near(tracks.height, 570) && near(frames.height, 570)
-      && near(inspector.height, 570) && near(tracks.top, frames.top) && near(tracks.top, inspector.top)
+    if (kind === 'wide') return tracks.height >= 356 && near(frames.height, tracks.height)
+      && near(inspector.height, tracks.height) && near(tracks.top, frames.top) && near(tracks.top, inspector.top)
       && near(frames.left - tracks.right, 10) && near(inspector.left - frames.right, 10);
-    if (kind === 'split') return near(tracks.height, 480) && near(frames.height, 480)
-      && near(inspector.height, 370) && near(tracks.top, frames.top) && near(frames.left - tracks.right, 10)
+    if (kind === 'split') return near(tracks.height, 335) && near(frames.height, 335)
+      && near(inspector.height, 412) && near(tracks.top, frames.top) && near(frames.left - tracks.right, 10)
       && near(inspector.left, tracks.left) && near(inspector.width, grid.width)
       && near(inspector.top - frames.bottom, 10);
-    return near(tracks.height, 340) && near(frames.height, 480) && near(inspector.height, 480)
+    return near(tracks.height, 318) && near(frames.height, 375) && near(inspector.height, 470)
       && near(tracks.width, grid.width) && near(frames.width, grid.width) && near(inspector.width, grid.width)
       && near(frames.top - tracks.bottom, 10) && near(inspector.top - frames.bottom, 10);
   }, { kind, fieldColumns });
@@ -425,13 +416,13 @@ async function reanimScrolledDetails(page, h) {
       await items.nth(1).waitFor();
       const a = await items.first().boundingBox();
       const b = await items.nth(1).boundingBox();
-      near(a.height, 45, `${size}: ${id} height`);
-      near(b.y - a.y, 49, `${size}: ${id} pitch`);
-      near(await list.evaluate(node => node.scrollHeight), 1776, `${size}: native list content extent`);
+      near(a.height, 54, `${size}: ${id} height`);
+      near(b.y - a.y, 58, `${size}: ${id} pitch`);
+      near(await list.evaluate(node => node.scrollHeight), 2100, `${size}: native list content extent`);
       assert.equal((await paint(items.nth(1))).fill, 'rgba(0, 0, 0, 0)', `${size}: unselected rows blend into the pane`);
     }
     const inspectorPane = h.active(app, 'reanim-inspector');
-    assert.equal((await paint(inspectorPane)).fill, 'rgba(26, 27, 29, 0.8)');
+    assert.equal((await paint(inspectorPane)).fill, 'rgb(26, 27, 29)');
     await wheel(tracks, 2000);
     const selectedTrack = h.button(app, 'Motion 36');
     await checkFocus(selectedTrack, () => expectField('轨道名称', 'Motion 36'));
@@ -440,12 +431,12 @@ async function reanimScrolledDetails(page, h) {
     const input = h.cell('Text');
     await checkFocus(selectedFrame, () => expectField('Text', 'Cue 36:34'));
     for (const selected of [selectedTrack, selectedFrame]) {
-      assert.deepEqual(await paint(selected), { fill: 'rgb(32, 66, 64)', stroke: 'rgb(49, 104, 100)' });
+      assert.deepEqual(await paint(selected), { fill: 'rgb(32, 66, 64)', stroke: 'rgb(49, 109, 104)' });
       const index = selected.getByTestId('reanim-row-index');
-      near((await index.boundingBox()).width, 27, `${size}: index pill`);
-      assert.equal(await index.evaluate(node => getComputedStyle(node).borderTopLeftRadius), '9px');
+      near((await index.boundingBox()).width, 35, `${size}: index pill`);
+      assert.equal(await index.evaluate(node => getComputedStyle(node).borderTopLeftRadius), '12px');
     }
-    assert.equal((await paint(selectedFrame.getByTestId('reanim-frame-state'))).fill, 'rgb(221, 109, 123)',
+    assert.equal((await paint(selectedFrame.getByTestId('reanim-frame-state'))).fill, 'rgb(255, 137, 125)',
       'the selected hidden frame keeps its red state indicator');
     await input.scrollIntoViewIfNeeded();
 
@@ -504,10 +495,10 @@ async function reanimEmptyDetails(page, h) {
       const css = getComputedStyle(node);
       return { font: css.fontSize, color: css.color, weight: css.fontWeight };
     })]);
-    near(block.y - bounds.y, fillsPanel ? 53 : 61, `${name}: hint starts below panel header`);
-    near(block.height, fillsPanel ? bounds.height - 54 : 61, `${name}: hint height`);
-    near(block.width, bounds.width - (fillsPanel ? 2 : 18), `${name}: hint insets`);
-    assert.deepEqual(ink, { font: '9px', color: 'rgb(165, 168, 173)', weight: '400' });
+    near(block.y - bounds.y, fillsPanel ? 58 : 66, `${name}: hint starts below panel header`);
+    near(block.height, fillsPanel ? bounds.height - 58 : 61, `${name}: hint height`);
+    near(block.width, bounds.width - (fillsPanel ? 0 : 16), `${name}: hint insets`);
+    assert.deepEqual(ink, { font: '11px', color: 'rgb(165, 168, 173)', weight: '400' });
   }
 
   const multi = JSON.stringify({ fps: 28, tracks: [
@@ -632,14 +623,32 @@ async function reanimation(page, h) {
   await h.button(app, 'Frame 38').click();
   assert.equal(await next.isDisabled(), true);
   assert.equal(await h.cell('X').inputValue(), '38');
+  const stepBack = h.active(app, 'reanim-step-back');
+  const stepForward = h.active(app, 'reanim-step-next');
+  assert.equal(await stepForward.isDisabled(), true);
+  await stepBack.click();
+  await stepBack.click();
+  await stepBack.click();
+  assert.equal(await h.cell('X').inputValue(), '35', 'scrubbing crosses frame page boundaries');
+  assert.equal(await previous.isDisabled(), true);
+  await h.cell('帧率').fill('35');
+  await h.active(app,'reanim-current-time').filter({ hasText: '1.000 s' }).waitFor();
+  const slider = h.active(app, 'reanim-scrubber').getByRole('slider');
+  await slider.focus();
+  await page.keyboard.press('ArrowRight');
+  await h.button(app,'Frame 36').waitFor();
+  assert.equal(await h.cell('X').inputValue(), '36');
+  await stepForward.click();
+  assert.equal(await h.cell('X').inputValue(), '37');
   await h.active(app, 'reanim-prev-page').click();
+  assert.equal(await stepBack.isDisabled(), true);
   assert.equal(await h.cell('X').inputValue(), '0');
   const xField = await h.cell('X').elementHandle();
   try {
     // Reflow the same tab across both viewport and field-grid breakpoints.
     for (const [width, kind, columns] of [
-      [1121, 'wide', 2], [1120, 'split', 4], [821, 'split', 4],
-      [820, 'stacked', 2], [561, 'stacked', 2], [560, 'stacked', 1],
+      [1001, 'wide', 2], [960, 'wide', 2], [959, 'split', 4], [620, 'split', 4],
+      [619, 'stacked', 2], [450, 'stacked', 2], [449, 'stacked', 2],
     ]) {
       await page.setViewportSize({ width, height: 900 });
       await reanimLayout(page, kind, columns);
@@ -650,7 +659,14 @@ async function reanimation(page, h) {
     await xField.dispose();
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  await reanimLayout(page, 'stacked', 1);
+  await reanimLayout(page, 'stacked', 2);
+  for (const [mode, panel] of [['values','inspector'],['frames','frames'],['tracks','tracks']]) {
+    await h.active(app, 'reanim-view-' + mode).click();
+    for (const key of ['tracks','inspector','frames']) {
+      assert.equal(await h.active(app, 'reanim-' + key).isVisible(), key === panel);
+    }
+  }
+  await h.active(app,'reanim-view-all').click();
   await h.active(app, 'reanim-tracks').scrollIntoViewIfNeeded();
   await h.capture('reanim-mobile');
   await checkPager();

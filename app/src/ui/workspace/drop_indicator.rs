@@ -4,20 +4,8 @@ use crate::ui::{Palette, icon, label};
 
 const FILE_UP: &str = "M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z M14 2v6h6 M12 18v-6m-3 3 3-3 3 3";
 
-/// The legacy WorkspaceCard puts a small, non-interactive glass badge over
-/// the document. The row below only positions it; it must not dim the stage
-/// or become the target of dragleave/drop events itself.
+/// A drag target must neither dim the document nor intercept drop events.
 pub(crate) fn drop_indicator(palette: Palette, title: impl Into<SharedString>) -> View {
-    let edge = if palette.dark {
-        rgba(0xffffff14)
-    } else {
-        rgba(0x141a260f)
-    };
-    let contact = if palette.dark {
-        rgba(0x0000004d)
-    } else {
-        rgba(0x141a260f)
-    };
     let badge = view()
         .test_id("workspace-drop-indicator")
         .max_w(percentage(1.0))
@@ -30,32 +18,9 @@ pub(crate) fn drop_indicator(palette: Palette, title: impl Into<SharedString>) -
         .py(px(8.0))
         .rounded(px(18.0))
         .border_1()
-        .border_color(rgb(if palette.dark { 0x328b83 } else { 0x7ad4cb }))
-        .bg(if palette.dark {
-            rgba(0x182a2abd)
-        } else {
-            rgba(0xe9faf8bd)
-        })
-        .backdrop_blur(px(18.0))
-        .backdrop_saturate(1.7)
-        .shadow(vec![
-            BoxShadow {
-                spread: px(1.0),
-                color: edge.into(),
-                ..Default::default()
-            },
-            BoxShadow {
-                offset_y: px(1.0),
-                blur: px(2.0),
-                color: contact.into(),
-                ..Default::default()
-            },
-            BoxShadow {
-                blur: px(22.0),
-                color: rgb(palette.accent).alpha(0.18).into(),
-                ..Default::default()
-            },
-        ])
+        .border_color(rgb(palette.marker()))
+        .bg(rgb(palette.accent_soft))
+        .shadow(super::document_shadow(palette.dark))
         .child(
             view()
                 .w(px(26.0))
@@ -65,10 +30,10 @@ pub(crate) fn drop_indicator(palette: Palette, title: impl Into<SharedString>) -
                 .items_center()
                 .justify_center()
                 .bg(rgb(palette.accent))
-                .child(icon(FILE_UP, 0xffffff, 15.0)),
+                .child(icon(FILE_UP, Palette::ON_ACCENT, 15.0)),
         )
         .child(
-            label(title, 13.0, 700, palette.ink)
+            label(title, 13.0, 620, palette.on_soft)
                 .min_w(px(0.0))
                 .truncate(),
         );

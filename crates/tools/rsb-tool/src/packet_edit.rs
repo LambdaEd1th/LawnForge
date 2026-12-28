@@ -32,6 +32,9 @@ pub enum FileChange {
     Delete {
         index: usize,
     },
+    DeleteMany {
+        targets: BTreeSet<RowSelection>,
+    },
     CreateDirectory {
         parent: Vec<String>,
         name: String,
@@ -54,6 +57,33 @@ pub enum FileChange {
         path: String,
         texture: Option<TextureAttributes>,
     },
+}
+
+/// Expand selected physical rows to file indices exactly once per file.
+/// Empty session-only directories contribute no payload.
+pub fn selected_file_indices(
+    packet: &PacketDocument,
+    targets: &BTreeSet<RowSelection>,
+) -> Result<BTreeSet<usize>, String> {
+    let mut indices = BTreeSet::new();
+    for target in targets {
+        match target {
+            RowSelection::File(index) if *index < packet.files.len() => {
+                indices.insert(*index);
+            }
+            RowSelection::Directory(path) if !path.is_empty() => {
+                indices.extend(
+                    packet
+                        .directory_index
+                        .files_below(&packet.files, path)
+                        .into_iter()
+                        .map(|(index, _)| index),
+                );
+            }
+            _ => return Err("选择的包内项目无效".into()),
+        }
+    }
+    Ok(indices)
 }
 
 /// Holds a private snapshot until packing and every dependent index change
@@ -94,6 +124,19 @@ impl FileEdit {
             .as_ref()
             .ok_or("RSG 包头不可用，无法编辑")?
             .flags;
+        let deleted = if let FileChange::DeleteMany { targets } = &change {
+            if targets.is_empty() {
+                return Err("没有选择包内项目".into());
+            }
+            for target in targets {
+                if let RowSelection::Directory(path) = target {
+                    self.check_directory(path)?;
+                }
+            }
+            selected_file_indices(&self.packet, targets)?
+        } else {
+            BTreeSet::new()
+        };
         #[cfg(target_arch = "wasm32")]
         {
             let extra = match &change {
@@ -109,7 +152,7 @@ impl FileEdit {
                 _ => 0,
             };
             let retained = self.packet.files.iter().enumerate()
-                .filter(|(index, _)| !matches!(&change, FileChange::Replace { index: replaced, .. } | FileChange::Delete { index: replaced } if replaced == index))
+                .filter(|(index, _)| !deleted.contains(index) && !matches!(&change, FileChange::Replace { index: replaced, .. } | FileChange::Delete { index: replaced } if replaced == index))
                 .fold(extra, |size, (_, file)| size.saturating_add(file.data.len()));
             crate::web_file::check_read_size(retained)?;
         }
@@ -200,6 +243,17 @@ impl FileEdit {
                     Some(RowSelection::File(index)),
                     format!("已重命名为 {path}"),
                 )
+            }
+            FileChange::DeleteMany { targets } => {
+                self.directories.retain(|path| {
+                    !targets.iter().any(|key| matches!(key, RowSelection::Directory(parent) if path.starts_with(parent)))
+                });
+                let message = format!("已删除 {} 项 · {} 个文件", targets.len(), deleted.len());
+                if deleted.is_empty() {
+                    return Ok(self.empty_folder_commit(None, message));
+                }
+                (files, delta) = self.delete_files(&deleted)?;
+                (None, message)
             }
             FileChange::Delete { index } => {
                 let path = self.file(index)?.path.clone();
@@ -673,6 +727,100 @@ mod tests {
             editing::rebuild_archive(archive, &edit).unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn mixed_deletion_deduplicates_descendants_and_keeps_unselected_siblings() {
+        pollster::block_on(async {
+            let mut edit = fixture("Data_Common")
+                .apply(FileChange::Add {
+                    directory: vec![],
+                    files: vec![
+                        AddedFile {
+                            name: "memo.txt".into(),
+                            data: vec![42],
+                        },
+                        AddedFile {
+                            name: "keep.bin".into(),
+                            data: vec![99],
+                        },
+                    ],
+                })
+                .await
+                .unwrap()
+                .edit;
+            let index = |name: &str| {
+                edit.packet
+                    .files
+                    .iter()
+                    .position(|file| file.path.eq_ignore_ascii_case(name))
+                    .unwrap()
+            };
+            let config = index("data/config.txt");
+            let folder = archive_path_components(&edit.packet.files[config].path)[..1].to_vec();
+            edit.directories
+                .insert(vec!["draft".into(), "empty".into()]);
+            edit.directories.insert(vec!["other".into()]);
+            let targets = BTreeSet::from([
+                RowSelection::Directory(folder),
+                RowSelection::File(config),
+                RowSelection::Directory(vec!["draft".into()]),
+                RowSelection::File(index("memo.txt")),
+            ]);
+            assert_eq!(
+                selected_file_indices(&edit.packet, &targets).unwrap().len(),
+                2
+            );
+            let result = edit
+                .apply(FileChange::DeleteMany { targets })
+                .await
+                .unwrap();
+            assert!(result.packed);
+            assert_eq!(
+                result.edit.directories,
+                BTreeSet::from([vec!["other".to_string()]])
+            );
+            let kept = loaded(&saved(&result.edit), "Data_Common");
+            assert_eq!(kept.files.len(), 1);
+            assert!(kept.files[0].path.eq_ignore_ascii_case("keep.bin"));
+            assert_eq!(kept.files[0].data, [99]);
+        });
+    }
+
+    #[test]
+    fn deleting_only_virtual_folders_does_not_repack_or_dirty_the_archive() {
+        let mut edit = fixture("Data_Common");
+        let packet = edit.packet.clone();
+        edit.directories = BTreeSet::from([vec!["first".into()], vec!["second".into()]]);
+        let targets = edit
+            .directories
+            .iter()
+            .cloned()
+            .map(RowSelection::Directory)
+            .collect();
+        let result = pollster::block_on(edit.apply(FileChange::DeleteMany { targets })).unwrap();
+        assert!(!result.packed);
+        assert!(result.edit.edits.is_empty());
+        assert!(result.edit.directories.is_empty());
+        assert!(Arc::ptr_eq(&packet, &result.edit.packet));
+    }
+
+    #[test]
+    fn rejects_invalid_targets_in_a_file_batch() {
+        for target in [
+            RowSelection::Packet(0),
+            RowSelection::File(usize::MAX),
+            RowSelection::Directory(vec![]),
+            RowSelection::Directory(vec!["missing".into()]),
+        ] {
+            let targets = BTreeSet::from([RowSelection::File(0), target]);
+            assert!(
+                pollster::block_on(
+                    fixture("Data_Common").apply(FileChange::DeleteMany { targets })
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

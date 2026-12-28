@@ -1,7 +1,10 @@
 use nsh_core::{keymap::Keystroke, prelude::*};
 
-use super::super::{Locale, Palette, PamWorkspace, button, card, label, tr};
-use crate::{sheet_motion::LEGACY_SPRING, shell::topbar_bottom, ui::dialog::toolbar_shade};
+use super::super::{Locale, Palette, PamWorkspace, label, tr};
+use crate::{
+    sheet_motion::LEGACY_SPRING,
+    ui::dialog::{self, Action},
+};
 
 pub(in crate::workspaces::pam::page) fn progress(
     state: PamWorkspace,
@@ -26,7 +29,6 @@ fn dialog(
     compact: bool,
     title: &'static str,
 ) -> Dialog {
-    let scrim = rgb(0x081614).alpha(0.34);
     let exporting = tr(locale, "exporting");
     let cancel = tr(locale, "cancel");
     let cancel_button = element_ref();
@@ -37,7 +39,7 @@ fn dialog(
             .values(MotionChannel::Scale, [0.975, 1.0]),
     );
 
-    nsh_core::element::modal()
+    crate::ui::dialog::workspace_modal()
         .animation(ModalAnimation::None)
         .pointer_events(PointerEvents::Auto)
         .role(AccessibilityRole::Dialog)
@@ -57,30 +59,15 @@ fn dialog(
                 .items_center()
                 .when(compact, |v| v.justify_end())
                 .when(!compact, |v| v.justify_center().p(px(24.0)))
+                .child(dialog::workspace_scrim().test_id("pam-export-progress-scrim"))
+                .child(dialog::toolbar_shade())
                 .child(
-                    view()
-                        .test_id("pam-export-progress-scrim")
-                        .absolute()
-                        .inset_0()
-                        .top(move || px(topbar_bottom(window().width.0)))
-                        .pointer_events(PointerEvents::None)
-                        .bg(scrim)
-                        .backdrop_blur(px(9.0)),
-                )
-                .child(toolbar_shade(
-                    scrim,
-                    rgb(0x081614).alpha(if palette.dark { 0.0 } else { 0.075 }),
-                ))
-                .child(
-                    card(palette, 28.0)
+                    dialog::panel(palette)
                         .test_id("pam-export-progress")
                         .w_full()
                         .when(!compact, |v| v.max_w(px(420.0)))
                         .p(px(20.0))
                         .overflow_hidden()
-                        .backdrop_blur(px(28.0))
-                        .backdrop_saturate(2.0)
-                        .shadow(legacy_shadow(palette.dark))
                         .bind_motion(&entrance)
                         .capture_keys(KeyCapture::keys(
                             ["tab", "shift+tab", "escape"]
@@ -116,9 +103,17 @@ fn dialog(
                         )
                         .child(track(palette, tr(locale, "exporting")))
                         .child(
-                            cancel_action(state, palette, cancel)
-                                .test_id("pam-export-progress-cancel")
-                                .element_ref(&cancel_button),
+                            dialog::action(palette, cancel, Action::Cancel, move || {
+                                state.cancel_export()
+                            })
+                            .disabled(move || !state.can_cancel_export())
+                            .focus(move |s| {
+                                s.outline(px(2.0))
+                                    .outline_offset(px(2.0))
+                                    .outline_color(rgb(palette.accent_text))
+                            })
+                            .test_id("pam-export-progress-cancel")
+                            .element_ref(&cancel_button),
                         ),
                 ),
         )
@@ -166,71 +161,4 @@ fn track(palette: Palette, caption: String) -> View {
                 .bg(rgb(palette.accent))
                 .bind_translate_x(&phase.mul(&width)),
         )
-}
-
-fn cancel_action(state: PamWorkspace, palette: Palette, title: String) -> View {
-    button(title.clone(), move || state.cancel_export())
-        .focusable(true)
-        .disabled(move || !state.can_cancel_export())
-        .disabled_style(|style| style.opacity(0.46).cursor(Cursor::Default))
-        .h(px(40.0))
-        .flex_shrink_0()
-        .rounded_full()
-        .border_1()
-        .border_color(if palette.dark {
-            rgb(0x646669).alpha(0.314)
-        } else {
-            rgb(palette.border).alpha(0.922)
-        })
-        .bg(rgb(palette.control))
-        .backdrop_blur(px(12.0))
-        .backdrop_saturate(1.8)
-        .shadow([
-            legacy_edge(palette.dark),
-            BoxShadow {
-                offset_y: px(1.0),
-                blur: px(2.0),
-                color: rgb(if palette.dark { 0 } else { 0x141a26 })
-                    .alpha(if palette.dark { 0.30 } else { 0.06 })
-                    .into(),
-                ..Default::default()
-            },
-        ])
-        .hover(move |style| style.bg(rgb(palette.control_hover)))
-        .focus(move |style| {
-            style
-                .outline(px(2.0))
-                .outline_offset(px(2.0))
-                .outline_color(rgb(palette.accent))
-        })
-        .child(label(title, 12.0, 600, palette.ink).line_height(px(12.0)))
-}
-
-fn legacy_edge(dark: bool) -> BoxShadow {
-    BoxShadow {
-        spread: px(1.0),
-        color: if dark {
-            rgb(0xffffff).alpha(0.08)
-        } else {
-            rgb(0x141a26).alpha(0.06)
-        }
-        .into(),
-        ..Default::default()
-    }
-}
-
-fn legacy_shadow(dark: bool) -> [BoxShadow; 3] {
-    let ink = rgb(if dark { 0 } else { 0x141a26 });
-    let shadow = |y, blur, spread, alpha| BoxShadow {
-        offset_y: px(y),
-        blur: px(blur),
-        spread: px(spread),
-        color: ink.alpha(alpha).into(),
-        ..Default::default()
-    };
-    [
-        legacy_edge(dark),
-        shadow(4.0, 8.0, -2.0, if dark { 0.35 } else { 0.10 }),
-        shadow(16.0, 32.0, -10.0, if dark { 0.45 } else { 0.22 }),
-    ]
 }

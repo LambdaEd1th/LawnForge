@@ -1,6 +1,7 @@
 // Regressions for dismissing the RTON text editor's secondary-click menu.
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
+const { openRtonFile } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL;
 assert.ok(url, 'Set UI_TEST_URL to the served NSH Web package');
@@ -21,10 +22,7 @@ async function check(browser) {
       name: 'context-menu.yaml', mimeType: 'application/octet-stream',
       buffer: Buffer.from([first, ...Array.from({ length: 999 }, (_, i) => `item${i + 1}: alpha`)].join('\n')),
     });
-    const files = page.getByTestId('rton-file-sheet');
-    await files.getByRole('button', { name: 'context-menu.yaml', exact: true }).click();
-    await page.keyboard.press('Escape');
-    await files.waitFor({ state: 'hidden' });
+    await openRtonFile(page, 'context-menu.yaml');
     const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
     const paste = page.getByTestId('rton-text-paste');
     const text = value => editor.getByText(value, { exact: true }).waitFor();
@@ -102,6 +100,28 @@ async function check(browser) {
     await closed();
     assert.ok(await scrollTop() > wheeled, 'non-wheel scrolling dismisses the menu too');
     await editorFocus();
+
+    // A printable key dismisses the menu and replaces the selection. The
+    // next key must append to the replacement, including for a reversed range.
+    await editor.click({ position: { x: 218, y: 113 } });
+    await page.keyboard.press(`${mod}+a`);
+    await openAt(180, 113);
+    await editorFocus();
+    await page.keyboard.press('q');
+    await closed();
+    await text('q');
+    await page.keyboard.press('w');
+    await text('qw');
+    await page.keyboard.press(`${mod}+z`);
+    await text('q');
+    await page.keyboard.press('Shift+ArrowLeft');
+    await openAt(140, 12);
+    await editorFocus();
+    await page.keyboard.press('x');
+    await closed();
+    await text('x');
+    await page.keyboard.press('y');
+    await text('xy');
     assert.deepEqual(errors, []);
     console.log(`${browser.browserType().name()}: RTON text context menu scroll, typing, undo and focus passed`);
   } finally {

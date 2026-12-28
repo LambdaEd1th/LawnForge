@@ -134,40 +134,10 @@ async function sidebar(page, compact, reduced) {
   }
 }
 
-async function toolDrawer(page, compact, reduced) {
-  const handleSelector = `${testId('rsb-workspace')} ${testId('tool-drawer-handle')}`;
-  const panels = { panel: testId('tool-drawer-panel'), handle: handleSelector };
-  if (compact) panels.scrim = testId('tool-drawer-backdrop');
-  const closed = { panel: 'gone', handle: { x: 0 }, ...(compact && { scrim: 'gone' }) };
-  const opened = compact
-    ? { panel: { x: 12, width: 366 }, scrim: {} }
-    : { panel: { x: 12, width: 320 }, handle: { x: 332 } };
-
-  await page.getByTestId('lawnforge-nav-toggle').click();
-  await page.getByTestId('lawnforge-sidebar').getByRole('button', { name: 'RSB Archive', exact: true }).click();
-  await watch(page, panels, async () => {}, closed, 'RSB starts with a closed tool drawer');
-
-  const opening = await watch(page, panels, () => page.locator(handleSelector).click(), opened, 'tool drawer open');
-  sliding(opening, opening.at(-1).panel, 'tool drawer open', reduced);
-  if (!compact) {
-    assert.equal(opening.some(f => painted(f.handle) && between(f.handle.x, 0, 332)), !reduced,
-      'desktop handle moves with the drawer only when motion is enabled');
-  } else {
-    fading(opening, 'scrim', 'legacy tool drawer scrim opens immediately', true);
-    await focus(page, 'tool-drawer-close');
-  }
-
-  await page.getByTestId('tool-drawer-close').focus();
-  const closing = await watch(page, panels, () => page.keyboard.press('Escape'), closed, 'tool drawer close');
-  sliding(closing, closing[0].panel, 'tool drawer close', reduced);
-  if (compact) fading(closing, 'scrim', 'legacy tool drawer scrim closes immediately', true);
-  await focus(page, 'tool-drawer-handle');
-}
-
 async function settings(page, reduced) {
   const panels = { panel: testId('lawnforge-settings'), scrim: testId('lawnforge-settings-backdrop') };
   const opening = await watch(page, panels, () => page.getByTestId('lawnforge-settings-open').click(),
-    { panel: { x: 496, width: 448 }, scrim: {} }, 'settings open');
+    { panel: { x: 340, width: 760 }, scrim: {} }, 'settings open');
   const end = opening.at(-1).panel;
   fading(opening, 'panel', 'settings panel entry', reduced);
   fading(opening, 'scrim', 'settings scrim entry', reduced);
@@ -199,11 +169,10 @@ async function check(engine) {
           page.setDefaultTimeout(10_000);
           await withMotionPage(page, url, async () => {
             await sidebar(page, compact, reduced);
-            await toolDrawer(page, compact, reduced);
             if (!compact) await settings(page, reduced);
           });
           assert.deepEqual(errors, []);
-          console.log(`${scenario}: shell and tool drawer passed`);
+          console.log(`${scenario}: sidebar and shell motion passed`);
         } catch (error) {
           const report = errors.length ? ` (browser errors: ${errors.join('; ')})` : '';
           throw new Error(`Motion parity failed in ${scenario}${report}`, { cause: error });

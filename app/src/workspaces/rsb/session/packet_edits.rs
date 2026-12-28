@@ -7,20 +7,20 @@ use rsb_tool::{
     archive_editing::{PacketChange, PacketEdit},
     domain::{BrowserLocation, PacketDocument, RowSelection, archive_path_components},
     editing,
-    packet_edit::{FileChange, FileEdit, VirtualDirectories},
+    packet_edit::{FileChange, FileEdit, VirtualDirectories, selected_file_indices},
     texture_edit::{self, TextureAttributes, TextureImport},
 };
 
 use super::super::{
-    file_navigation::{Bookmark, Clicks, Selection, Visit},
+    file_navigation::{Bookmark, FileSelection, SavedTarget, Visit},
     texture_dialog::{
         AttributeForm, AttributesDialog, AttributesTarget, ImportDraft, encoding_key,
         selected_encoding,
     },
 };
 use super::{
-    ArchiveSnapshot, FileDialogMode, PHYSICAL_PICK_LIMIT, PacketFileDialog, RsbTab, RsgDialog,
-    RsgEditMode, Scan, archive_log, pick_one_file, pick_packet_files,
+    ArchiveSnapshot, FileDialogMode, PHYSICAL_PICK_LIMIT, PacketFileDialog, PhysicalDeletion,
+    RsbTab, RsgDialog, RsgEditMode, Scan, archive_log, pick_one_file, pick_packet_files,
 };
 use crate::file_io::Tone;
 
@@ -65,19 +65,108 @@ impl RsbTab {
         }
     }
 
+    pub(in crate::workspaces::rsb) fn ask_delete_selection(self) {
+        if self.busy() || !self.multiple_file_targets() {
+            return;
+        }
+        let targets = self.file_selection.get_untracked().targets;
+        let packet = self.packet.get_untracked();
+        let selected = targets.len();
+        let prompt = if let Some(packet) = &packet {
+            let Ok(files) = selected_file_indices(packet, &targets) else {
+                return;
+            };
+            nsh_core::t!(
+                "archive-delete-confirm",
+                selected = selected,
+                count = files.len()
+            )
+        } else {
+            let Some(count) = self.data.with_untracked(|data| {
+                targets.iter().try_fold(0_u64, |sum, target| {
+                    let RowSelection::Packet(index) = target else {
+                        return None;
+                    };
+                    let record = editing::packet_record_ref(&data.document, &data.edits, *index)?;
+                    Some(sum + u64::from(record.info.ptx_number))
+                })
+            }) else {
+                return;
+            };
+            nsh_core::t!("rsb-delete-packets", selected = selected, count = count)
+        };
+        batch(|| {
+            self.show_file_properties.set(false);
+            self.file_error.set(None);
+            self.physical_deletion.set(Some(PhysicalDeletion {
+                packet,
+                targets,
+                prompt,
+            }));
+        });
+    }
+
+    pub(in crate::workspaces::rsb) fn dismiss_physical_deletion(self) {
+        if !self.busy() {
+            self.physical_deletion.set(None);
+            self.file_error.set(None);
+        }
+    }
+
+    pub(in crate::workspaces::rsb) fn apply_physical_deletion(self) {
+        let Some(draft) = self.physical_deletion.get_untracked() else {
+            return;
+        };
+        // A confirmation never transfers to another packet or selection.
+        let same = draft.packet.as_ref().map_or_else(
+            || self.packet.with_untracked(Option::is_none),
+            |packet| self.same_packet(packet),
+        );
+        if !same
+            || !self
+                .file_selection
+                .with_untracked(|s| s.targets == draft.targets)
+        {
+            self.dismiss_physical_deletion();
+            return;
+        }
+        if !self.begin("正在删除所选项目…") {
+            return;
+        }
+        self.file_error.set(None);
+        if let Some(packet) = draft.packet {
+            let change = FileChange::DeleteMany {
+                targets: draft.targets,
+            };
+            self.run_file_edit(packet, true, async move { Ok(Some(change)) });
+        } else {
+            let indices = draft
+                .targets
+                .into_iter()
+                .filter_map(|target| match target {
+                    RowSelection::Packet(index) => Some(index),
+                    _ => None,
+                })
+                .collect();
+            self.run_packet_edit(true, async move {
+                Ok(Some(PacketChange::RemoveMany { indices }))
+            });
+        }
+    }
+
     pub(in crate::workspaces::rsb) fn can_edit_file_item(self) -> bool {
         !self.busy()
             && self.packet.with(Option::is_some)
             && self.file_selection.with(|target| {
                 matches!(
-                    target,
+                    target.only(),
                     Some(RowSelection::File(_) | RowSelection::Directory(_))
                 )
             })
     }
 
     pub(in crate::workspaces::rsb) fn selected_packet(self) -> Option<usize> {
-        match self.file_selection.get() {
+        match self.single_file_target() {
             Some(RowSelection::Packet(index)) => Some(index),
             _ => None,
         }
@@ -221,11 +310,11 @@ impl RsbTab {
                 match result {
                     Ok(Some(commit)) => {
                         let selected = self.selected_resource().map(|row| row.entry);
-                        if let Some(index) = commit.removed {
+                        if !commit.removed.is_empty() {
                             self.file_history
-                                .update(|history| history.forget_packet(index));
+                                .update(|history| history.forget_packets(&commit.removed));
                             self.file_directories.update(|dirs| {
-                                dirs.remove(&index);
+                                dirs.retain(|index, _| !commit.removed.contains(index))
                             });
                         }
                         self.data.set(ArchiveSnapshot {
@@ -234,10 +323,15 @@ impl RsbTab {
                             removed: commit.edit.removed,
                             ptx: commit.edit.ptx,
                         });
-                        self.file_clicks.set(Clicks::default());
-                        self.set_file_selection(commit.focus.map(RowSelection::Packet));
+                        self.install_file_selection(
+                            commit
+                                .focus
+                                .map(|i| FileSelection::one(RowSelection::Packet(i)))
+                                .unwrap_or_default(),
+                        );
                         if in_dialog {
                             self.dismiss_rsg_dialog();
+                            self.dismiss_physical_deletion();
                         }
                         archive_log(Tone::Normal, "Edited RSG packet; archive is not saved");
                         self.status(commit.message, false);
@@ -260,7 +354,7 @@ impl RsbTab {
     }
 
     pub(in crate::workspaces::rsb) fn selected_file_index(self) -> Option<usize> {
-        match self.file_selection.get() {
+        match self.single_file_target() {
             Some(RowSelection::File(index)) => Some(index),
             _ => None,
         }
@@ -268,7 +362,9 @@ impl RsbTab {
 
     pub(super) fn focused_packet_file(self) -> Option<(Arc<PacketDocument>, usize)> {
         let packet = self.packet.get_untracked()?;
-        let Some(RowSelection::File(index)) = self.file_selection.get_untracked() else {
+        let Some(RowSelection::File(index)) =
+            self.file_selection.with_untracked(|s| s.only().cloned())
+        else {
             return None;
         };
         (index < packet.files.len()).then_some((packet, index))
@@ -508,7 +604,7 @@ impl RsbTab {
             };
             (RowSelection::Directory(parent), path, name)
         } else {
-            let Some(target) = self.file_selection.get_untracked() else {
+            let Some(target) = self.file_selection.with_untracked(|s| s.only().cloned()) else {
                 return;
             };
             let path = match &target {
@@ -635,6 +731,7 @@ impl RsbTab {
                         }
                         if from_dialog {
                             self.dismiss_file_dialog();
+                            self.dismiss_physical_deletion();
                             self.dismiss_attributes_dialog();
                         }
                         archive_log(
@@ -682,7 +779,9 @@ impl RsbTab {
                             directory: parent,
                         },
                         kind: Some("all".into()),
-                        selection: Some(Selection::File(file.path.clone())),
+                        selection: rsb_tool::view_model::Selection::one(SavedTarget::File(
+                            file.path.clone(),
+                        )),
                         ..Bookmark::default()
                     },
                     Some(packet),
@@ -690,9 +789,7 @@ impl RsbTab {
                 return;
             }
         }
-        self.file_selection.set(focus);
-        self.file_clicks.set(Clicks::default());
         self.packet.set(Some(packet));
-        self.update_file_preview();
+        self.install_file_selection(focus.map(FileSelection::one).unwrap_or_default());
     }
 }

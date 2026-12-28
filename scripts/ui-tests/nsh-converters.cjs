@@ -112,7 +112,7 @@ async function smf(page, h) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.querySelector('[data-testid="smf-workspace"]').getBoundingClientRect().width <= 390);
   await h.navSettled(280, false);
-  await page.getByText('64-bit / 16-byte', { exact: true }).first().waitFor();
+  await h.id('smf-document-header').getByText('64-bit / 16-byte').waitFor();
   await h.capture('smf-narrow');
 }
 
@@ -157,6 +157,7 @@ async function encodeWhileObservingOverlay(page, h, editor) {
           outer.right - viewport.right, outer.bottom - viewport.bottom],
         radius: css.borderRadius, backdrop: css.backdropFilter || css.webkitBackdropFilter,
         fill: css.backgroundColor,
+        badge: getComputedStyle(ring.parentElement).backgroundColor,
         gap: caption.left - spinnerCenter - ring.offsetWidth / 2,
         centerOffset: (spinnerCenter - ring.offsetWidth / 2 + caption.right - viewport.left - viewport.right) / 2,
         text: [text.fontSize, text.fontWeight, text.color],
@@ -166,10 +167,12 @@ async function encodeWhileObservingOverlay(page, h, editor) {
       };
     });
     assert.ok(paint.insets.every(inset => Math.abs(inset - 1) <= 1), `veil clips to the workspace border: ${paint.insets}`);
-    assert.deepEqual([paint.radius, paint.backdrop, paint.fill], ['24px', 'blur(7px)', 'rgba(26, 27, 29, 0.68)']);
-    assert.ok(Math.abs(paint.gap - 10) <= 1, `spinner and caption have the legacy 10px gap: ${paint.gap}`);
+    assert.deepEqual([paint.radius, paint.backdrop], ['24px', 'none']);
+    assert.match(paint.fill, /^rgba\(0, 0, 0, 0\.32\d?\)$/);
+    assert.equal(paint.badge, 'rgb(26, 27, 29)', 'the busy message has its own solid surface');
+    assert.ok(Math.abs(paint.gap - 10) <= 1, `spinner and caption have a 10px gap: ${paint.gap}`);
     assert.ok(Math.abs(paint.centerOffset) <= 2, `busy content is horizontally centered: ${paint.centerOffset}`);
-    assert.deepEqual(paint.text, ['11px', '800', 'rgb(236, 238, 240)']);
+    assert.deepEqual(paint.text, ['13px', '600', 'rgb(236, 238, 240)']);
     assert.deepEqual(paint.ring, [15, 15, '2px', 'rgb(51, 204, 187)', 'rgb(48, 50, 53)']);
     assert.equal(paint.animationDuration, 800);
     assert.ok(paint.repeat && paint.interceptsPointer, 'the ring rotates while the veil intercepts document input');
@@ -229,9 +232,13 @@ async function compiled(page, h) {
   await decoded.waitFor();
   assert.equal(await decoded.evaluate(el => el.converterInstance), true);
   await decoded.getByText('second line', { exact: true }).waitFor();
-  // Target the editor's input viewport, not its outer padding or a stale
-  // screen coordinate while the sidebar is still animating after the switch.
-  await decoded.locator('.nsh-scroll.nsh-oy').first().click({ position: { x: 30, y: 20 } });
+  // The line number gutter is independently clickable. Use the actual
+  // text position so changing digit counts or UI scale cannot steal focus.
+  const line = decoded.getByText('second line', { exact: true });
+  await line.scrollIntoViewIfNeeded();
+  const rect = await line.boundingBox();
+  await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  assert.ok(await decoded.evaluate(node => node.contains(document.activeElement)));
   await page.keyboard.insertText('新增');
   await decoded.filter({ hasText: /新增/ }).waitFor();
   await h.button('关闭 sample.txt.compiled').click();

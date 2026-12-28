@@ -28,14 +28,11 @@ use rsb_tool::{
 
 use super::{
     catalog,
-    file_navigation::{Bookmark, Clicks, History, Selection, Visit},
+    file_navigation::{Bookmark, Clicks, FileSelection, History, SavedTarget, Visit},
     preview_geometry::Viewport,
     texture_dialog::{AttributeForm, AttributesDialog, ImportDraft},
 };
-use crate::{
-    app_logs::push_application_log, file_io::Tone, open_in_tool::OpenInTool,
-    tool_drawer::ToolDrawer,
-};
+use crate::{app_logs::push_application_log, file_io::Tone, open_in_tool::OpenInTool};
 
 mod extraction;
 mod files;
@@ -86,7 +83,7 @@ pub(crate) struct ArchiveSnapshot {
 }
 
 impl ArchiveSnapshot {
-    fn new(document: ArchiveDocument) -> Self {
+    pub(super) fn new(document: ArchiveDocument) -> Self {
         Self {
             ptx: document.ptx_infos.as_ref().clone(),
             document: Arc::new(document),
@@ -118,7 +115,7 @@ impl ArchiveSnapshot {
         Arc::new(document)
     }
 
-    fn reader(&self) -> ResourceReader {
+    pub(super) fn reader(&self) -> ResourceReader {
         ResourceReader::new(
             self.presentation_archive(),
             self.edits.clone(),
@@ -182,7 +179,7 @@ pub(super) struct RsbImagePreview {
     pub rendered: [u32; 2],
     pub format: String,
     pub apple_channel_order: bool,
-    pub footer: String,
+    pub summary: String,
     source: PreviewSource,
 }
 
@@ -199,14 +196,6 @@ impl RsbImagePreview {
     fn texture(packet_index: usize, image: PtxPreview) -> Self {
         let dimensions = [image.width, image.height];
         let rendered = [image.rendered_width, image.rendered_height];
-        let mut footer = format!(
-            "PTX #{}  •  {}",
-            image.global_index,
-            format_bytes(image.payload_size as u64)
-        );
-        if dimensions != rendered {
-            footer.push_str(&format!("  •  预览 {} × {}", rendered[0], rendered[1]));
-        }
         Self {
             asset: image.asset,
             name: image.name,
@@ -214,7 +203,11 @@ impl RsbImagePreview {
             rendered,
             format: image.format,
             apple_channel_order: image.apple_channel_order,
-            footer,
+            summary: format!(
+                "PTX #{} · {}",
+                image.global_index,
+                format_bytes(image.payload_size as u64)
+            ),
             source: PreviewSource::Ptx {
                 packet_index,
                 file_index: image.file_index,
@@ -231,20 +224,29 @@ impl RsbImagePreview {
             rendered: dimensions,
             format: "PNG".into(),
             apple_channel_order: false,
-            footer: format!("{}  •  PNG", format_bytes(png.bytes.len() as u64)),
+            summary: format_bytes(png.bytes.len() as u64),
             source: PreviewSource::Png(Arc::new(png.bytes)),
         })
     }
 }
 
+// A logical PNG may keep its atlas's .ptx name. Use the request type for progress and errors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PreviewKind {
+    Texture,
+    Resource,
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) enum RsbPreview {
     Loading {
+        kind: PreviewKind,
         name: String,
         thumbnail: Option<RsbImagePreview>,
     },
     Ready(RsbImagePreview),
     Failed {
+        kind: PreviewKind,
         name: String,
         message: String,
     },
@@ -265,6 +267,13 @@ impl RsbPreview {
             Self::Ready(image) => &image.name,
         }
     }
+}
+
+#[derive(Clone)]
+pub(super) struct PhysicalDeletion {
+    packet: Option<Arc<PacketDocument>>,
+    targets: BTreeSet<RowSelection>,
+    pub prompt: String,
 }
 
 #[derive(Clone, Copy)]
@@ -288,7 +297,7 @@ pub(crate) struct RsbTab {
     pub grid: Signal<bool>,
     pub details: Signal<bool>,
     pub packet: Signal<Option<Arc<PacketDocument>>>,
-    pub file_selection: Signal<Option<RowSelection>>,
+    pub file_selection: Signal<FileSelection>,
     file_clicks: Signal<Clicks>,
     pub(super) file_history: Signal<History>,
     pub(super) file_scroll_y: Signal<Option<f32>>,
@@ -297,6 +306,7 @@ pub(crate) struct RsbTab {
     pub(super) show_file_properties: Signal<bool>,
     pub(super) file_preview: Signal<Option<PtxPreviewState>>,
     file_preview_epoch: Signal<u64>,
+    pub(super) physical_deletion: Signal<Option<PhysicalDeletion>>,
     pub(super) file_dialog: Signal<Option<PacketFileDialog>>,
     pub(super) import_dialog: Signal<Option<ImportDraft>>,
     pub(super) import_as_texture: Signal<bool>,
@@ -365,9 +375,30 @@ pub(crate) struct RsbWorkspace {
     chooser: Signal<bool>,
     pub drag_over: Signal<bool>,
     pub explorer: Signal<bool>,
-    pub drawer: ToolDrawer,
+    pub folders: Signal<bool>,
+    pub file_details: Signal<bool>,
     pub notice: Signal<Option<(String, bool)>>,
     pub pending_close: Signal<Option<RsbTab>>,
+}
+
+impl crate::session::Session for RsbWorkspace {
+    fn count(&self) -> usize {
+        self.tabs.with(Vec::len)
+    }
+    fn documents(&self) -> Vec<crate::session::Document> {
+        let workspace = *self;
+        self.tabs.with(|tabs| {
+            crate::session::ordered(tabs, self.active.get().map(|tab| tab.id), move |tab| {
+                let tab = *tab;
+                crate::session::Document::new(
+                    tab.id,
+                    tab.data.with(|data| data.document.display_name.clone()),
+                    tab.data.with(ArchiveSnapshot::dirty),
+                    move || workspace.activate(tab),
+                )
+            })
+        })
+    }
 }
 
 impl RsbWorkspace {
@@ -393,7 +424,8 @@ impl RsbWorkspace {
             chooser: signal(false),
             drag_over: signal(false),
             explorer: signal(false),
-            drawer: ToolDrawer::new(),
+            folders: signal(true),
+            file_details: signal(true),
             notice: signal(None),
             pending_close: signal(None),
         }
@@ -427,7 +459,7 @@ impl RsbWorkspace {
                 grid: signal(false),
                 details: signal(true),
                 packet: signal(None),
-                file_selection: signal(None),
+                file_selection: signal(FileSelection::default()),
                 file_clicks: signal(Clicks::default()),
                 file_history: signal(History::default()),
                 file_scroll_y: signal(Some(0.0)),
@@ -436,6 +468,7 @@ impl RsbWorkspace {
                 show_file_properties: signal(false),
                 file_preview: signal(None),
                 file_preview_epoch: signal(0),
+                physical_deletion: signal_with(None, SignalEquals::Never),
                 file_dialog: signal_with(None, SignalEquals::Never),
                 import_dialog: signal_with(None, SignalEquals::Never),
                 import_as_texture: signal(false),
@@ -480,7 +513,6 @@ impl RsbWorkspace {
 
     pub fn show_resources(self, open: bool) {
         batch(|| {
-            self.drawer.open.set(false);
             self.explorer.set(open);
             if open && let Some(tab) = self.active.get_untracked() {
                 tab.ensure_scan();
@@ -529,7 +561,9 @@ impl RsbWorkspace {
                     Ok((packet, index, directory)) => {
                         tab.file_kind.set("all".into());
                         let target = Bookmark {
-                            selection: Some(Selection::File(packet.files[index].path.clone())),
+                            selection: rsb_tool::view_model::Selection::one(SavedTarget::File(
+                                packet.files[index].path.clone(),
+                            )),
                             location: BrowserLocation::Packet {
                                 packet_index: packet.record.index,
                                 directory,
@@ -642,6 +676,7 @@ impl RsbWorkspace {
                     || tab.draft.with(Option::is_some)
                     || tab.rsg_dialog.with(Option::is_some)
                     || tab.file_dialog.with(Option::is_some)
+                    || tab.physical_deletion.with(Option::is_some)
                     || tab.import_dialog.with(Option::is_some)
                     || tab.attributes_dialog.with(Option::is_some)
                     || tab.preview.with(Option::is_some)
@@ -658,7 +693,6 @@ impl RsbWorkspace {
         }
         self.opening.update(|count| *count += inputs.len());
         self.notice.set(None);
-        self.drawer.open.set(false);
         self.task(async move {
             for input in inputs {
                 let loaded = match input {
@@ -706,7 +740,6 @@ impl RsbWorkspace {
             return;
         }
         let selection = tab.selected_resource().map(|row| row.entry);
-        self.drawer.open.set(false);
         tab.task(async move {
             // Remember the view running against the original path while the
             // save dialog and streaming write are in flight.
@@ -729,7 +762,7 @@ impl RsbWorkspace {
                         tab.file_directories.set(BTreeMap::new());
                         tab.packet_query.set(String::new());
                         tab.file_kind.set("all".into());
-                        tab.file_selection.set(None);
+                        tab.file_selection.set(FileSelection::default());
                         tab.file_clicks.set(Clicks::default());
                         tab.file_history.set(History::default());
                         tab.file_scroll_y.set(Some(0.0));

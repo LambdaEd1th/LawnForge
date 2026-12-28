@@ -18,40 +18,34 @@ async function workflowLayout(page, dialog, { stacked = false } = {}) {
   };
   const [card, head, slots, before, other, mode, options, stored, raw, footer, close] = await Promise.all([
     dialog, get('heading'), get('slots'), get('before'), get('other'), get('mode'),
-    get('options'), get('stored'), get('raw'), get('footer'), get('close'),
+    get('options'), get('stored'), get('raw'), get('buttons'), get('close'),
   ].map(locator => locator.boundingBox()));
   const bottom = bounds => bounds.y + bounds.height;
-  const right = bounds => bounds.x + bounds.width;
-  near(card.width, stacked ? 358 : 610, 'legacy sheet width');
-  // Use explicit shared line boxes instead of Chromium/WebKit's different
-  // normal font heights (the reference varies by 9px between the engines).
-  near(card.height, stacked ? 502 : 406, 'legacy sheet height');
-  near(card.x, stacked ? 22 : (page.viewportSize().width - card.width) / 2, 'legacy horizontal placement');
-  near(card.y + card.height / 2, page.viewportSize().height / 2, 'sheet vertically centers');
-  near(head.x - card.x, 23, 'header includes padding and outline');
-  near(head.y - card.y, 23, 'header top inset');
-  near(head.height, 72, 'header title rhythm');
-  near(close.width, 34, 'close glyph control width');
-  near(close.height, 40, 'close glyph control height');
-  near(slots.y - bottom(head), 18, 'file slots follow the header');
-  near(before.height, 86, 'before slot height');
-  near(other.height, 86, 'second slot height');
+  near(card.width, stacked ? 358 : 648, 'responsive sheet width');
+  near(card.x, (page.viewportSize().width - card.width) / 2, 'centered sheet');
+  near(card.y, (page.viewportSize().height - card.height) / 2, 'vertical placement');
+  near(head.x - card.x, stacked ? 17 : 25, 'heading inset');
+  near(close.width, 36, 'visible close control');
+  const progress = await dialog.getByTestId('patch-input-count').boundingBox();
+  assert.ok(progress.y >= bottom(head) && bottom(progress) <= slots.y, 'input count separates the heading from the file slots');
+  near(before.width, other.width, 'equal input widths');
+  near(before.height, 92, 'three rows of file information');
+  near(other.height, 92, 'both file slots have equal height');
   if (stacked) {
-    near(before.width, 312, 'compact slot fills the panel');
-    near(other.x, before.x, 'compact slots share the same column');
-    near(other.y - bottom(before), 10, 'compact slots stack');
+    near(other.y - bottom(before), 3, 'stacked input gap');
+    near(before.width, slots.width, 'phone input fills the sheet');
   } else {
-    near(before.width, 277, 'desktop slot width');
-    near(other.x - right(before), 10, 'desktop slot column gap');
-    near(other.y, before.y, 'desktop slots share a row');
+    near(before.y, other.y, 'aligned inputs');
+    near(other.x - before.x - before.width, 3, 'horizontal input gap');
   }
-  near(mode.y - bottom(slots), 18, 'mode divider is separated from the slots');
-  near(options.y - mode.y, 55, 'mode description rhythm below the divider');
-  near(stored.height, 53, 'stored option height');
-  near(raw.height, 53, 'raw option height');
-  near(raw.x - right(stored), 8, 'mode option horizontal spacing');
-  near(footer.y - bottom(mode), 18, 'footer follows mode options');
-  near(footer.height, 40, 'legacy M3 footer height');
+  near(mode.y - bottom(slots), 16, 'mode follows the two file slots');
+  near(stored.width, raw.width, 'mode options share a row');
+  near(raw.x - stored.x - stored.width, 2, 'connected packet modes');
+  near(options.y, stored.y, 'first mode top edge');
+  near(raw.height, stored.height, 'mode options align');
+  near(footer.y - bottom(mode), 16, 'footer follows the mode options');
+  near(footer.height, 40, 'footer action height');
+  assert.ok(bottom(footer) < bottom(card), 'footer stays inside sheet');
   await page.waitForFunction(() => {
     const close = document.querySelector('[data-testid="rsb-patch-workflow-close"]');
     return close && close.contains(document.activeElement);
@@ -63,42 +57,19 @@ async function slotOutline(slot) {
 }
 
 async function emptyRecordDetail(page, { dark, narrow = false }) {
-  const id = name => page.getByTestId(`rsb-patch-${name}`);
-  const card = id('details');
-  const empty = id('detail-empty');
-  const icon = id('detail-empty-icon');
-  const title = id('detail-empty-title');
-  const description = id('detail-empty-description');
-  await title.getByText('选择一个 RSG 记录', { exact: true }).waitFor();
-  await description.waitFor();
-  assert.equal((await description.innerText()).replace(/\s/g, ''),
-    '这里会显示该包是否包含差分、VCDIFF大小与原始MD5。');
-  await card.getByText('Before MD5', { exact: true }).waitFor({ state: 'hidden' });
-  const [pane, area, mark, heading, copy] = await Promise.all([card, empty, icon, title, description]
-    .map(locator => locator.boundingBox()));
-  const within = (actual, expected, message) => {
-    assert.ok(Math.abs(actual - expected) <= 1, `${message}: expected ${expected}, saw ${actual}`);
-  };
-  const midX = rect => rect.x + rect.width / 2;
-  const bottom = rect => rect.y + rect.height;
-  if (narrow) assert.equal(pane.width, 220);
-  within(area.x - pane.x, 19, 'empty pane content inset');
-  within(area.y - pane.y, 19, 'empty pane vertical inset');
-  within(bottom(pane) - bottom(area), 19, 'empty pane uses the full available height');
-  assert.deepEqual([mark.width, mark.height], [28, 28]);
-  for (const rect of [mark, heading, copy]) within(midX(rect), midX(pane), 'empty pane contents center horizontally');
-  within((mark.y + bottom(copy)) / 2, pane.y + pane.height / 2, 'entire hint centers vertically');
-  within(heading.y - bottom(mark), 12, 'space between bare icon and title');
-  within(copy.y - bottom(heading), 8, 'space before help text');
-  within(copy.width, Math.min(210, area.width), 'help text wraps to the legacy max width');
-  const visual = await card.evaluate(node => {
-    const s = getComputedStyle(node);
-    return [s.borderRadius, s.backgroundColor.match(/[\d.]+/g).map(Number)];
-  });
-  assert.equal(visual[0], '16px');
-  assert.deepEqual(visual[1].slice(0, 3), dark ? [31, 32, 35] : [255, 255, 255]);
-  assert.ok(Math.abs(visual[1][3] - 0.54) <= 0.01, 'detail card uses the legacy translucent fill');
-  return [mark.y - pane.y, copy.height];
+  const pane = page.getByTestId('rsb-patch-details');
+  const overview = page.getByTestId('patch-overview');
+  const largest = page.getByTestId('patch-open-largest');
+  await largest.getByText('Data_Common', { exact: true }).waitFor();
+  await overview.getByText('196 B', { exact: true }).waitFor();
+  await overview.getByText('1 / 3 RSG', { exact: true }).waitFor();
+  const [box, summary, entry] = await Promise.all([pane, overview, largest].map(node => node.boundingBox()));
+  assert.ok(box.width >= 236 && (!narrow || box.width === 236));
+  assert.ok(entry.y >= summary.y + summary.height && entry.y + entry.height < box.y + box.height);
+  assert.equal(await pane.evaluate(node => getComputedStyle(node).borderRadius), '22px');
+  const color = await pane.evaluate(node => Number(getComputedStyle(node).backgroundColor.match(/\d+/)[0]));
+  assert.equal(color < 128, dark, 'details follow theme');
+  return [box, summary, entry];
 }
 
 async function recordSearchStyle(page, { inline, dark }) {
@@ -106,33 +77,22 @@ async function recordSearchStyle(page, { inline, dark }) {
   const control = page.getByTestId('rsb-patch-search');
   const edit = control.getByRole('textbox', { name: '搜索 RSG…', exact: true });
   const table = page.getByTestId('rsb-patch-records-table');
-  const outlineColor = dark ? 'rgb(51, 204, 187)' : 'rgb(0, 126, 114)';
+  const outlineColor = dark ? 'rgb(51, 204, 187)' : 'rgb(0, 117, 104)';
   const boxes = await Promise.all([shell, control, edit].map(locator => locator.boundingBox()));
   const [outer, field, content] = boxes;
   assert.equal(await shell.getAttribute('role'), 'group');
   assert.notEqual(await shell.getAttribute('tabindex'), '0', 'the icon shell is not a separate Tab stop');
-  assert.equal(outer.height, inline ? 32 : 42);
-  assert.equal(field.height, 40, 'the visible native input has the same height in both layouts');
-  assert.equal(field.y - outer.y, inline ? -4 : 1);
-  assert.equal(Math.round(field.x - outer.x), 33);
-  assert.equal(Math.round(outer.x + outer.width - field.x - field.width), 11);
-  // NSH places the browser's inner editable region inside the native
-  // field's 1px border and 10px horizontal content padding.
-  assert.equal(content.height, 38);
-  assert.equal(Math.round(content.x - field.x), 11);
-  assert.equal(Math.round(field.x + field.width - content.x - content.width), 11);
-  const readPaint = () => control.evaluate(node => {
-    const surface = getComputedStyle(node);
-    const border = getComputedStyle(node.querySelector(':scope > .nsh-border') || node);
-    return [surface.backgroundColor, surface.borderRadius, border.borderTopWidth,
-      border.borderTopStyle, border.borderTopColor, surface.outlineStyle];
-  });
-  const idle = [dark ? 'rgb(21, 22, 24)' : 'rgb(255, 255, 255)', '12px',
-    '1px', 'solid', 'rgb(138, 142, 148)', 'none'];
-  assert.deepEqual(await readPaint(), idle, 'idle search paint');
+  assert.equal(outer.height, 40);
+  assert.equal(field.height, 40, 'native input fills the search control');
+  assert.equal(field.y, outer.y);
+  assert.equal(Math.round(field.x - outer.x), 26, 'the search icon has dedicated space');
+  assert.ok(content.height >= 38 && content.x > field.x, 'editable text stays inset');
+  const filters = await page.getByTestId('patch-filters').boundingBox();
+  assert.equal(filters.y === outer.y, inline, 'compact layouts stack filters above the field');
+  const surface = await shell.evaluate(node => getComputedStyle(node).backgroundColor);
+  assert.notEqual(surface, 'rgba(0, 0, 0, 0)');
   await edit.hover();
-  assert.deepEqual(await readPaint(), idle, 'legacy hover does not recolor the field');
-
+  assert.equal(await shell.evaluate(node => getComputedStyle(node).backgroundColor), surface);
   const waitForEditFocus = () => page.waitForFunction(() => {
     const field = document.querySelector('[data-testid="rsb-patch-search"] input');
     return field === document.activeElement;
@@ -152,9 +112,19 @@ async function recordSearchStyle(page, { inline, dark }) {
   // Traversal out of the grid goes in both directions without Escape.
   await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
-  const tools = page.getByTestId('tool-drawer-handle');
-  assert.ok(await tools.evaluate(node => node.contains(document.activeElement)),
-    'Tab leaves the record grid for the next workspace control');
+  const next = page.viewportSize().width > 720 ? page.getByTestId('patch-open-largest') : null;
+  if (next) {
+    const divider = page.getByTestId('rsb-patch-inspector-splitter');
+    const focused = node => node.contains(document.activeElement);
+    assert.ok(await divider.evaluate(focused), 'Tab reaches the adjustable divider from the record grid');
+    await page.keyboard.press('Tab');
+    assert.ok(await next.evaluate(focused), 'Tab leaves the divider for the details pane');
+    await page.keyboard.press('Shift+Tab');
+    assert.ok(await divider.evaluate(focused), 'Shift+Tab returns through the divider');
+  } else {
+    assert.ok(await table.evaluate(node => !node.contains(document.activeElement)),
+      'Tab leaves the last record on a phone');
+  }
   await page.keyboard.press('Shift+Tab');
   assert.ok(await table.evaluate(node => node.contains(document.activeElement)),
     'Shift+Tab re-enters the record grid from the next control');
@@ -165,8 +135,18 @@ async function recordSearchStyle(page, { inline, dark }) {
     return surface.outlineStyle === 'solid' && surface.outlineWidth === '2px'
       && surface.outlineOffset === '1px' && surface.outlineColor === color;
   }, outlineColor);
-  assert.deepEqual(await readPaint(), [...idle.slice(0, -1), 'solid'], 'focus preserves the gray inner border');
   return edit;
+}
+
+async function tabPastCommands(page) {
+  const keys = ['patch-quick-apply', 'patch-quick-export'];
+  if (page.viewportSize().width > 720) keys.push('rsb-patch-toggle-details');
+  if (page.viewportSize().width <= 720 && await page.getByTestId('patch-clear-selection').isVisible()) keys.push('patch-clear-selection');
+  for (const key of [...keys, 'patch-filter-all', 'patch-filter-changed', 'patch-filter-reused']) {
+    await page.keyboard.press('Tab');
+    assert.ok(await page.getByTestId(key).evaluate(node => node.contains(document.activeElement)), key + ' is keyboard reachable');
+  }
+  await page.keyboard.press('Tab');
 }
 
 async function workspaceNotice(browser, engine, width, height, colorScheme) {
@@ -186,7 +166,7 @@ async function workspaceNotice(browser, engine, width, height, colorScheme) {
     const getError = () => status.getByRole('alert').filter({ hasText: /invalid RSBPatch magic/i });
     const edges = rect => [rect.x, rect.width, rect.y + rect.height];
     const phoneShell = [2, width - 4, height - 9];
-    const noticeEdges = [17, width - 34, height - 24];
+    const noticeEdges = [12, width - 24, height - 14];
     const capture = async state => {
       if (screenshots) {
         await page.screenshot({ path: resolve(screenshots, `rsb-patch-${engine.name()}-workspace-${width}x${height}-${state}.png`) });
@@ -203,33 +183,35 @@ async function workspaceNotice(browser, engine, width, height, colorScheme) {
     await id('lawnforge-sidebar').getByRole('button', { name: 'RSB Patch', exact: true }).click();
     await board.getByText('创建、检查或应用 RSB 补丁', { exact: true }).waitFor();
     const empty = await board.boundingBox();
-    assert.deepEqual(edges(empty), phoneShell, 'empty board has the legacy compact gutters');
-    assert.equal(empty.y, 82);
+    assert.deepEqual(edges(empty), [8, width - 16, height - 15], 'shared launch insets');
+    assert.equal(empty.y, 90);
+    assert.equal(await status.count(), 0, 'the initial view has no status bar');
     await capture('empty');
     await drop('invalid.rsbpatch', Buffer.from('invalid-fixture'));
     await getError().waitFor();
     assert.deepEqual(await board.boundingBox(), empty);
-    assert.deepEqual(edges(await status.boundingBox()), noticeEdges);
+    assert.deepEqual(edges(await status.boundingBox()), [18, width - 36, height - 20]);
 
     await drop('after.rsbpatch', await readFile(fixture('after.rsbpatch')));
     await status.getByText('已打开 1 个补丁。', { exact: true }).waitFor();
-    await id('details').waitFor({ state: 'hidden' });
+    await id('rsb-patch-details').waitFor({ state: 'hidden' });
     const loaded = await board.boundingBox();
-    assert.deepEqual(edges(loaded), phoneShell, 'loaded board has the same compact gutters');
+    assert.deepEqual(edges(loaded), phoneShell, 'loaded board restores the editor gutters');
     assert.equal(loaded.y, 126, 'tab row and gap match the legacy card origin');
-    if (width <= 520) {
-      const heights = await id('rsb-patch-summary-card').evaluateAll(nodes => nodes.map(node => node.offsetHeight));
-      assert.deepEqual(heights, [65, 65, 66, 66], 'summary rows keep the legacy label and value line heights');
-    }
+    const short = height < 560;
+    const inline = false;
+    const metrics = await id('rsb-patch-metrics').boundingBox();
+    assert.equal(metrics.height, short ? 52 : 68, 'compact summary leaves room for records');
+    await id('rsb-patch-metrics').getByText(/700 B.+40\.00 KiB/).waitFor();
     const opened = await table.boundingBox();
-    assert.deepEqual(edges(opened), [14, width - 28, height - 21]);
-    assert.ok(opened.height >= height - 410, `compact table is only ${opened.height}px high at H${height}`);
-    assert.equal((await header.boundingBox()).height, width <= 520 ? 101 : 53, 'record header keeps its legacy rhythm');
+    assert.deepEqual(edges(opened), [2, width - 4, height - 9 - 48]);
+    assert.ok(opened.height >= (short ? 105 : height - 460), `compact table is only ${opened.height}px high at H${height}`);
+    assert.equal((await header.boundingBox()).height, short ? 96 : 106, 'record header frees space in short windows');
     const success = await status.boundingBox();
     assert.deepEqual(edges(success), noticeEdges);
-    assert.equal(success.height, 30);
+    assert.equal(success.height, 36);
     await capture('loaded');
-    const search = await recordSearchStyle(page, { inline: width > 520, dark: colorScheme === 'dark' });
+    const search = await recordSearchStyle(page, { inline, dark: colorScheme === 'dark' });
     await capture('search-focus');
     await page.keyboard.type('Textures');
     await header.getByText('1 / 3', { exact: true }).waitFor();
@@ -241,10 +223,12 @@ async function workspaceNotice(browser, engine, width, height, colorScheme) {
     const add = id('rsb-patch-open-tab');
     for (const _ of [0, 1]) {
       await add.focus();
-      await page.mouse.click(opened.x + 80, opened.y + 36);
+      await page.mouse.click(opened.x + 80, opened.y + 48);
+      await id('rsb-patch-metrics').getByText(/^MD5\s+[\da-f]{32}$/).waitFor();
+      assert.deepEqual(await table.boundingBox(), opened, 'inline packet summary keeps rows in place');
       assert.ok(await add.evaluate(node => node.contains(document.activeElement)),
         'pointer selection does not steal focus from the add-file button');
-      await page.keyboard.press('Tab');
+      await tabPastCommands(page);
       assert.ok(await search.evaluate(node => document.activeElement === node),
         'a pointer-selected record does not consume Tab on an unrelated control');
     }
@@ -261,13 +245,13 @@ async function workspaceNotice(browser, engine, width, height, colorScheme) {
     assert.deepEqual(edges(failed), noticeEdges);
     assert.ok(failed.height >= 30, 'the multiline error remains readable');
 
-    if (height === 460) {
-      // On a short screen the notice overlaps a visible record. The pointer
-      // must still reach that record, not the transparent notice above it.
-      const point = { x: opened.x + 80, y: Math.min(opened.y + opened.height, failed.y + failed.height) - 3 };
-      assert.ok(point.y >= failed.y);
+    for (const notice of [success, failed]) {
+      assert.ok(opened.y + opened.height <= notice.y, 'status copy stays clear of the last record');
+    }
+    if (short) {
+      const point = { x: opened.x + 80, y: opened.y + 48 };
       assert.ok(await table.evaluate((node, { x, y }) => node.contains(document.elementFromPoint(x, y)), point),
-        'the error is visually present but does not catch record pointer input');
+        'record selection remains accessible in a short viewport');
       await page.mouse.click(point.x, point.y);
     }
     await capture('error');
@@ -276,11 +260,11 @@ async function workspaceNotice(browser, engine, width, height, colorScheme) {
       await header.getByText('0 / 3', { exact: true }).waitFor();
       await page.setViewportSize({ width: 720, height });
       await page.waitForFunction(() => document.querySelector('[data-testid="rsb-patch-board"]')?.getBoundingClientRect().width === 716);
-      await id('details').waitFor({ state: 'hidden' });
+      await id('rsb-patch-details').waitFor({ state: 'hidden' });
       await page.setViewportSize({ width: 721, height });
       await emptyRecordDetail(page, { dark: colorScheme === 'dark', narrow: true });
       await page.setViewportSize({ width: 720, height });
-      await id('details').waitFor({ state: 'hidden' });
+      await id('rsb-patch-details').waitFor({ state: 'hidden' });
       await header.getByText('0 / 3', { exact: true }).waitFor();
     }
     console.log(engine.name(), `${width}×${height} RSBP empty and loaded frame, search, and notice: OK`);
@@ -302,20 +286,20 @@ async function middleWorkspace(browser, engine) {
   const table = id('rsb-patch-records-table');
   const details = id('rsb-patch-details');
   const nav = id('lawnforge-nav-toggle');
-  const handle = id('tool-drawer-handle');
   const settle = () => page.evaluate(() => new Promise(done => {
     requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)));
   }));
   const near = (actual, expected, name) => {
     assert.ok(Math.abs(actual - expected) <= 1, `${name}: expected ${expected}, saw ${actual}`);
   };
-  const verify = async (width, { empty = false, docked = false } = {}) => {
+  const verify = async (width, { empty = false } = {}) => {
     const wide = width > 1200;
-    const x = docked ? 346 : wide ? 22 : 2;
-    const y = (empty ? 88 : 132) + (wide ? 4 : 0);
-    const right = width - (wide ? 22 : 2);
-    const bottom = height - (wide ? 22 : 14);
     const shellX = wide ? 12 : 0;
+    const inset = empty ? 8 : wide ? 10 : 2;
+    const x = shellX + inset;
+    const y = empty ? 96 : 132 + (wide ? 4 : 0);
+    const right = width - x;
+    const bottom = height - 12 - inset;
     const shellWidth = wide ? width - 24 : width;
     await page.waitForFunction(async ({ x, right, y, shellX, shellWidth }) => {
       const matches = () => {
@@ -337,16 +321,14 @@ async function middleWorkspace(browser, engine) {
     near(shell.width, shellWidth, `shell width at ${width}`);
     if (empty) return;
     const [records, pane] = await Promise.all([table.boundingBox(), details.boundingBox()]);
-    // Each inner board edge is 10px padding + the 1px frame border.
-    const expectedPane = width <= 980 ? 220 : Math.max(230, (outer.width - 32) * (0.3 / 1.3));
-    near(pane.width, expectedPane, `detail split at ${width}`);
-    near(pane.x + pane.width, right - 11, `detail right edge at ${width}`);
-    near(records.x, x + 12, `first column leading edge at ${width}`);
-    near(records.y + records.height, bottom - 12, `record viewport bottom at ${width}`);
-    const metrics = id('rsb-patch-metrics');
-    const [first, third] = await Promise.all(['补丁大小', 'RSG 记录'].map(name =>
-      metrics.getByText(name, { exact: true }).boundingBox()));
-    near(third.y - first.y, width <= 980 ? 78 : 0, `metric rows at ${width}`);
+    near(pane.x + pane.width, right, 'right pane aligns with the header');
+    near(records.x, x, 'record list leading edge');
+    near(records.x + records.width + 12, pane.x, 'gutter between list and details');
+    near(records.y + records.height, bottom - 48, 'record viewport bottom');
+    assert.ok(pane.width >= 236 && records.width >= 380, 'both tracks remain usable');
+    const metrics = await id('rsb-patch-metrics').boundingBox();
+    near(metrics.width, outer.width, 'summary spans both tracks');
+    near(pane.y, metrics.y + metrics.height + 8, 'summary clears both tracks');
   };
   try {
     await page.goto(base);
@@ -368,18 +350,13 @@ async function middleWorkspace(browser, engine) {
       if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
       await verify(width);
       const notice = await id('rsb-patch-status').boundingBox();
-      near(notice.x, width <= 1200 ? 17 : 37, `notice left at ${width}`);
-      near(notice.y + notice.height, height - (width <= 1200 ? 29 : 37), `notice baseline at ${width}`);
-      if ([1023, 1024, 1200].includes(width)) {
-        await handle.click();
-        await id('tool-drawer-panel').waitFor();
-        await verify(width, { docked: width >= 1024 });
-        await id('tool-drawer-close').click();
-        await id('tool-drawer-panel').waitFor({ state: 'hidden' });
-        await verify(width);
+      near(notice.x, width <= 1200 ? 12 : 32, `notice left at ${width}`);
+      near(notice.y + notice.height, height - (width <= 1200 ? 19 : 27), `notice baseline at ${width}`);
+      for (const key of ['patch-quick-apply', 'patch-quick-export']) {
+        await id(key).click({ trial: true });
       }
     }
-    console.log(engine.name(), 'RSBP 721–1201 viewport, 980/981 board split, 1023/1024 drawer: OK');
+    console.log(engine.name(), 'RSBP 721–1201 viewport, 980/981 board split, document actions: OK');
   } finally {
     await page.close();
   }
@@ -403,9 +380,6 @@ async function check(engine) {
     const id = name => page.getByTestId(name);
     const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
     const tab = name => page.getByRole('tab', { name, exact: true });
-    const workspace = id('rsb-patch-workspace');
-    const handle = workspace.getByTestId('tool-drawer-handle');
-    const panel = id('tool-drawer-panel').filter({ visible: true });
     const dialog = id('rsb-patch-workflow');
     const table = id('rsb-patch-records-table');
     const recordCell = name => table.locator('[data-testid^="rsb-patch-record-"]:not([data-testid^="rsb-patch-record-status-"])')
@@ -433,10 +407,6 @@ async function check(engine) {
       const toggle = id('lawnforge-nav-toggle');
       if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
       await button(name, id('lawnforge-sidebar')).click();
-    };
-    const drawer = async name => {
-      if (await handle.getAttribute('aria-expanded') !== 'true') await handle.click();
-      await button(name, panel).click();
     };
     const pick = async (trigger, file) => {
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), trigger.click()]);
@@ -476,11 +446,16 @@ async function check(engine) {
     await button('创建补丁').click();
     await dialog.waitFor();
     assert.equal(await button('创建补丁', dialog).isDisabled(), true);
-    await pick(button('Before archive', dialog), 'before.rsb');
+    await pick(button('原始归档', dialog), 'before.rsb');
     await dialog.getByText('before.rsb', { exact: true }).waitFor();
     assert.equal(await slotOutline(dialog.getByTestId('rsb-patch-workflow-before')), 'solid');
-    await pick(button('After archive', dialog), 'after.rsb');
+    await pick(button('目标归档', dialog), 'after.rsb');
     await dialog.getByText('after.rsb', { exact: true }).waitFor();
+    await id('patch-input-count').filter({ hasText: /2 \/ 2/ }).waitFor();
+    await id('patch-swap-sources').click();
+    await id('rsb-patch-workflow-before').getByText('after.rsb', { exact: true }).waitFor();
+    await id('rsb-patch-workflow-other').getByText('before.rsb', { exact: true }).waitFor();
+    await id('patch-swap-sources').click();
     await button('创建补丁', dialog).click();
     await tab('after.rsbpatch').waitFor();
     await dialog.waitFor({ state: 'hidden' });
@@ -493,26 +468,40 @@ async function check(engine) {
     if (screenshots) {
       await page.screenshot({ path: resolve(screenshots, `rsb-patch-${engine.name()}-detail-empty.png`) });
     }
+    await id('patch-open-largest').click();
+    await details.getByText('Before MD5', { exact: true }).waitFor();
+    assert.equal(await search.inputValue(), 'Data_Common');
+    await id('patch-filter-reused').click();
+    await id('rsb-patch-record-header').getByText('0 / 3', { exact: true }).waitFor();
+    await search.fill('');
+    await id('rsb-patch-record-header').getByText('2 / 3', { exact: true }).waitFor();
+    await textures.waitFor();
+    await record.waitFor({ state: 'hidden' });
+    await id('patch-filter-changed').click();
+    await record.waitFor();
+    await textures.waitFor({ state: 'hidden' });
+    await id('patch-filter-all').click();
+    await textures.waitFor();
     await recordSearchStyle(page, { inline: true, dark: true });
     const headerBounds = await deltaHeader.boundingBox();
     const cellBounds = await record.locator('xpath=ancestor::*[@role="cell"][1]').boundingBox();
-    assert.equal(Math.round(headerBounds.height), 31, 'records title row keeps its original height');
-    assert.equal(Math.round(cellBounds.height), 37, 'records body row keeps its original height');
+    assert.equal(Math.round(headerBounds.height), 33, 'record table header height');
+    assert.equal(Math.round(cellBounds.height), 43, 'record row hit target');
     const add = id('rsb-patch-open-tab');
     await add.focus();
     await pressRecord(record);
     await details.getByText('Before MD5', { exact: true }).waitFor();
-    await id('detail-empty').waitFor({ state: 'hidden' });
+    await id('patch-open-largest').waitFor({ state: 'hidden' });
     await details.getByText(/^[\da-f]{32}$/).waitFor();
     assert.ok(await add.evaluate(node => node.contains(document.activeElement)));
-    await page.keyboard.press('Tab');
+    await tabPastCommands(page);
     assert.ok(await search.evaluate(node => node === document.activeElement),
       'mouse selection keeps the chosen record without taking Tab from add-file');
     await details.getByText('Data_Common', { exact: true }).waitFor();
     await add.focus();
     await table.click({ position: { x: 80, y: 15 } });
     assert.ok(await add.evaluate(node => node.contains(document.activeElement)));
-    await page.keyboard.press('Tab');
+    await tabPastCommands(page);
     assert.ok(await search.evaluate(node => node === document.activeElement),
       'a column-header click does not capture the keyboard from a different control');
     await page.keyboard.press('Tab');
@@ -536,7 +525,7 @@ async function check(engine) {
     await page.keyboard.press('Tab');
     await page.keyboard.press('Escape');
     assert.deepEqual(await emptyRecordDetail(page, { dark: true }), emptyLayout,
-      'clearing the selected row restores the same centered hint');
+      'clearing the selected row restores the same interactive summary');
     await search.fill('Data');
     await search.evaluate(input => input.setSelectionRange(2, 2));
     await pressRecord(record);
@@ -547,11 +536,11 @@ async function check(engine) {
     await search.fill('not-a-packet');
     await record.waitFor({ state: 'hidden' });
     assert.deepEqual(await emptyRecordDetail(page, { dark: true }), emptyLayout,
-      'filtering away the selected row restores the same centered hint');
+      'filtering away the selected row restores the same interactive summary');
     await search.fill('textures');
     await pressRecord(textures);
     await details.getByText('Textures_768', { exact: true }).waitFor();
-    await id('detail-empty').waitFor({ state: 'hidden' });
+    await id('patch-open-largest').waitFor({ state: 'hidden' });
     await search.fill('data');
     await textures.waitFor({ state: 'hidden' });
     await record.waitFor();
@@ -559,8 +548,7 @@ async function check(engine) {
     await route('RSB Patch');
     assert.equal(await search.inputValue(), 'data');
 
-    await handle.click();
-    const stored = await download(button('导出补丁', panel), 'after.rsbpatch');
+    const stored = await download(id('patch-quick-export'), 'after.rsbpatch');
     assert.deepEqual(stored, await readFile(fixture('after.rsbpatch')));
     const privateSaveError = 'Synthetic write error in /private/test/rsbp-should-not-log/out.rsbpatch';
     await page.evaluate(message => {
@@ -570,11 +558,11 @@ async function check(engine) {
         throw message;
       };
     }, privateSaveError);
-    await button('导出补丁', panel).click();
+    await id('patch-quick-export').click();
     await status.getByText(privateSaveError).waitFor();
-    await drawer('应用补丁');
+    await id('patch-quick-apply').click();
     await dialog.getByText('after.rsbpatch', { exact: true }).waitFor();
-    await pick(button('Before archive', dialog), 'after.rsb');
+    await pick(button('原始归档', dialog), 'after.rsb');
     await dialog.getByText('after.rsb', { exact: true }).waitFor();
     const originalSheet = await dialog.boundingBox();
     const originalFooter = await id('rsb-patch-workflow-footer').boundingBox();
@@ -591,7 +579,7 @@ async function check(engine) {
 
     // Resize with the same error still present. The old background notice
     // would lie underneath the dialog at this height; the new tray keeps it
-    // visible without covering the independently scrolling actions.
+    // visible below the fixed action buttons.
     await page.setViewportSize({ width: 1440, height: 360 });
     await page.waitForFunction(() => {
       const panels = document.querySelectorAll('[data-testid="rsb-patch-workflow"]');
@@ -608,10 +596,15 @@ async function check(engine) {
     assert.equal(shortTray.height, 56);
     assert.ok(shortTray.y >= shortSheet.y && shortTray.y + shortTray.height <= shortSheet.y + shortSheet.height,
       'short-window feedback remains inside the visible dialog');
-    await button('应用并导出', shortDialog).scrollIntoViewIfNeeded();
+    const scrolling = shortDialog.getByTestId('rsb-patch-workflow-scroll');
+    const pinned = await shortDialog.getByTestId('rsb-patch-workflow-footer').boundingBox();
+    assert.ok(await scrolling.evaluate(el => el.scrollHeight > el.clientHeight));
+    await scrolling.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    assert.deepEqual(await shortDialog.getByTestId('rsb-patch-workflow-footer').boundingBox(), pinned);
+
     const shortSubmit = await button('应用并导出', shortDialog).boundingBox();
     assert.ok(shortSubmit.y >= shortSheet.y && shortSubmit.y + shortSubmit.height <= shortTray.y + 1,
-      'the submit action remains scroll-reachable above the fixed status tray');
+      'the submit action stays visible above the status tray');
     if (screenshots) {
       await page.screenshot({ path: resolve(screenshots, `rsb-patch-${engine.name()}-apply-error-short.png`) });
     }
@@ -620,9 +613,9 @@ async function check(engine) {
       const panels = document.querySelectorAll('[data-testid="rsb-patch-workflow"]');
       const notices = document.querySelectorAll('[data-testid="rsb-patch-workflow-status"]');
       return panels.length === 1 && notices.length === 1 && !panels[0].contains(notices[0])
-        && Math.abs(panels[0].getBoundingClientRect().width - 610) <= 1;
+        && Math.abs(panels[0].getBoundingClientRect().width - 648) <= 1;
     });
-    await pick(button('Before archive', dialog), 'before.rsb');
+    await pick(button('原始归档', dialog), 'before.rsb');
     const after = await download(button('应用并导出', dialog), 'after.rsb');
     assert.deepEqual(after, await readFile(fixture('after.rsb')));
     await dialog.waitFor({ state: 'hidden' });
@@ -632,19 +625,19 @@ async function check(engine) {
     await tab('after.rsbpatch').waitFor();
     await drop('saved.rsbpatch', stored);
     await tab('saved.rsbpatch').waitFor();
-    await drawer('创建补丁');
-    await pick(button('Before archive', dialog), 'before.rsb');
-    await pick(button('After archive', dialog), 'after.rsb');
+    await id('lawnforge-quick-new').click();
+    await id('lawnforge-create-patch').click();
+    await pick(button('原始归档', dialog), 'before.rsb');
+    await pick(button('目标归档', dialog), 'after.rsb');
     await button('Raw', dialog).click();
     await button('创建补丁', dialog).click();
     await dialog.waitFor({ state: 'hidden' });
     await status.getByText(/已创建 after.rsbpatch/).waitFor();
-    await handle.click();
-    const raw = await download(button('导出补丁', panel), 'after.rsbpatch');
+    const raw = await download(id('patch-quick-export'), 'after.rsbpatch');
     assert.deepEqual(raw, await readFile(fixture('raw.rsbpatch')));
-    await drawer('应用补丁');
-    assert.equal(await button('Raw', dialog).getAttribute('aria-selected'), 'true');
-    await pick(button('Before archive', dialog), 'before.rsb');
+    await id('patch-quick-apply').click();
+    assert.equal(await button('Raw', dialog).getAttribute('aria-pressed'), 'true');
+    await pick(button('原始归档', dialog), 'before.rsb');
     const normalized = await download(button('应用并导出', dialog), 'after.rsb');
     await dialog.waitFor({ state: 'hidden' });
 
@@ -652,7 +645,7 @@ async function check(engine) {
     await details.waitFor({ state: 'hidden' });
     await table.getByRole('columnheader', { name: 'Delta', exact: true }).waitFor({ state: 'hidden' });
     await record.waitFor();
-    await drawer('应用补丁');
+    await id('patch-quick-apply').click();
     await dialog.waitFor();
     await workflowLayout(page, dialog, { stacked: true });
     assert.equal(await slotOutline(dialog.getByTestId('rsb-patch-workflow-other')), 'solid', 'the open patch is styled as a populated slot');

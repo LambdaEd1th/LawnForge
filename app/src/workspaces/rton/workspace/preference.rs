@@ -82,7 +82,6 @@ mod store {
 #[cfg(not(target_arch = "wasm32"))]
 mod store {
     use crate::preferences::paths::ConfigPaths;
-    use std::path::PathBuf;
 
     use super::Field;
 
@@ -101,21 +100,7 @@ mod store {
     }
 
     fn for_host(field: Field) -> ConfigPaths {
-        let roots = ConfigPaths::for_host(|| {
-            legacy_root(std::env::consts::OS, |key| {
-                std::env::var_os(key).map(PathBuf::from)
-            })
-        });
-        paths(roots, field)
-    }
-
-    // RTON used its own plain-text config files in Dioxus native builds.
-    fn legacy_root(os: &str, env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
-        match os {
-            "macos" => env("HOME").map(|home| home.join("Library").join("Application Support")),
-            "windows" => env("APPDATA"),
-            _ => env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|home| home.join(".config"))),
-        }
+        paths(ConfigPaths::for_rton(), field)
     }
 
     pub(super) fn read<T>(field: Field, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
@@ -129,32 +114,9 @@ mod store {
     #[cfg(test)]
     mod tests {
         use super::super::{WorkerEditorMode, parse_mode, parse_wrap};
-        use super::{ConfigPaths, Field, PathBuf, legacy_root, paths};
+        use super::{ConfigPaths, Field, paths};
         use std::fs;
-
-        #[test]
-        fn legacy_paths_match_native_hosts() {
-            let home = PathBuf::from("example-home");
-            let roaming = PathBuf::from("example-roaming");
-            let xdg = PathBuf::from("example-xdg");
-            let env = |key: &str| match key {
-                "HOME" => Some(home.clone()),
-                "APPDATA" => Some(roaming.clone()),
-                "XDG_CONFIG_HOME" => Some(xdg.clone()),
-                _ => None,
-            };
-            assert_eq!(
-                legacy_root("macos", env),
-                Some(home.join("Library").join("Application Support"))
-            );
-            assert_eq!(legacy_root("windows", env), Some(roaming.clone()));
-            assert_eq!(legacy_root("linux", env), Some(xdg));
-            assert_eq!(
-                legacy_root("linux", |key| (key == "HOME").then(|| home.clone())),
-                Some(home.join(".config"))
-            );
-            assert_eq!(legacy_root("windows", |_| None), None);
-        }
+        use std::path::PathBuf;
 
         #[test]
         fn reads_legacy_fields_independently_and_only_writes_current() {

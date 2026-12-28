@@ -1,18 +1,19 @@
-use nsh_base::{SelectItem, SelectValue};
-use nsh_core::prelude::*;
+use crate::ui::sections::Sections;
+use nsh_base::{EditorApi, EditorPosition, EditorSelection, SelectItem, SelectValue};
+use nsh_core::{element::ImageSrc, prelude::*};
 use particle_codec::{ParticlesEmitter, trail::Trail};
 use particle_tool::model::{self, ParticleDocument, TrackSummary};
 
 use crate::{
-    animation_page::{self as surface, CODE, DOWNLOAD, FORMAT, IMAGE, PLUS, TRASH, VERSIONS},
+    animation_page::{self as surface, CODE, DOWNLOAD, PLUS, TRASH, VERSIONS},
     animation_workspace::{Model, Selection, Tab, Workspace},
     file_io::Tone,
     ui::workspace as ui,
     ui::{
-        Palette, button, card, icon, label,
+        Palette, button, icon, label,
         list::live_rows,
-        mix,
         select::{SelectAppearance, select_control, select_trigger},
+        studio,
     },
 };
 
@@ -57,13 +58,7 @@ impl Model for ParticleDocument {
     }
 }
 
-pub(super) fn page(
-    state: ParticleWorkspace,
-    shown: Memo<bool>,
-    width: Memo<f32>,
-    viewport: Memo<f32>,
-    height: Memo<f32>,
-) -> View {
+pub(super) fn page(state: ParticleWorkspace, shown: Memo<bool>, width: Memo<f32>) -> View {
     surface::page_in_frame(
         state,
         shown,
@@ -74,281 +69,227 @@ pub(super) fn page(
             status_id: "particle-status",
             discard_id: "particle-discard",
             empty,
-            loaded: move |state, tab, _| loaded(state, tab, viewport, height),
+            loaded: move |state, tab, sections| loaded(state, tab, width, sections),
         },
     )
 }
 
-fn empty(state: ParticleWorkspace, palette: Palette) -> View {
-    let blocked = move || state.io.busy.get();
-    let title_size = move || (window().width.0 * 0.03).clamp(20.0, 30.0);
-    ui::centered_landing(view().p(px(34.0))
-                .child(orbits(palette))
-                .child(surface::particle_eyebrow(palette, "PARTICLE WORKSPACE"))
-                .child(label("编辑 PopCap Particle 与 Trail", 20.0, 600, palette.ink).text_center()
-                    .test_id("particle-hero-title")
-                    .mt(px(8.0)).mb(px(8.0))
-                    .text_size(move || px(title_size()))
-                    .line_height(move || px((title_size() * 1.4).round()))
-                    .letter_spacing(move || px(-0.04 * title_size())))
-                .child(label("打开 compiled 或 XML，检查发射器和轨道，在源视图中编辑全部属性，再导出目标平台格式。", 11.0, 400, palette.muted)
-                    .line_height(px(19.25)).text_center().max_w(px(580.0)))
-                .child(view().test_id("particle-hero-actions").flex_row().flex_wrap().justify_center()
-                    .gap(px(8.0)).mt(px(22.0)).mb(px(13.0))
-                    .child(surface::particle_action(palette, "选择文件", Some(ui::OPEN_FOLDER), || true, move || state.choose())
-                        .disabled(blocked).test_id("particle-open"))
-                    .child(surface::particle_action(palette, "新建 Particle", None, || false, move || {
-                        state.new_document("untitled.particle.xml", ParticleDocument::blank_particle(), "已新建 Particle。");
-                    }).disabled(blocked).test_id("particle-new"))
-                    .child(surface::particle_action(palette, "新建 Trail", None, || false, move || {
-                        state.new_document("untitled.trail.xml", ParticleDocument::blank_trail(), "已新建 Trail。");
-                    }).disabled(blocked).test_id("trail-new")))
-                .child(label("支持 PC、32/64 位移动端 compiled，以及 Particle/Trail XML", 9.0, 400, palette.faint)
-                    .line_height(px(13.0)).text_center()),
-        )
-}
-
-fn orbits(palette: Palette) -> View {
-    let orbit = |angle, y| {
-        view()
-            .absolute()
-            .inset(px(14.0))
-            .rounded_full()
-            .border_1()
-            .border_color(rgb(mix(palette.border, palette.accent, 36)))
-            .rotate(deg(angle))
-            .scale_y(y)
-    };
-    let dot = |size, x, y| {
-        view()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .size(px(size))
-            .rounded_full()
-            .bg(rgb(palette.accent_text))
-    };
-    view()
-        .test_id("particle-orbits")
-        .size(px(112.0))
-        .flex_shrink_0()
-        .mb(px(22.0))
-        .relative()
-        .accessibility_elements_hidden(true)
-        .pointer_events(PointerEvents::None)
-        .child(orbit(28.0, 0.5))
-        .child(orbit(-34.0, 0.52))
-        .child(
-            view()
-                .absolute()
-                .left(px(43.0))
-                .top(px(43.0))
-                .size(px(26.0))
-                .rounded_full()
-                .bg(rgb(palette.accent))
-                .shadow([BoxShadow {
-                    blur: px(28.0),
-                    color: rgb(palette.accent).alpha(0.52).into(),
-                    ..Default::default()
-                }]),
-        )
-        .child(dot(8.0, 28.0, 23.0))
-        .child(dot(6.0, 88.0, 71.0))
-        .child(dot(5.0, 37.0, 92.0))
-}
-
-fn doc_rows(viewport: f32) -> &'static str {
-    if viewport <= 620.0 {
-        "96px 112px 550px minmax(300px, 1fr)"
-    } else if viewport <= 900.0 {
-        "44px 112px 550px minmax(300px, 1fr)"
-    } else {
-        "44px 52px minmax(190px, 0.9fr) minmax(240px, 1.15fr)"
+impl ParticleWorkspace {
+    pub(crate) fn blank(self, trail: bool) {
+        if trail {
+            self.new_document(
+                "untitled.trail.xml",
+                ParticleDocument::blank_trail(),
+                "已新建 Trail。",
+            );
+        } else {
+            self.new_document(
+                "untitled.particle.xml",
+                ParticleDocument::blank_particle(),
+                "已新建 Particle。",
+            );
+        }
     }
 }
 
-fn doc_height(width: f32, height: f32) -> f32 {
-    let reserved = if width <= 720.0 { 159.0 } else { 170.0 };
-    // When the legacy minimum tracks no longer fit, keep each editor and
-    // panel at its minimum and scroll the workspace rather than crushing rows.
-    let minimum = if width <= 620.0 {
-        1110.0
-    } else if width <= 900.0 {
-        1066.0
-    } else {
-        586.0
-    };
-    (height - reserved).max(minimum)
+fn empty(state: ParticleWorkspace, palette: Palette) -> View {
+    use crate::ui::launch::{self, AppRoute};
+    let busy = move || state.io.busy.get();
+    let open = launch::action(
+        palette,
+        "选择文件",
+        Some(ui::OPEN_FOLDER),
+        true,
+        move || state.choose(),
+    )
+    .disabled(busy)
+    .test_id("particle-open");
+    let particle = launch::action(palette, "新建 Particle", None, false, move || {
+        state.blank(false);
+    })
+    .disabled(busy)
+    .test_id("particle-new");
+    let trail = launch::action(palette, "新建 Trail", None, false, move || {
+        state.blank(true);
+    })
+    .disabled(busy)
+    .test_id("trail-new");
+    let caption =
+        "打开 compiled 或 XML，检查发射器和轨道，在源视图中编辑全部属性，再导出目标平台格式。";
+    let actions = launch::actions()
+        .test_id("particle-hero-actions")
+        .child(open)
+        .child(particle)
+        .child(trail);
+    launch::landing(
+        palette,
+        AppRoute::Particle,
+        "particle-hero-mark",
+        view()
+            .child(
+                launch::title(palette, "编辑 PopCap Particle 与 Trail")
+                    .test_id("particle-hero-title"),
+            )
+            .child(launch::description(palette, caption))
+            .child(actions)
+            .child(launch::note(
+                palette,
+                "支持 PC、32/64 位移动端 compiled，以及 Particle/Trail XML",
+            )),
+    )
 }
 
 fn loaded(
     state: ParticleWorkspace,
     tab: DocumentTab,
-    viewport: Memo<f32>,
-    height: Memo<f32>,
+    width: Memo<f32>,
+    sections: Sections,
 ) -> View {
-    let compact = computed(move || viewport.get() <= 620.0);
-    let stacked = computed(move || viewport.get() <= 900.0);
-    let is_trail = computed(move || {
+    let height = signal(0.0);
+    let trail = computed(move || {
         tab.doc
-            .with(|model| matches!(model.as_ref(), ParticleDocument::Trail(_)))
+            .with(|doc| matches!(doc.as_ref(), ParticleDocument::Trail(_)))
     });
-    view().flex_1().min_h(px(0.0)).child(
-        scroll().flex_1().min_h(px(0.0)).w_full().child(
-            view()
-                .test_id("particle-document")
-                .grid()
-                .grid_template_columns("minmax(0px, 1fr)")
-                .grid_template_rows(move || SharedString::from(doc_rows(viewport.get())))
+    let split = computed(move || width.get() >= 955.0 && sections.all());
+    let vertical = computed(move || split.get() || width.get() < 650.0);
+    let compact = computed(move || width.get() < 650.0);
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .gap(px(9.0))
+        .child(
+            scroll()
+                .flex_1()
                 .min_w(px(0.0))
+                .min_h(px(0.0))
                 .w_full()
-                .h(move || px(doc_height(viewport.get(), height.get())))
-                .gap(px(10.0))
-                .p(move || px(if compact.get() { 11.0 } else { 15.0 }))
+                .on_layout(move |b: &Bounds<Points>| height.set(b.size.height.0))
                 .child(dynamic(move || {
-                    header(state, tab, Palette::current(), compact.get())
+                    header(state, tab, Palette::current()).mb(px(9.0))
                 }))
-                .child(dynamic(move || {
-                    let palette = Palette::current();
-                    let doc = tab.doc.get();
-                    let stats = model::document_summary(&doc);
-                    metrics(
-                        palette,
-                        stacked.get(),
-                        [
-                            (stats.primary_label, stats.primary_value, EMITTER),
-                            ("轨道节点", stats.track_nodes.to_string(), CURVE),
-                            ("图像引用", stats.images.to_string(), IMAGE),
-                            ("输出布局", stats.format_label, FORMAT),
-                        ],
-                    )
-                }))
-                .child(dynamic(move || {
-                    let palette = Palette::current();
-                    let trail = is_trail.get();
-                    let grid = view()
-                        .test_id("particle-main-grid")
+                .child(
+                    view()
+                        .test_id("particle-document")
+                        .w_full()
                         .grid()
-                        .min_h(px(0.0))
-                        .min_w(px(0.0))
-                        .gap(px(10.0))
+                        .gap(px(9.0))
                         .grid_template_columns(move || {
-                            SharedString::from(if stacked.get() {
-                                "minmax(0px, 1fr)"
-                            } else if trail {
-                                "minmax(270px, 0.46fr) minmax(0px, 1fr)"
+                            SharedString::from(if split.get() {
+                                "minmax(395px,0.88fr) minmax(0px,1.12fr)"
                             } else {
-                                "minmax(220px, 0.36fr) minmax(0px, 1fr)"
+                                "minmax(0px,1fr)"
                             })
                         })
                         .grid_template_rows(move || {
-                            SharedString::from(if stacked.get() {
-                                "260px 280px"
-                            } else {
-                                "minmax(0px, 1fr)"
-                            })
-                        });
-                    if trail {
-                        grid.child(dynamic(move || {
-                            tab.doc.with(|model| match model.as_ref() {
-                                ParticleDocument::Trail(trail) => {
-                                    Some(trail_overview(trail, palette))
+                            SharedString::from(if sections.all() && !split.get() {
+                                if vertical.get() {
+                                    "710px minmax(470px,1fr)"
+                                } else {
+                                    "425px minmax(470px,1fr)"
                                 }
-                                _ => None,
+                            } else {
+                                "minmax(0px,1fr)"
                             })
-                        }))
+                        })
+                        .h(move || {
+                            px((height.get()
+                                - if window().width.0 <= 720.0 {
+                                    131.0
+                                } else {
+                                    79.0
+                                })
+                            .max(if sections.secondary() {
+                                400.0
+                            } else if sections.all() && !split.get() {
+                                if vertical.get() { 1189.0 } else { 904.0 }
+                            } else if vertical.get() {
+                                if compact.get() { 710.0 } else { 625.0 }
+                            } else {
+                                405.0
+                            }))
+                        })
                         .child(dynamic(move || {
-                            tab.doc.with(|model| match model.as_ref() {
-                                ParticleDocument::Trail(trail) => Some(curves(palette, trail)),
-                                _ => None,
-                            })
+                            let p = Palette::current();
+                            let grid = view()
+                                .test_id("particle-main-grid")
+                                .grid()
+                                .gap(px(9.0))
+                                .min_w(px(0.0))
+                                .min_h(px(0.0))
+                                .style_when(move || sections.secondary(), |s| s.hidden())
+                                .grid_template_columns(move || {
+                                    SharedString::from(if vertical.get() {
+                                        "minmax(0px,1fr)"
+                                    } else {
+                                        "minmax(230px,0.65fr) minmax(0px,1.35fr)"
+                                    })
+                                })
+                                .grid_template_rows(move || {
+                                    SharedString::from(if vertical.get() {
+                                        "minmax(255px,0.88fr) minmax(340px,1.12fr)"
+                                    } else {
+                                        "minmax(0px,1fr)"
+                                    })
+                                });
+                            if trail.get() {
+                                grid.child(dynamic(move || {
+                                    tab.doc.with(|doc| match doc.as_ref() {
+                                        ParticleDocument::Trail(t) => Some(trail_overview(t, p)),
+                                        _ => None,
+                                    })
+                                }))
+                                .child(dynamic(move || {
+                                    tab.doc.with(|doc| match doc.as_ref() {
+                                        ParticleDocument::Trail(t) => {
+                                            Some(curves(p, tab, sections, t))
+                                        }
+                                        _ => None,
+                                    })
+                                }))
+                            } else {
+                                grid.child(emitter_list(state, tab, p))
+                                    .child(emitter_inspector(tab, sections, p, compact))
+                            }
                         }))
-                    } else {
-                        // Changing only the compiled output layout must not
-                        // replace either of the user's scrolled panes.
-                        grid.child(emitter_list(state, tab, palette))
-                            .child(emitter_inspector(tab, palette, compact))
-                    }
-                }))
-                .child(surface::source(
-                    state,
-                    tab,
-                    compact,
-                    surface::Source {
-                        id: "particle-source",
-                        label: "Particle XML 编辑器",
-                        language: "xml",
-                        title: "XML 源视图",
-                        hint: "可编辑全部发射器、字段、轨道和曲线属性",
-                        apply: "应用并校验",
-                        revert: false,
-                    },
-                )),
-        ),
-    )
-}
-
-fn header(state: ParticleWorkspace, tab: DocumentTab, palette: Palette, narrow: bool) -> View {
-    let doc = tab.doc.get();
-    let name = tab.name.with(|name| name.to_string());
-    let origin = if tab.source_size == 0 {
-        "新建文档".into()
-    } else {
-        format!("源文件 {}", ui::units(tab.source_size as u64))
-    };
-    let blocked = move || state.blocked(tab);
-    view()
-        .test_id("particle-header")
-        .px(px(2.0))
-        .pt(px(2.0))
-        .gap(px(18.0))
-        .min_w(px(0.0))
-        .when(!narrow, |v| v.flex_row().items_center().justify_between())
-        .child(
-            view()
-                .flex_row()
-                .min_w(px(0.0))
-                .items_center()
-                .gap(px(12.0))
-                .when(!narrow, |v| v.flex_1())
-                .child(
-                    card(palette, 14.0)
-                        .test_id("particle-kind-badge")
-                        .h(px(42.0))
-                        .min_w(px(42.0))
-                        .px(px(8.0))
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .bg(rgb(palette.accent_soft))
-                        .border_color(rgb(mix(palette.border, palette.accent, 35)))
                         .child(
-                            label(doc.kind_label(), 7.0, 900, palette.accent_text)
-                                .letter_spacing(px(0.35)),
-                        ),
-                )
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap(px(4.0))
-                        .child(
-                            label(name, 15.0, 600, palette.ink)
-                                .test_id("particle-document-title")
-                                .line_height(px(18.0))
-                                .number_of_lines(1),
-                        )
-                        .child(
-                            label(
-                                format!("{origin} · {}", model::document_summary(&doc).subtitle),
-                                9.0,
-                                400,
-                                palette.muted,
+                            surface::source(
+                                state,
+                                tab,
+                                surface::Source {
+                                    id: "particle-source",
+                                    label: "Particle XML 编辑器",
+                                    language: "xml",
+                                    title: "XML 源视图",
+                                    hint: "可编辑全部发射器、字段、轨道和曲线属性",
+                                    apply: "应用并校验",
+                                },
                             )
-                            .line_height(px(11.0))
-                            .number_of_lines(1),
+                            .style_when(move || sections.primary(), |s| s.hidden()),
                         ),
                 ),
+        )
+}
+
+fn header(state: ParticleWorkspace, tab: DocumentTab, p: Palette) -> View {
+    let stats = tab.doc.with(|doc| model::document_summary(doc));
+    let subtitle = format!(
+        "{} · {} · {} 个节点 · {} 个图像引用",
+        stats.format_label, stats.subtitle, stats.track_nodes, stats.images
+    );
+    let blocked = move || state.blocked(tab);
+    let narrow = window().width.0 <= 720.0;
+    studio::bar(p)
+        .test_id("particle-header")
+        .child(
+            studio::identity(
+                p,
+                crate::navigation::AppRoute::Particle,
+                "particle-document-title",
+                tab.name.with(|n| n.to_string()),
+                subtitle,
+            )
+            .when(!narrow, |v| v.flex_1()),
         )
         .child(
             view()
@@ -357,25 +298,15 @@ fn header(state: ParticleWorkspace, tab: DocumentTab, palette: Palette, narrow: 
                 .gap(px(7.0))
                 .flex_shrink_0()
                 .child(
-                    surface::particle_action(
-                        palette,
-                        "XML",
-                        Some(CODE),
-                        || false,
-                        move || state.export(tab, false),
-                    )
-                    .disabled(blocked)
-                    .when(narrow, |v| v.flex_1())
-                    .test_id("particle-export-xml"),
+                    studio::action(p, "XML", CODE, false, move || state.export(tab, false))
+                        .disabled(blocked)
+                        .when(narrow, |v| v.flex_1())
+                        .test_id("particle-export-xml"),
                 )
                 .child(
-                    surface::particle_action(
-                        palette,
-                        "Compiled",
-                        Some(DOWNLOAD),
-                        || true,
-                        move || state.export(tab, true),
-                    )
+                    studio::action(p, "Compiled", DOWNLOAD, true, move || {
+                        state.export(tab, true)
+                    })
                     .disabled(blocked)
                     .when(narrow, |v| v.flex_1())
                     .test_id("particle-export-compiled"),
@@ -383,93 +314,8 @@ fn header(state: ParticleWorkspace, tab: DocumentTab, palette: Palette, narrow: 
         )
 }
 
-fn metrics(
-    palette: Palette,
-    stacked: bool,
-    values: [(&'static str, String, &'static str); 4],
-) -> View {
-    view()
-        .test_id("particle-metrics")
-        .grid()
-        .grid_cols(if stacked { 2 } else { 4 })
-        .gap(px(8.0))
-        .children(values.into_iter().map(|(title, value, path)| {
-            card(palette, 13.0)
-                .test_id("particle-metric")
-                .bg(rgb(palette.strong_surface()).alpha(0.68))
-                .h(px(52.0))
-                .px(px(12.0))
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .child(particle_glyph(palette, path, 15.0))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap(px(3.0))
-                        .child(label(title, 8.0, 400, palette.faint).number_of_lines(1))
-                        .child(label(value, 11.0, 700, palette.ink).number_of_lines(1)),
-                )
-        }))
-}
-
-fn particle_glyph(palette: Palette, path: &str, size: f32) -> View {
-    view()
-        .size(px(30.0))
-        .rounded(px(10.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .bg(rgb(palette.accent_soft))
-        .child(icon(path, palette.accent_text, size))
-}
-
-fn panel(palette: Palette) -> View {
-    surface::panel(palette, 15.0)
-        .bg(rgb(palette.strong_surface()).alpha(0.68))
-        .p(px(13.0))
-}
-
-fn panel_heading(
-    palette: Palette,
-    eyebrow: &'static str,
-    title: impl Into<SharedString>,
-    path: &str,
-) -> View {
-    view()
-        .test_id("particle-panel-heading")
-        .h(px(36.0))
-        .flex_shrink_0()
-        .min_w(px(0.0))
-        .flex_row()
-        .items_center()
-        .gap(px(12.0))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap(px(3.0))
-                .child(surface::particle_eyebrow(palette, eyebrow))
-                .child(label(title, 12.0, 600, palette.ink).number_of_lines(1)),
-        )
-        .child(particle_glyph(palette, path, 17.0))
-}
-
-fn list_action(
-    palette: Palette,
-    title: &'static str,
-    path: &'static str,
-    press: impl Fn() + 'static,
-) -> View {
-    button(title, press)
-        .focusable(true)
-        .size(px(26.0))
-        .rounded(px(8.0))
-        .flex_shrink_0()
-        .hover(move |s| s.bg(rgb(palette.accent_soft)))
-        .disabled_style(|style| style.opacity(0.35))
-        .child(icon(path, palette.muted, 14.0))
+fn panel(p: Palette) -> View {
+    studio::surface(p).overflow_hidden().p(px(14.0))
 }
 
 fn emitter_list(state: ParticleWorkspace, tab: DocumentTab, palette: Palette) -> View {
@@ -488,27 +334,25 @@ fn emitter_list(state: ParticleWorkspace, tab: DocumentTab, palette: Palette) ->
     });
     panel(palette)
         .test_id("particle-emitters")
-        .child(panel_heading(palette, "STRUCTURE", "发射器", EMITTER))
         .child(
             view()
                 .test_id("particle-emitter-tools")
-                .mt(px(12.0))
-                .h(px(26.0))
+                .h(px(36.0))
                 .flex_shrink_0()
                 .flex_row()
                 .justify_between()
                 .items_center()
                 .gap(px(6.0))
                 .child(dynamic(move || {
-                    label(format!("{} items", count.get()), 8.0, 800, palette.faint)
-                        .letter_spacing(px(0.64))
+                    studio::heading(palette, EMITTER, "发射器")
+                        .child(studio::badge(palette, count.get().to_string()))
                 }))
                 .child(
                     view()
                         .flex_row()
                         .gap(px(4.0))
                         .child(
-                            list_action(palette, "添加空发射器", PLUS, move || {
+                            studio::icon_action(palette, "添加空发射器", PLUS, move || {
                                 if state.edit(tab, true, true, |doc, selected| {
                                     let ParticleDocument::Particle { particles, .. } = doc else {
                                         return false;
@@ -526,20 +370,26 @@ fn emitter_list(state: ParticleWorkspace, tab: DocumentTab, palette: Palette) ->
                             .disabled(blocked),
                         )
                         .child(
-                            list_action(palette, "删除当前发射器", TRASH, move || {
-                                if state.edit(tab, true, true, |doc, selected| {
-                                    let ParticleDocument::Particle { particles, .. } = doc else {
-                                        return false;
-                                    };
-                                    if selected.main >= particles.emitters.len() {
-                                        return false;
+                            studio::icon_action(
+                                palette,
+                                "删除当前发射器",
+                                TRASH,
+                                move || {
+                                    if state.edit(tab, true, true, |doc, selected| {
+                                        let ParticleDocument::Particle { particles, .. } = doc
+                                        else {
+                                            return false;
+                                        };
+                                        if selected.main >= particles.emitters.len() {
+                                            return false;
+                                        }
+                                        particles.emitters.remove(selected.main);
+                                        true
+                                    }) {
+                                        state.io.notice("已删除发射器。", Tone::Warning);
                                     }
-                                    particles.emitters.remove(selected.main);
-                                    true
-                                }) {
-                                    state.io.notice("已删除发射器。", Tone::Warning);
-                                }
-                            })
+                                },
+                            )
                             .disabled(move || blocked() || count.get() == 0),
                         ),
                 ),
@@ -551,7 +401,7 @@ fn emitter_list(state: ParticleWorkspace, tab: DocumentTab, palette: Palette) ->
         .child(when(
             move || count.get() > 0,
             move || {
-                live_rows(count, 43.0, move |index| {
+                live_rows(count, 56.0, move |index| {
                     tab.form_epoch.get();
                     let row = tab.doc.with_untracked(|doc| match doc.as_ref() {
                         ParticleDocument::Particle { particles, .. } => {
@@ -592,16 +442,16 @@ fn emitter_list(state: ParticleWorkspace, tab: DocumentTab, palette: Palette) ->
                         .hover(move |s| s.bg(rgb(palette.accent_soft)))
                         .child(
                             view()
-                                .size(px(25.0))
+                                .size(px(32.0))
                                 .rounded(px(8.0))
                                 .flex_shrink_0()
                                 .items_center()
                                 .justify_center()
-                                .bg(rgb(palette.accent_soft).alpha(0.75))
+                                .bg(rgb(palette.accent_soft))
                                 .child(label(
                                     format!("{}", index + 1),
-                                    8.0,
-                                    850,
+                                    12.0,
+                                    630,
                                     palette.accent_text,
                                 )),
                         )
@@ -610,12 +460,12 @@ fn emitter_list(state: ParticleWorkspace, tab: DocumentTab, palette: Palette) ->
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .gap(px(3.0))
-                                .child(label(name, 9.0, 700, palette.ink).number_of_lines(1))
-                                .child(label(image, 8.0, 400, palette.faint).number_of_lines(1)),
+                                .child(label(name, 13.0, 630, palette.ink).number_of_lines(1))
+                                .child(label(image, 12.0, 430, palette.muted).number_of_lines(1)),
                         )
                         .child(label(
                             tracks.to_string(),
-                            8.0,
+                            11.0,
                             400,
                             palette.faint,
                         )),
@@ -631,7 +481,7 @@ fn emitter_list(state: ParticleWorkspace, tab: DocumentTab, palette: Palette) ->
                 .test_id("particle-version")
                 .gap(px(6.0))
                 .flex_shrink_0()
-                .child(label("Compiled 输出布局", 8.0, 750, palette.muted).line_height(px(11.0)))
+                .child(label("Compiled 输出布局", 11.0, 650, palette.muted).line_height(px(14.0)))
                 .child(
                     select_control(palette)
                         .accessibility_label("Compiled 输出布局")
@@ -669,7 +519,12 @@ fn emitter_list(state: ParticleWorkspace, tab: DocumentTab, palette: Palette) ->
         )
 }
 
-fn emitter_inspector(tab: DocumentTab, palette: Palette, narrow: Memo<bool>) -> View {
+fn emitter_inspector(
+    tab: DocumentTab,
+    sections: Sections,
+    palette: Palette,
+    narrow: Memo<bool>,
+) -> View {
     let selected = computed(move || tab.selection.with(|selection| selection.main));
     panel(palette)
         .test_id("particle-inspector")
@@ -690,7 +545,7 @@ fn emitter_inspector(tab: DocumentTab, palette: Palette, narrow: Memo<bool>) -> 
                     .child(ui::badge(palette, EMITTER, 35.0))
                     .child(label("选择或添加发射器", 13.0, 690, palette.ink))
                     .child(label(
-                        "完整属性可在下方 XML 源视图中编辑。",
+                        "完整属性可在 XML 源视图中编辑。",
                         11.0,
                         530,
                         palette.muted,
@@ -700,11 +555,10 @@ fn emitter_inspector(tab: DocumentTab, palette: Palette, narrow: Memo<bool>) -> 
             view()
                 .flex_1()
                 .min_h(px(0.0))
-                .child(panel_heading(
+                .child(studio::heading(
                     palette,
-                    "EMITTER",
-                    model::emitter_name(emitter, index),
                     SPARK,
+                    model::emitter_name(emitter, index),
                 ))
                 .child(properties(
                     palette,
@@ -744,31 +598,33 @@ fn emitter_inspector(tab: DocumentTab, palette: Palette, narrow: Memo<bool>) -> 
                         .mt(px(13.0))
                         .mb(px(6.0))
                         .mx(px(1.0))
-                        .h(px(10.0))
+                        .h(px(30.0))
                         .flex_shrink_0()
                         .flex_row()
                         .justify_between()
                         .items_center()
-                        .child(
-                            label("ACTIVE TRACKS", 8.0, 800, palette.faint)
-                                .line_height(px(10.0))
-                                .letter_spacing(px(0.64)),
-                        )
-                        .child(label(
-                            tracks.len().to_string(),
-                            8.0,
-                            800,
-                            palette.accent_text,
-                        )),
+                        .child(studio::heading(
+                            palette,
+                            CURVE,
+                            nsh_core::t!("studio-active-tracks"),
+                        ))
+                        .child(studio::badge(palette, tracks.len().to_string())),
                 )
-                .child(track_list(palette, tracks, "该发射器没有轨道节点"))
+                .child(track_list(
+                    palette,
+                    tab,
+                    sections,
+                    Some(index),
+                    tracks,
+                    "该发射器没有轨道节点",
+                ))
         }))
 }
 
 fn trail_overview(trail: &Trail, palette: Palette) -> View {
     panel(palette)
         .test_id("trail-properties")
-        .child(panel_heading(palette, "TRAIL", "轨迹属性", CURVE))
+        .child(studio::heading(palette, CURVE, "轨迹属性"))
         .child(properties(
             palette,
             2,
@@ -785,7 +641,7 @@ fn trail_overview(trail: &Trail, palette: Palette) -> View {
         .child(
             label(
                 "Trail compiled 使用固定布局；在 XML 中修改属性并应用后即可重新编码。",
-                9.0,
+                11.0,
                 400,
                 palette.muted,
             )
@@ -794,13 +650,16 @@ fn trail_overview(trail: &Trail, palette: Palette) -> View {
         )
 }
 
-fn curves(palette: Palette, trail: &Trail) -> View {
+fn curves(palette: Palette, tab: DocumentTab, sections: Sections, trail: &Trail) -> View {
     panel(palette)
         .test_id("trail-curves")
-        .child(panel_heading(palette, "CURVES", "轨迹曲线", CURVE))
+        .child(studio::heading(palette, CURVE, "轨迹曲线"))
         .child(
             track_list(
                 palette,
+                tab,
+                sections,
+                None,
                 model::trail_tracks(trail),
                 "当前 Trail 没有曲线节点",
             )
@@ -825,27 +684,34 @@ fn properties<const N: usize>(
                 .test_id("particle-property")
                 .rounded(px(10.0))
                 .min_w(px(0.0))
-                .h(px(41.0))
-                .bg(rgb(palette.strong_surface()).alpha(0.78))
+                .h(px(50.0))
+                .bg(rgb(palette.control))
                 .px(px(9.0))
                 .py(px(8.0))
                 .gap(px(4.0))
                 .child(
-                    label(name, 8.0, 400, palette.faint)
-                        .line_height(px(10.0))
+                    label(name, 11.0, 480, palette.muted)
+                        .line_height(px(14.0))
                         .number_of_lines(1),
                 )
                 .child(
-                    label(value, 9.0, 730, palette.ink)
-                        .line_height(px(11.0))
+                    label(value, 13.0, 600, palette.ink)
+                        .line_height(px(14.0))
                         .number_of_lines(1),
                 )
         }))
 }
 
-fn track_list(palette: Palette, tracks: Vec<TrackSummary>, missing: &'static str) -> View {
+fn track_list(
+    p: Palette,
+    tab: DocumentTab,
+    sections: Sections,
+    emitter: Option<usize>,
+    tracks: Vec<TrackSummary<'_>>,
+    missing: &'static str,
+) -> View {
     if tracks.is_empty() {
-        return empty_list(palette, missing);
+        return empty_list(p, missing);
     }
     view().flex_1().min_h(px(0.0)).child(
         scroll()
@@ -853,47 +719,129 @@ fn track_list(palette: Palette, tracks: Vec<TrackSummary>, missing: &'static str
             .flex_1()
             .min_h(px(0.0))
             .w_full()
-            .child(view().children(tracks.into_iter().map(|track| {
+            .child(
                 view()
-                    .test_id("particle-track")
-                    .h(px(41.0))
-                    .min_w(px(0.0))
-                    .px(px(9.0))
-                    .border_b_1()
-                    .border_color(rgb(palette.border).alpha(0.65))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .gap(px(3.0))
-                            .child(label(track.name, 9.0, 700, palette.ink).number_of_lines(1))
-                            .child(
-                                label(track.preview, 8.0, 400, palette.faint)
-                                    .font_family("ui-monospace, SFMono-Regular, Menlo, monospace")
-                                    .number_of_lines(1),
-                            ),
-                    )
-                    .child(
-                        view()
-                            .min_w(px(24.0))
-                            .h(px(18.0))
-                            .px(px(6.0))
-                            .rounded_full()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(palette.accent_soft))
-                            .child(label(
-                                track.nodes.to_string(),
-                                8.0,
-                                800,
-                                palette.accent_text,
-                            )),
-                    )
-            }))),
+                    .gap(px(4.0))
+                    .children(tracks.into_iter().map(|track| {
+                        let name = track.name;
+                        button(name, move || {
+                            let source = tab.draft.get_untracked();
+                            let Some(range) = track_range(&source, emitter, name) else {
+                                return;
+                            };
+                            if sections.primary() || untracked(window).width.0 < 955.0 {
+                                sections.show_source();
+                            }
+                            after_answer(move || {
+                                if let Some(api) = tab.editor.api::<EditorApi>() {
+                                    api.focus();
+                                    api.set_selections(vec![range]);
+                                    api.reveal_position(range.head, true);
+                                }
+                            });
+                        })
+                        .test_id("particle-track")
+                        .focusable(true)
+                        .disabled(move || tab.draft_changed())
+                        .tooltip(crate::ui::tooltip(nsh_core::t!("studio-edit-xml")))
+                        .h(px(62.0))
+                        .min_w(px(0.0))
+                        .px(px(10.0))
+                        .gap(px(9.0))
+                        .rounded(px(14.0))
+                        .bg(rgb(p.control))
+                        .hover(move |s| s.bg(rgb(p.accent_soft)))
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .gap(px(4.0))
+                                .child(label(name, 13.0, 620, p.ink).truncate())
+                                .child(
+                                    label(track.preview.clone(), 12.0, 460, p.muted)
+                                        .font_family(
+                                            "ui-monospace, SFMono-Regular, Menlo, monospace",
+                                        )
+                                        .truncate(),
+                                ),
+                        )
+                        .child(node_plot(p, &track))
+                        .child(studio::badge(p, track.nodes.to_string()))
+                        .child(icon(CODE, p.accent_text, 17.0))
+                    })),
+            ),
     )
+}
+
+/// A marker is a decoded node at its real time and value. A vertical line
+/// denotes a value range. No linear interpolation is assumed between nodes.
+fn node_plot(p: Palette, track: &TrackSummary<'_>) -> Option<Svg> {
+    use std::fmt::Write;
+    if track.nodes < 2 {
+        return None;
+    }
+    let points = track.points.iter().filter_map(|point| {
+        let low = point.low_value.unwrap_or(0.0);
+        let high = point.high_value.unwrap_or(0.0);
+        (point.time.is_finite() && low.is_finite() && high.is_finite()).then_some((
+            point.time as f64,
+            low as f64,
+            high as f64,
+        ))
+    });
+    let (min, max) = points.clone().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(min, max), (_, a, b)| (min.min(a).min(b), max.max(a).max(b)),
+    );
+    if min > max {
+        return None;
+    }
+    let y = |v: f64| {
+        if min == max {
+            18.0
+        } else {
+            31.0 - 26.0 * (v - min) / (max - min)
+        }
+    };
+    let mut path = String::new();
+    for (time, low, high) in points.step_by(track.nodes.div_ceil(64)) {
+        let x = 4.0 + 76.0 * time.clamp(0.0, 1.0);
+        let _ = write!(path, "M{x:.2} {:.2}V{:.2}", y(low) + 0.1, y(high));
+    }
+    let image = ImageSrc::svg_markup(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 84 36"><path d="M3 34h78" stroke="currentColor" opacity=".3"/><path d="{path}" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>"#
+    ));
+    Some(
+        svg(image)
+            .test_id("particle-node-plot")
+            .text_color(rgb(p.accent_text))
+            .w(px(84.0))
+            .h(px(36.0))
+            .flex_shrink_0(),
+    )
+}
+
+// Only normalized, applied source is eligible. The codec writes each track
+// on its own line, and an emitter can repeat the same tag as another emitter.
+fn track_range(source: &str, emitter: Option<usize>, tag: &str) -> Option<EditorSelection> {
+    let mut current = None;
+    let prefix = format!("<{tag}>");
+    for (line, text) in source.lines().enumerate() {
+        let body = text.trim_start();
+        if body == "<Emitter>" {
+            current = Some(current.map_or(0, |n| n + 1));
+        }
+        if current == emitter
+            && let Some(value) = body.strip_prefix(&prefix)
+        {
+            let start = text.len() - value.len();
+            let end = start + value.find('<')?;
+            let line = u32::try_from(line).ok()?;
+            let point = |idx| EditorPosition::new(line, text[..idx].encode_utf16().count() as u32);
+            return Some(EditorSelection::new(point(start), point(end)));
+        }
+    }
+    None
 }
 
 fn empty_list(palette: Palette, text: &'static str) -> View {
@@ -903,5 +851,19 @@ fn empty_list(palette: Palette, text: &'static str) -> View {
         .flex_1()
         .min_h(px(0.0))
         .p(px(5.0))
-        .child(label(text, 9.0, 400, palette.faint).text_center())
+        .child(label(text, 11.0, 400, palette.faint).text_center())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn locate_only_the_selected_emitters_track() {
+        let xml = "<Emitter>\n  <SpawnRate>9</SpawnRate>\n</Emitter>\n<Emitter>\n  <SpawnRate>12</SpawnRate>\n</Emitter>";
+        let range = track_range(xml, Some(1), "SpawnRate").unwrap();
+        assert_eq!(range.anchor, EditorPosition::new(4, 13));
+        assert_eq!(range.head, EditorPosition::new(4, 15));
+        assert!(track_range(xml, Some(2), "SpawnRate").is_none());
+        assert!(track_range("<WidthOverLife>0</WidthOverLife>", None, "WidthOverLife").is_some());
+    }
 }

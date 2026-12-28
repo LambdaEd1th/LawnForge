@@ -1,5 +1,5 @@
 use nsh_base::{collapsible, input};
-use nsh_core::prelude::*;
+use nsh_core::{element::LinkedSignal, prelude::*};
 use pam_editor_core::{FrameInfo, SpriteKey};
 use pam_tool::model::{EditorTab, Locale, active_sprite_mut};
 
@@ -44,7 +44,12 @@ pub(super) fn section(
     when(
         move || target.with(Option::is_some),
         move || {
-            let open = signal(false);
+            let open = signal(
+                state
+                    .active
+                    .get_untracked()
+                    .is_some_and(|tab| tab.frame_draft.get_untracked().is_some()),
+            );
             let title = tr(locale, "frame_source");
             collapsible()
                 .open(open)
@@ -65,7 +70,15 @@ pub(super) fn section(
                         })?;
                         // An uncontrolled native field must be replaced (not
                         // reconciled in place) when its initial frame changes.
-                        Some(editor(state, palette, locale, target, selection, initial))
+                        Some(editor(
+                            state,
+                            palette,
+                            locale,
+                            target,
+                            selection,
+                            initial,
+                            tab.frame_draft,
+                        ))
                     },
                 ))
         },
@@ -79,8 +92,8 @@ fn editor(
     target: Memo<Option<FrameTarget>>,
     selection: FrameTarget,
     initial: String,
+    draft: LinkedSignal<Option<String>>,
 ) -> View {
-    let draft = signal(initial.clone());
     let error = signal(None::<String>);
     let apply = tr(locale, "apply_frame");
     view()
@@ -88,7 +101,7 @@ fn editor(
         .gap(px(8.0))
         .pb(px(12.0))
         .child(
-            label(tr(locale, "frame_source_hint"), 10.0, 400, palette.faint).line_height(px(16.0)),
+            label(tr(locale, "frame_source_hint"), 12.0, 440, palette.muted).line_height(px(18.0)),
         )
         .child(
             input()
@@ -97,32 +110,34 @@ fn editor(
                 .multiline(true)
                 .auto_capitalize(AutoCapitalize::None)
                 .auto_correct(false)
-                .default_value(initial)
+                .default_value(draft.get_untracked().unwrap_or_else(|| initial.clone()))
                 .h(px(210.0))
                 .min_w(px(0.0))
                 .p(px(8.0))
                 .rounded(px(12.0))
                 .border_1()
-                .border_color(rgb(palette.faint))
-                .bg(rgb(palette.card))
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.control))
                 .text_color(rgb(palette.ink))
                 .caret_color(rgb(palette.accent_text))
                 .font_family("ui-monospace, SFMono-Regular, monospace")
-                .line_height(px(16.0))
-                .text_size(px(10.0))
+                .line_height(px(18.0))
+                .text_size(px(12.0))
                 .on_focus(move || {
                     if state.playing.get_untracked() {
                         state.stop();
                     }
                 })
                 .on_change(move |value: &str| {
-                    draft.set(value.to_owned());
-                    clear_error(state, error);
+                    if target.get_untracked() == Some(selection) {
+                        draft.set(Some(value.to_owned()));
+                        clear_error(state, error);
+                    }
                 }),
         )
         .child(dynamic(move || {
             error.get().map(|message| {
-                label(message, 10.0, 500, palette.error).test_id("pam-frame-source-error")
+                label(message, 12.0, 500, palette.error).test_id("pam-frame-source-error")
             })
         }))
         .child(
@@ -131,7 +146,8 @@ fn editor(
                     if state.busy.get_untracked() || target.get_untracked() != Some(selection) {
                         return;
                     }
-                    match draft.with_untracked(|source| serde_json::from_str::<FrameInfo>(source)) {
+                    let source = draft.get_untracked();
+                    match serde_json::from_str::<FrameInfo>(source.as_deref().unwrap_or(&initial)) {
                         Err(failure) => {
                             let message = failure.to_string();
                             state.status.set(Some((message.clone(), true)));

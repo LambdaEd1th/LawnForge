@@ -46,21 +46,12 @@ function controls(page, engine) {
     await picker(await first.isVisible() ? first : id('newton-open-tab'), name, bytes);
     await tab(name).waitFor();
   };
-  const drawer = async wantsOpen => {
-    const pane = app.getByTestId('tool-drawer-panel');
-    await app.getByTestId('tool-drawer-handle').waitFor();
-    if (await pane.isVisible() !== wantsOpen) await app.getByTestId('tool-drawer-handle').click();
-    await pane.waitFor({ state: wantsOpen ? 'visible' : 'hidden' });
-  };
   const validate = async (expected) => {
-    await drawer(true);
-    await id('newton-validate').click();
-    await drawer(false);
+    await id('newton-quick-check').click();
     await status(expected);
   };
   const chooseExport = async format => {
-    await drawer(true);
-    await id('newton-export').click();
+    await id('newton-quick-export').click();
     const formatItem = id('newton-export-menu').getByRole('menuitem', { name: format, exact: true });
     await formatItem.scrollIntoViewIfNeeded();
     return formatItem;
@@ -71,16 +62,14 @@ function controls(page, engine) {
     await item.click();
     const exportFile = await pending;
     assert.equal(exportFile.suggestedFilename(), expectedName);
-    await drawer(false);
     return readFile(await exportFile.path());
   };
   const rejectedSave = async message => {
     await (await chooseExport('NEWTON')).click();
-    await drawer(false);
     await status(message);
   };
   return { id, app, button, tab, inspector, field, group, record, dirty, status, capture,
-    route, picker, open, drawer, validate, save, rejectedSave };
+    route, picker, open, validate, save, rejectedSave };
 }
 
 async function unsavedDialog(page, h, size) {
@@ -109,10 +98,10 @@ async function unsavedDialog(page, h, size) {
   assert.equal(box.width, Math.min(360, viewport.width - 40));
   assert.ok(Math.abs(box.x * 2 + box.width - viewport.width) <= 1, JSON.stringify(box));
   assert.ok(Math.abs(box.y * 2 + box.height - viewport.height) <= 1, JSON.stringify(box));
-  assert.ok(box.height >= 196 && box.height <= 203, JSON.stringify(box));
+  assert.ok(box.height >= 209 && box.height <= 215, JSON.stringify(box));
   assert.equal(box.borderRadius, '28px');
   const dark = await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
-  assert.equal(box.backgroundColor, dark ? 'rgb(21, 22, 24)' : 'rgb(255, 255, 255)');
+  assert.equal(box.backgroundColor, dark ? 'rgb(26, 27, 29)' : 'rgb(255, 255, 255)');
 
   const warning = await read(h.id('newton-discard-warning'));
   assert.equal(warning.width, 44);
@@ -123,16 +112,21 @@ async function unsavedDialog(page, h, size) {
   const title = dialog.getByText('关闭已修改的清单？', { exact: true });
   assert.equal((await read(title)).fontSize, '20px');
   assert.equal((await read(title)).fontWeight, '600');
+  // Wait for the shared button's entrance transition before measuring paint.
+  await page.waitForFunction(() => {
+    const action = document.querySelector('[data-testid="newton-discard"] [aria-label="放弃修改"]');
+    return action && getComputedStyle(action).backgroundColor.startsWith('rgb(');
+  });
   const neutral = await read(cancel);
   const destructive = await read(discard);
-  assert.equal(neutral.height, 35);
-  assert.equal(destructive.height, 35);
-  assert.equal(destructive.x - neutral.right, 7);
+  assert.equal(neutral.height, 40);
+  assert.equal(destructive.height, 40);
+  assert.equal(destructive.x - neutral.right, 8);
   assert.equal(destructive.backgroundColor, dark ? 'rgb(255, 137, 125)' : 'rgb(186, 26, 26)');
   const shade = await read(scrim);
   const topbar = await read(h.id('lawnforge-topbar'));
   assert.equal(shade.y, topbar.y + topbar.height, 'scrim begins below the toolbar');
-  assert.match(shade.backgroundColor, /^rgba\(3, 10, 18, 0\.4\d+\)$/);
+  assert.match(shade.backgroundColor, /^rgba\(0, 0, 0, 0\.32\d?\)$/);
   assert.equal(await scrim.evaluate(node => getComputedStyle(node).backdropFilter), 'none');
   assert.equal(await h.id('lawnforge-shell').getAttribute('inert'), '', 'toolbar only stays visible');
   await h.capture(`newton-discard-${size}`);
@@ -188,7 +182,7 @@ async function emptyBoard(h) {
   const warning = await icon.boundingBox();
   assert.equal(warning.width, 38);
   assert.equal(warning.height, 38);
-  assert.ok(Math.abs(warning.y - pane.y - 31) <= 1, 'the empty state starts at the legacy top inset');
+  assert.ok(warning.y > pane.y + pane.height * .2 && warning.y < pane.y + pane.height * .5, 'empty prompt is centered in the records pane');
   assert.ok(Math.abs(warning.x * 2 + warning.width - (pane.x * 2 + pane.width)) <= 2);
   await records.getByText('还没有资源组', { exact: true }).waitFor();
 }
@@ -198,13 +192,13 @@ async function selectedBoard(h) {
   const group = await groups.getByTestId('newton-group-row').first().boundingBox();
   const groupSearch = await groups.getByTestId('newton-group-search').boundingBox();
   const pagination = await groups.getByTestId('newton-group-pagination').boundingBox();
-  assert.equal(group.height, 50);
-  assert.equal(groupSearch.height, 34);
+  assert.equal(group.height, 56);
+  assert.equal(groupSearch.height, 40);
   assert.equal(pagination.height, 42);
   const buttons = await groups.getByTestId('newton-add-group').all();
   assert.equal(buttons.length, 2);
   for (const add of buttons) {
-    assert.equal((await add.boundingBox()).height, 32);
+    assert.equal((await add.boundingBox()).height, 40);
   }
   const heading = await h.id('newton-record-heading').boundingBox();
   const toolbar = await h.id('newton-record-toolbar').boundingBox();
@@ -212,74 +206,53 @@ async function selectedBoard(h) {
   const search = await h.id('newton-record-search').boundingBox();
   const row = await h.record('IMAGE_SPROUT').boundingBox();
   const footer = await h.id('newton-record-footer').boundingBox();
-  assert.equal(heading.height, 58);
-  assert.equal(toolbar.height, 52);
-  assert.equal(add.height, 32);
-  assert.equal(search.height, 34);
-  assert.ok(Math.abs(add.y + 16 - (search.y + 17)) <= 1, 'search and add share a row on every screen');
-  assert.equal(row.height, 47);
-  assert.equal(footer.height, 82);
+  assert.equal(heading.height, 56);
+  assert.equal(toolbar.height, 50);
+  assert.equal(add.height, 40);
+  assert.equal(search.height, 40);
+  assert.ok(Math.abs(add.y - search.y) <= 1, 'search and add share a row on every screen');
+  assert.equal(row.height, 60);
+  assert.equal(footer.height, 54);
   await h.record('IMAGE_SPROUT').getByText('Slot 1', { exact: true }).waitFor();
 }
 
-async function compactBoard(page, h) {
-  const pan = h.id('newton-board-pan');
-  await page.waitForFunction(() => {
-    const node = document.querySelector('[data-testid="newton-board-pan"]');
-    return node && node.clientWidth > 0 && node.scrollWidth > node.clientWidth;
-  });
+async function compactBoard(page, h, hasNotice = false) {
+  const pan = h.id('newton-board-scroll');
+  await h.id('newton-view-groups').and(page.locator('[aria-pressed=true]')).waitFor();
+  await h.id('newton-groups').waitFor();
+  assert.ok(!await h.id('newton-records').isVisible(), 'a phone starts with one full-width pane');
+  assert.equal(await pan.evaluate(el => el.scrollWidth - el.clientWidth), 0, 'the focused group list needs no horizontal pan');
+  const add = await h.id('newton-add-group').last().boundingBox();
+  const bottom = hasNotice ? (await h.id('newton-status-card').boundingBox()).y : page.viewportSize().height;
+  assert.ok(add.y + add.height <= bottom, 'the operation status leaves both group actions visible');
+  await h.id('newton-view-all').click();
+  await h.id('newton-records').waitFor();
+  await h.inspector.waitFor();
   const { visible, content } = await pan.evaluate(node => ({ visible: node.clientWidth, content: node.scrollWidth }));
-  assert.ok(Math.abs(visible - 360) <= 2, `phone board viewport ${visible}`);
-  assert.equal(content, 407);
-  await pan.evaluate(node => { node.scrollLeft = 0; });
+  assert.ok(visible >= page.viewportSize().width - 32 && visible === content, 'all panels fit the phone without panning');
   const groups = await h.id('newton-groups').boundingBox();
   const records = await h.id('newton-records').boundingBox();
   const inspector = await h.inspector.boundingBox();
-  assert.equal(groups.width, 150);
-  assert.equal(records.width, 250);
-  assert.equal(records.x - (groups.x + groups.width), 7);
-  assert.equal(inspector.width, 407);
-  assert.equal(inspector.height, 300);
-  await pan.evaluate(node => { node.scrollLeft = node.scrollWidth; });
-  await page.waitForFunction(() => document.querySelector('[data-testid="newton-board-pan"]')?.scrollLeft > 0);
-  assert.ok((await h.id('newton-records').boundingBox()).x < records.x, 'panning reveals the full second pane');
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-    'the entire page stays within the phone; only the board pans');
-  await pan.evaluate(node => { node.scrollLeft = 0; });
+  assert.equal(groups.width, visible);
+  assert.equal(records.width, visible);
+  assert.equal(inspector.width, visible);
+  assert.equal(records.y - (groups.y + groups.height), 9);
+  assert.equal(inspector.y - (records.y + records.height), 9);
+  assert.ok(inspector.height >= 380 && groups.height >= 380);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 }
 
-async function drawerAppearance(h) {
-  const actions = h.id('newton-drawer-actions');
-  // WebKit can report different offsets for transformed children during
-  // the opening slide. Wait until the first action is stable and reachable.
-  await h.id('newton-drawer-open').click({ trial: true });
-  const expected = [
-    ['newton-drawer-open', 0, 0, 153],
-    ['newton-drawer-new', 161, 0, 89],
-    ['newton-drawer-composite', 0, 61, 122],
-    ['newton-drawer-simple', 130, 61, 122],
-    ['newton-validate', 0, 105, 89],
-    ['newton-export', 97, 105, 89],
-  ];
-  // Read every relative rectangle on the same animation frame.
-  const { body, controls, divider } = await actions.evaluate((node, ids) => {
-    const rect = el => {
-      const { x, y, width, height } = el.getBoundingClientRect();
-      return { x, y, width, height };
-    };
-    const read = id => rect(node.querySelector(`[data-testid="${id}"]`));
-    return { body: rect(node), controls: ids.map(read), divider: read('newton-drawer-divider') };
-  }, expected.map(row => row[0]));
-  assert.equal(body.height, 141);
-  const delta = (a, b) => Math.abs(a - b) <= 1;
-  for (const [[id, x, y, width], box] of expected.map((row, i) => [row, controls[i]])) {
-    assert.ok(delta(box.x - body.x, x) && delta(box.y - body.y, y), `${id}: ${JSON.stringify(box)}`);
-    assert.equal(box.width, width);
-    assert.equal(box.height, 36);
+async function commandAppearance(h) {
+  const strip = h.app.getByTestId('document-tab-strip');
+  for (const key of ['newton-open-tab', 'newton-quick-check', 'newton-quick-export']) {
+    const action = strip.getByTestId(key);
+    assert.equal(await h.id(key).count(), 1, key);
+    await action.click({ trial: true });
   }
-  assert.equal(divider.width, body.width);
-  assert.equal(divider.height, 1);
-  assert.equal(divider.y - body.y, 48);
+  const [check, save] = await Promise.all(['newton-quick-check', 'newton-quick-export']
+    .map(key => strip.getByTestId(key).boundingBox()));
+  assert.equal(check.y, save.y);
+  assert.equal(save.x - check.x - check.width, 2, 'the document actions form a connected group');
 }
 
 async function exportAppearance(page, h, size) {
@@ -290,24 +263,24 @@ async function exportAppearance(page, h, size) {
     const bounds = outer.getBoundingClientRect();
     return { x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height, r: getComputedStyle(outer).borderRadius };
   });
-  assert.equal(frame.w, 230);
-  assert.equal(frame.h, 212);
-  assert.equal(frame.r, '18px');
+  assert.equal(frame.w, 276);
+  assert.equal(frame.h, 268);
+  assert.equal(frame.r, '22px');
   assert.ok(frame.x >= 11 && frame.x + frame.w <= page.viewportSize().width - 11, 'safe-area clamp keeps the menu intact');
-  const trigger = await h.id('newton-export').boundingBox();
-  assert.ok(Math.abs(frame.y - trigger.y - trigger.height - 10) <= 1);
+  const trigger = await h.id('newton-quick-export').boundingBox();
+  assert.ok(Math.abs(frame.y - trigger.y - trigger.height - 8) <= 1);
   const items = options.getByRole('menuitem');
   const marks = options.getByTestId('newton-export-format-mark');
   assert.equal(await items.count(), 4);
   for (let i = 0; i < 4; i++) {
     const item = await items.nth(i).boundingBox();
     const mark = await marks.nth(i).boundingBox();
-    assert.equal(item.width, 214);
-    assert.equal(item.height, 46);
-    assert.equal(item.y - frame.y, 8 + i * 50);
-    assert.equal(mark.width, 30);
-    assert.equal(mark.height, 30);
-    assert.equal(mark.x - item.x, 9);
+    assert.equal(item.width, 260);
+    assert.equal(item.height, 52);
+    assert.equal(item.y - frame.y, 46 + i * 54);
+    assert.equal(mark.width, 34);
+    assert.equal(mark.height, 34);
+    assert.equal(mark.x - item.x, 10);
   }
   await h.capture(`newton-export-${size}`);
 }
@@ -338,10 +311,10 @@ async function inspectorAppearance(h, scheme) {
   const light = scheme === 'light';
   assert.deepEqual(style, {
     fieldHeight: 40, fieldRadius: '12px', fieldFill: light ? 'rgb(255, 255, 255)' : 'rgb(21, 22, 24)',
-    fieldStroke: 'rgb(138, 142, 148)', fieldFont: '10px', textInset: 10,
+    fieldStroke: light ? 'rgb(118, 123, 130)' : 'rgb(147, 151, 158)', fieldFont: '13px', textInset: 10,
     cardRadius: '16px', cardFill: light ? 'rgb(239, 240, 241)' : 'rgb(31, 32, 35)', cardInset: 12,
-  }, 'NEWTON uses the legacy inset section cards and visible, 40px outlined text fields');
-  assert.ok(cardHeight >= 98 && cardHeight <= 101, `manifest card height was ${cardHeight}`);
+  }, 'NEWTON uses the section cards and visible, 40px outlined text fields');
+  assert.ok(cardHeight >= 125 && cardHeight < 170, `manifest card height was ${cardHeight}`);
 
   const type = await h.inspector.getByRole('combobox', { name: '类型', exact: true }).boundingBox();
   assert.ok(type?.height === 32 && type.width > 0, 'the resource type remains a compact native Select');
@@ -358,21 +331,21 @@ async function validationAppearance(h, scheme, failed) {
   const box = await section.boundingBox();
   const issues = h.id('newton-validation-issue');
   if (failed) {
-    assert.ok(box.height >= 148 && box.height <= 153, `validation card height ${box.height}`);
+    assert.ok(Math.abs(box.height - 178) <= 1, `validation card height ${box.height}`);
     const rows = await issues.evaluateAll(nodes => nodes.map(node => {
       const { y, height } = node.getBoundingClientRect();
       const border = getComputedStyle(node.querySelector(':scope > .nsh-border') || node);
       return { y, height, edge: border.borderLeftWidth, color: border.borderLeftColor };
     }));
     assert.equal(rows.length, 2);
-    assert.equal(rows[1].y - rows[0].y, 46);
+    assert.equal(rows[1].y - rows[0].y, rows[0].height + 6);
     for (const row of rows) {
-      assert.equal(row.height, 40);
+      assert.ok([44, 58].includes(row.height), 'two or three 14px lines and vertical padding');
       assert.equal(row.edge, '2px');
       assert.equal(row.color, danger);
     }
   } else {
-    assert.ok(box.height >= 54 && box.height <= 57, `validation card height ${box.height}`);
+    assert.ok(Math.abs(box.height - 61) <= 1, `validation card height ${box.height}`);
     assert.equal(await issues.count(), 0);
   }
 }
@@ -382,8 +355,16 @@ async function narrowInspector(page, h) {
   const longPath = `images/collections/${'mobile-animation-variant/'.repeat(5)}sprout`;
   resource.groups[1].resources[1].path = longPath;
   await h.open('long-image.json', Buffer.from(JSON.stringify(resource)));
+  await h.id('newton-view-groups').click();
+  const query = h.id('newton-group-search').locator('input');
+  await query.fill('PLAYERS');
+  const original = await query.elementHandle();
   await h.group('PLAYERS_COMMON').click();
+  await h.id('newton-view-records').and(page.locator('[aria-pressed=true]')).waitFor();
+  assert.ok(!await h.id('newton-groups').isVisible(), 'choosing a group shows only its records');
   await h.record('IMAGE_SPROUT').click();
+  await h.id('newton-view-properties').and(page.locator('[aria-pressed=true]')).waitFor();
+  assert.ok(!await h.id('newton-records').isVisible(), 'choosing a record opens its properties');
   const path = h.field('路径');
   await path.scrollIntoViewIfNeeded();
   await path.focus();
@@ -396,14 +377,17 @@ async function narrowInspector(page, h) {
   assert.equal(await rows.inputValue(), '1');
   assert.ok(await h.id('newton-inspector-scroll').evaluate(node => node.scrollTop > 0));
   await h.field('Slot').fill('0');
-  await h.id('tool-drawer-handle').click();
-  await h.id('newton-validate').click();
-  await h.id('tool-drawer-close').click();
-  await h.id('tool-drawer-panel').waitFor({ state: 'hidden' });
+  await h.id('newton-quick-check').click();
   await h.id('newton-validation-issue').first().waitFor();
   await h.id('newton-validation').scrollIntoViewIfNeeded();
   await validationAppearance(h, 'light', true);
   await h.capture('newton-validation-narrow');
+  await h.id('newton-view-groups').click();
+  assert.ok(await original.evaluate(el => el.isConnected));
+  assert.equal(await query.inputValue(), 'PLAYERS');
+  await h.id('newton-view-properties').click();
+  assert.equal(await path.inputValue(), longPath + '-edited');
+  await h.id('newton-view-all').click();
 }
 
 async function retainedBoardScroll(page, h) {
@@ -419,14 +403,13 @@ async function retainedBoardScroll(page, h) {
     await h.record('IMAGE_SPROUT').click();
   }
   const set = await page.evaluate(() => {
-    const refs = ['newton-board-pan', 'newton-board-scroll', 'newton-inspector-scroll']
+    const refs = ['newton-board-scroll', 'newton-inspector-scroll']
       .map(id => document.querySelector('[data-testid="' + id + '"]'));
-    refs[0].scrollLeft = 40;
-    refs[1].scrollTop = 30;
-    refs[2].scrollTop = 400;
-    return [refs[0].scrollLeft, refs[1].scrollTop, refs[2].scrollTop];
+    refs[0].scrollTop = 30;
+    refs[1].scrollTop = 400;
+    return [refs[0].scrollLeft, refs[0].scrollTop, refs[1].scrollTop];
   });
-  assert.deepEqual(set, [40, 30, 400], 'fixture has real horizontal and nested vertical overflow');
+  assert.deepEqual(set, [0, 30, 400], 'only the two vertical scroll positions can change');
   for (const name of names) {
     await h.tab(name).click();
     await h.tab(name).and(page.locator('[aria-selected="true"]')).waitFor();
@@ -435,7 +418,7 @@ async function retainedBoardScroll(page, h) {
     const offsets = await page.evaluate(async () => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const el = id => document.querySelector('[data-testid="' + id + '"]');
-      return [el('newton-board-pan').scrollLeft, el('newton-board-scroll').scrollTop,
+      return [el('newton-board-scroll').scrollLeft, el('newton-board-scroll').scrollTop,
         el('newton-inspector-scroll').scrollTop];
     });
     assert.deepEqual(offsets, set, name + ': switching tabs preserves the board and inspector positions');
@@ -459,18 +442,26 @@ async function documentRail(browser, engine) {
     const [outer, list, firstTab] = await Promise.all([strip, rail, h.tab(first)]
       .map(locator => locator.boundingBox()));
     assert.deepEqual([outer.x, outer.y, outer.width, outer.height], [12, 92, 826, 34]);
-    assert.deepEqual([list.x, list.y, list.width, list.height], [20, 92, 810, 33]);
-    assert.equal(firstTab.x, list.x, 'the first tab starts at the legacy rail inset');
+    const lane = h.app.getByTestId('document-tab-lane');
+    const open = h.id('newton-open-tab');
+    const [laneBox, add, commands] = await Promise.all([lane, open, h.app.getByTestId('workspace-commands')]
+      .map(locator => locator.boundingBox()));
+    assert.deepEqual([list.x, list.y, list.height], [20, 93, 33]);
+    assert.equal(list.x + list.width + 3, add.x, 'open follows the last tab while space remains');
+    assert.ok(add.x + add.width < commands.x);
+    assert.equal(laneBox.x + laneBox.width + 6, commands.x);
+    assert.equal(commands.x + commands.width, outer.x + outer.width - 8);
+    assert.equal(firstTab.x, list.x, 'the first tab starts at the rail inset');
 
-    await h.id('tool-drawer-handle').click();
-    await h.id('tool-drawer-panel').waitFor();
-    await h.id('newton-drawer-new').click();
-    await h.id('tool-drawer-close').click();
-    await h.id('tool-drawer-panel').waitFor({ state: 'hidden' });
+    await h.id('lawnforge-quick-new').click();
+    await h.id('lawnforge-create-newton').click();
     const blank = 'RESOURCES.NEWTON';
     const selected = name => h.tab(name).and(page.locator('[aria-selected="true"]'));
     await selected(blank).waitFor();
+    await h.id('newton-view-properties').click();
     await h.dirty('已修改');
+    assert.ok(await h.id('newton-records').isVisible(), 'tablet keeps records next to the inspector');
+    await h.id('newton-view-groups').click();
 
     const names = Array.from({ length: 5 }, (_, n) => `rail-${n + 2}.json`);
     await h.app.evaluate((workspace, { names, text }) => {
@@ -491,12 +482,15 @@ async function documentRail(browser, engine) {
     await rail.evaluate(node => { node.scrollLeft = 0; });
     assert.ok(await rail.evaluate(node => node.scrollWidth > node.clientWidth),
       'multiple files overflow only the document rail');
+    const pinned = await open.boundingBox();
+    assert.equal(pinned.x + pinned.width, laneBox.x + laneBox.width, 'open stays next to the commands on overflow');
     await rail.hover();
     await page.mouse.wheel(1300, 0);
     await page.waitForFunction(() =>
       document.querySelector('[data-testid="newton-workspace"] [role="tablist"]')?.scrollLeft > 0);
-    assert.equal(await h.id('newton-board-pan').evaluate(node => node.scrollLeft), 0,
+    assert.equal(await h.id('newton-board-scroll').evaluate(node => node.scrollLeft), 0,
       'scrolling the rail does not pan the editor');
+    assert.deepEqual(await open.boundingBox(), pinned, 'horizontal scrolling leaves open in place');
     await activate(last);
 
     const closeWithKeyboard = async name => {
@@ -517,7 +511,7 @@ async function documentRail(browser, engine) {
     await h.tab(blank).waitFor({ state: 'hidden' });
     await selected(names[0]).waitFor();
     assert.equal(await rail.getByRole('tab').count(), names.length);
-    console.log(`${engine}: NEWTON legacy rail inset, new and multiple tabs, horizontal scroll and keyboard closing passed`);
+    console.log(`${engine}: NEWTON pinned file actions, new and multiple tabs, horizontal scroll and keyboard closing passed`);
   } finally {
     await page.close();
   }
@@ -526,16 +520,15 @@ async function documentRail(browser, engine) {
 async function edit(page, h) {
   await h.open('resources.json', Buffer.from(JSON.stringify(sample)));
   await h.dirty('已保存');
-  await h.drawer(true);
-  await drawerAppearance(h);
-  const exportButton = h.id('newton-export');
+  await commandAppearance(h);
+  const exportButton = h.id('newton-quick-export');
   const exportMenu = h.id('newton-export-menu');
   const menuFocus = label => page.waitForFunction(label =>
     document.activeElement?.getAttribute('role') === 'menuitem'
       && document.activeElement?.getAttribute('aria-label') === label, label);
   // Tab to the trigger so NSH observes keyboard focus (pointer focus by
   // itself deliberately does not register the menu's ArrowDown binding).
-  await h.id('newton-validate').focus();
+  await h.id('newton-quick-check').focus();
   await page.keyboard.press('Tab');
   assert.ok(await exportButton.evaluate(node => node === document.activeElement));
   await page.keyboard.press('ArrowDown');
@@ -546,9 +539,21 @@ async function edit(page, h) {
   await menuFocus('JSON');
   await page.keyboard.press('Escape');
   await exportMenu.waitFor({ state: 'hidden' });
-  await page.waitForFunction(() => document.activeElement?.dataset.testid === 'newton-export');
-  await h.drawer(false);
+  await page.waitForFunction(() => document.activeElement?.dataset.testid === 'newton-quick-export');
 
+  await h.id('newton-filter-simple').click();
+  await h.group('PLAYERS').waitFor({state: 'hidden'});
+  await h.group('PLAYERS_COMMON').waitFor();
+  await h.id('newton-filter-composite').click();
+  await h.group('PLAYERS_COMMON').waitFor({state: 'hidden'});
+  await h.group('PLAYERS').click();
+  await h.record('PLAYERS_COMMON').click();
+  await h.id('newton-linked-group').click();
+  await h.id('newton-filter-all').and(page.locator('[aria-pressed=true]')).waitFor();
+  await h.record('IMAGE_SPROUT').click();
+  await h.id('newton-edit-group').click();
+  assert.equal(await h.field('ID').inputValue(), 'PLAYERS_COMMON');
+  await h.dirty('已保存');
   await h.button(h.id('newton-groups'), '复合组').click();
   await h.group('NEW_COMPOSITE').waitFor();
   await h.button(h.inspector, '删除资源组').click();
@@ -674,7 +679,7 @@ async function edit(page, h) {
   await page.setViewportSize({ width: 1440, height: 960 });
   // The next scenario opens a real file chooser. Wait for the compact
   // board to be replaced so its outgoing tab strip cannot take the click.
-  await h.id('newton-board-pan').waitFor({ state: 'detached' });
+  await h.id('newton-board-scroll').waitFor({ state: 'detached' });
 }
 
 async function paging(h) {
@@ -797,14 +802,10 @@ async function check(engine) {
     const narrow = controls(compact, engine.name());
     await narrow.route('NEWTON Manifest');
     await narrow.id('newton-new').click();
-    await compactBoard(compact, narrow);
+    await compactBoard(compact, narrow, true);
     await emptyBoard(narrow);
-    // The compact drawer is mounted into the modal portal, not as a
-    // descendant of the workspace (unlike its docked desktop form).
-    await narrow.id('tool-drawer-handle').click();
-    await narrow.id('tool-drawer-panel').waitFor();
-    await drawerAppearance(narrow);
-    await narrow.id('newton-export').click();
+    await commandAppearance(narrow);
+    await narrow.id('newton-quick-export').click();
     await exportAppearance(compact, narrow, 'narrow');
     const pending = compact.waitForEvent('download');
     await narrow.id('newton-export-menu').getByRole('menuitem', { name: 'JSON', exact: true }).click();
@@ -812,8 +813,6 @@ async function check(engine) {
     assert.equal(download.suggestedFilename(), 'RESOURCES.json');
     assert.deepEqual(JSON.parse(await readFile(await download.path())), { slot_count: 0, groups: [] });
     await narrow.id('newton-export-menu').waitFor({ state: 'hidden' });
-    await narrow.id('tool-drawer-close').click();
-    await narrow.id('tool-drawer-panel').waitFor({ state: 'hidden' });
     await narrow.dirty('已修改');
     await unsavedDialog(compact, narrow, 'narrow');
     await narrowInspector(compact, narrow);

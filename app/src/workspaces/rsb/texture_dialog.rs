@@ -12,9 +12,8 @@ use rsb_tool::{
 
 use super::{page::FILE, resources::resource_select, session::RsbTab};
 use crate::ui::{
-    Palette, button, card,
-    controls::{action, primary},
-    dialog::dialog_layer,
+    Palette, button,
+    dialog::{self, Action},
     icon, label,
 };
 
@@ -203,14 +202,14 @@ pub(super) fn import_dialog(tab: RsbTab, palette: Palette, draft: &ImportDraft) 
                     .child(label(note, 11.0, 530, palette.muted)),
             )
     };
-    dialog_layer("导入文件", move || tab.dismiss_import_dialog()).child(
-        card(palette, 16.0)
+    dialog::dialog_layer("导入文件", move || tab.dismiss_import_dialog()).child(
+        dialog::panel(palette)
             .w_full()
             .max_w(px(520.0))
-            .p(px(17.0))
+            .p(px(20.0))
             .gap(px(9.0))
             .test_id("rsb-packet-import-dialog")
-            .child(label("导入文件", 16.0, 710, palette.ink))
+            .child(label("导入文件", 20.0, 600, palette.ink).role(AccessibilityRole::Header))
             .child(label(title, 12.0, 640, palette.ink))
             .child(label(
                 format!("目标：{directory}"),
@@ -248,18 +247,22 @@ pub(super) fn import_dialog(tab: RsbTab, palette: Palette, draft: &ImportDraft) 
                 view()
                     .flex_row()
                     .justify_end()
-                    .gap(px(7.0))
-                    .child(action(palette, "取消", move || {
-                        tab.dismiss_import_dialog()
-                    }))
+                    .gap(px(8.0))
+                    .child(dialog::action(
+                        palette,
+                        "取消",
+                        Action::Cancel,
+                        move || tab.dismiss_import_dialog(),
+                    ))
                     .child(dynamic(move || {
-                        primary(
+                        dialog::action(
                             palette,
                             if tab.import_as_texture.get() {
                                 "继续"
                             } else {
                                 "添加"
                             },
+                            Action::Confirm,
                             move || tab.confirm_import_dialog(),
                         )
                     })),
@@ -302,10 +305,10 @@ pub(super) fn attributes_dialog(tab: RsbTab, palette: Palette, draft: Attributes
     let stride = tab
         .data
         .with_untracked(|data| data.document.header.ptx_info_each_length);
-    dialog_layer(title, move || tab.dismiss_attributes_dialog()).child(
-        card(palette, 16.0).w_full().max_w(px(520.0)).max_h(percentage(0.92)).min_h(px(0.0)).p(px(17.0)).gap(px(9.0))
+    dialog::dialog_layer(title, move || tab.dismiss_attributes_dialog()).child(
+        dialog::panel(palette).w_full().max_w(px(520.0)).max_h(percentage(0.92)).min_h(px(0.0)).p(px(20.0)).gap(px(9.0))
             .test_id("rsb-packet-attributes-dialog")
-            .child(label(title, 16.0, 710, palette.ink))
+            .child(label(title, 20.0, 600, palette.ink).role(AccessibilityRole::Header))
             .child(scroll().min_h(px(0.0)).flex_shrink(1.0).child(view().gap(px(8.0))
                 .child(field(tab, palette, "归档路径", |f| &f.path, |f| &mut f.path))
                 .child(encoding.then(|| resource_select(palette, "编码布局", tab.texture_encoding,
@@ -321,9 +324,9 @@ pub(super) fn attributes_dialog(tab: RsbTab, palette: Palette, draft: Attributes
                 }))
                 .child(texture.then(|| label(if encoding { "图片在后台编码，修改宽高会缩放源图片。常用格式：0 RGBA8888、30 PVRTC、147 ETC1、148 PVRTC+A8、160–163 ASTC。" } else { "PTX 不包含文件头；将校验数据与尺寸、格式是否一致。" }, 11.0, 530, palette.muted)))
                 .child(error(tab, palette))))
-            .child(view().flex_row().justify_end().gap(px(7.0))
-                .child(action(palette, "取消", move || tab.dismiss_attributes_dialog()).disabled(move || tab.busy()))
-                .child(primary(palette, confirm, move || tab.apply_attributes_dialog()).disabled(move || tab.busy()))),
+            .child(view().flex_row().justify_end().gap(px(8.0))
+                .child(dialog::action(palette, "取消", Action::Cancel, move || tab.dismiss_attributes_dialog()).disabled(move || tab.busy()))
+                .child(dialog::action(palette, confirm, Action::Confirm, move || tab.apply_attributes_dialog()).disabled(move || tab.busy()))),
     )
 }
 

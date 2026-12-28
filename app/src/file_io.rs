@@ -157,6 +157,7 @@ pub fn with_drop(
         use crate::browser_files::{FileDrag, drops};
         use futures_util::StreamExt;
         let selector = match test_id {
+            "lawnforge-dashboard" => "[data-testid='lawnforge-dashboard']",
             "smf-workspace" => "[data-testid='smf-workspace']",
             "compiled-workspace" => "[data-testid='compiled-workspace']",
             "rsb-patch-workspace" => "[data-testid='rsb-patch-workspace']",

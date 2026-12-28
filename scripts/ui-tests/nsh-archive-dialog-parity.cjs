@@ -22,6 +22,16 @@ const tools = {
     height: { properties: [444.95, 506.95], rename: 247.95, delete: 206, dirty: 206 },
     cjk: { properties: 11, rename: 7, delete: 5, dirty: 5 } },
 };
+// Both archive types use the same header, actions and field spacing.
+const sheets = {
+  pak: { properties: [350, 440], folder: [277, 295], rename: 222, delete: [206, 226], dirty: [206, 226] },
+  dzip: { properties: [520, 632], rename: [277, 295], delete: [206, 226], dirty: [206, 226] },
+};
+function metrics(slug, legacy) {
+  const spec = tools[slug];
+  if (legacy) return spec;
+  return { ...spec, badge: spec.name, outer: 16, maxWidth: 510, header: 76, footer: 72, action: 40, height: sheets[slug] };
+}
 const titles = { folder: '新建文件夹', rename: '重命名', delete: '删除项目', dirty: '尚未保存' };
 const buttons = { properties: '应用', folder: '创建', rename: '应用', delete: '删除', dirty: '放弃更改' };
 const right = r => r.x + r.width;
@@ -103,13 +113,11 @@ async function workspace(page, url, slug, legacy) {
   if (legacy) await app.locator(`.${slug}-file-input`).first().setInputFiles(paths);
   else {
     const pending = page.waitForEvent('filechooser');
-    await app.getByTestId('archive-open-tab').click();
+    await app.getByTestId('archive-open').or(app.getByTestId('archive-open-tab')).click();
     await (await pending).setFiles(paths);
   }
   const tab = app.getByRole('tab', { name: spec.files[0], exact: true });
   await tab.waitFor();
-  const handle = legacy ? app.locator('.ui-tool-drawer-handle') : app.getByTestId('tool-drawer-handle');
-  const drawer = legacy ? app.locator('.ui-tool-drawer-body') : page.getByTestId('archive-drawer-actions').filter({ visible: true });
   // NSH's native modal lives in a portal; the reference lives inside its tool slot.
   const dialog = legacy ? app.locator(`.${slug}-dialog`) : page.getByTestId('archive-edit-dialog');
   const part = (name, css) => legacy ? dialog.locator(css) : dialog.getByTestId(`archive-dialog-${name}`);
@@ -119,19 +127,21 @@ async function workspace(page, url, slug, legacy) {
   const backdrop = legacy ? app.locator(`.${slug}-dialog-backdrop`) : page.getByTestId('archive-dialog-backdrop');
   const scrim = legacy ? backdrop : page.getByTestId('archive-dialog-scrim');
   const openAction = async name => {
+    if (!legacy) {
+      const key = name === '新建文件夹' ? 'archive-create-folder' : 'archive-quick-properties';
+      return app.getByTestId(key).click();
+    }
+    const handle = app.locator('.ui-tool-drawer-handle');
     if (await handle.getAttribute('aria-expanded') !== 'true') await handle.click();
-    await button(drawer, name).click();
-  };
-  const hideDrawer = async () => {
-    if (await handle.getAttribute('aria-expanded') !== 'true') return;
-    await (legacy ? app.locator('.ui-tool-drawer-header button') : page.getByTestId('tool-drawer-close').filter({ visible: true })).click();
-    await drawer.waitFor({ state: 'hidden' });
+    await button(app.locator('.ui-tool-drawer-body'), name).click();
   };
   const command = async name => {
-    await hideDrawer();
+    if (legacy && await app.locator('.ui-tool-drawer-handle').getAttribute('aria-expanded') === 'true') {
+      await app.locator('.ui-tool-drawer-header button').click();
+      await app.locator('.ui-tool-drawer-body').waitFor({ state: 'hidden' });
+    }
     const row = legacy ? app.locator(`.${slug}-table-row`).first()
       : app.getByTestId('archive-directory-row').or(app.getByTestId('archive-file-row')).first();
-    // Clear the narrow left-edge drawer handle without opening a right-edge menu.
     await row.click({ button: 'right', position: { x: 110, y: 14 } });
     if (legacy) await button(app.locator(`.${slug}-context-menu`), name).click();
     else await page.getByRole('menu').getByRole('menuitem', { name, exact: true }).click();
@@ -141,7 +151,7 @@ async function workspace(page, url, slug, legacy) {
 }
 
 async function checkDialog(page, ui, slug, variant, screen, legacy, engine) {
-  const spec = tools[slug];
+  const spec = metrics(slug, legacy);
   const pak = slug === 'pak';
   const narrow = screen.width < 600;
   const dark = screen.theme === 'dark';
@@ -186,49 +196,58 @@ async function checkDialog(page, ui, slug, variant, screen, legacy, engine) {
   near(frame.y, (screen.height - frame.height) / 2, `${name}: vertically centered`);
   near(frame.height, expectedHeight, `${name}: height`, legacy ? 2 : 3);
   near(frame.radius, 28, `${name}: radius`, 0.1);
-  color(frame.fill, dark ? [21, 22, 24] : [255, 255, 255], `${name}: solid surface`);
+  color(frame.fill, dark ? (legacy ? [21, 22, 24] : [26, 27, 29]) : [255, 255, 255], `${name}: solid surface`);
   color(frame.stroke, dark ? [48, 50, 53] : [221, 223, 226], `${name}: panel border`);
   near(head.height, spec.header + (chromeCjk ? 5 : 0), `${name}: header`);
   near(foot.height, spec.footer, `${name}: footer`);
   near(content.y, bottom(head), `${name}: header/body join`);
   near(foot.y, bottom(content), `${name}: body/footer join`);
-  near(x.width, pak ? 34 : 32, `${name}: X width`);
+  near(x.width, legacy ? (pak ? 34 : 32) : 40, `${name}: X width`);
   near(x.height, 40, `${name}: X height`);
   near(secondary.height, spec.action, `${name}: cancel height`);
   near(primary.height, spec.action, `${name}: confirm height`);
-  near(secondary.width, pak ? 88 : 52, `${name}: cancel width`);
-  near(primary.width, pak ? 88 : variant === 'dirty' ? 76 : 52, `${name}: confirm width`);
+  near(secondary.width, legacy && !pak ? 52 : 88, `${name}: cancel width`);
+  near(primary.width, !legacy || pak ? 88 : variant === 'dirty' ? 76 : 52, `${name}: confirm width`);
   near(primary.x - right(secondary), 8, `${name}: footer action gap`);
-  assert.ok(secondary.radius > secondary.height, `${name}: pill-shaped footer controls`);
+  if (legacy) assert.ok(secondary.radius > secondary.height, `${name}: pill-shaped footer controls`);
+  else for (const action of [primary, secondary]) near(action.radius, action.height / 2, `${name}: round action ends`);
   near(backdrop.width, screen.width, `${name}: full-width backdrop interaction`);
   near(backdrop.height, screen.height, `${name}: full-height backdrop interaction`);
   if (!legacy) near(scrim.y, narrow ? 70 : 76, `${name}: paint below the sharp appbar`);
-  assert.equal(scrim.blur, `blur(${pak ? 12 : 7}px)`, `${name}: backdrop blur`);
-  color(scrim.fill, pak ? (dark ? [18, 19, 20] : [244, 245, 246]) : [3, 8, 14], `${name}: backdrop tint`, 0.62);
+  assert.equal(scrim.blur, legacy ? `blur(${pak ? 12 : 7}px)` : 'none', `${name}: backdrop blur`);
+  if (legacy) color(scrim.fill, pak ? (dark ? [18, 19, 20] : [244, 245, 246]) : [3, 8, 14], `${name}: backdrop tint`, 0.62);
+  else color(scrim.fill, [0, 0, 0], `${name}: neutral backdrop`, 0.32);
   if (variant === 'rename' || variant === 'folder') {
     // NSH Input has a root for the native surface and an actual HTML input inside.
     const field = legacy ? ui.input : ui.part('input', 'input');
     const bounds = await measure(field);
     near(bounds.height, 40, `${name}: full input height`);
     near(bounds.radius, 12, `${name}: input radius`);
-    near(bounds.width, content.width - 2 * (pak ? 18 : 15), `${name}: full input width`);
+    near(bounds.width, content.width - 2 * (legacy ? (pak ? 18 : 15) : 20), `${name}: full input width`);
   }
   if (variant === 'delete' || variant === 'dirty') {
     const warning = await measure(ui.part('warning', `.${slug}-delete-warning`));
-    near(warning.height, pak ? (narrow && variant === 'dirty' ? 61 : 48) : 42, `${name}: warning card`);
-    near(warning.radius, pak ? 13 : 12, `${name}: warning radius`);
-    color(primary.fill, pak ? [168, 72, 86] : [198, 80, 88], `${name}: destructive fill`);
+    if (legacy) {
+      near(warning.height, pak ? (narrow && variant === 'dirty' ? 61 : 48) : 42, `${name}: warning card`);
+      near(warning.radius, pak ? 13 : 12, `${name}: warning radius`);
+      color(primary.fill, pak ? [168, 72, 86] : [198, 80, 88], `${name}: destructive fill`);
+    } else {
+      near(warning.height, narrow ? 68 : 48, `${name}: warning card`);
+      near(warning.radius, 18, `${name}: warning radius`);
+      color(primary.fill, dark ? [255, 137, 125] : [186, 26, 26], `${name}: destructive fill`);
+    }
   }
   if (variant === 'properties') {
+    const gap = legacy ? (pak ? 10 : 9) : 12;
     const grid = ui.part('form-grid', `.${slug}-form-grid`);
     const [a, b] = await grid.evaluate(node => [...node.children].slice(0, 2).map(child => child.getBoundingClientRect().toJSON()));
     assert.ok(a && b, `${name}: a pair of settings fields`);
     if (narrow) {
       near(a.width, b.width, `${name}: equal-width stacked controls`);
-      near(b.y - bottom(a), pak ? 10 : 9, `${name}: stacked row gap`);
+      near(b.y - bottom(a), gap, `${name}: stacked row gap`);
     } else {
       near(a.width, b.width, `${name}: equal columns`);
-      near(b.x - right(a), pak ? 10 : 9, `${name}: column gap`);
+      near(b.x - right(a), gap, `${name}: column gap`);
     }
   }
   if (screenshots) await page.screenshot({ path: resolve(screenshots, `${name.replaceAll(' ', '-')}.png`) });
@@ -242,7 +261,7 @@ async function check(engine, url, slug, screen, legacy, browser) {
   page.setDefaultTimeout(9000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  const measure = (ui, variant) => checkDialog(page, ui, slug, variant, screen, legacy, engine);
+  const measureDialog = (ui, variant) => checkDialog(page, ui, slug, variant, screen, legacy, engine);
   try {
     await page.addInitScript(theme => {
       localStorage.setItem('ed1ths-pvz-toolkit-locale', 'zh-CN');
@@ -255,24 +274,37 @@ async function check(engine, url, slug, screen, legacy, browser) {
       await ui.tab.waitFor();
     };
     await ui.openAction(spec.properties);
-    await measure(ui, 'properties');
-    await dismiss(() => page.keyboard.press('Escape'));
+    if (!legacy && screen.width >= 900) {
+      const panel = ui.app.getByTestId('archive-settings-panel');
+      await panel.waitFor();
+      assert.equal(await ui.dialog.count(), 0, 'desktop settings are not a modal');
+      const [table, pane] = await Promise.all([ui.app.getByTestId('archive-file-table'), panel].map(measure));
+      near(pane.x - right(table), 12, 'settings use the inspector divider');
+      near(pane.y, table.y, 'settings align with the table');
+      near(pane.height, table.height, 'settings keep the full inspector height');
+      await panel.getByText(spec.properties, { exact: true }).waitFor();
+      await panel.getByTestId('archive-settings-cancel').click();
+      await ui.app.getByTestId('archive-inspector').waitFor();
+    } else {
+      await measureDialog(ui, 'properties');
+      await dismiss(() => page.keyboard.press('Escape'));
+    }
     if (slug === 'pak') {
       await ui.openAction('新建文件夹');
-      await measure(ui, 'folder');
+      await measureDialog(ui, 'folder');
       await dismiss(() => ui.close.click());
     }
     await ui.command('删除');
-    await measure(ui, 'delete');
+    await measureDialog(ui, 'delete');
     await dismiss(() => ui.backdrop.click({ position: { x: 5, y: 5 } }));
     await ui.command('重命名');
-    const edit = await measure(ui, 'rename');
+    const edit = await measureDialog(ui, 'rename');
     await ui.input.fill('fixture-renamed');
     await edit.submit.click();
     await ui.dialog.waitFor({ state: 'hidden' });
     const closeTab = button(ui.app, `关闭 ${spec.files[0]}`);
     await closeTab.click();
-    const dirty = await measure(ui, 'dirty');
+    const dirty = await measureDialog(ui, 'dirty');
     await dismiss(() => dirty.cancel.click());
     await closeTab.click();
     await dirty.submit.click();
@@ -289,7 +321,7 @@ async function check(engine, url, slug, screen, legacy, browser) {
 }
 
 async function checkShort(engine, url, slug, width, height, browser) {
-  const spec = tools[slug];
+  const spec = metrics(slug, false);
   const fits = slug === 'pak' && width === 844 && height === 390;
   const page = await browser.newPage({ viewport: { width, height: 844 }, locale: 'zh-CN', reducedMotion: 'reduce' });
   page.setDefaultTimeout(9000);
@@ -316,8 +348,8 @@ async function checkShort(engine, url, slug, width, height, browser) {
     near(bottom(footer) + 1, bottom(frame), `${name}: footer inside frame`);
     assert.ok(bottom(closeButton) < bottom(frame) && bottom(confirm) < bottom(frame), `${name}: both actions fit`);
     const [first, second] = await ui.part('form-grid', '').evaluate(node => [...node.children].slice(0, 2).map(child => child.getBoundingClientRect().toJSON()));
-    if (width === 844) near(second.x - right(first), slug === 'pak' ? 10 : 9, `${name}: landscape columns`);
-    else near(second.y - bottom(first), slug === 'pak' ? 10 : 9, `${name}: stacked fields`);
+    if (width === 844) near(second.x - right(first), 12, `${name}: landscape columns`);
+    else near(second.y - bottom(first), 12, `${name}: stacked fields`);
 
     const [client, extent] = await scroll.evaluate(node => [node.clientHeight, node.scrollHeight]);
     if (fits) near(extent, client, `${name}: no unnecessary scroll in landscape`);

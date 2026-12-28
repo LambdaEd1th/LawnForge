@@ -11,31 +11,15 @@ pub(super) fn overlay(
     body: impl IntoElement,
 ) -> Dialog {
     let compact = width <= 720.0;
-    let [left, top] = crate::shell::drawer_workspace_origin(untracked(window).width.0, width);
+    let [left, top] = crate::shell::workspace_origin(untracked(window).width.0, width);
     let dismiss = move || open.set(false);
-    let sheet = view()
+    let sheet = crate::ui::expressive::sheet(palette)
         .bind_motion(&motion.panel)
         .test_id("rton-inspector-sheet")
         .absolute()
         .right_0()
         .bottom_0()
-        .min_h(px(0.0))
-        .overflow_hidden()
         .rounded(px(28.0))
-        .border_1()
-        .border_color(rgb(0xdddfe2).alpha(if palette.dark { 0.12 } else { 0.90 }))
-        .bg(rgb(palette.card).alpha(0.72 * 0.94))
-        .shadow([BoxShadow {
-            offset_x: px(if compact { 0.0 } else { -24.0 }),
-            offset_y: px(if compact { -24.0 } else { 0.0 }),
-            blur: px(70.0),
-            color: rgb(0x0a221d)
-                .alpha(if compact { 0.20 } else { 0.18 })
-                .into(),
-            ..Default::default()
-        }])
-        .backdrop_blur(px(30.0))
-        .backdrop_saturate(1.45)
         .style_with(move |style| {
             if compact {
                 style
@@ -63,7 +47,7 @@ pub(super) fn overlay(
                 .bg(rgb(palette.faint))
         }))
         .child(body);
-    nsh_core::element::modal()
+    crate::ui::dialog::workspace_modal()
         .animation(ModalAnimation::None)
         .pointer_events(PointerEvents::Auto)
         .role(AccessibilityRole::Dialog)
@@ -87,8 +71,7 @@ pub(super) fn overlay(
                         .absolute()
                         .inset_0()
                         .rounded(px(16.0))
-                        .bg(rgb(0x0c1a17).alpha(0.22))
-                        .backdrop_blur(px(5.0))
+                        .bg(crate::ui::dialog::scrim())
                         .role(AccessibilityRole::Button)
                         .label(close_label)
                         .focusable(false)
@@ -106,12 +89,11 @@ pub(super) fn keep_web_focus_inside() {
 #[cfg(target_arch = "wasm32")]
 mod web {
     use wasm_bindgen::{JsCast, closure::Closure};
-    use web_sys::{Document, Element, HtmlElement, KeyboardEvent};
+    use web_sys::{Document, HtmlElement, KeyboardEvent};
 
     pub(super) struct TabScope {
         document: Document,
         listener: Closure<dyn FnMut(KeyboardEvent)>,
-        focus_style: Option<Element>,
     }
 
     impl TabScope {
@@ -178,42 +160,12 @@ mod web {
                     true,
                 )
                 .ok()?;
-            // After a pointer opens the old sheet, Chromium paints the
-            // programmatically focused tab. WebKit does not, even though
-            // NSH's explicit focus call happens to match its pseudo-class.
-            // Keep NSH's modality handling for keyboard focus on every host.
-            let focus_style = (|| {
-                let ua = window.navigator().user_agent().ok()?;
-                if !ua.split_ascii_whitespace().any(|token| {
-                    token.starts_with("Chrome/")
-                        || token.starts_with("Chromium/")
-                        || token.starts_with("HeadlessChrome/")
-                }) {
-                    return None;
-                }
-                let head = document.query_selector("head").ok()??;
-                let style = document.create_element("style").ok()?;
-                style.set_text_content(Some(
-                    "[data-testid='rton-inspector-tabs'] [role='tab']:focus-visible {\
-                        outline: 2px solid #33ccbb; outline-offset: 2px;\
-                    }",
-                ));
-                head.append_child(&style).ok()?;
-                Some(style)
-            })();
-            Some(Self {
-                document,
-                listener,
-                focus_style,
-            })
+            Some(Self { document, listener })
         }
     }
 
     impl Drop for TabScope {
         fn drop(&mut self) {
-            if let Some(style) = self.focus_style.take() {
-                style.remove();
-            }
             let _ = self.document.remove_event_listener_with_callback_and_bool(
                 "keydown",
                 self.listener.as_ref().unchecked_ref(),

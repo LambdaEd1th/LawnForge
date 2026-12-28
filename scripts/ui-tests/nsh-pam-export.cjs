@@ -183,15 +183,14 @@ async function exercise(page) {
   const combo = idName => id(idName).and(page.getByRole('combobox')).or(id(idName).getByRole('combobox'));
   const tab = name => page.getByRole('tab', { name, exact: true });
   const work = id('pam-workspace');
-  const drawer = id('tool-drawer-panel').and(page.locator(':visible'));
-  const drawerHandle = work.getByTestId('tool-drawer-handle');
+  const options = id('pam-render-options');
   const open = async () => {
-    if (!await drawer.isVisible()) await drawerHandle.click();
-    await drawer.waitFor();
+    if (!await options.isVisible()) await id('pam-render-menu').click();
+    await options.waitFor();
   };
   const close = async () => {
-    await drawer.getByTestId('tool-drawer-close').click();
-    await drawer.waitFor({ state: 'hidden' });
+    await page.keyboard.press('Escape');
+    await options.waitFor({ state: 'hidden' });
   };
   const load = async (name, content) => {
     await work.evaluate((target, items) => {
@@ -212,7 +211,7 @@ async function exercise(page) {
     await element.press('Enter');
   };
   const scale = async value => {
-    const scalePicker = combo('pam-export-scale');
+    const scalePicker = combo('pam-render-scale');
     if (await scalePicker.getByText(value, { exact: true }).isVisible()) return;
     await scalePicker.click();
     await page.getByRole('option', { name: value, exact: true }).click();
@@ -220,10 +219,10 @@ async function exercise(page) {
   };
   const dimensions = async (width, height) => {
     for (const [axis, size] of [['width', width], ['height', height]]) {
-      const field = input(`pam-export-${axis}`);
+      const field = input(`pam-render-${axis}`);
       await field.waitFor();
       await page.waitForFunction(([name, expected]) => {
-        const root = document.querySelector(`[data-testid="pam-export-${name}"]`);
+        const root = document.querySelector(`[data-testid="pam-render-${name}"]`);
         return (root?.matches('input') ? root : root?.querySelector('input'))?.value === expected;
       }, [axis, String(size)]);
     }
@@ -231,8 +230,9 @@ async function exercise(page) {
   const download = async (format, name) => {
     await open();
     const pending = page.waitForEvent('download');
-    await id(`pam-export-${format}`).click();
+    await id(`pam-render-${format}`).click();
     const result = await pending;
+    await options.waitFor({ state: 'hidden' });
     assert.equal(result.suggestedFilename(), name);
     return readFile(await result.path());
   };
@@ -286,12 +286,12 @@ async function exercise(page) {
   await verifyFrame(page, await download('png', `${basename}_main.png`), 'image/png', [96, 40], 2, 3);
   await work.getByText('Unsaved', { exact: true }).waitFor();
 
-  await write(input('pam-export-width'), 63);
-  await write(input('pam-export-height'), 31);
-  await combo('pam-export-scale').getByText('Custom', { exact: true }).waitFor();
+  await open();
+  await write(input('pam-render-width'), 63);
+  await write(input('pam-render-height'), 31);
+  await combo('pam-render-scale').getByText('Custom', { exact: true }).waitFor();
   await dimensions(63, 31);
   await verifyFrame(page, await download('png', `${basename}_main.png`), 'image/png', [63, 31], 1, 3);
-  await close();
 
   // A different document has separate dimension/scale controls. Selecting
   // the original tab restores the edited custom canvas, not the latest tab.
@@ -303,7 +303,7 @@ async function exercise(page) {
   await tab(filename).click();
   await open();
   await dimensions(63, 31);
-  await combo('pam-export-scale').getByText('Custom', { exact: true }).waitFor();
+  await combo('pam-render-scale').getByText('Custom', { exact: true }).waitFor();
   await scale('1x');
   await close();
   await write(page.getByRole('textbox', { name: 'First frame', exact: true }), 1);
@@ -346,7 +346,7 @@ async function exercise(page) {
       window.pamWorkers.holdNext = true;
       return window.pamWorkers.records.length;
     });
-    await id('pam-export-png').click();
+    await id('pam-render-png').click();
     await page.waitForFunction(start => window.pamWorkers.records.slice(start).some(record => record.requestHeld), requestStart);
     const modal = page.getByRole('dialog', { name: 'Png', exact: true });
     const panel = modal.getByTestId('pam-export-progress');
@@ -357,7 +357,7 @@ async function exercise(page) {
       const action = document.querySelector('[data-testid="pam-export-progress-cancel"]');
       const style = action && getComputedStyle(action);
       return style?.outlineWidth === '2px' && style.outlineOffset === '2px'
-        && style.outlineColor === 'rgb(51, 204, 187)';
+        && style.outlineColor === 'rgb(108, 248, 230)';
     });
     assert.equal(await modal.getAttribute('aria-modal'), 'true');
     assert.equal(await modal.getAttribute('aria-busy'), 'true');
@@ -393,13 +393,12 @@ async function exercise(page) {
     await modal.waitFor({ state: 'hidden' });
     await page.waitForFunction(start => window.pamWorkers.records.slice(start)
       .some(record => record.requestHeld && record.terminated), requestStart);
-    await drawer.waitFor();
+    await options.waitFor({ state: 'hidden' });
+    await id('pam-render-menu').click({ trial: true });
   };
   await cancelHeldExport(false);
-  await close();
   await page.setViewportSize({ width: 390, height: 844 });
   await cancelHeldExport(true);
-  await close();
   await page.setViewportSize({ width: 1440, height: 960 });
   assert.equal(cancelledDownloads, 0, 'cancelled render did not download');
   page.off('download', observeDownload);
@@ -412,7 +411,6 @@ async function exercise(page) {
     await work.getByText('Unsaved', { exact: true }).waitFor();
   }
   assert.equal(JSON.parse(textual[0][1]).main_sprite.frame[3].label, editedLabel);
-  await close();
   for (const [format, bytes] of textual) {
     await load(`roundtrip-${format}.pam.${format}`, bytes);
     await frame(4);

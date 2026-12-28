@@ -8,7 +8,8 @@ use crate::{
     newton_workspace::{NumberField, ResourceNumber, Tab, Workspace, resource, subgroup},
     ui::{
         Palette, button, card, icon, label,
-        select::{SelectAppearance, select_caret, select_control, select_trigger_frame},
+        select::{SelectAppearance, select_control, select_trigger},
+        studio,
     },
 };
 
@@ -17,18 +18,6 @@ pub(super) fn panel(state: Workspace, palette: Palette) -> View {
         .gap(px(9.0))
         .p(px(10.0))
         .min_w(px(0.0))
-        .child(dynamic(move || {
-            let tab = state.active.get()?;
-            tab.structure.get();
-            Some(section(palette, "清单").child(numeric(
-                state,
-                tab,
-                palette,
-                NumberField::Slots,
-                "槽位总数",
-                "0",
-            )))
-        }))
         .child(dynamic(move || {
             // The form's lifetime follows selection/structure, not the document's
             // live revision. Updating a name or path must not remount the input.
@@ -58,14 +47,48 @@ pub(super) fn panel(state: Workspace, palette: Palette) -> View {
             })
         }))
         .child(dynamic(move || {
+            let tab = state.active.get()?;
+            tab.structure.get();
+            Some(
+                section(palette, "清单")
+                    .child(dynamic(move || {
+                        let (groups, resources, links) = tab.observe(|doc| {
+                            let (mut resources, mut links) = (0, 0);
+                            for group in &doc.groups {
+                                match group {
+                                    ResourceGroup::Simple(g) => resources += g.resources.len(),
+                                    ResourceGroup::Composite(g) => links += g.subgroups.len(),
+                                }
+                            }
+                            (doc.groups.len(), resources, links)
+                        });
+                        label(
+                            format!("{groups} 个组 · {resources} 个资源 · {links} 个子组引用"),
+                            12.0,
+                            460,
+                            palette.muted,
+                        )
+                        .number_of_lines(2)
+                    }))
+                    .child(numeric(
+                        state,
+                        tab,
+                        palette,
+                        NumberField::Slots,
+                        "槽位总数",
+                        "0",
+                    )),
+            )
+        }))
+        .child(dynamic(move || {
             state.active.get().map(|tab| validation(tab, palette))
         }));
     pane(palette)
         .test_id("newton-inspector")
         .child(pane_heading(
             palette,
-            "INSPECTOR",
-            "属性",
+            crate::ui::icons::EDIT,
+            nsh_core::t!("desk-details"),
             dynamic(move || {
                 let dirty = state.active.get().is_some_and(|tab| tab.modified());
                 view()
@@ -78,11 +101,11 @@ pub(super) fn panel(state: Workspace, palette: Palette) -> View {
                     .child(
                         label(
                             if dirty { "已修改" } else { "已保存" },
-                            8.0,
-                            800,
+                            11.0,
+                            600,
                             palette.accent_text,
                         )
-                        .line_height(px(11.0)),
+                        .line_height(px(14.0)),
                     )
             }),
         ))
@@ -127,8 +150,8 @@ fn group_fields(
                     } else {
                         "简单资源组"
                     },
-                    9.0,
-                    790,
+                    12.0,
+                    620,
                     palette.accent_text,
                 )),
         )
@@ -203,6 +226,27 @@ fn subgroup_fields(
             "分辨率",
             "默认",
         ))
+        .child(dynamic(move || {
+            let target = tab.observe(|doc| {
+                let id = &subgroup(doc.groups.get(group), index)?.id;
+                doc.groups
+                    .iter()
+                    .position(|g| matches!(g, ResourceGroup::Simple(_)) && g.id() == id)
+            });
+            target.map(|target| {
+                studio::action(
+                    palette,
+                    nsh_core::t!("studio-goto-group"),
+                    studio::NEXT,
+                    false,
+                    move || {
+                        tab.reveal_group(target);
+                        crate::newton_page::advance(state, crate::ui::sections::Pane::Content);
+                    },
+                )
+                .test_id("newton-linked-group")
+            })
+        }))
         .child(delete(state, palette, "删除子组引用", move || {
             state.delete_record(tab, group, index)
         }))
@@ -308,22 +352,9 @@ fn resource_type_field(
             )
             .value(move || SelectValue::from(model::resource_type_key(kind.get())))
             .disabled(move || state.io.busy.get())
-            // The legacy resource type was a separate choice control, not
-            // an outlined text field. Keep its 32px NSH Select trigger.
-            .trigger(
-                select_trigger_frame(palette, SelectAppearance::Form)
-                    .child(dynamic(move || {
-                        label(
-                            model::resource_type_label(kind.get()),
-                            11.0,
-                            730,
-                            palette.ink,
-                        )
-                        .flex_1()
-                        .truncate()
-                    }))
-                    .child(select_caret(palette)),
-            )
+            .trigger(select_trigger(palette, SelectAppearance::Form, move || {
+                model::resource_type_label(kind.get()).into()
+            }))
             .on_change(move |selected: &Option<SharedString>| {
                 if !state.io.busy.get_untracked()
                     && let Some(value) = selected.as_deref().and_then(model::resource_type_from_key)
@@ -403,7 +434,7 @@ fn atlas_switch(
                 .h(px(11.0))
                 .rounded(px(6.0))
         })
-        .child(label("图集资源", 9.0, 730, palette.muted))
+        .child(label("图集资源", 11.0, 650, palette.muted))
 }
 
 fn section(palette: Palette, title: &'static str) -> View {
@@ -413,9 +444,8 @@ fn section(palette: Palette, title: &'static str) -> View {
         .p(px(11.0))
         .gap(px(8.0))
         .child(
-            label(title, 8.0, 850, palette.accent_text)
-                .line_height(px(10.5))
-                .letter_spacing(px(0.96))
+            label(title, 14.0, 620, palette.ink)
+                .line_height(px(19.0))
                 .mb(px(1.0)),
         )
 }
@@ -486,13 +516,10 @@ fn numeric(
 }
 
 fn field(palette: Palette, title: &'static str) -> View {
-    view().min_w(px(0.0)).gap(px(5.0)).child(
-        label(title, 8.0, 730, palette.muted).line_height(px(if title.is_ascii() {
-            10.0
-        } else {
-            10.5
-        })),
-    )
+    view()
+        .min_w(px(0.0))
+        .gap(px(5.0))
+        .child(label(title, 12.0, 560, palette.muted).line_height(px(16.0)))
 }
 
 fn input_box(
@@ -517,8 +544,8 @@ fn input_box(
         .border_color(rgb(palette.faint))
         .bg(rgb(palette.card))
         .text_color(rgb(palette.ink))
-        .text_size(px(10.0))
-        .font_weight(FontWeight(730))
+        .text_size(px(13.0))
+        .font_weight(FontWeight(510))
         .focus_visible(move |style| {
             let ink = if palette.dark {
                 palette.accent
@@ -541,19 +568,27 @@ fn delete(
     button(title, clicked)
         .test_id("newton-inspector-delete")
         .focusable(true)
-        .h(px(33.0))
+        .h(px(40.0))
         .rounded(px(11.0))
         .border_1()
         .border_color(rgba(0))
-        .bg(rgb(palette.error).alpha(0.08))
+        .bg(rgb(crate::ui::mix(
+            palette.tool_surface(),
+            palette.error,
+            8,
+        )))
         .hover(move |style| {
             style
                 .border_color(rgb(palette.error).alpha(0.30))
-                .bg(rgb(palette.error).alpha(0.14))
+                .bg(rgb(crate::ui::mix(
+                    palette.tool_surface(),
+                    palette.error,
+                    14,
+                )))
         })
         .disabled(move || state.io.busy.get())
         .child(icon(TRASH, palette.error, 17.0))
-        .child(label(title, 11.0, 760, palette.error).line_height(px(15.0)))
+        .child(label(title, 13.0, 600, palette.error).line_height(px(15.0)))
 }
 
 fn validation(tab: Tab, palette: Palette) -> View {
@@ -594,11 +629,11 @@ fn validation(tab: Tab, palette: Palette) -> View {
                         .min_w(px(0.0))
                         .gap(px(9.0))
                         .child(
-                            label("校验", 8.0, 850, palette.accent_text)
-                                .line_height(px(11.0))
+                            label("校验", 11.0, 650, palette.accent_text)
+                                .line_height(px(14.0))
                                 .letter_spacing(px(0.96)),
                         )
-                        .child(label(message, 9.0, 900, palette.ink).line_height(px(12.0))),
+                        .child(label(message, 11.0, 650, palette.ink).line_height(px(14.0))),
                 )
                 .child(
                     view()
@@ -606,17 +641,7 @@ fn validation(tab: Tab, palette: Palette) -> View {
                         .size(px(8.0))
                         .flex_shrink_0()
                         .rounded_full()
-                        .bg(rgb(dot))
-                        .shadow([BoxShadow {
-                            spread: px(4.0),
-                            color: if dot == palette.accent {
-                                rgb(palette.accent_soft)
-                            } else {
-                                rgb(dot).alpha(0.12)
-                            }
-                            .into(),
-                            ..Default::default()
-                        }]),
+                        .bg(rgb(dot)),
                 ),
         )
         .child((!report.issues.is_empty()).then(|| {
@@ -637,15 +662,15 @@ fn validation(tab: Tab, palette: Palette) -> View {
                         .rounded(px(8.0))
                         .border_l(px(2.0))
                         .border_color(rgb(color))
-                        .bg(rgb(color).alpha(0.08))
+                        .bg(rgb(crate::ui::mix(palette.tool_surface(), color, 8)))
                         .child(
-                            label(issue.path.clone(), 8.0, 700, palette.ink)
-                                .line_height(px(12.0))
+                            label(issue.path.clone(), 11.0, 650, palette.ink)
+                                .line_height(px(14.0))
                                 .selectable(true),
                         )
                         .child(
-                            label(issue.message.clone(), 8.0, 400, palette.muted)
-                                .line_height(px(12.0))
+                            label(issue.message.clone(), 11.0, 400, palette.muted)
+                                .line_height(px(14.0))
                                 .selectable(true),
                         )
                 }))

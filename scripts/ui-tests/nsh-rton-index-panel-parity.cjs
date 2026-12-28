@@ -1,10 +1,10 @@
-// The same Index geometry and interactions are exercised against the old
-// Dioxus site when LEGACY_UI_TEST_URL is set. With only that URL, run just
-// the reference app. The normal Web runner supplies UI_TEST_URL for NSH.
+// Exercise both forms of the responsive sheet. The optional Dioxus
+// reference keeps its original desktop geometry and interactions.
 const assert = require('node:assert/strict');
 const { mkdir } = require('node:fs/promises');
 const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { rtonPicker, openRtonFile } = require('./rton-mode.cjs');
 
 const legacyUrl = process.env.LEGACY_UI_TEST_URL;
 const nshUrl = process.env.UI_TEST_URL || (!legacyUrl ? 'http://127.0.0.1:8099/' : undefined);
@@ -56,7 +56,7 @@ async function focused(locator, message) {
   }
 }
 
-async function checkSearchPaint(field, theme, name) {
+async function checkSearchPaint(field, theme, name, legacy) {
   const actual = await field.evaluate(frame => {
     const input = frame.querySelector('input');
     const inputStyle = getComputedStyle(input);
@@ -68,7 +68,14 @@ async function checkSearchPaint(field, theme, name) {
     return { stroke: border.borderTopColor, width: parseFloat(border.borderTopWidth),
       shadow: frameStyle.boxShadow, inputOutline: inputStyle.outlineStyle, textStart };
   });
-  const accent = theme === 'dark' ? 'rgb(51, 204, 187)' : 'rgb(0, 126, 114)';
+  const accent = theme === 'dark' ? 'rgb(51, 204, 187)' : legacy ? 'rgb(0, 126, 114)' : 'rgb(0, 117, 104)';
+  if (!legacy) {
+    near(actual.width, 0, name + ': tonal search field has no border');
+    assert.equal(actual.shadow, `${accent} 0px 0px 0px 2px inset`, name + ': inset focus indicator');
+    assert.equal(actual.inputOutline, 'none', name + ': no second focus ring');
+    near(actual.textStart, 42, name + ': search text follows the icon');
+    return;
+  }
   assert.equal(actual.stroke, accent, `${name}: focused field uses the theme's primary stroke`);
   near(actual.width, 1, `${name}: focused stroke width`);
   assert.equal(actual.shadow, `${accent} 0px 0px 0px 1px`, `${name}: opaque 1px focus spread`);
@@ -91,23 +98,29 @@ async function checkNoteTruncation(rows, page, legacy, engine, name) {
     return { x: rect.x, width: rect.width, content: (runs.join('') || node.textContent).trim(),
       textOverflow: style.textOverflow, overflow: style.overflowX, clipped: node.scrollWidth > node.clientWidth };
   })));
+  if (!legacy) {
+    near(nameBox.x - rowBox.x, 45, name + ': key follows the branch guide and disclosure');
+    assert.equal(nameBox.content, 'note', name + ': long values leave short keys intact');
+    assert.ok(valueBox.x > nameBox.x + nameBox.width, name + ': preview follows the key and type');
+    near(valueBox.x + valueBox.width, rowBox.x + rowBox.width - 4, name + ': preview uses remaining space', 2);
+    assert.match(valueBox.content, /…$/, name + ': long value is ellipsized');
+    assert.equal(await preview.getAttribute('aria-label'), '"Same synthetic fixture in both apps."',
+      name + ': assistive text retains the complete value preview');
+    return;
+  }
   near(nameBox.x - rowBox.x, 35, `${name}: long-note key start`);
   near(nameBox.width, engine === 'webkit' ? 22.72 : 22.83, `${name}: long-note key shrinks`, 1.5);
   near(valueBox.x - rowBox.x, engine === 'webkit' ? 116.23 : 115.19, `${name}: long-note preview start`, 1.5);
   near(valueBox.width, engine === 'webkit' ? 215.77 : 216.81, `${name}: long-note preview shrinks`, 1.5);
   for (const [label, part] of [['key', nameBox], ['preview', valueBox]]) {
-    if (legacy) {
-      // Real CSS ellipsis leaves the unabridged source in textContent.
-      assert.ok(part.clipped && part.overflow === 'hidden' && part.textOverflow === 'ellipsis',
-        `${name}: Dioxus paints an ellipsis for the overflowing ${label}`);
-    } else {
-      assert.match(part.content, /…$/, `${name}: NSH renders an ellipsis in the ${label} text run`);
-    }
+    assert.ok(part.clipped && part.overflow === 'hidden' && part.textOverflow === 'ellipsis',
+      `${name}: Dioxus paints an ellipsis for the overflowing ${label}`);
   }
 }
 
 async function run(browser, url, legacy, layout) {
-  const { width, height, theme } = layout;
+  const { height, theme } = layout;
+  const width = !legacy && layout.width === 1440 ? 960 : layout.width;
   const compact = width === 390;
   const engine = browser.browserType().name();
   const name = `${legacy ? 'legacy' : 'nsh'}-${engine}-${width}-${theme}`;
@@ -134,11 +147,11 @@ async function run(browser, url, legacy, layout) {
       : sidebar.getByRole('button', { name: 'RTON Editor', exact: true })).click();
 
     const tool = legacy ? page.locator('.tk-tool-slot--active') : id('rton-workspace');
-    const handle = legacy ? tool.locator('.ui-tool-drawer-handle') : tool.getByTestId('tool-drawer-handle');
-    const drawer = legacy ? tool.locator('.ui-tool-drawer-panel:visible') : id('tool-drawer-panel').filter({ visible: true });
+    const handle = tool.locator('.ui-tool-drawer-handle');
+    const drawer = tool.locator('.ui-tool-drawer-panel:visible');
     const sheet = legacy ? page.locator('#rton-inspector-sheet').locator('..') : id('rton-inspector-sheet');
     const index = legacy ? sheet.locator('.rton-index-panel') : sheet.getByTestId('rton-index-panel');
-    const header = legacy ? index.locator('.rton-index-header') : index.getByTestId('rton-index-header');
+    const header = legacy ? index.locator('.rton-index-header') : sheet.getByTestId('rton-inspector-tabs');
     const searchField = legacy ? index.locator('.rton-index-search') : index.getByTestId('rton-index-search-field');
     const query = searchField.getByRole(legacy ? 'searchbox' : 'textbox');
     const tree = legacy ? index.locator('.value-tree') : index.getByTestId('rton-index-tree-card');
@@ -149,15 +162,15 @@ async function run(browser, url, legacy, layout) {
     const matchPath = '$.nested.seedCost';
     const matchAction = legacy ? matchHit.locator('.rton-search-result-path')
       : matchHit.and(results.getByRole('button', { name: matchPath, exact: true }));
-    const summary = legacy ? results.locator('.value-search-summary') : results.getByTestId('rton-index-search-summary');
+    const summary = legacy ? results.locator('.value-search-summary') : index.getByTestId('rton-index-search-summary');
     const empty = legacy ? index.locator('.empty-state') : index.getByTestId('rton-index-empty');
-    const openDrawer = async () => {
+    const openLegacyTools = async () => {
       if (!await drawer.isVisible()) await handle.click();
       await drawer.waitFor();
     };
     const load = async fixture => {
-      await openDrawer();
       if (legacy) {
+        await openLegacyTools();
         await drawer.locator('input.file-input:not([webkitdirectory])').setInputFiles(fixture);
         const files = page.locator('#rton-file-sheet');
         await files.locator('.file-item-main').filter({ hasText: fixture.name }).click();
@@ -165,20 +178,18 @@ async function run(browser, url, legacy, layout) {
         if (await files.isVisible()) await page.keyboard.press('Escape');
         await files.waitFor({ state: 'hidden' });
       } else {
+        const picker = await rtonPicker(page);
         const choose = page.waitForEvent('filechooser');
-        await drawer.getByTestId('rton-open').click();
+        await picker.click();
         await (await choose).setFiles(fixture);
-        const files = id('rton-file-sheet');
-        await files.getByRole('button', { name: fixture.name, exact: true }).click();
-        await page.keyboard.press('Escape');
-        await files.waitFor({ state: 'hidden' });
+        await openRtonFile(page, fixture.name);
       }
       await tool.getByRole('tab', { name: fixture.name, exact: true, selected: true }).waitFor();
     };
     const show = async () => {
-      await openDrawer();
-      await (legacy ? drawer.getByRole('button', { name: 'Inspector sections', exact: true }) : drawer.getByTestId('rton-inspector')).click();
-      const indexTab = sheet.getByRole('tab', { name: 'Inspector', exact: true });
+      if (legacy) await openLegacyTools();
+      await (legacy ? drawer.getByRole('button', { name: 'Inspector sections', exact: true }) : id('rton-toggle-outline')).click();
+      const indexTab = sheet.getByRole('tab', { name: legacy ? 'Inspector' : 'Outline', exact: true });
       await indexTab.click();
       await index.waitFor();
       assert.equal(await indexTab.getAttribute('aria-selected'), 'true', `${name}: real tab activation selects Inspector`);
@@ -186,7 +197,7 @@ async function run(browser, url, legacy, layout) {
       await page.mouse.move(4, 4);
       await settle(page);
       const outline = await indexTab.evaluate(node => getComputedStyle(node).outlineStyle);
-      assert.equal(outline !== 'none', engine === 'chromium', `${name}: preserves pointer focus ring policy`);
+      assert.equal(outline !== 'none', legacy && engine === 'chromium', `${name}: preserves pointer focus ring policy`);
     };
     const capture = async state => {
       if (screenshots) await page.screenshot({ path: join(screenshots, `rton-index-${name}-${state}.png`), animations: 'disabled' });
@@ -194,6 +205,22 @@ async function run(browser, url, legacy, layout) {
     const geometry = async (state, card) => {
       await settle(page);
       const [sheetBox, head, search] = await Promise.all([sheet, header, searchField].map(box));
+      if (!legacy) {
+        const heights = { collapsed: 346, expanded: 490, none: 248, one: 250, raw: 318 };
+        const sh = heights[state];
+        rect(sheetBox, compact ? [0, 837 - sh, 390, sh] : [558, 88, 390, 860], `${name} ${state}: sheet`);
+        const left = sheetBox.x + 15;
+        const top = sheetBox.y + (compact ? 30 : 15);
+        rect(head, [left, top, 316, 40], `${name} ${state}: section tabs`);
+        rect(search, [left, top + 52, 360, 42], `${name} ${state}: full-width query`);
+        if (card) {
+          const body = await box(card);
+          rect(body, [left, top + 104, 360, sheetBox.y + sheetBox.height - 15 - (top + 104)],
+            `${name} ${state}: list fills available space`);
+        }
+        await capture(state);
+        return { left, top };
+      }
       const sh = compactHeights[state];
       const [left, top] = compact ? [18, 837 - sh + 87] : [1056, 160];
       rect(sheetBox, compact ? [0, 837 - sh, 390, sh] : [1038, 88, 390, 860], `${name} ${state} sheet`);
@@ -216,7 +243,8 @@ async function run(browser, url, legacy, layout) {
     await nest.waitFor();
     assert.equal(await rows.count(), 5, `${name}: initial projection shows five rows`);
     const regular = await geometry('collapsed', tree);
-    rect(await box(rows.first()), [regular.left + 9, regular.top + 130.5, 336, 28], `${name}: first tree row`);
+    rect(await box(rows.first()), legacy ? [regular.left + 9, regular.top + 130.5, 336, 28]
+      : [regular.left + 2, regular.top + 110, 356, 36], `${name}: first tree row`);
     const disclosure = legacy ? nest.locator('.row-disclosure') : nest.getByTestId('rton-index-disclosure');
     await disclosure.click();
     await seed.waitFor();
@@ -227,12 +255,13 @@ async function run(browser, url, legacy, layout) {
     await seed.waitFor({ state: 'hidden' });
 
     await query.fill('unlikely-no-matches');
-    const noMatch = (legacy ? results.locator('.value-search-empty') : results.getByTestId('rton-index-search-summary'))
+    const noMatch = (legacy ? results.locator('.value-search-empty') : summary)
       .filter({ hasText: 'No matches' });
     await noMatch.waitFor();
     await focused(query, `${name}: replacing the tree with results retains the input focus`);
-    const none = await geometry('none', results);
-    rect(await box(noMatch), [none.left + 23, none.top + 142.5, 308, 44], `${name}: no-match notice`);
+    const none = await geometry('none', legacy ? results : undefined);
+    rect(await box(noMatch), legacy ? [none.left + 23, none.top + 142.5, 308, 44]
+      : [none.left + 14, none.top + 118, 332, 19], `${name}: no-match notice`);
     assert.equal(await matchHit.count(), 0, `${name}: no result rows for an unmatched query`);
     const clear = legacy ? searchField.locator('.rton-index-search-clear') : searchField.getByTestId('rton-index-clear');
     await clear.click();
@@ -245,23 +274,27 @@ async function run(browser, url, legacy, layout) {
     assert.equal(await matchHit.count(), 1, `${name}: a unique query produces only one row`);
     await matchHit.getByText('50', { exact: true }).waitFor();
     const one = await geometry('one', results);
-    await checkSearchPaint(searchField, theme, name);
-    rect(await box(summary), [one.left + 13, one.top + 132.5, 328, 36], `${name}: one-result summary`);
-    rect(await box(matchSlot), [one.left + 13, one.top + 174.5, 328, 44], `${name}: one-result virtual row`);
-    near((await box(matchHit)).height, 40, `${name}: one-result hit area`);
+    await checkSearchPaint(searchField, theme, name, legacy);
+    rect(await box(summary), legacy ? [one.left + 13, one.top + 132.5, 328, 36]
+      : [one.left, one.top + 104, 360, 18], `${name}: one-result summary`);
+    rect(await box(matchSlot), legacy ? [one.left + 13, one.top + 174.5, 328, 44]
+      : [one.left, one.top + 128, 360, 56], `${name}: one-result virtual row`);
+    near((await box(matchHit)).height, legacy ? 40 : 52, `${name}: one-result hit area`);
     const [path, preview] = await Promise.all([
       legacy ? matchAction : matchHit.getByTestId('rton-index-match-path'),
       legacy ? matchHit.locator('.rton-search-result-preview') : matchHit.getByTestId('rton-index-match-preview'),
     ].map(box));
-    near(path.x - one.left, 17, `${name}: path starts at the result's leading inset`);
-    near(preview.x - one.left, 121.8125, `${name}: preview occupies the second column`, 2);
-    near(path.y + path.height / 2, preview.y + preview.height / 2, `${name}: result path and preview stay on one line`);
-
+    near(path.x - one.left, legacy ? 17 : 12, name + ': path leading inset');
     if (legacy) {
+      near(preview.x - one.left, 121.8125, name + ': preview occupies the second column', 2);
+      near(path.y + path.height / 2, preview.y + preview.height / 2, name + ': path and preview share one line');
       await matchAction.click();
       await page.waitForFunction(() => document.querySelector('.tk-tool-slot--active .virtual-text-caret')
         ?.closest('.virtual-text-line-view')?.textContent.includes('seedCost'));
     } else {
+      near(preview.x, path.x, name + ': value aligns with the path');
+      near(preview.width, path.width, name + ': both lines have the full width');
+      near(preview.y - path.y, 20, name + ': value follows the path on the next line');
       const input = tool.locator('[data-testid^="rton-code-editor-"]:visible textarea');
       const before = await box(input);
       const link = await input.elementHandle();
@@ -282,10 +315,19 @@ async function run(browser, url, legacy, layout) {
 
     await load(rawFixture);
     await show();
-    await empty.getByText('No RTON value', { exact: true }).waitFor();
+    await (legacy ? empty.getByText('No RTON value', { exact: true }) : empty.getByTestId('rton-refresh-index')).waitFor();
     assert.ok(await query.isDisabled(), `${name}: unparsed documents disable search`);
     const blank = await geometry('raw');
-    rect(await box(empty), [blank.left + 10, blank.top + 129.5, 334, 67], `${name}: unparsed empty card`);
+    if (legacy) {
+      rect(await box(empty), [blank.left + 10, blank.top + 129.5, 334, 67], name + ': unparsed empty card');
+    } else {
+      const card = await box(empty);
+      near(card.x, blank.left, name + ': refresh card aligned with search');
+      near(card.y, blank.top + 104, name + ': refresh card follows search');
+      near(card.width, 360, name + ': refresh card width');
+      const update = await box(empty.getByTestId('rton-refresh-index'));
+      assert.ok(update.y + update.height <= (compact ? 822 : 933), name + ': refresh action is visible');
+    }
     assert.deepEqual(errors, [], `${name}: no browser errors`);
     console.log(`${name}: regular, expanded, one-match, no-match and raw Index layouts and navigation passed`);
   } catch (error) {

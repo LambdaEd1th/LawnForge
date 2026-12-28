@@ -85,7 +85,8 @@ fn query<T>(path: &Path, key: &str, decode: fn(&[u8]) -> Option<T>) -> Option<T>
 mod tests {
     use super::super::{KEY, decode};
     use super::*;
-    use crate::preferences::{DRAWER_HANDLE_KEY, decode_legacy_drawer_handle};
+
+    const ALTERNATE_KEY: &str = "other-appearance";
 
     #[test]
     fn reads_current_first_party_value_without_locking_or_changing_the_profile() {
@@ -97,11 +98,8 @@ mod tests {
             let mut db = DB::open(memory, opts.clone()).unwrap();
             db.put(&chrome_key(KEY, 1), b"\x01system").unwrap();
             db.put(&chrome_key(KEY, 1), b"\x01light").unwrap();
-            db.put(
-                &chrome_key(DRAWER_HANDLE_KEY, 0),
-                &[0, b'0', 0, b'.', 0, b'5', 0],
-            )
-            .unwrap();
+            db.put(&chrome_key(ALTERNATE_KEY, 0), b"\0d\0a\0r\0k\0")
+                .unwrap();
             db.put(
                 b"_http://other.invalid\0\x01ed1ths-pvz-toolkit-appearance",
                 b"\x01dark",
@@ -122,10 +120,7 @@ mod tests {
             expected.push((name, bytes));
         }
         assert_eq!(load(temp.path(), KEY, decode), Some("light"));
-        assert_eq!(
-            load(temp.path(), DRAWER_HANDLE_KEY, decode_legacy_drawer_handle).as_deref(),
-            Some("0.5")
-        );
+        assert_eq!(load(temp.path(), ALTERNATE_KEY, decode), Some("dark"));
         assert_eq!(fs::read_dir(&path).unwrap().count(), expected.len());
         for (name, bytes) in expected {
             assert_eq!(fs::read(path.join(name)).unwrap(), bytes);

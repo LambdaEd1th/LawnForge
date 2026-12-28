@@ -59,25 +59,26 @@ async function checkTransportChrome(browser, width, theme) {
     }
     return image?.innerHTML || '';
   });
-  const expectIdle = async empty => {
+  const expectIdle = async () => {
     await page.mouse.move(2, 2);
     await frame();
     const paint = await Promise.all(controls.map(read));
     for (const [index, item] of paint.entries()) {
-      assert.equal(await controls[index].isDisabled(), empty, `${tag}: ${empty ? 'empty' : 'loaded'} disabled state`);
-      near(item.width, empty ? 36 : 28, 'button width');
-      near(item.height, empty ? 36 : 28, 'button height');
-      near(item.icon, 16, 'glyph width');
-      assert.equal(item.radius, empty ? '14px' : '7px', `${tag}: button radius`);
-      assert.equal(item.border, '1px', `${tag}: 1px border`);
-      near(item.opacity, empty ? 0.42 : 1, 'idle opacity', 0.01);
+      assert.ok(await controls[index].isEnabled(), `${tag}: loaded transport is enabled`);
+      const diameter = index === 1 ? 42 : 36;
+      near(item.width, diameter, 'button width');
+      near(item.height, diameter, 'button height');
+      near(item.icon, index === 1 ? 19 : 18, 'glyph width');
+      assert.equal(item.radius, '9999px', `${tag}: button radius`);
+      assert.equal(item.border, '0px', `${tag}: borderless transport`);
+      near(item.opacity, 1, 'idle opacity', 0.01);
       assert.equal(item.outline[0], 'none', `${tag}: no focus ring on unvisited controls`);
       if (index) near(item.x - paint[index - 1].right, 6, 'button gap');
     }
     assert.equal(paint[0].bg, dark ? 'rgb(31, 32, 35)' : 'rgb(239, 240, 241)', `${tag}: ordinary background`);
-    assert.equal(paint[1].bg, 'rgb(80, 211, 197)', `${tag}: primary idle background in both themes`);
-    assert.notEqual(paint[1].shadow, 'none', `${tag}: primary has its idle relief`);
-    assert.match(await glyph(play), /stroke="#ffffff"/, `${tag}: play paints a white glyph`);
+    assert.equal(paint[1].bg, 'rgb(51, 204, 187)', `${tag}: primary idle background in both themes`);
+    assert.equal(paint[1].shadow, 'none', `${tag}: primary is flat at rest`);
+    assert.match(await glyph(play), /stroke="#10211f"/, `${tag}: play uses the dark on-accent glyph`);
     return paint;
   };
 
@@ -93,23 +94,8 @@ async function checkTransportChrome(browser, width, theme) {
     await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
     if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
     await id('lawnforge-sidebar').waitFor({ state: 'hidden' });
-    await play.waitFor();
-    const empty = await expectIdle(true);
-    await page.mouse.move(empty[0].x + empty[0].width / 2, empty[0].y + empty[0].height / 2);
-    await frame();
-    const disabledHover = await read(previous);
-    assert.equal(disabledHover.bg, dark ? 'rgb(39, 41, 43)' : 'rgb(233, 234, 236)', `${tag}: disabled hover is visual only`);
-    near(disabledHover.y, empty[0].y - 1, 'disabled hover has the legacy lift', 0.3);
-    near(disabledHover.opacity, 0.42, 'disabled hover stays dim', 0.01);
-    const playPoint = [empty[1].x + empty[1].width / 2, empty[1].y + empty[1].height / 2];
-    await page.mouse.move(...playPoint);
-    await frame();
-    assert.equal((await read(play)).bg, 'rgb(51, 204, 187)', `${tag}: disabled play hover accent`);
-    await page.mouse.click(...playPoint);
-    await frame();
-    assert.equal(await play.getAttribute('aria-pressed'), 'false', `${tag}: clicking disabled play does not start it`);
-    near((await read(play)).opacity, 0.42, 'disabled opacity even under the pointer', 0.01);
-    await page.mouse.move(2, 2);
+    await id('pam-empty').waitFor();
+    assert.equal(await play.count(), 0, `${tag}: no playback without a document`);
 
     await id('pam-workspace').evaluate((target, value) => {
       const transfer = new DataTransfer();
@@ -118,27 +104,27 @@ async function checkTransportChrome(browser, width, theme) {
     }, fixture);
     await id('pam-workspace').getByRole('tab', { name: 'transport-chrome.pam.json', exact: true }).waitFor();
     await id('pam-timeline').waitFor();
-    const idle = await expectIdle(false);
+    const idle = await expectIdle();
     await previous.hover();
     await frame();
     const hover = await read(previous);
     assert.equal(hover.bg, dark ? 'rgb(39, 41, 43)' : 'rgb(233, 234, 236)', `${tag}: hover paints the control fill`);
-    near(hover.y, idle[0].y - 1, 'hover lifts the button', 0.3);
+    near(hover.y, idle[0].y, 'hover keeps the button in place', 0.3);
     near(hover.opacity, 1, 'hover does not dim the control', 0.01);
     await page.mouse.down();
     try {
       await frame();
       const held = await read(previous);
       assert.equal(held.bg, hover.bg, `${tag}: pointer press retains hover color`);
-      near(held.opacity, 1, 'pointer press does not dim the control', 0.01);
+      near(held.opacity, 0.8, 'pointer press dims the control', 0.01);
     } finally {
       await page.mouse.up();
     }
     await play.hover();
     await frame();
     const primaryHover = await read(play);
-    assert.equal(primaryHover.bg, 'rgb(51, 204, 187)', `${tag}: play hover accent`);
-    assert.notEqual(primaryHover.shadow, idle[1].shadow, `${tag}: play hover relief changes`);
+    assert.equal(primaryHover.bg, 'rgb(48, 189, 173)', `${tag}: play hover accent`);
+    assert.equal(primaryHover.shadow, idle[1].shadow, `${tag}: play hover remains flat`);
     await page.mouse.move(2, 2);
 
     await id('pam-timeline').press('Home');
@@ -151,7 +137,7 @@ async function checkTransportChrome(browser, width, theme) {
     await page.keyboard.press('Tab');
     await frame();
     assert.equal((await read(play)).focus, true, `${tag}: Tab reaches play`);
-    assert.deepEqual((await read(play)).outline, ['solid', '2px', 'rgb(51, 204, 187)', '2px'], `${tag}: visible keyboard focus outline`);
+    assert.deepEqual((await read(play)).outline, ['solid', '2px', dark ? 'rgb(108, 248, 230)' : 'rgb(0, 117, 104)', '2px'], `${tag}: visible keyboard focus outline`);
     const original = await play.elementHandle();
     try {
       const playGlyph = await glyph(play);
@@ -160,8 +146,8 @@ async function checkTransportChrome(browser, width, theme) {
       try {
         await frame();
         const held = await read(play);
-        near(held.width, 28 * 0.965, 'Space-held scales the focused button', 0.12);
-        near(held.opacity, 1, 'Space-held does not dim the button', 0.01);
+        near(held.width, 42, 'Space-held keeps the same target size', 0.12);
+        near(held.opacity, 0.8, 'Space-held uses the same pressed state', 0.01);
         assert.ok(held.focus, `${tag}: Space-held does not lose focus`);
       } finally {
         await page.keyboard.up('Space');
@@ -192,104 +178,54 @@ async function emptyLayout(page) {
   if (!await entry.isVisible()) await id('lawnforge-nav-toggle').click();
   await entry.click();
   await id('pam-load-folder').waitFor();
-  assert.ok(await id('pam-play').isDisabled(), 'empty transport cannot start playback');
   const nav = id('lawnforge-nav-toggle');
   if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
   await id('lawnforge-sidebar').waitFor({ state: 'hidden' });
-  for (const [width, inset, height, rows] of [
-    [1440, 22, 56, 1], [1201, 22, 56, 1], [1200, 10, 56, 1],
-    [1051, 10, 56, 1], [1050, 10, 111, 1], [900, 10, 111, 1],
-    [780, 10, 111, 1], [721, 10, 133, 2],
-  ]) {
-    await page.setViewportSize({ width, height: 960 });
-    const measured = await page.waitForFunction(({ width, inset, height, rows }) => {
-      const rect = key => document.querySelector(`[data-testid="pam-${key}"]`)?.getBoundingClientRect();
-      const stage = rect('stage'), dock = rect('playback-dock'), card = rect('stage-card');
-      const switches = ['loop', 'reverse', 'autoplay', 'keep-speed', 'stage-boundary'].map(key => rect(`${key}-toggle`));
-      if (!stage || !card || !dock || switches.some(box => !box)) return false;
-      if (Math.abs(stage.left - inset - 1) > 0.25 || Math.abs(stage.right - width + inset + 1) > 0.25 ||
-          Math.abs(dock.bottom - 938) > 1 || Math.abs(card.top - 180) > 1) return false;
-      // The shell adopts the window width before the nested dock remounts at
-      // 1050px; sample the completed breakpoint, not the prior 56px dock.
-      if (dock.height !== height || new Set(switches.map(box => Math.round(box.top))).size !== rows) return false;
-      return {
-        stage: stage.toJSON(), dock: dock.toJSON(), card: card.toJSON(),
-        switches: switches.map(box => box.toJSON()),
-      };
-    }, { width, inset, height, rows });
-    const { stage, dock, card, switches } = await measured.jsonValue();
-    await measured.dispose();
-    assert.equal(dock.height, height, `empty ${width}px: playback follows the legacy breakpoint`);
-    assert.equal(stage.height, 717 - height, `empty ${width}px: stage gets the remaining height`);
-    assert.equal(dock.top - card.bottom, 10, `empty ${width}px: consistent stage/dock gap`);
-    assert.equal(new Set(switches.map(box => Math.round(box.top))).size, rows, `empty ${width}px: switch wrap`);
-    if (width <= 1050) {
-      assert.ok(switches.every(box => box.left >= dock.left && box.right <= dock.right && box.bottom <= dock.bottom),
-        `empty ${width}px: wrapping keeps options inside the dock`);
-    }
-  }
-  await id('pam-empty-formats').waitFor();
-
-  for (const [width, height, dockHeight, rows] of [
-    [390, 844, 225, 2],
-    [390, 560, 225, 2],
-    [390, 1024, 225, 2],
-    [320, 844, 259, 3],
-    [640, 844, 191, 1],
-    [641, 844, 191, 1],
-    [720, 844, 191, 1],
-  ]) {
+  const launch = id('pam-empty').getByTestId('workspace-launch');
+  const fileActions = ['pam-load-folder', 'pam-start-open', 'pam-new'];
+  const sizes = [
+    ...[1440, 1201, 1200, 1051, 1050, 980, 979, 900, 780, 721].map(w => [w, 960]),
+    [390, 950], [390, 1024], [320, 950], [640, 950], [641, 950], [720, 950],
+    [320, 844], [390, 844], [640, 844], [720, 844], [568, 320], [390, 560],
+  ];
+  for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height });
-    const measured = await page.waitForFunction(({ width, height, rows }) => {
-      const get = key => document.querySelector(`[data-testid="pam-${key}"]`);
-      const rect = key => get(key)?.getBoundingClientRect();
-      const dock = rect('playback-dock'), card = rect('stage-card'), toggles = get('empty-playback-switches');
-      const controls = [
-        'loop-toggle', 'reverse-toggle', 'autoplay-toggle', 'keep-speed-toggle', 'stage-boundary-toggle',
-      ].map(rect);
-      if (!dock || !card || !toggles || !controls.every(Boolean) ||
-          Math.abs(card.width - (width - 12)) > 1 || Math.abs(dock.bottom - (height - 13)) > 1) return false;
-      // The outer shell can adopt the new width one frame before the
-      // responsive NSH switch group commits its track layout.
-      if (new Set(controls.map(box => Math.round(box.top))).size !== rows) return false;
-      return {
-        deck: dock.toJSON(),
-        card: card.toJSON(),
-        stage: rect('stage').toJSON(),
-        status: rect('status').toJSON(),
-        play: rect('play').toJSON(),
-        range: rect('frame-range-begin').toJSON(),
-        fps: rect('playback-fps').toJSON(),
-        controls: controls.map(box => box.toJSON()),
-      };
-    }, { width, height, rows });
-    const { deck, card, stage, status, play, range, fps, controls } = await measured.jsonValue();
-    await measured.dispose();
-    const tag = `PAM empty ${width}×${height}`;
-    const close = (actual, expected, detail) =>
-      assert.ok(Math.abs(actual - expected) <= 1, `${tag}: ${detail}, expected ${expected}, got ${actual}`);
-    close(deck.height, dockHeight, 'dock height from actual control rows');
-    close(card.top, 172, 'stage card top');
-    close(deck.top - card.bottom, 10, 'stage/dock separation');
-    close(status.top, stage.bottom, 'stage ends at the status strip');
-    close(status.height, 29, 'status strip height');
-    close(stage.height, height - 226 - dockHeight, 'stage uses the exact remaining space');
-    close(play.height, 36, 'transport button height');
-    close(range.height, 40, 'range input height');
-    close(fps.height, 40, 'FPS input height');
-    close(range.top - play.bottom, 7, 'transport/range spacing');
-    close(fps.top - range.bottom, 15, 'playback options divider spacing');
-    close(controls[0].top - fps.bottom, 7, 'FPS/switch spacing');
-    assert.equal(new Set(controls.map(box => Math.round(box.top))).size, rows, `${tag}: switch rows`);
-    for (const box of controls) {
-      close(box.height, 28, 'switch height');
-      assert.ok(box.left >= deck.left + 8 && box.right <= deck.right - 8 &&
-        box.top >= deck.top && box.bottom <= deck.bottom - 8, `${tag}: no switch is clipped`);
+    await launch.waitFor();
+    await page.waitForFunction(actions => actions.every(name => {
+      const node = document.querySelector('[data-testid="' + name + '"]');
+      const box = node?.getBoundingClientRect();
+      return box && box.height === (innerHeight < 460 ? 44 : 52) && box.top >= 0 && box.bottom <= innerHeight
+        && node.contains(document.elementFromPoint(box.left + box.width / 2, box.bottom - 4));
+    }), fileActions);
+    assert.equal(await launch.count(), 1);
+    for (const key of ['stage', 'stage-card', 'status', 'playback-dock', 'timeline-card',
+      'playback-settings', 'play', 'frame-range-begin', 'frame-range-end', 'loop-toggle']) {
+      assert.equal(await id('pam-' + key).count(), 0, `${width}×${height} should not mount ${key}`);
     }
-    // The empty stage's child may patch one frame after its outer geometry.
-    await id('pam-empty-formats').waitFor({ state: width > 640 ? 'visible' : 'hidden' });
-    assert.equal(await id('pam-load-folder').isVisible(), true, `${tag}: folder import remains reachable`);
   }
+
+  // Only an open animation owns the transport. Its settings must still
+  // fit a short phone after transitioning from the launch screen.
+  await id('pam-new').click();
+  await id('pam-empty').waitFor({ state: 'hidden' });
+  const opener = id('pam-playback-settings'), options = id('pam-playback-options');
+  await opener.waitFor();
+  await id('pam-play').waitFor();
+  await opener.click();
+  await options.waitFor();
+  const panel = await options.boundingBox();
+  assert.ok(panel.x >= 0 && panel.x + panel.width <= 390 && panel.y >= 0 && panel.y + panel.height <= 560);
+  const toggles = options.getByRole('switch');
+  assert.equal(await toggles.count(), 5);
+  const positions = await toggles.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+  assert.equal(new Set(positions.map(box => box.top)).size, 5);
+  for (const box of positions) {
+    assert.ok(box.top >= panel.y && box.bottom <= panel.y + panel.height &&
+      box.left >= panel.x && box.right <= panel.x + panel.width, 'compact switch fits in the popup');
+  }
+  await id('pam-playback-fps').waitFor();
+  await page.keyboard.press('Escape');
+  await options.waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 1440, height: 960 });
 }
 
@@ -367,7 +303,7 @@ async function exercise(page) {
   const filename = 'long-timeline.pam.json';
   await load(filename);
   await activeFrame(frameCount);
-  await cardHeight(148);
+  await cardHeight(167);
   await text(id('pam-timeline-name'), fixture.main_sprite.name).waitFor();
   assert.equal(await options.isVisible(), false, 'playback options do not take up stage space');
   await openOptions();
@@ -471,19 +407,19 @@ async function exercise(page) {
   await id('pam-play').click();
   await playing(false).waitFor();
 
-  // The old workspace wraps transport only at the 480 px breakpoint:
-  // 640 px gets one row, and 390 px keeps the visible Save PAM caption.
-  for (const [width, timelineHeight, stageHeight] of [[640, 148, 436], [390, 182, 402]]) {
+  // File actions stay pinned with accessible names when the transport wraps.
+  for (const [width, timelineHeight, stageHeight] of [[640, 167, 372], [390, 210, 341]]) {
     await page.setViewportSize({ width, height: 844 });
     await cardHeight(timelineHeight);
     await page.waitForFunction(([width, h]) => {
       const stage = document.querySelector('[data-testid="pam-stage"]')?.getBoundingClientRect();
       const save = document.querySelector('[data-testid="pam-save"]');
       const sprites = document.querySelector('[data-testid="pam-sprites-export"]');
-      return stage && Math.abs(stage.height - h) <= 2 && Math.abs(stage.x - 7) <= 1
-        && Math.abs(stage.width - (width - 14)) <= 1
-        && save?.textContent.trim() === 'Save PAM'
-        && Boolean(sprites?.textContent.trim()) === (width > 480)
+      return stage && Math.abs(stage.height - h) <= 2 && Math.abs(stage.x - 6) <= 1
+        && Math.abs(stage.width - (width - 12)) <= 1
+        && save?.getAttribute('aria-label') === 'Save PAM' && save.closest('[data-testid="pam-tab-strip"]')
+        && save.getBoundingClientRect().right <= width - 6
+        && sprites?.getAttribute('aria-label') && sprites.closest('[data-testid="pam-tab-strip"]')
         && sprites.getBoundingClientRect().right < save.getBoundingClientRect().left;
     }, [width, stageHeight]);
   }
@@ -527,7 +463,7 @@ async function exercise(page) {
       await emptyLayout(page);
       await exercise(page);
       assert.deepEqual(errors, []);
-      console.log(`${engine.name()}: PAM responsive empty dock and stage, virtual timeline, tab drag and keyboard order, playback options and legacy preferences passed`);
+      console.log(`${engine.name()}: PAM responsive launch screen, virtual timeline, tab drag and keyboard order, playback options and legacy preferences passed`);
       await page.close();
       await checkTransportChrome(browser, 1440, 'dark');
       await checkTransportChrome(browser, 390, 'light');

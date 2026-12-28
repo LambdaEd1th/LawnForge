@@ -10,6 +10,8 @@ use nsh_core::{
 
 use super::Palette;
 
+mod json;
+
 const BAR_SIZE: f32 = 12.0;
 
 #[derive(Clone, Copy)]
@@ -18,10 +20,16 @@ struct EditorScrollTargets {
     horizontal: Signal<Option<NodeRef>>,
 }
 
-/// NSH's Editor does not expose its scroll refs. Its built-in scrollbar
-/// source supplies the actual nodes; the decoration inherits the Editor's
-/// context where NSH mounts it. Other scroll views keep transient indicators.
-pub(crate) fn install_scrollbars() {
+/// Install once per NSH engine for both the standalone and hosted app.
+pub(crate) fn install() {
+    // Registration writes NSH's language signal. Let the root component finish
+    // mounting before notifying editor subscribers.
+    after_answer(|| {
+        nsh_base::editor::register_highlighter("json", || Box::<json::Highlighter>::default());
+    });
+
+    // NSH's Editor does not expose its scroll refs. Its built-in scrollbar
+    // source supplies the nodes and the decoration inherits the editor context.
     set_builtin_scrollbars(
         |bar: &BuiltInScrollbar| {
             Some(

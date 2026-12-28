@@ -3,7 +3,7 @@
 use super::*;
 
 const SEARCH: &str = "M21 21l-4.35-4.35 M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0";
-const ROW_HEIGHT: f32 = 45.0;
+const ROW_HEIGHT: f32 = 56.0;
 
 pub(super) fn list(tab: Tab, section: BrowserSection, palette: Palette, phone: bool) -> View {
     let found = computed(move || {
@@ -45,9 +45,9 @@ pub(super) fn list(tab: Tab, section: BrowserSection, palette: Palette, phone: b
                     .gap(px(7.0))
                     .p(px(24.0))
                     .child(glyph(SEARCH, palette.accent_text, 26.0))
-                    .child(label("没有匹配项", 10.0, 700, palette.muted))
+                    .child(label("没有匹配项", 14.0, 620, palette.muted))
                     .child(
-                        label("尝试清除搜索文本或切换分类。", 8.0, 400, palette.faint)
+                        label("尝试清除搜索文本或切换分类。", 11.0, 400, palette.faint)
                             .max_w(px(220.0))
                             .line_height(px(12.0))
                             .text_center(),
@@ -69,9 +69,9 @@ pub(super) fn list(tab: Tab, section: BrowserSection, palette: Palette, phone: b
                         });
                     })
                     .focusable(true)
-                    .w(px(27.0))
-                    .h(px(27.0))
-                    .rounded(px(9.0))
+                    .w(px(34.0))
+                    .h(px(34.0))
+                    .rounded(px(12.0))
                     .disabled(move || {
                         if forward {
                             tab.page.get() + 1 >= count()
@@ -105,7 +105,7 @@ pub(super) fn list(tab: Tab, section: BrowserSection, palette: Palette, phone: b
                                 count(),
                                 found.with(|(_, total)| *total)
                             ),
-                            8.0,
+                            11.0,
                             400,
                             palette.faint,
                         )
@@ -120,27 +120,14 @@ fn header(tab: Tab, section: BrowserSection, palette: Palette, phone: bool) -> V
         .test_id("bnk-list-heading")
         .flex_shrink_0()
         .when(!phone, |v| v.flex_row().items_center())
-        .h(px(if phone { 94.0 } else { 55.0 }))
         .px(px(12.0))
-        .py(px(10.0))
+        .py(px(12.0))
         .gap(px(10.0))
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .child(
-            view()
-                .flex_shrink_0()
-                .gap(px(3.0))
-                .child(
-                    label("BROWSER", 8.0, 850, palette.accent_text)
-                        .line_height(px(9.0))
-                        .letter_spacing(px(1.28)),
-                )
-                .child(
-                    label(section.label(), 13.0, 800, palette.ink)
-                        .line_height(px(19.0))
-                        .number_of_lines(1),
-                ),
-        )
+        .child(studio::heading(
+            palette,
+            section_icon(section),
+            section.label(),
+        ))
         .child(
             view()
                 .when(!phone, |v| v.flex_1())
@@ -159,7 +146,7 @@ fn header(tab: Tab, section: BrowserSection, palette: Palette, phone: bool) -> V
                         .flex_shrink_0()
                         .p(px(2.0))
                         .gap(px(2.0))
-                        .rounded(px(10.0))
+                        .rounded(px(14.0))
                         .border_1()
                         .border_color(rgb(palette.border))
                         .bg(rgb(palette.control))
@@ -185,7 +172,7 @@ fn search(tab: Tab, palette: Palette) -> View {
         .on_press(move || field.focus())
         .flex_1()
         .min_w(px(0.0))
-        .h(px(32.0))
+        .h(px(40.0))
         .flex_row()
         .items_center()
         .gap(px(7.0))
@@ -223,12 +210,12 @@ fn search(tab: Tab, palette: Palette) -> View {
             .on_focus(move || focus.set(true))
             .on_blur(move || focus.set(false))
             .flex_1()
-            .h(px(11.0))
-            .px(px(10.0))
+            .h(px(30.0))
+            .px(px(2.0))
             .border(px(0.0))
             .rounded(px(0.0))
             .bg(rgba(0))
-            .text_size(px(9.0))
+            .text_size(px(13.0))
             .focus_visible(|s| s.outline(px(0.0)))
             .test_id("bnk-search"),
         )
@@ -248,14 +235,14 @@ fn sort_control(
             palette.faint
         })
     };
-    let hint = dynamic(move || {
+    let hint = move || {
         let order = if tab.sort.get().aria_value(key) == "ascending" {
             "倒序"
         } else {
             "正序"
         };
-        label(format!("按{name}{order}排列"), 11.0, 600, palette.ink)
-    });
+        SharedString::from(format!("按{name}{order}排列"))
+    };
     let focus = element_ref();
     let control = nsh_base::toggle()
         .element_ref(&focus)
@@ -275,10 +262,10 @@ fn sort_control(
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .h(px(26.0))
+        .h(px(34.0))
         .px(px(5.0))
         .gap(px(3.0))
-        .rounded(px(7.0))
+        .rounded(px(11.0))
         .bg(move || {
             if active() {
                 rgb(palette.accent_soft).alpha(1.0)
@@ -290,18 +277,19 @@ fn sort_control(
             s.bg(if active() {
                 rgb(palette.accent_soft).alpha(1.0)
             } else {
-                rgb(palette.surface).alpha(0.76)
+                rgb(palette.surface)
             })
         })
         .transition_colors()
         .duration(120.0)
+        .style_when(reduce_motion, |s| s.transition_none())
         .focus_visible(move |s| {
             s.outline(px(2.0))
                 .outline_offset(px(1.0))
                 .outline_color(rgb(palette.accent).alpha(0.52))
         })
         .child(
-            label(name, 8.0, 760, palette.faint)
+            label(name, 12.0, 600, palette.faint)
                 .text_color(ink)
                 .number_of_lines(1)
                 .group_hover(move |s| {
@@ -315,16 +303,14 @@ fn sort_control(
         .child(
             text(move || SharedString::from(tab.sort.get().indicator(key)))
                 .text_color(ink)
-                .text_size(px(8.0))
+                .text_size(px(12.0))
                 .font_weight(FontWeight(760))
                 .w(px(9.0))
                 .text_center()
                 .opacity(move || if active() { 1.0_f32 } else { 0.42 })
                 .accessibility_elements_hidden(true),
         );
-    view()
-        .tooltip(nsh_base::tooltip().child(hint))
-        .child(control)
+    view().tooltip(crate::ui::tooltip(hint)).child(control)
 }
 
 fn item(tab: Tab, palette: Palette, row: RowModel, phone: bool) -> View {
@@ -359,7 +345,7 @@ fn item(tab: Tab, palette: Palette, row: RowModel, phone: bool) -> View {
     .border_1()
     .border_color(move || {
         if current() {
-            rgb(mixed(palette.border, palette.accent, 24)).alpha(1.0)
+            rgb(mix(palette.border, palette.accent, 24)).alpha(1.0)
         } else {
             rgba(0)
         }
@@ -380,13 +366,14 @@ fn item(tab: Tab, palette: Palette, row: RowModel, phone: bool) -> View {
     })
     .transition_colors()
     .duration(120.0)
+    .style_when(reduce_motion, |s| s.transition_none())
     .child(
         view()
             .test_id("bnk-row-icon")
-            .w(px(29.0))
-            .h(px(29.0))
+            .w(px(36.0))
+            .h(px(36.0))
             .flex_shrink_0()
-            .rounded(px(9.0))
+            .rounded(px(12.0))
             .bg(rgb(palette.control))
             .items_center()
             .justify_center()
@@ -398,7 +385,7 @@ fn item(tab: Tab, palette: Palette, row: RowModel, phone: bool) -> View {
             .min_w(px(0.0))
             .gap(px(2.0))
             .child(
-                label(row.title, 9.0, 760, palette.muted)
+                label(row.title, 14.0, 620, palette.muted)
                     .text_color(move || {
                         rgb(if current() {
                             palette.ink
@@ -412,7 +399,7 @@ fn item(tab: Tab, palette: Palette, row: RowModel, phone: bool) -> View {
             .child(
                 label(
                     format!("{} · {}", row.type_label, row.detail),
-                    8.0,
+                    11.0,
                     400,
                     palette.faint,
                 )
@@ -420,10 +407,10 @@ fn item(tab: Tab, palette: Palette, row: RowModel, phone: bool) -> View {
             ),
     )
     .child((!phone).then(|| {
-        label(row.meta, 8.0, 400, palette.faint)
+        label(row.meta, 11.0, 400, palette.faint)
             .test_id("bnk-row-meta")
             .font_family("monospace")
-            .line_height(px(9.0))
+            .line_height(px(15.0))
             .flex_shrink_0()
             .number_of_lines(1)
     }))

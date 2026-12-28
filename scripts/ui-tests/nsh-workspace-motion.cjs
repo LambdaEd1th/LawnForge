@@ -54,7 +54,6 @@ function entrance(frames, axis, direction, reduced, name) {
 
 async function exercise(page, compact, reduced) {
   const id = name => page.getByTestId(name);
-  const drawer = id('tool-drawer-panel').filter({ visible: true });
   const button = (scope, name) => scope.getByRole('button', { name, exact: true });
   const openTool = async title => {
     const toggle = id('lawnforge-nav-toggle');
@@ -62,45 +61,46 @@ async function exercise(page, compact, reduced) {
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await button(id('lawnforge-sidebar'), title).click();
   };
-  const openDrawer = async tool => {
-    if (!await drawer.isVisible()) await id(`${tool}-workspace`).getByTestId('tool-drawer-handle').click();
-    await drawer.waitFor();
-  };
-  const closeDrawer = async () => {
-    if (await drawer.isVisible()) await drawer.getByTestId('tool-drawer-close').click();
-    await drawer.waitFor({ state: 'hidden' });
-  };
-  const sheet = async (tool, trigger, panel, scrim, dismiss, desktopDirection) => {
-    await openDrawer(tool);
+  const sheet = async (trigger, panel, scrim, dismiss, desktopDirection) => {
     const entering = await watch(page, { panel, scrim }, () => trigger.click());
     entrance(entering, compact ? 'y' : 'x', compact ? 1 : desktopDirection, reduced, panel);
     assert.equal(entering.some(frame => intermediate(frame.scrim)), !reduced, `${panel}: scrim entrance fade`);
     const exiting = await watch(page, { panel, scrim }, dismiss, true);
     assert.ok(!exiting.some(frame => intermediate(frame.panel) || intermediate(frame.scrim)),
       `${panel}: legacy context sheets dismiss without a fade-out`);
-    await closeDrawer();
   };
 
   await openTool('PAM Editor');
+  await id('pam-new').click();
+  if (!compact) {
+    // The side sheets take over when the desktop resource panel no longer fits.
+    await page.setViewportSize({ width: 960, height: 960 });
+    await id('pam-choose-clip').waitFor();
+  }
   for (const [kind, direction] of [['images', -1], ['sprites', 1]]) {
-    await sheet('pam', id(`pam-${kind}-open`), `pam-${kind}-sheet`, 'pam-resource-backdrop',
+    await sheet(id('pam-quick-' + kind), `pam-${kind}-sheet`, 'pam-resource-backdrop',
       () => id(`pam-${kind}-close`).click(), direction);
   }
 
   await openTool('RTON Editor');
-  await sheet('rton', button(drawer, 'File List'), 'rton-file-sheet', 'rton-file-sheet-backdrop',
-    () => page.keyboard.press('Escape'), -1);
   await id('rton-new-menu').click();
   await id('rton-new-json').click();
   await id('rton-new-json').waitFor({ state: 'detached' });
+  if (!compact) {
+    await page.setViewportSize({ width: 960, height: 960 });
+    await id('rton-inspector-dock').waitFor({ state: 'hidden' });
+  }
+  await sheet(id('rton-toggle-files'), 'rton-file-sheet', 'rton-file-sheet-backdrop',
+    () => page.keyboard.press('Escape'), -1);
   const tab = id('rton-tab-1');
   const editor = id('rton-code-editor-1');
   await editor.click({ position: { x: 48, y: 13 } });
   await page.keyboard.press('End');
   await page.keyboard.insertText(' ');
-  await sheet('rton', id('rton-inspector'), 'rton-inspector-sheet', 'rton-inspector-backdrop',
+  await sheet(id('rton-toggle-outline'), 'rton-inspector-sheet', 'rton-inspector-backdrop',
     () => id('rton-close-index').click(), 1);
 
+  if (!compact) await page.setViewportSize({ width: 1440, height: 960 });
   const dialog = { panel: 'rton-unsaved-dialog', layer: 'rton-unsaved-layer', tab: 'rton-tab-1' };
   const closeTab = button(id('rton-workspace'), 'Close tab untitled-1.json');
   const openConfirm = () => watch(page, dialog, () => closeTab.click());

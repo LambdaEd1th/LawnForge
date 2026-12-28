@@ -20,7 +20,6 @@ use crate::{
     app_logs::push_application_log,
     file_io::Tone,
     i18n::RtonI18n as I18n,
-    tool_drawer::ToolDrawer,
     workspaces::rton::{hex_state::HexBuffer, processing},
 };
 
@@ -33,7 +32,7 @@ mod preference;
 pub(crate) use batch_export::BatchProgress;
 use encoded::{CipherOrigin, LoadedSurface, RetainedHex, SaveBytes};
 pub(crate) use files::{FileListItem, FileListKey};
-pub(crate) use inspector::{InspectorSearch, InspectorState};
+pub(crate) use inspector::{InspectorSearch, InspectorSection, InspectorState};
 
 fn log_status(tone: Tone, text: &'static str) {
     // The inline notice retains the actual parser/IO error. It may contain
@@ -321,6 +320,7 @@ struct AutoIndexQueue {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NoticeOrigin {
     Workspace,
+    Validation { tab_id: u64, revision: u64 },
     BatchExport,
 }
 
@@ -356,10 +356,9 @@ pub(crate) struct RtonWorkspace {
     pub pending_file_removal: Signal<Option<Vec<FileListKey>>>,
     pub batch_progress: Signal<Option<BatchProgress>>,
     batch_job: Stored<Option<Spawned<()>>>,
-    pub files_open: Signal<bool>,
-    pub index_open: Signal<bool>,
+    pub files_sheet_open: Signal<bool>,
+    pub inspector_sheet_open: Signal<bool>,
     pub pending_close: Signal<Option<RtonTab>>,
-    pub drawer: ToolDrawer,
     pub new_open: Signal<bool>,
     pub hover_drop: Signal<bool>,
     pub busy: Signal<bool>,
@@ -376,6 +375,26 @@ pub(crate) struct RtonWorkspace {
 }
 
 type FileDraft = (String, u64, FileSource);
+
+impl crate::session::Session for RtonWorkspace {
+    fn count(&self) -> usize {
+        self.tabs.with(Vec::len)
+    }
+    fn documents(&self) -> Vec<crate::session::Document> {
+        let workspace = *self;
+        self.tabs.with(|tabs| {
+            crate::session::ordered(tabs, self.active.get().map(|tab| tab.id), move |tab| {
+                let tab = *tab;
+                crate::session::Document::new(
+                    tab.id,
+                    file_paths::leaf_display_name(&tab.name.get()),
+                    tab.dirty.get(),
+                    move || workspace.activate(tab),
+                )
+            })
+        })
+    }
+}
 
 impl RtonWorkspace {
     pub(crate) fn new() -> Self {
@@ -398,10 +417,9 @@ impl RtonWorkspace {
             pending_file_removal: signal(None),
             batch_progress: signal(None),
             batch_job: stored(None),
-            files_open: signal(false),
-            index_open: signal(false),
+            files_sheet_open: signal(false),
+            inspector_sheet_open: signal(false),
             pending_close: signal(None),
-            drawer: ToolDrawer::new(),
             new_open: signal(false),
             hover_drop: signal(false),
             busy: signal(false),
@@ -649,6 +667,35 @@ impl RtonWorkspace {
         }
     }
 
+    pub(crate) fn open_selected(
+        self,
+        files: Vec<crate::platform::files::SelectedFile>,
+        i18n: I18n,
+    ) {
+        self.import_selection(files, i18n, true);
+    }
+
+    fn import_selection(
+        self,
+        files: Vec<crate::platform::files::SelectedFile>,
+        i18n: I18n,
+        direct: bool,
+    ) {
+        if self.busy.get_untracked() || files.is_empty() {
+            return;
+        }
+        self.busy.set(true);
+        self.task(async move {
+            #[cfg(target_arch = "wasm32")]
+            let result = Ok(browser_drafts(
+                files.into_iter().map(crate::browser_files::named_file),
+            ));
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = native_drafts(files).await;
+            self.finish_import(result, i18n, direct);
+        });
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub fn drop_browser(self, files: crate::browser_files::DroppedFiles, i18n: I18n) {
         if self.busy.get() {
@@ -672,13 +719,16 @@ impl RtonWorkspace {
             .iter()
             .filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
             .collect::<Vec<_>>();
-        self.busy.set(true);
-        self.task(async move {
-            self.index_files(native_drafts(paths).await, i18n);
-        });
+        self.import_selection(paths, i18n, false);
     }
 
     fn index_files(self, drafts: Result<Vec<FileDraft>, String>, i18n: I18n) {
+        self.finish_import(drafts, i18n, false);
+    }
+
+    // A single file from the global picker goes straight to the editor.
+    // Batches and local folder imports stay in the lazy, indexed file list.
+    fn finish_import(self, drafts: Result<Vec<FileDraft>, String>, i18n: I18n, direct: bool) {
         batch(|| {
             self.busy.set(false);
             match drafts {
@@ -697,8 +747,16 @@ impl RtonWorkspace {
                             }
                         }))
                     });
-                    self.drawer.open.set(false);
-                    self.files_open.set(true);
+                    if direct
+                        && count == 1
+                        && let Some(file) = self.files.with_untracked(|files| files.last().cloned())
+                    {
+                        self.files_sheet_open.set(false);
+                        self.inspector_sheet_open.set(false);
+                        self.open_file(file, i18n);
+                        return;
+                    }
+                    self.files_sheet_open.set(true);
                     log_status(Tone::Normal, "Indexed source files");
                     self.notice(
                         i18n.t_args("status-indexed-files", &[("count", count.to_string())]),
@@ -1071,6 +1129,21 @@ impl RtonWorkspace {
         });
     }
 
+    // The workspace status is covered by the modal sheet. Only surface
+    // errors from a validation of this exact document revision inside it.
+    pub(super) fn validation_error(self, tab: RtonTab) -> Option<String> {
+        let current = NoticeOrigin::Validation {
+            tab_id: tab.id,
+            revision: tab.revision.get(),
+        };
+        self.notice_state.with(|notice| {
+            notice
+                .as_ref()
+                .filter(|n| n.error && n.origin == current)
+                .map(|n| n.message.clone())
+        })
+    }
+
     pub fn validate(self, i18n: I18n) {
         let Some(tab) = self.active.get() else {
             return;
@@ -1078,14 +1151,18 @@ impl RtonWorkspace {
         if self.busy.get() || tab.opening_mode.get_untracked().is_some() {
             return;
         }
+        let revision = tab.revision.get();
+        let origin = NoticeOrigin::Validation {
+            tab_id: tab.id,
+            revision,
+        };
         let source = match tab.source() {
             Ok(source) => source,
             Err(error) => {
-                self.notice(error, true);
+                self.set_notice(error, true, origin);
                 return;
             }
         };
-        let revision = tab.revision.get();
         self.busy.set(true);
         self.task(async move {
             let result = processing::parse(WorkerParseRequest {
@@ -1107,12 +1184,10 @@ impl RtonWorkspace {
                         });
                         log_status(Tone::Normal, "Validated document");
                         self.notice(i18n.t("status-parsed"), false);
-                        self.index_open.set(true);
-                        self.drawer.open.set(false);
                     }
                     Err(error) => {
                         log_status(Tone::Error, "Could not validate document");
-                        self.notice(error, true);
+                        self.set_notice(error, true, origin);
                     }
                 }
             });

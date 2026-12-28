@@ -7,7 +7,11 @@ use pam_tool::model::Locale;
 
 use crate::{
     i18n::pam as tr,
-    ui::{Palette, button, icon, label},
+    ui::{
+        Palette,
+        expressive::{self, Edge},
+        icon, label,
+    },
     workspaces::pam::workspace::{PamTab, PamWorkspace},
 };
 
@@ -16,8 +20,6 @@ use super::{Panel, filter_regex, thumbnail::thumbnail};
 use super::ROW_HEIGHT;
 const IMAGE: &str = "M4 4h16v16H4ZM4 16l5-5 4 4 3-3 4 4M15 8h.01";
 const CHECK: &str = "m5 12 4 4L19 6";
-const CHECK_ALL: &str = "m3 12 4 4 8-8m-3 7 2 2 7-8";
-const SQUARE: &str = "M5 5h14v14H5Z";
 
 #[derive(Clone)]
 struct Source {
@@ -71,6 +73,7 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
     });
     let invalid = move || filtered.with(|filter| filter.invalid);
     let accessible_filter = tr(locale, "regex");
+    let composing = signal(false);
     let body = view()
         .flex_1()
         .min_h(px(0.0))
@@ -82,9 +85,10 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
                 .label(accessible_filter.clone())
                 .placeholder(accessible_filter)
                 .value(move || query.get())
+                .on_composition_change(move |event: &Composition| composing.set(event.composing))
                 .on_key_press(move |key: &str| {
-                    if key == "Escape" {
-                        state.close_resource_sheet();
+                    if key == "Escape" && !composing.get_untracked() {
+                        state.close_resource();
                     }
                 })
                 .on_change(move |text: &str| {
@@ -139,66 +143,42 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
             .test_id("pam-images-list"),
         );
 
-    let actions = view()
-        .flex_row()
-        .items_center()
-        .gap(px(5.0))
+    let select = move |visible| {
+        if let Some(tab) = state.active.get_untracked() {
+            tab.model.update(|model| model.image_filter.fill(visible));
+        }
+    };
+    let actions = expressive::connected()
         .flex_shrink_0()
-        .child(bulk(
-            state,
-            palette,
-            tr(locale, "select_all"),
-            true,
-            compact,
-        ))
-        .child(bulk(
-            state,
-            palette,
-            tr(locale, "select_none"),
-            false,
-            compact,
-        ));
+        .child(
+            expressive::bulk(
+                palette,
+                tr(locale, "select_all"),
+                super::CHECK_ALL,
+                Edge::First,
+                compact,
+                30.0,
+                move || select(true),
+            )
+            .test_id("pam-images-select-all"),
+        )
+        .child(
+            expressive::bulk(
+                palette,
+                tr(locale, "select_none"),
+                super::SQUARE,
+                Edge::Last,
+                compact,
+                30.0,
+                move || select(false),
+            )
+            .test_id("pam-images-select-none"),
+        );
     Panel {
         actions,
         body,
         visible_rows: computed(move || filtered.with(|filter| filter.rows.len())),
     }
-}
-
-fn bulk(
-    state: PamWorkspace,
-    palette: Palette,
-    title: String,
-    visible: bool,
-    compact: bool,
-) -> View {
-    button(title.clone(), move || {
-        if let Some(tab) = state.active.get_untracked() {
-            tab.model.update(|model| model.image_filter.fill(visible));
-        }
-    })
-    .test_id(if visible {
-        "pam-images-select-all"
-    } else {
-        "pam-images-select-none"
-    })
-    .focusable(true)
-    .h(px(30.0))
-    .min_w(px(36.0))
-    .flex_shrink_0()
-    .px(px(9.0))
-    .gap(px(7.0))
-    .rounded(px(10.0))
-    .border_1()
-    .border_color(rgb(palette.border))
-    .bg(rgb(palette.control))
-    .hover(move |style| style.bg(rgb(palette.control_hover)))
-    .child(icon(
-        if visible { CHECK_ALL } else { SQUARE },
-        palette.ink,
-        16.0,
-    ))
-    .child((!compact).then(|| label(title, 11.0, 750, palette.ink).number_of_lines(1)))
 }
 
 fn row(state: PamWorkspace, palette: Palette, source: &Source, index: usize) -> Option<View> {
@@ -215,8 +195,12 @@ fn row(state: PamWorkspace, palette: Palette, source: &Source, index: usize) -> 
                 .model
                 .with(|model| model.image_filter.get(index).copied().unwrap_or(true))
     });
+    // Clicking a visibility control after typing a filter can blur the input
+    // without focusing the checkbox. Keep keyboard actions in this row.
+    let visibility = element_ref();
     Some(
         view()
+            .tooltip(crate::ui::tooltip(name.clone()))
             .test_id(&format!("pam-image-row-{index}"))
             .h(px(ROW_HEIGHT))
             .min_w(px(0.0))
@@ -224,10 +208,10 @@ fn row(state: PamWorkspace, palette: Palette, source: &Source, index: usize) -> 
             .items_center()
             .px(px(6.0))
             .gap(px(8.0))
-            .rounded(px(15.0))
+            .rounded(px(14.0))
             .border_1()
             .border_color(rgba(0))
-            .bg(rgba((palette.control << 8) | 0x94))
+            .bg(rgb(palette.control))
             .hover(move |style| {
                 style
                     .bg(rgb(palette.accent_soft))
@@ -240,21 +224,23 @@ fn row(state: PamWorkspace, palette: Palette, source: &Source, index: usize) -> 
                 format!("pam-image-thumbnail-{index}"),
             ))
             .child(
-                label(name, 11.0, 700, palette.ink)
+                label(name, 13.0, 580, palette.ink)
                     .flex_1()
                     .number_of_lines(1),
             )
             .child(
-                label(dimensions, 9.0, 500, palette.faint)
+                label(dimensions, 11.0, 510, palette.muted)
                     .font_family("monospace")
                     .flex_shrink_0(),
             )
             .child(
                 checkbox()
+                    .element_ref(&visibility)
                     .test_id(&format!("pam-image-visible-{index}"))
                     .accessibility_label(definition.name.clone())
                     .checked(move || checked.get())
                     .on_change(move |&visible: &bool| {
+                        visibility.focus();
                         if state.active.get_untracked() == Some(tab) {
                             tab.model.update(|model| {
                                 if let Some(current) = model.image_filter.get_mut(index) {

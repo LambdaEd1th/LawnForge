@@ -19,6 +19,7 @@ function paint(node) {
   const border = getComputedStyle(node.querySelector(':scope > .nsh-border') || node);
   const { x, y, width, height } = node.getBoundingClientRect();
   return { x, y, width, height, background: css.backgroundColor, shadow: css.boxShadow,
+    filter: css.backdropFilter || css.webkitBackdropFilter,
     radius: [css.borderTopLeftRadius, css.borderTopRightRadius, css.borderBottomRightRadius, css.borderBottomLeftRadius],
     stroke: border.borderTopColor, widths: [border.borderTopWidth, border.borderRightWidth, border.borderBottomWidth, border.borderLeftWidth],
   };
@@ -63,7 +64,7 @@ async function playbackMenu(page, host, legacy, width, dark, settle) {
   const panel = get('.pam-playback-settings .pam-playback-options', 'playback-options');
   const range = await get('.pam-range-control input:first-child', 'frame-range-begin').evaluate(paint);
   assert.deepEqual([range.width, range.height, range.radius[0]], [54, 40, '12px']);
-  assert.equal(range.stroke, 'rgb(138, 142, 148)');
+  assert.equal(range.stroke, legacy ? 'rgb(138, 142, 148)' : dark ? 'rgb(147, 151, 158)' : 'rgb(118, 123, 130)');
   await trigger.click();
   await panel.waitFor();
   await page.mouse.move(2, 2);
@@ -74,10 +75,14 @@ async function playbackMenu(page, host, legacy, width, dark, settle) {
     get('.pam-toggle-group .pam-switch:first-child', 'loop-toggle'),
     get('.pam-toggle-group .pam-switch:nth-child(2)', 'reverse-toggle'),
   ].map(loc => loc.evaluate(paint)));
-  assert.equal(anchor.background, dark ? 'rgb(32, 66, 64)' : 'rgb(226, 248, 245)');
+  assert.equal(anchor.background, dark ? 'rgb(32, 66, 64)' : legacy ? 'rgb(226, 248, 245)' : 'rgb(224, 247, 245)');
   assert.equal(box.background, dark ? 'rgb(31, 32, 35)' : 'rgb(255, 255, 255)');
-  assert.deepEqual([box.width, box.height, box.radius[0]], [254, 258, '12px']);
-  assert.match(box.shadow, /0px 8px 30px/);
+  assert.deepEqual([box.width, box.height, box.radius[0]], legacy ? [254, 258, '12px'] : [276, 258, '21px']);
+  assert.match(box.shadow, legacy ? /0px 8px 30px/ : /0px 4px 12px -4px/);
+  if (!legacy) {
+    for (const surface of [box, speed, loop, reverse]) assert.equal(surface.filter, 'none');
+    assert.equal(speed.background, dark ? 'rgb(31, 32, 35)' : 'rgb(239, 240, 241)');
+  }
   near(box.x + box.width, anchor.x + anchor.width, 'playback panel right edge');
   near(anchor.y - box.y - box.height, 12, 'playback panel trigger clearance');
   assert.deepEqual([fps.width, fps.height, fps.radius[0]], [58, 40, '12px']);
@@ -88,7 +93,7 @@ async function playbackMenu(page, host, legacy, width, dark, settle) {
   near(reverse.y - loop.y - loop.height, 10, 'switch gap');
   near(loop.height, 28, 'switch height');
   near(loop.x + loop.width, box.x + box.width - 13, 'switch end inset');
-  if (width <= 720) near(loop.width, 228, 'compact switches fill the panel');
+  if (width <= 720) near(loop.width, legacy ? 228 : 250, 'compact switches fill the panel');
 }
 
 async function check(engine, browser, address, legacy, fixture, width, height, theme) {
@@ -105,8 +110,8 @@ async function check(engine, browser, address, legacy, fixture, width, height, t
     const dark = theme === 'dark';
     const base = dark ? 'rgb(31, 32, 35)' : 'rgb(239, 240, 241)';
     const muted = dark ? 'rgb(165, 168, 173)' : 'rgb(90, 94, 100)';
-    const activeDiamond = dark ? 'rgb(108, 248, 230)' : 'rgb(0, 126, 114)';
-    const soft = dark ? 'rgb(32, 66, 64)' : 'rgb(226, 248, 245)';
+    const activeDiamond = dark ? 'rgb(108, 248, 230)' : legacy ? 'rgb(0, 126, 114)' : 'rgb(0, 117, 104)';
+    const soft = dark ? 'rgb(32, 66, 64)' : legacy ? 'rgb(226, 248, 245)' : 'rgb(224, 247, 245)';
     const warning = dark ? 'rgb(217, 164, 65)' : 'rgb(165, 105, 0)';
     const settle = () => page.evaluate(async () => {
       await document.fonts.ready;
@@ -115,25 +120,25 @@ async function check(engine, browser, address, legacy, fixture, width, height, t
     const capture = stage => screenshots && page.screenshot({ path: resolve(screenshots, `${name}-${stage}.png`) });
     const active = n => ui.frame(n).and(page.locator('[aria-pressed="true"]')).waitFor();
     const ink = (n, color, weight = '400') => ui.ink(n).evaluate(numberPaint).then(result =>
-      assert.deepEqual(result, { color, font: '9px', weight, variant: 'tabular-nums' }));
+      assert.deepEqual(result, { color, font: legacy ? '9px' : '12px', weight, variant: 'tabular-nums' }));
     async function selected(n) {
       await active(n);
       await settle();
       const [header, cell, key] = await Promise.all([ui.number(n), ui.cell(n), ui.key(n)].map(locator => locator.evaluate(paint)));
-      assert.deepEqual(header.radius, ['4px', '4px', '0px', '0px']);
+      assert.deepEqual(header.radius, legacy ? ['4px', '4px', '0px', '0px'] : ['10px', '10px', '0px', '0px']);
       assert.equal(header.background, accent);
       assert.equal(cell.background, soft);
       assert.equal(cell.stroke, accent);
       assert.ok(cell.shadow.includes(accent) && cell.shadow.includes('2px 0px 0px 0px') && cell.shadow.includes('inset'),
         `selected cell uses the left inset stroke, got ${cell.shadow}`);
       assert.equal(key.background, activeDiamond);
-      await ink(n, 'rgb(255, 255, 255)', '700');
+      await ink(n, legacy ? 'rgb(255, 255, 255)' : 'rgb(16, 33, 31)', '700');
     }
     async function marker(n) {
       const [box, event] = await Promise.all([ui.cell(n), ui.event(n)].map(locator => locator.evaluate(paint)));
       assert.equal(event.background, warning);
-      assert.deepEqual([event.width, event.height], [3, 3]);
-      near(event.x - box.x, 17, 'event marker horizontal inset');
+      assert.deepEqual([event.width, event.height], legacy ? [3, 3] : [5, 5]);
+      near(event.x - box.x, legacy ? 17 : 23, 'event marker horizontal inset');
       near(event.y - box.y, 4, 'event marker vertical inset');
     }
 
@@ -144,46 +149,54 @@ async function check(engine, browser, address, legacy, fixture, width, height, t
     const insert = ui.heading.getByRole('button', { name: 'Insert hold frame', exact: true });
     const remove = ui.heading.getByRole('button', { name: 'Delete frame', exact: true });
     const [heading, plus, trash] = await Promise.all([ui.heading, insert, remove].map(l => l.evaluate(paint)));
-    assert.equal(heading.height, 37);
+    assert.equal(heading.height, legacy ? 37 : 48);
     assert.equal(await ui.heading.getByText('Keyframe', { exact: true }).isVisible(), width > 480);
-    near(trash.x - plus.x - plus.width, width > 480 ? 4 : 1, 'timeline command gap');
-    near(heading.x + heading.width - trash.x - trash.width, 10, 'timeline command end inset');
+    if (legacy) near(trash.x - plus.x - plus.width, width > 480 ? 4 : 1, 'timeline command gap');
+    else {
+      const copy = await ui.heading.getByTestId('pam-duplicate-frame').evaluate(paint);
+      const gap = width > 520 ? 6 : 4;
+      near(copy.x - plus.x - plus.width, gap, 'insert then duplicate');
+      near(trash.x - copy.x - copy.width, gap, 'duplicate then delete');
+      assert.deepEqual([copy.width, copy.height], [34, 34]);
+    }
+    near(heading.x + heading.width - trash.x - trash.width, legacy ? 10 : 12, 'timeline command end inset');
     for (const item of [plus, trash]) {
-      assert.deepEqual([item.width, item.height, item.radius[0]], [26, 26, '8px']);
+      assert.deepEqual([item.width, item.height, item.radius[0]], legacy ? [26, 26, '8px'] : [34, 34, '9999px']);
       assert.equal(item.background, base);
-      assert.notEqual(item.shadow, 'none');
-      near(item.y - heading.y, 5, 'timeline command top inset');
+      if (legacy) assert.notEqual(item.shadow, 'none');
+      else assert.equal(item.shadow, 'none');
+      near(item.y - heading.y, legacy ? 5 : 7, 'timeline command top inset');
     }
     const glyph = await remove.evaluate(async node => {
       const icon = node.querySelector('svg, img');
       const xml = icon instanceof HTMLImageElement ? await (await fetch(icon.src)).text() : icon.outerHTML;
       return { width: icon.getBoundingClientRect().width, xml };
     });
-    assert.equal(glyph.width, 14);
+    assert.equal(glyph.width, legacy ? 14 : 17);
     assert.match(glyph.xml, /M3 6h18/, 'delete uses the bin lid, not a minus sign');
     await insert.hover();
     await settle();
     const hover = await insert.evaluate(paint);
-    near(hover.y, plus.y - 1, 'timeline command hover lift');
+    near(hover.y, plus.y - (legacy ? 1 : 0), 'timeline command hover position');
     assert.equal(hover.background, dark ? 'rgb(39, 41, 43)' : 'rgb(233, 234, 236)');
     await page.mouse.move(2, 2);
     await settle();
     const [rail, first, second, firstCell, secondCell, number, key] = await Promise.all([
       ui.rail, ui.frame(1), ui.frame(2), ui.cell(1), ui.cell(2), ui.number(1), ui.key(5),
     ].map(locator => locator.evaluate(paint)));
-    assert.deepEqual([first.width, first.height], [24, 45]);
-    assert.deepEqual([number.width, number.height, firstCell.width, firstCell.height], [24, 23, 24, 22]);
-    near(first.x - rail.x, 8, 'track starts after its 8px gutter');
-    near(second.x - first.x, 24, 'button pitch');
-    assert.deepEqual(firstCell.radius, ['4px', '0px', '0px', '4px']);
+    assert.deepEqual([first.width, first.height], legacy ? [24, 45] : [32, 52]);
+    assert.deepEqual([number.width, number.height, firstCell.width, firstCell.height], legacy ? [24, 23, 24, 22] : [32, 24, 32, 28]);
+    near(first.x - rail.x, legacy ? 8 : 12, 'track starts after the gutter');
+    near(second.x - first.x, legacy ? 24 : 32, 'button pitch');
+    assert.deepEqual(firstCell.radius, legacy ? ['4px', '0px', '0px', '4px'] : ['9px', '0px', '0px', '9px']);
     assert.deepEqual(firstCell.widths, ['1px', '1px', '1px', '1px']);
     assert.deepEqual(secondCell.widths, ['1px', '1px', '1px', '0px']);
     assert.equal(secondCell.background, base);
     assert.equal(key.background, muted);
-    near(key.width, Math.sqrt(50), '5px keyframe square is rotated 45 degrees');
-    near(key.height, Math.sqrt(50), 'rotated keyframe height');
+    near(key.width, Math.sqrt(legacy ? 50 : 98), 'keyframe square is rotated 45 degrees');
+    near(key.height, Math.sqrt(legacy ? 50 : 98), 'rotated keyframe height');
     await ink(2, none);
-    await ink(5, 'rgb(138, 142, 148)');
+    await ink(5, legacy ? 'rgb(138, 142, 148)' : dark ? 'rgb(147, 151, 158)' : 'rgb(118, 123, 130)');
     assert.equal(await ui.event(2).count(), 0, 'an unmarked keyframe does not get an event dot');
     await capture('start');
 
@@ -208,10 +221,10 @@ async function check(engine, browser, address, legacy, fixture, width, height, t
       await page.mouse.wheel(12000, 0);
       // WebKit can still have a 1px scroll step pending on the penultimate frame.
       await page.waitForFunction(node => Math.abs(node.scrollWidth - node.clientWidth - node.scrollLeft) <= 0.5, railNode);
-      assert.equal(await railNode.evaluate(node => node.scrollWidth), frames * 24 + 16);
+      assert.equal(await railNode.evaluate(node => node.scrollWidth), legacy ? frames * 24 + 16 : frames * 32 + 24);
       const last = await ui.cell(frames).evaluate(paint);
-      assert.deepEqual(last.radius, ['0px', '4px', '4px', '0px']);
-      near(rail.x + rail.width - last.x - last.width, 8, 'track ends at its 8px gutter');
+      assert.deepEqual(last.radius, legacy ? ['0px', '4px', '4px', '0px'] : ['0px', '9px', '9px', '0px']);
+      near(rail.x + rail.width - last.x - last.width, legacy ? 8 : 12, 'track ends at its gutter');
       await ui.frame(frames).click();
       await selected(frames);
       await marker(frames);

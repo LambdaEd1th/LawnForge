@@ -129,21 +129,37 @@ pub struct ResourceExport {
 
 enum ExportContents {
     Packet(Arc<PacketDocument>, usize),
-    Png(Vec<u8>),
+    Buffer(Arc<Vec<u8>>),
 }
 
 impl ResourceExport {
+    /// Preserve the physical path and binary payload, including raw PTX data.
+    pub fn packet_file(packet: Arc<PacketDocument>, index: usize) -> Result<Self, String> {
+        let file = packet.files.get(index).ok_or("包内文件索引已失效")?;
+        Ok(Self {
+            name: safe_path(&file.path, "entry.bin"),
+            contents: ExportContents::Packet(packet, index),
+        })
+    }
+
+    pub fn raw_packet(name: &str, bytes: Arc<Vec<u8>>) -> Self {
+        Self {
+            name: format!("{}.rsg", safe_path(name, "packet")),
+            contents: ExportContents::Buffer(bytes),
+        }
+    }
+
     pub fn bytes(&self) -> &[u8] {
         match &self.contents {
             ExportContents::Packet(packet, index) => &packet.files[*index].data,
-            ExportContents::Png(bytes) => bytes,
+            ExportContents::Buffer(bytes) => bytes,
         }
     }
 
     fn into_file(self) -> ResourceFile {
         let bytes = match self.contents {
             ExportContents::Packet(packet, index) => packet.files[index].data.clone(),
-            ExportContents::Png(bytes) => bytes,
+            ExportContents::Buffer(bytes) => Arc::unwrap_or_clone(bytes),
         };
         ResourceFile::new(self.name, bytes)
     }
@@ -210,7 +226,7 @@ impl ResourceReader {
 
     pub async fn export_entry(&mut self, row: &MappedResource) -> Result<ResourceExport, String> {
         let contents = if row.state == MappingState::AtlasChild {
-            ExportContents::Png(self.png(row).await?)
+            ExportContents::Buffer(Arc::new(self.png(row).await?))
         } else {
             let (packet, index) = self.resolve(row).await?;
             ExportContents::Packet(packet, index)

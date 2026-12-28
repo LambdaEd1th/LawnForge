@@ -24,7 +24,8 @@ async function paint(control) {
     const border = el.querySelector(':scope > .nsh-border') || el;
     const rect = el.getBoundingClientRect();
     return { fill: rgba(css.backgroundColor), rim: rgba(getComputedStyle(border).borderTopColor),
-      opacity: Number(css.opacity), shadow: css.boxShadow, radius: parseFloat(css.borderTopLeftRadius),
+      stroke: getComputedStyle(border).borderTopWidth,
+      opacity: Number(css.opacity), shadow: css.boxShadow, radius: parseFloat(css.borderTopLeftRadius), endRadius: parseFloat(css.borderTopRightRadius),
       width: rect.width, height: rect.height, y: rect.top, cursor: css.cursor,
       outline: [css.outlineWidth, css.outlineStyle, css.outlineOffset, ...rgba(css.outlineColor)],
     };
@@ -62,7 +63,7 @@ async function exercise(browser, url, legacy, theme, width, fixture) {
     await openLoadedFixture(page, legacy, 'pam', fixture);
     const toolbar = legacy ? page.locator('.tk-tool-slot--active .pam-editor-command-group').filter({ has: page.locator('.pam-editor-save') })
       : id('pam-editor-toolbar');
-    const find = (key, css) => legacy ? toolbar.locator(css) : toolbar.getByTestId('pam-' + key);
+    const find = (key, css) => legacy ? toolbar.locator(css) : id('pam-' + key);
     const save = find('save', '.pam-editor-save'), undo = find('undo', 'button[aria-label="Undo"]');
     const exports = find('sprites-export', '.pam-editor-export-sprites'), dark = theme === 'dark';
     assert.ok(await undo.isDisabled(), 'a freshly loaded document has no undo step');
@@ -73,7 +74,8 @@ async function exercise(browser, url, legacy, theme, width, fixture) {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     const disabledHover = await paint(undo);
     color(disabledHover.fill, dark ? [39,41,43,255] : [233,234,236,255], 'disabled hover fill');
-    assert.ok(Math.abs(disabledHover.y - disabled.y + 1) <= 0.25, 'disabled command still lifts');
+    const lift = legacy ? 1 : 0;
+    assert.ok(Math.abs(disabledHover.y - disabled.y + lift) <= 0.25, 'disabled command hover position');
     assert.equal(disabledHover.opacity, 0.42);
     await page.mouse.down();
     try {
@@ -86,24 +88,48 @@ async function exercise(browser, url, legacy, theme, width, fixture) {
     for (const [control, primary] of [[save, true], [exports, false]]) {
       await page.mouse.move(10, 50);
       const normal = await paint(control);
-      assert.equal(normal.opacity, 1); assert.equal(normal.radius, 8); assert.equal(normal.height, 30);
-      assert.ok(primary || width > 480 || normal.width === 30, 'narrow export becomes an icon button');
-      color(normal.fill, primary ? [80,211,197,255] : dark ? [31,32,35,255] : [239,240,241,255], 'resting fill');
-      color(normal.rim, primary ? [82,212,197,255] : dark ? [100,102,105,80] : [221,223,226,236], 'resting rim');
-      assert.ok(normal.shadow.includes(primary ? '8px 24px' : '1px 2px'), 'visible resting shadow: ' + normal.shadow);
+      assert.equal(normal.opacity, 1);
+      assert.equal(normal.height, legacy ? 30 : 32);
+      if (legacy) {
+        assert.equal(normal.radius, 8);
+      } else if (primary) {
+        assert.deepEqual([normal.radius, normal.endRadius], [8, 16], 'Save completes the file action group');
+      } else {
+        const adjacent = await paint(id('pam-render-menu'));
+        assert.deepEqual([normal.radius, normal.endRadius], [normal.height / 2, 8], 'ZIP begins the connected group');
+        assert.deepEqual([adjacent.radius, adjacent.endRadius], [8, 8], 'render menu connects ZIP and Save');
+      }
+      assert.ok(primary || width > 480 || normal.width === (legacy ? 30 : 40), 'narrow export becomes an icon button');
+      const surface = primary ? [51,204,187,255] : dark ? [32,66,64,255] : [224,247,245,255];
+      const ink = primary ? [16,33,31,255] : dark ? [153,230,221,255] : [0,93,84,255];
+      const tint = percent => surface.map((ch, i) => Math.round(ch + (ink[i] - ch) * percent / 100));
+      const old = primary ? [80,211,197,255] : dark ? [31,32,35,255] : [239,240,241,255];
+      color(normal.fill, legacy ? old : surface, 'resting fill');
+      if (legacy) {
+        color(normal.rim, primary ? [82,212,197,255] : dark ? [100,102,105,80] : [221,223,226,236], 'resting rim');
+        assert.ok(normal.shadow.includes(primary ? '8px 24px' : '1px 2px'), 'visible resting shadow: ' + normal.shadow);
+      } else {
+        assert.equal(normal.stroke, '0px');
+        assert.equal(normal.shadow, 'none');
+      }
       await control.hover();
       const hovered = await paint(control);
-      color(hovered.fill, primary ? [51,204,187,255] : dark ? [39,41,43,255] : [233,234,236,255], 'hover fill');
+      const oldHover = primary ? [51,204,187,255] : dark ? [39,41,43,255] : [233,234,236,255];
+      color(hovered.fill, legacy ? oldHover : tint(9), 'hover fill');
       assert.equal(hovered.opacity, 1);
-      assert.ok(Math.abs(hovered.y - (normal.y - 1)) <= 0.25, 'hover lifts the button one pixel');
-      assert.ok(hovered.shadow.includes(primary ? '12px 30px' : '8px 24px'), 'hover elevation: ' + hovered.shadow);
+      assert.ok(Math.abs(hovered.y - (normal.y - lift)) <= 0.25, 'command hover position');
+      if (legacy) assert.ok(hovered.shadow.includes(primary ? '12px 30px' : '8px 24px'), 'hover elevation: ' + hovered.shadow);
+      else assert.equal(hovered.shadow, 'none');
       await page.mouse.down();
       const down = await paint(control);
-      assert.equal(down.opacity, 1); assert.equal(down.fill.join(), hovered.fill.join());
+      assert.equal(down.opacity, legacy ? 1 : 0.84);
+      color(down.fill, legacy ? oldHover : tint(15), 'active fill');
+      if (!legacy && !primary) assert.deepEqual([down.radius, down.endRadius], [10, 4], 'pressed ZIP corners');
       // Release outside: exercising the visual state must not trigger a download.
       await page.mouse.move(10, 50); await page.mouse.up();
       await page.keyboard.press('Tab'); await control.focus();
-      assert.deepEqual((await paint(control)).outline, ['2px','solid','2px',51,204,187,255]);
+      const focus = legacy ? [51,204,187,255] : dark ? [108,248,230,255] : [0,117,104,255];
+      assert.deepEqual((await paint(control)).outline, ['2px','solid',legacy ? '2px' : '-2px', ...focus]);
     }
     assert.deepEqual(errors, []);
     console.log(`${browser.browserType().name()} ${legacy ? 'legacy' : 'nsh'} ${theme} ${width}: PAM save/export press, hover, focus and undo disabled passed`);

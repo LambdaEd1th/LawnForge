@@ -6,19 +6,19 @@ use nsh_base::{PaginationItemKind, PaginationItemState, pagination as pager, too
 use nsh_core::{keymap::Keystroke, prelude::*};
 
 use crate::{
-    file_io::{Tone, with_drop},
+    file_io::with_drop,
     newton_inspector,
     newton_workspace::{Tab, Workspace},
-    ui::workspace as ui,
+    ui::panels,
+    ui::sections::{Pane, pane_selector},
     ui::{Palette, button, card, form::input_field, icon, label, list::live_rows, mix},
+    ui::{studio, workspace as ui},
 };
 
 mod discard;
-mod drawer;
+mod export;
 
 const COMPOSITE: &str = "M4 5h7v6H4V5Zm9 8h7v6h-7v-6Zm-2-5h4v5m-6-2v5h4";
-const SLOTS: &str = "M5 4h14v16H5V4Zm4 0v16m6-16v16";
-const VALIDATE: &str = "m5 12 4 4L19 6";
 const PLUS: &str = "M12 5v14M5 12h14";
 const PREVIOUS: &str = "m15 6-6 6 6 6";
 const NEXT: &str = "m9 6 6 6-6 6";
@@ -31,19 +31,17 @@ pub(super) const TRASH: &str = "M4 6h16m-13 0 1 14h8l1-14m-8 0V3h6v3";
 pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
     let viewport = untracked(window).width.0;
     let phone = viewport <= 720.0;
-    let drawer_origin = ui::drawer_margin(viewport);
     let layout = BoardLayout::new(width);
     let loaded = computed(move || state.active.get().is_some());
-    let frame = ui::drawer_frame(width, 10.0, state.drawer)
+    let frame = ui::frame()
         .pt(px(4.0))
         .pb(px(if phone { 6.0 } else { 10.0 }))
-        .pr(px(if phone { 6.0 } else { 10.0 }))
-        .pl(move || {
-            state
-                .drawer
-                .content_padding(width, if phone { 6.0 } else { 10.0 }, drawer_origin)
-        })
+        .px(px(if phone { 6.0 } else { 10.0 }))
         .gap(px(if phone { 5.0 } else { 10.0 }))
+        .style_when(
+            move || state.active.get().is_none(),
+            crate::ui::launch::frame,
+        )
         .capture_keys(KeyCapture::keys(
             ["ctrl+s", "cmd+s", "ctrl+o", "cmd+o"]
                 .into_iter()
@@ -66,29 +64,23 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
                 _ => {}
             }
         })
-        .child(tabs(state, palette, width))
+        .child(when(
+            move || state.active.get().is_some(),
+            move || tabs(state, palette, width),
+        ))
         .child(
             ui::workspace_card(palette, state.io, "拖放 NEWTON / JSON / YAML / TOML 以打开")
+                .bg(rgb(palette.background))
+                .border(px(0.0))
+                .rounded(px(0.0))
                 .child(dynamic(move || {
                     if loaded.get() {
-                        document(state, palette, layout)
+                        document(state, palette, layout, width - 20.0)
                     } else {
                         empty(state, palette)
                     }
                 }))
-                .child(status(state, palette, layout.compact())),
-        )
-        .child(
-            view()
-                .absolute()
-                .inset_0()
-                .left(px(drawer_origin))
-                .pointer_events(PointerEvents::None)
-                .child(
-                    state
-                        .drawer
-                        .overlay(palette, width, move || drawer::toolbar(state, palette)),
-                ),
+                .child(ui::board_status(state.io, palette, "newton-status")),
         )
         .child(dynamic(move || {
             state
@@ -101,40 +93,11 @@ pub(super) fn page(state: Workspace, palette: Palette, width: f32) -> View {
     })
 }
 
-fn status(state: Workspace, palette: Palette, compact: bool) -> View {
-    view()
-        .absolute()
-        .left(px(10.0))
-        .right(px(10.0))
-        .bottom(px(9.0))
-        .items_end()
-        .pointer_events(PointerEvents::None)
-        .z_index(5)
-        .child(dynamic(move || {
-            state.io.status.get().map(|(message, tone)| {
-                let (color, role) = match tone {
-                    Tone::Normal => (palette.muted, AccessibilityRole::Summary),
-                    Tone::Warning => (palette.warning, AccessibilityRole::Summary),
-                    Tone::Error => (palette.error, AccessibilityRole::Alert),
-                };
-                card(palette, 10.0)
-                    .when(compact, |v| v.w_full())
-                    .max_w(px(520.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .child(
-                        label(message, 10.0, 565, color)
-                            .number_of_lines(2)
-                            .role(role)
-                            .test_id("newton-status"),
-                    )
-            })
-        }))
-}
-
 fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
-    ui::tab_row(palette, |row| {
-        row.child(each(
+    use crate::ui::commands as bar;
+    ui::tab_row(
+        palette,
+        each(
             state.tabs,
             |tab| tab.id,
             move |entry, _| {
@@ -152,399 +115,235 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                     )
                 })
             },
-        ))
-        .child(
-            ui::add_tab(palette, move || state.choose())
-                .test_id("newton-open-tab")
-                .disabled(move || state.io.busy.get()),
-        )
-    })
-    // NEWTON's legacy rail is inset independently of its workspace card.
+        ),
+        ui::add_tab(palette, move || state.choose())
+            .test_id("newton-open-tab")
+            .disabled(move || state.io.busy.get()),
+    )
     .mx(px(2.0))
+    .child(bar::group(state.active, move |tab, row| {
+        row.child(
+            bar::command(
+                palette,
+                "newton-quick-check",
+                nsh_core::t!("desk-validate"),
+                bar::CHECK,
+                bar::Action::First,
+                move || state.validate(tab),
+            )
+            .disabled(move || state.io.busy.get()),
+        )
+        .child(export::formats(state, palette))
+    }))
 }
 
 fn empty(state: Workspace, palette: Palette) -> View {
-    const MANIFEST: &str = "M14 2H6a2 2 0 0 0-2 2v16h16V8l-6-6Zm0 0v6h6M8 13h8M8 17h6";
+    use crate::ui::launch::{self, AppRoute};
     const NEW: &str = "M14 2H6a2 2 0 0 0-2 2v16h16V8l-6-6Zm0 0v6h6M12 12v6m-3-3h6";
-    const OPEN: &str = "M3 7h5l2 2h11v10H3V7Zm0 0V5h6l2 2";
-    let shadow = |offset, blur, alpha| BoxShadow {
-        offset_y: px(offset),
-        blur: px(blur),
-        color: rgb(palette.accent).alpha(alpha).into(),
-        ..Default::default()
-    };
-    let action = |name, glyph, primary| {
-        let ink = if primary { 0x17181a } else { palette.muted };
-        ui::landing_action(name, Some(glyph), ink, (11.0, 760), move || {
-            if primary {
-                state.choose()
-            } else {
-                state.blank()
-            }
-        })
-        .bg(rgb(if primary {
-            palette.accent
-        } else {
-            palette.strong_surface()
-        }))
-        .when(primary, |v| {
-            v.shadow([shadow(8.0, 22.0, 0.2)])
-                .hover(move |s| s.bg(rgb(palette.accent_text)))
-        })
-        .active(|s| s.scale(0.965).opacity(1.0))
-        .transition()
-        .duration(150.0)
-        .style_when(reduce_motion, |s| s.transition_none())
-        .disabled(move || state.io.busy.get())
-    };
-    ui::centered_landing(
+    let busy = move || state.io.busy.get();
+    launch::landing(
+        palette,
+        AppRoute::Newton,
+        "newton-hero-icon",
         view()
-            .p(px(32.0))
+            .child(launch::title(palette, "打开 NEWTON 资源清单").test_id("newton-hero-title"))
+            .child(launch::description(
+                palette,
+                "支持 NEWTON、JSON、YAML 与 TOML。每个清单独立保存在一个标签页中。",
+            ))
             .child(
-                card(palette, 22.0)
-                    .test_id("newton-hero-icon")
-                    .size(px(64.0))
-                    .mb(px(14.0))
-                    .items_center()
-                    .justify_center()
-                    .border_color(rgb(mix(palette.border, palette.accent, 26)))
-                    .bg(rgb(palette.accent_soft))
-                    .shadow([shadow(16.0, 44.0, 0.13)])
-                    .child(icon(MANIFEST, palette.accent_text, 28.0)),
-            )
-            .child(
-                label("RESOURCE MANIFEST", 8.0, 850, palette.accent_text)
-                    .line_height(px(10.0))
-                    .letter_spacing(px(1.28)),
-            )
-            .child(
-                label("打开 NEWTON 资源清单", 20.0, 600, palette.ink)
-                    .test_id("newton-hero-title")
-                    .mt(px(8.0))
-                    .mb(px(5.0))
-                    .line_height(px(28.0))
-                    .text_center(),
-            )
-            .child(
-                label(
-                    "支持 NEWTON、JSON、YAML 与 TOML；每个清单独立保存在一个标签页中。",
-                    11.0,
-                    400,
-                    palette.muted,
-                )
-                .line_height(px(18.7))
-                .max_w(px(500.0))
-                .text_center(),
-            )
-            .child(
-                view()
+                launch::actions()
                     .test_id("newton-hero-actions")
-                    .flex_row()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(8.0))
-                    .mt(px(18.0))
-                    .child(action("选择清单", OPEN, true).test_id("newton-open"))
-                    .child(action("新建清单", NEW, false).test_id("newton-new")),
+                    .child(
+                        launch::action(
+                            palette,
+                            "选择清单",
+                            Some(ui::OPEN_FOLDER),
+                            true,
+                            move || state.choose(),
+                        )
+                        .disabled(busy)
+                        .test_id("newton-open"),
+                    )
+                    .child(
+                        launch::action(palette, "新建清单", Some(NEW), false, move || {
+                            state.blank()
+                        })
+                        .disabled(busy)
+                        .test_id("newton-new"),
+                    ),
             )
-            .child(
-                label(
-                    "也可以直接拖入文本清单，或从 RSB Archive 中打开 NEWTON",
-                    9.0,
-                    400,
-                    palette.faint,
-                )
-                .mt(px(14.0))
-                .line_height(px(13.0))
-                .text_center(),
-            ),
+            .child(launch::note(
+                palette,
+                "也可以直接拖入文本清单，或从 RSB Archive 中打开 NEWTON",
+            )),
     )
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum BoardLayout {
     Wide,
-    TwoPanels,
-    Compact,
+    Split,
     Phone,
 }
 
 impl BoardLayout {
-    fn new(host_width: f32) -> Self {
-        if host_width > 980.0 {
+    fn new(width: f32) -> Self {
+        if width >= 930.0 {
             Self::Wide
-        } else if host_width > 700.0 {
-            Self::TwoPanels
-        } else if host_width > 520.0 {
-            Self::Compact
+        } else if width >= 620.0 {
+            Self::Split
         } else {
             Self::Phone
         }
     }
-
-    fn compact(self) -> bool {
-        matches!(self, Self::Phone)
-    }
-
-    fn columns(self) -> &'static str {
-        match self {
-            Self::Wide => "minmax(190px, 0.72fr) minmax(320px, 1.75fr) minmax(250px, 0.95fr)",
-            Self::TwoPanels => "minmax(175px, 0.7fr) minmax(300px, 1.55fr)",
-            Self::Compact => "minmax(150px, 0.62fr) minmax(250px, 1.38fr)",
-            Self::Phone => "150px minmax(250px, 1fr)",
-        }
-    }
-
-    fn gap(self) -> f32 {
-        if matches!(self, Self::Wide | Self::TwoPanels) {
-            10.0
-        } else {
-            7.0
-        }
-    }
-
-    fn minimum_width(self) -> f32 {
-        match self {
-            Self::TwoPanels => 485.0,
-            Self::Compact | Self::Phone => 407.0,
-            Self::Wide => 780.0,
-        }
-    }
 }
 
-fn document(state: Workspace, palette: Palette, layout: BoardLayout) -> View {
-    let padding = if matches!(layout, BoardLayout::Wide | BoardLayout::TwoPanels) {
-        12.0
-    } else {
-        8.0
-    };
-    view()
-        .flex_1()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .p(px(padding))
-        .gap(px(10.0))
-        .child((!layout.compact()).then(|| {
-            dynamic(move || {
-                state
-                    .active
-                    .get()
-                    .map(|tab| metrics(tab, palette, matches!(layout, BoardLayout::Compact)))
+fn document(state: Workspace, p: Palette, layout: BoardLayout, available: f32) -> View {
+    let wide = layout == BoardLayout::Wide;
+    let groups = dynamic(move || state.active.get().map(|tab| group_panel(state, tab, p)));
+    let records = dynamic(move || {
+        state
+            .active
+            .get()
+            .map(|tab| record_panel(state, tab, p, wide))
+    });
+    let inspector = newton_inspector::panel(state, p);
+    let body = view().flex_1().min_h(px(0.0)).min_w(px(0.0));
+    let split = layout == BoardLayout::Split;
+    let mode = move || state.phone_pane.get();
+    let nav = panels::Panel::new("panels/newton-groups-width", 234.0, 480.0);
+    let info = panels::Panel::new("panels/newton-details-width", 298.0, 580.0);
+    let panes = panels::Layout::new(
+        move || available,
+        if wide { 330.0 } else { 290.0 },
+        move || {
+            let shown = (wide && state.show_groups.get()) || (split && mode() == Pane::Navigation);
+            shown.then(|| {
+                nav.request(if wide {
+                    (available * 0.24).min(360.0)
+                } else {
+                    available * 0.38
+                })
             })
-        }))
-        .child(if matches!(layout, BoardLayout::Wide) {
-            view()
-                .grid()
-                .test_id("newton-board")
-                .grid_template_columns(layout.columns())
-                .grid_template_rows("minmax(0px, 1fr)")
-                .gap(px(layout.gap()))
-                .flex_1()
-                .min_h(px(0.0))
-                .child(dynamic(move || {
-                    state
-                        .active
-                        .get()
-                        .map(|tab| group_panel(state, tab, palette, false))
-                }))
-                .child(dynamic(move || {
-                    state
-                        .active
-                        .get()
-                        .map(|tab| record_panel(state, tab, palette))
-                }))
-                .child(newton_inspector::panel(state, palette))
-                .into_element()
-        } else {
-            let available = signal(Size::new(px(0.0), px(0.0)));
-            let gap = layout.gap();
-            // The split board pans independently of the application shell.
-            // Its vertical scroll includes the spanning inspector, while the
-            // record and group lists continue virtualizing in their own panes.
-            // Keep both scroll hosts mounted across tab switches, as in the
-            // original board; replace document bindings inside the panes only.
+        },
+        move || {
+            let shown = (wide && state.show_details.get()) || (split && mode() == Pane::Inspector);
+            shown.then(|| {
+                info.request(if wide {
+                    (available * 0.29).min(410.0)
+                } else {
+                    available * 0.45
+                })
+            })
+        },
+    );
+    let left = panes.left(nav);
+    let right = panes.right(info);
+    if wide {
+        return body
+            .test_id("newton-board")
+            .flex_row()
+            .child(left.dock(groups))
+            .child(left.divider(p, "newton-groups-splitter"))
+            .child(records)
+            .child(right.divider(p, "newton-inspector-splitter"))
+            .child(right.dock(inspector));
+    }
+
+    // A phone shows a single step. At tablet widths, retain the records
+    // while moving between the group browser and the inspector.
+    let all = move || mode() == Pane::All;
+    let area = signal(Size::new(px(0.0), px(0.0)));
+    let lane = move |role: Pane| {
+        view()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .style_when(
+                move || !mode().shows(role) && !(split && role == Pane::Content),
+                |v| v.hidden(),
+            )
+            .h(move || {
+                let height = area.get().height.0;
+                if all() {
+                    px((height * 0.76).clamp(380.0, 720.0))
+                } else {
+                    px(height.max(354.0))
+                }
+            })
+    };
+    body.gap(px(9.0))
+        .child(pane_selector(
+            p,
+            state.phone_pane,
+            [
+                (Pane::Navigation, "newton-view-groups", "desk-groups"),
+                (Pane::Content, "newton-view-records", "desk-records"),
+                (Pane::Inspector, "newton-view-properties", "desk-details"),
+                (Pane::All, "newton-view-all", "tools-all"),
+            ],
+        ))
+        .child(
             scroll()
-                .horizontal()
-                .test_id("newton-board-pan")
+                .test_id("newton-board-scroll")
                 .flex_1()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .on_layout(move |bounds: &Bounds<Points>| available.set(bounds.size))
+                .on_layout(move |bounds: &Bounds<Points>| area.set(bounds.size))
                 .child(
-                    scroll()
-                        .test_id("newton-board-scroll")
-                        .w(move || px(available.get().width.0.max(layout.minimum_width())))
-                        .h(move || available.get().height)
+                    view()
+                        .test_id("newton-board")
+                        .w_full()
+                        .gap(px(9.0))
+                        .style_when(move || split && !all(), |s| s.flex_row().gap(px(0.0)))
                         .child(
-                            view()
-                                .test_id("newton-board")
-                                .gap(px(gap))
-                                .child(
-                                    view()
-                                        .grid()
-                                        .grid_template_columns(layout.columns())
-                                        .grid_template_rows("minmax(0px, 1fr)")
-                                        .gap(px(gap))
-                                        .h(move || {
-                                            px((available.get().height.0 - gap - 300.0).max(420.0))
-                                        })
-                                        .child(dynamic(move || {
-                                            state.active.get().map(|tab| {
-                                                group_panel(state, tab, palette, layout.compact())
-                                            })
-                                        }))
-                                        .child(dynamic(move || {
-                                            state
-                                                .active
-                                                .get()
-                                                .map(|tab| record_panel(state, tab, palette))
-                                        })),
-                                )
-                                .child(newton_inspector::panel(state, palette).h(px(300.0))),
+                            lane(Pane::Navigation)
+                                .w(move || px(left.width()))
+                                .style_when(move || !split || all(), |s| s.w_full())
+                                .child(groups),
+                        )
+                        .child(split.then(|| left.divider(p, "newton-groups-splitter")))
+                        .child(
+                            lane(Pane::Content)
+                                .style_when(move || split && !all(), |s| s.flex_1())
+                                .child(records),
+                        )
+                        .child(split.then(|| right.divider(p, "newton-inspector-splitter")))
+                        .child(
+                            lane(Pane::Inspector)
+                                .w(move || px(right.width()))
+                                .style_when(move || !split || all(), |s| s.w_full())
+                                .child(inspector),
                         ),
-                )
-                .into_element()
-        })
+                ),
+        )
 }
 
-fn metrics(tab: Tab, palette: Palette, compact: bool) -> View {
-    let stats = tab.observe(|doc| {
-        let (mut resources, mut subgroups) = (0usize, 0usize);
-        for group in &doc.groups {
-            match group {
-                ResourceGroup::Simple(group) => resources += group.resources.len(),
-                ResourceGroup::Composite(group) => subgroups += group.subgroups.len(),
-            }
-        }
-        (doc.slot_count, doc.groups.len(), resources, subgroups)
-    });
-    let report = tab.validation.get();
-    let errors = report.errors().count();
-    let warnings = report.warnings().count();
-    let stale = tab.validation_stale.get() || tab.invalid.with(|fields| !fields.is_empty());
-    let stats = [
-        ("槽位", stats.0.to_string(), SLOTS),
-        ("资源组", stats.1.to_string(), MANIFEST_GROUP),
-        (
-            "资源 / 子组",
-            format!("{} / {}", stats.2, stats.3),
-            MANIFEST_RECORDS,
-        ),
-        (
-            if stale {
-                "校验（待刷新）"
-            } else {
-                "校验"
-            },
-            format!("{errors} / {warnings}"),
-            if errors > 0 { WARNING } else { VALIDATE },
-        ),
-    ];
-    let row = |start: usize, end: usize| {
-        view()
-            .flex_row()
-            .gap(px(8.0))
-            .children(stats[start..end].iter().map(|(title, value, glyph)| {
-                let [edge, contact, _] = ui::document_shadow(palette.dark);
-                card(palette, 18.0)
-                    .test_id("newton-summary-card")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .px(px(if compact { 9.0 } else { 12.0 }))
-                    .h(px(if compact { 50.0 } else { 62.0 }))
-                    .bg(rgb(palette.tool_surface()).alpha(0.88))
-                    .shadow([edge, contact])
-                    .child(
-                        view()
-                            .test_id("newton-summary-icon")
-                            .size(px(if compact { 29.0 } else { 34.0 }))
-                            .flex_shrink_0()
-                            .rounded(px(11.0))
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(palette.accent_soft))
-                            .child(icon(glyph, palette.accent_text, 17.0)),
-                    )
-                    .child(
-                        view()
-                            .min_w(px(0.0))
-                            .gap(px(3.0))
-                            .child(
-                                label(*title, 9.0, 720, palette.muted)
-                                    .letter_spacing(px(0.45))
-                                    .line_height(px(13.0))
-                                    .number_of_lines(1),
-                            )
-                            .child(
-                                label(value.clone(), 15.0, 790, palette.ink)
-                                    .line_height(px(18.0))
-                                    .number_of_lines(1),
-                            ),
-                    )
-            }))
-    };
-    if compact {
-        view()
-            .gap(px(8.0))
-            .flex_shrink_0()
-            .child(row(0, 2))
-            .child(row(2, 4))
-    } else {
-        row(0, 4).flex_shrink_0()
-    }
-}
-
-pub(super) fn pane(palette: Palette) -> View {
-    card(palette, 21.0)
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .overflow_hidden()
-        .bg(rgb(palette.tool_surface()).alpha(0.91))
+pub(super) fn pane(p: Palette) -> View {
+    studio::surface(p).overflow_hidden().flex_1()
 }
 
 pub(super) fn pane_heading(
-    palette: Palette,
-    eyebrow: &'static str,
+    p: Palette,
+    glyph: &'static str,
     title: impl Into<SharedString>,
     badge: impl IntoElement,
 ) -> View {
+    let title = title.into();
     view()
         .flex_row()
-        .justify_between()
         .items_center()
-        .gap(px(10.0))
+        .gap(px(8.0))
         .min_w(px(0.0))
-        .h(px(58.0))
+        .h(px(56.0))
         .flex_shrink_0()
-        .px(px(13.0))
-        .border_b_1()
-        .border_color(rgb(palette.border))
+        .px(px(15.0))
         .child(
-            view()
-                .min_w(px(0.0))
+            studio::heading(p, glyph, title.clone())
                 .flex_1()
-                .gap(px(3.0))
-                .child(label(eyebrow, 8.0, 850, palette.accent_text).letter_spacing(px(1.28)))
-                .child(label(title, 13.0, 600, palette.ink).number_of_lines(1)),
+                .tooltip(crate::ui::tooltip(title)),
         )
         .child(badge)
-}
-
-fn kind_badge(palette: Palette, title: impl Into<SharedString>) -> View {
-    view()
-        .flex_shrink_0()
-        .rounded_full()
-        .px(px(8.0))
-        .py(px(5.0))
-        .bg(rgb(palette.accent_soft))
-        .child(
-            label(title, 8.0, 800, palette.accent_text)
-                .line_height(px(10.0))
-                .number_of_lines(1),
-        )
 }
 
 #[derive(Clone, PartialEq)]
@@ -593,16 +392,32 @@ impl<Row> Page<Row> {
     }
 }
 
-fn group_panel(state: Workspace, tab: Tab, palette: Palette, compact: bool) -> View {
+/// Advance only on an explicit activation. Resizing, changing tabs and
+/// restoring a selection must not displace the pane chosen by the user.
+pub(super) fn advance(state: Workspace, next: Pane) {
+    let width = untracked(window).width.0;
+    if (width < 620.0 || (width < 930.0 && next == Pane::Inspector))
+        && state.phone_pane.get_untracked() != Pane::All
+    {
+        state.phone_pane.set(next);
+    }
+}
+
+fn group_panel(state: Workspace, tab: Tab, palette: Palette) -> View {
     let found = computed(move || {
         let query = tab.group_query.get().trim().to_ascii_lowercase();
         let page = tab.group_page.get();
+        let filter = tab.composite_filter.get();
         tab.observe(|doc| {
             let indices = doc
                 .groups
                 .iter()
                 .enumerate()
-                .filter(|(_, group)| contains(group.id(), &query))
+                .filter(|(_, group)| {
+                    filter.is_none_or(|composite| {
+                        composite == matches!(group, ResourceGroup::Composite(_))
+                    }) && contains(group.id(), &query)
+                })
                 .map(|(index, _)| index)
                 .collect();
             Page::of(indices, doc.groups.len(), page, GROUP_PAGE_SIZE, |index| {
@@ -628,15 +443,46 @@ fn group_panel(state: Workspace, tab: Tab, palette: Palette, compact: bool) -> V
         .test_id("newton-groups")
         .child(pane_heading(
             palette,
-            "GROUPS",
-            "资源组",
-            dynamic(move || kind_badge(palette, found.with(|page| page.all.to_string()))),
+            MANIFEST_GROUP,
+            nsh_core::t!("desk-groups"),
+            dynamic(move || {
+                studio::badge(
+                    palette,
+                    found.with(|page| format!("{} / {}", page.total, page.all)),
+                )
+            }),
         ))
         .child(
             view()
-                .py(px(9.0))
+                .pb(px(10.0))
                 .px(px(10.0))
+                .gap(px(9.0))
                 .flex_shrink_0()
+                .child(
+                    studio::rail(palette).children(
+                        [
+                            (None, "tools-all", "newton-filter-all"),
+                            (Some(false), "studio-simple", "newton-filter-simple"),
+                            (Some(true), "studio-composite", "newton-filter-composite"),
+                        ]
+                        .map(|(value, key, id)| {
+                            studio::segment(
+                                palette,
+                                nsh_core::t!(key),
+                                move || tab.composite_filter.get() == value,
+                                move || {
+                                    batch(|| {
+                                        tab.composite_filter.set(value);
+                                        tab.group_page.set(0);
+                                    })
+                                },
+                            )
+                            .test_id(id)
+                            .flex_1()
+                            .px(px(3.0))
+                        }),
+                    ),
+                )
                 .child(search(
                     palette,
                     "搜索资源组",
@@ -654,7 +500,7 @@ fn group_panel(state: Workspace, tab: Tab, palette: Palette, compact: bool) -> V
             move || {
                 live_rows(
                     move || found.with(|page| page.rows.len()),
-                    50.0,
+                    60.0,
                     move |position| {
                         let row = found.with(|page| page.rows.get(position).cloned());
                         let Some((row, composite)) = row else {
@@ -665,7 +511,10 @@ fn group_panel(state: Workspace, tab: Tab, palette: Palette, compact: bool) -> V
                             palette,
                             row,
                             composite,
-                            move || tab.select_group(index),
+                            move || {
+                                tab.select_group(index);
+                                advance(state, Pane::Content);
+                            },
                             move || tab.group.get() == index,
                         )
                     },
@@ -685,27 +534,22 @@ fn group_panel(state: Workspace, tab: Tab, palette: Palette, compact: bool) -> V
                 .border_t_1()
                 .border_color(rgb(palette.border))
                 .flex_shrink_0()
-                .when(!compact, |v| v.flex_row())
+                .flex_row()
                 .children(
                     [
                         ("复合组", COMPOSITE, true),
                         ("简单组", MANIFEST_GROUP, false),
                     ]
                     .map(|(title, glyph, composite)| {
-                        button(title, move || state.add_group(tab, composite))
-                            .test_id("newton-add-group")
-                            .when(!compact, |v| v.flex_1())
-                            .h(px(32.0))
-                            .rounded(px(11.0))
-                            .px(px(8.0))
-                            .gap(px(7.0))
-                            .bg(rgb(palette.control))
-                            .focusable(true)
-                            .hover(move |v| v.bg(rgb(palette.accent_soft)))
-                            .disabled(move || state.io.busy.get())
-                            .disabled_style(|s| s.opacity(0.36))
-                            .child(icon(glyph, palette.muted, 17.0))
-                            .child(label(title, 11.0, 760, palette.muted))
+                        studio::action(palette, title, glyph, false, move || {
+                            state.add_group(tab, composite);
+                            state.show_details.set(true);
+                            advance(state, Pane::Content);
+                        })
+                        .test_id("newton-add-group")
+                        .flex_1()
+                        .px(px(5.0))
+                        .disabled(move || state.io.busy.get())
                     }),
                 ),
         )
@@ -725,7 +569,27 @@ struct ManifestRow {
     meta: Option<String>,
 }
 
-fn record_panel(state: Workspace, tab: Tab, palette: Palette) -> View {
+fn panel_switches(state: Workspace, p: Palette) -> View {
+    crate::ui::expressive::pair(
+        panels::toggle(
+            p,
+            "newton-toggle-groups",
+            nsh_core::t!("desk-groups"),
+            crate::ui::commands::LIST,
+            state.show_groups,
+        ),
+        panels::toggle(
+            p,
+            "newton-toggle-details",
+            nsh_core::t!("desk-details"),
+            panels::DETAILS,
+            state.show_details,
+        ),
+        36.0,
+    )
+}
+
+fn record_panel(state: Workspace, tab: Tab, palette: Palette, wide: bool) -> View {
     let group = computed(move || {
         let index = tab.group.get();
         tab.observe(|doc| {
@@ -737,11 +601,14 @@ fn record_panel(state: Workspace, tab: Tab, palette: Palette) -> View {
     pane(palette)
         .test_id("newton-records")
         .child(dynamic(move || match group.get() {
-            Some((index, composite)) => records(state, tab, palette, index, composite),
+            Some((index, composite)) => records(state, tab, palette, index, composite, wide),
             None => view()
                 .test_id("newton-no-group")
+                .flex_1()
                 .items_center()
+                .justify_center()
                 .p(px(30.0))
+                .child(wide.then(|| panel_switches(state, palette).mb(px(16.0))))
                 .child(
                     crate::ui::icon_with_stroke(MANIFEST_GROUP, palette.accent, 38.0, 2.0)
                         .test_id("newton-no-group-icon"),
@@ -756,7 +623,7 @@ fn record_panel(state: Workspace, tab: Tab, palette: Palette) -> View {
                 .child(
                     label(
                         "创建复合组以引用子组，或创建简单组以保存资源记录。",
-                        10.0,
+                        11.0,
                         400,
                         palette.muted,
                     )
@@ -773,6 +640,7 @@ fn records(
     palette: Palette,
     group_index: usize,
     composite: bool,
+    wide: bool,
 ) -> View {
     let found = computed(move || {
         let query = tab.record_query.get().trim().to_ascii_lowercase();
@@ -851,26 +719,41 @@ fn records(
             });
             pane_heading(
                 palette,
-                "MANIFEST",
+                if composite {
+                    COMPOSITE
+                } else {
+                    MANIFEST_RECORDS
+                },
                 title,
-                kind_badge(
-                    palette,
-                    if composite {
-                        "复合资源组"
-                    } else {
-                        "简单资源组"
-                    },
-                ),
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        studio::icon_action(
+                            palette,
+                            nsh_core::t!("studio-group-edit"),
+                            crate::ui::icons::EDIT,
+                            move || {
+                                tab.selection.set(ManifestSelection::Group);
+                                state.show_details.set(true);
+                                advance(state, Pane::Inspector);
+                            },
+                        )
+                        .test_id("newton-edit-group"),
+                    )
+                    .child(wide.then(|| panel_switches(state, palette))),
             )
             .test_id("newton-record-heading")
         }))
         .child(
             view()
                 .test_id("newton-record-toolbar")
-                .gap(px(14.0))
+                .gap(px(8.0))
                 .pl(px(10.0))
                 .pr(px(9.0))
-                .h(px(52.0))
+                .h(px(50.0))
+                .pb(px(10.0))
                 .flex_shrink_0()
                 .flex_row()
                 .items_center()
@@ -917,7 +800,7 @@ fn records(
             move || {
                 live_rows(
                     move || found.with(|page| page.rows.len()),
-                    47.0,
+                    64.0,
                     move |position| {
                         let Some(row) = found.with(|page| page.rows.get(position).cloned()) else {
                             return view();
@@ -927,7 +810,10 @@ fn records(
                             palette,
                             row,
                             composite,
-                            move || tab.selection.set(selected),
+                            move || {
+                                tab.selection.set(selected);
+                                advance(state, Pane::Inspector);
+                            },
                             move || tab.selection.get() == selected,
                         )
                     },
@@ -954,20 +840,15 @@ fn record_action(
     } else {
         "添加资源"
     };
-    button(title, move || state.add_record(tab, group))
-        .test_id("newton-add-record")
-        .h(px(32.0))
-        .w(px(89.0))
-        .gap(px(7.0))
-        .flex_shrink_0()
-        .focusable(true)
-        .rounded(px(11.0))
-        .bg(rgb(palette.control))
-        .hover(move |style| style.bg(rgb(palette.accent_soft)))
-        .disabled(move || state.io.busy.get())
-        .disabled_style(|style| style.opacity(0.36))
-        .child(icon(PLUS, palette.muted, 17.0))
-        .child(label(title, 11.0, 760, palette.muted))
+    studio::action(palette, title, PLUS, true, move || {
+        state.add_record(tab, group);
+        state.show_details.set(true);
+        advance(state, Pane::Inspector);
+    })
+    .test_id("newton-add-record")
+    .flex_shrink_0()
+    .px(px(11.0))
+    .disabled(move || state.io.busy.get())
 }
 
 fn manifest_tile(
@@ -986,91 +867,93 @@ fn manifest_tile(
     let selection_border = mix(palette.border, palette.accent, 27);
     let group = row.meta.is_none();
     let inset = if group { 8.0 } else { 9.0 };
-    view().px(px(inset)).h_full().child(
-        row_trigger(
-            palette,
-            row.name.clone(),
-            &row.detail,
-            !group && !composite,
-            press,
-        )
-        .test_id(if group {
-            "newton-group-row"
-        } else {
-            "newton-record-row"
-        })
-        .h_full()
-        .focusable(true)
-        .group()
-        .min_w(px(0.0))
-        .justify_start()
-        .gap(px(inset + 1.0))
-        .px(px(inset))
-        .rounded(px(13.0))
-        .border_1()
-        .border_color(move || {
-            if selected() {
-                rgb(selection_border)
+    view().px(px(inset)).py(px(2.0)).h_full().child(
+        row_trigger(row.name.clone(), &row.detail, !group && !composite, press)
+            .test_id(if group {
+                "newton-group-row"
             } else {
-                rgba(0)
-            }
-        })
-        .bg(move || {
-            if selected() {
-                rgb(palette.accent_soft)
-            } else {
-                rgba(0)
-            }
-        })
-        .hover(move |style| style.bg(rgb(palette.control)))
-        .focus_visible(move |style| {
-            style
-                .outline(px(2.0))
-                .outline_offset(px(-2.0))
-                .outline_color(rgb(palette.faint))
-        })
-        .accessibility_state(move || AccessibilityState {
-            selected: selected(),
-            ..Default::default()
-        })
-        .child(
-            view()
-                .w(px(if group { 29.0 } else { 34.0 }))
-                .h(px(if group { 29.0 } else { 28.0 }))
-                .flex_shrink_0()
-                .rounded(px(9.0))
-                .bg(type_fill)
-                .items_center()
-                .justify_center()
-                .child(
-                    label(row.kind, 8.0, 850, type_ink)
-                        .font_family("ui-monospace, SFMono-Regular, Menlo, monospace"),
-                ),
-        )
-        .child(
-            view()
-                .min_w(px(0.0))
-                .flex_1()
-                .gap(px(3.0))
-                .child(
-                    label(row.name, 10.0, 780, palette.muted)
-                        .text_color(move || {
-                            rgb(if selected() {
-                                palette.ink
-                            } else {
-                                palette.muted
+                "newton-record-row"
+            })
+            .h_full()
+            .focusable(true)
+            .group()
+            .min_w(px(0.0))
+            .justify_start()
+            .gap(px(inset + 1.0))
+            .px(px(inset))
+            .rounded(px(13.0))
+            .border_1()
+            .border_color(move || {
+                if selected() {
+                    rgb(selection_border)
+                } else {
+                    rgba(0)
+                }
+            })
+            .bg(move || {
+                if selected() {
+                    rgb(palette.accent_soft)
+                } else {
+                    rgba(0)
+                }
+            })
+            .hover(move |style| style.bg(rgb(palette.control)))
+            .focus_visible(move |style| {
+                style
+                    .outline(px(2.0))
+                    .outline_offset(px(-2.0))
+                    .outline_color(rgb(palette.faint))
+            })
+            .accessibility_state(move || AccessibilityState {
+                selected: selected(),
+                ..Default::default()
+            })
+            .child(
+                view()
+                    .w(px(if group { 34.0 } else { 46.0 }))
+                    .h(px(36.0))
+                    .flex_shrink_0()
+                    .rounded(px(12.0))
+                    .bg(type_fill)
+                    .items_center()
+                    .justify_center()
+                    .child(if group {
+                        icon(
+                            if composite { COMPOSITE } else { MANIFEST_GROUP },
+                            type_ink,
+                            19.0,
+                        )
+                        .into_element()
+                    } else {
+                        label(row.kind, 12.0, 650, type_ink)
+                            .font_family("ui-monospace, SFMono-Regular, Menlo, monospace")
+                            .into_element()
+                    }),
+            )
+            .child(
+                view()
+                    .min_w(px(0.0))
+                    .flex_1()
+                    .gap(px(3.0))
+                    .child(
+                        label(row.name, 13.0, 620, palette.ink)
+                            .text_color(move || {
+                                rgb(if selected() {
+                                    palette.ink
+                                } else {
+                                    palette.muted
+                                })
                             })
-                        })
-                        .group_hover(move |style| style.text_color(rgb(palette.ink)))
-                        .number_of_lines(1),
-                )
-                .child(label(row.detail, 8.0, 400, palette.faint).number_of_lines(1)),
-        )
-        .child(
-            row.meta
-                .map(|meta| label(meta, 8.0, 700, palette.faint).flex_shrink_0()),
-        )
-        .child(icon(NEXT, palette.faint, 13.0)),
+                            .group_hover(move |style| style.text_color(rgb(palette.ink)))
+                            .number_of_lines(1),
+                    )
+                    .child(label(row.detail, 12.0, 420, palette.muted).number_of_lines(1)),
+            )
+            .child(
+                row.meta
+                    .map(|meta| label(meta, 12.0, 580, palette.muted).flex_shrink_0()),
+            )
+            .child(icon(NEXT, palette.faint, 13.0)),
     )
 }
 
@@ -1082,9 +965,9 @@ fn record_pagination(
     view()
         .test_id("newton-record-footer")
         .flex_row()
-        .h(px(82.0))
+        .h(px(54.0))
         .flex_shrink_0()
-        .justify_end()
+        .justify_between()
         .items_center()
         .gap(px(6.0))
         .px(px(10.0))
@@ -1094,8 +977,8 @@ fn record_pagination(
             let (_, _, first, last, count) = status();
             label(
                 format!("显示 {first}–{last} / {count}"),
-                9.0,
-                400,
+                12.0,
+                450,
                 palette.muted,
             )
         }))
@@ -1130,18 +1013,17 @@ fn record_pagination(
                     )
                 })
                 .on_change(move |&page: &u32| change(page.saturating_sub(1) as usize))
-                .flex_col()
+                .gap(px(6.0))
                 .items_center()
                 .child(dynamic(move || {
                     let (page, pages, ..) = status();
-                    label(format!("{} / {pages}", page + 1), 9.0, 400, palette.muted)
-                        .line_height(px(11.0))
+                    label(format!("{} / {pages}", page + 1), 11.0, 450, palette.muted)
+                        .line_height(px(14.0))
                 })),
         )
 }
 
 fn row_trigger(
-    palette: Palette,
     name: String,
     detail: &str,
     expose_path: bool,
@@ -1170,12 +1052,8 @@ fn row_trigger(
                         }
                     })
                     .child(
-                        card(palette, 8.0)
-                            .max_w(px(360.0))
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .test_id("newton-resource-path-tooltip")
-                            .child(label(detail.to_owned(), 11.0, 550, palette.ink)),
+                        crate::ui::tooltip_bubble(text(detail.to_owned()))
+                            .test_id("newton-resource-path-tooltip"),
                     ),
             );
     }
@@ -1200,7 +1078,13 @@ fn group_pagination(
         .border_color(rgb(palette.border))
         .child(dynamic(move || {
             let (_, _, first, last, total) = status();
-            label(format!("{first}–{last} / {total}"), 8.0, 400, palette.muted).number_of_lines(1)
+            label(
+                format!("{first}–{last} / {total}"),
+                11.0,
+                450,
+                palette.muted,
+            )
+            .number_of_lines(1)
         }))
         .child(
             pager()
@@ -1237,7 +1121,7 @@ fn group_pagination(
                 .items_center()
                 .child(dynamic(move || {
                     let (page, total, ..) = status();
-                    label(format!("{} / {total}", page + 1), 8.0, 400, palette.muted)
+                    label(format!("{} / {total}", page + 1), 11.0, 450, palette.muted)
                 })),
         )
 }
@@ -1261,7 +1145,7 @@ fn search(
 ) -> View {
     card(palette, 12.0)
         .test_id(test)
-        .h(px(34.0))
+        .h(px(40.0))
         .min_w(px(0.0))
         .flex_row()
         .items_center()
@@ -1275,6 +1159,6 @@ fn search(
                 .px(px(0.0))
                 .bg(rgba(0))
                 .border_color(rgba(0))
-                .text_size(px(10.0)),
+                .text_size(px(13.0)),
         )
 }

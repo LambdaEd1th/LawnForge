@@ -1,863 +1,819 @@
-use std::{fmt::Write, sync::OnceLock};
-
-use base64::{Engine, engine::general_purpose::STANDARD};
-use nsh_core::prelude::*;
+use nsh_core::{RevealOptions, prelude::*};
 
 use crate::{
     i18n::I18n,
-    library_registry::{LIBRARIES, LibraryDescriptor},
     navigation::AppRoute,
-    shell::{Shell, available},
-    tool_registry::{TOOLS, ToolDescriptor},
-    ui::{Palette, PortalText, button, card, label, portal_kicker},
+    preferences::{self, Preference},
+    shell::{
+        Shell,
+        desk::{self, Sheet},
+    },
+    tool_registry::{Family, TOOLS, ToolDescriptor},
+    ui::{Palette, button, checked, icon, icons, label, mix, workspace},
 };
 
+mod art;
 mod library_page;
 pub(crate) use library_page::page as libraries;
 
-const NARROW_MAX: f32 = 720.0;
-const COMPACT_MAX: f32 = 1120.0;
+const DEFAULT_SHORTCUTS: &str = "rsb,rton,pam,pak,wem,newton";
+
+fn shortcuts(ids: &str) -> Vec<ToolDescriptor> {
+    let mut result = Vec::new();
+    for slug in ids.split(',') {
+        if let Some(tool) = TOOLS.iter().find(|tool| tool.slug == slug)
+            && !result.contains(tool)
+        {
+            result.push(*tool);
+        }
+    }
+    result
+}
+
+/// Keep the user's filter and shortcut order when a workspace is opened.
+/// Recent tools are session-only. No source file names are persisted.
+#[derive(Clone, Copy)]
+pub(crate) struct Dashboard {
+    pins: Signal<Vec<ToolDescriptor>>,
+    filter: Signal<Option<Family>>,
+    reveal_catalog: Stored<bool>,
+    editing: Signal<bool>,
+    library_query: Signal<String>,
+    pub(crate) recent: Signal<Vec<ToolDescriptor>>,
+}
+
+impl Dashboard {
+    pub(crate) fn new() -> Self {
+        let saved = preferences::read(Preference::Shortcuts);
+        Self {
+            pins: signal(shortcuts(saved.as_deref().unwrap_or(DEFAULT_SHORTCUTS))),
+            filter: signal(None),
+            reveal_catalog: stored(false),
+            editing: signal(false),
+            library_query: signal(String::new()),
+            recent: signal(Vec::new()),
+        }
+    }
+
+    pub(crate) fn visit(self, route: AppRoute) {
+        self.editing.set(false);
+        if let Some(tool) = TOOLS.iter().find(|t| t.route == route) {
+            self.recent.update(|items| {
+                items.retain(|t| t != tool);
+                items.insert(0, *tool);
+            });
+        }
+    }
+
+    /// Only a breadcrumb link should skip the welcome and recent files.
+    pub(crate) fn browse_family(self, family: Family) {
+        self.filter.set(Some(family));
+        self.reveal_catalog.replace(true);
+    }
+
+    fn save(self, tools: Vec<ToolDescriptor>) {
+        let slugs = tools.iter().map(|t| t.slug).collect::<Vec<_>>().join(",");
+        preferences::save(Preference::Shortcuts, &slugs);
+        self.pins.set(tools);
+    }
+
+    fn toggle(self, tool: ToolDescriptor) {
+        let mut tools = self.pins.get_untracked();
+        if let Some(i) = tools.iter().position(|&candidate| candidate == tool) {
+            tools.remove(i);
+        } else {
+            tools.push(tool);
+        }
+        self.save(tools);
+    }
+}
 
 pub(crate) fn dashboard(
     shell: Shell,
-    palette: Palette,
+    p: Palette,
     i18n: &I18n,
     content_width: f32,
     viewport_width: f32,
 ) -> impl IntoElement {
-    let narrow = viewport_width <= NARROW_MAX;
-    let columns = if narrow {
-        1
-    } else if viewport_width <= COMPACT_MAX {
-        2
-    } else {
-        4
-    };
-    let frame_width = (content_width - if narrow { 12.0 } else { 32.0 }).clamp(0.0, 1040.0);
-    let workspace = view()
-        .gap(px(16.0))
-        .children(TOOLS.chunks(columns).map(|tools| {
-            view()
-                .flex_row()
-                .gap(px(16.0))
-                .children(
-                    tools
-                        .iter()
-                        .map(|tool| workspace_card(shell, palette, i18n, *tool, narrow)),
-                )
-                .children((tools.len()..columns).map(|_| view().flex_1()))
-        }));
-
-    scroll()
+    let lang = *i18n;
+    let phone = viewport_width < 640.0;
+    let width = (content_width - if phone { 24.0 } else { 40.0 }).clamp(0.0, 1312.0);
+    let io = shell.desk.io;
+    let state = shell.dashboard;
+    let content = scroll()
         .flex_1()
-        .test_id("lawnforge-home")
+        .min_h(px(0.0))
         .items_center()
+        .test_id("lawnforge-home-scroll")
         .child(
             view()
-                .w(px(frame_width))
-                .pt(px(if narrow { 6.0 } else { 12.0 }))
-                .pb(px(if narrow { 28.0 } else { 48.0 }))
-                .gap(px(16.0))
-                .child(welcome(shell, palette, i18n, frame_width, viewport_width))
-                .child(
+                .w(px(width))
+                .pt(px(if phone { 2.0 } else { 8.0 }))
+                .pb(px(28.0))
+                .gap(px(20.0))
+                .child(dynamic(move || {
+                    let count = state.pins.with(Vec::len);
+                    let split = width >= 896.0 && !state.editing.get() && (1..=6).contains(&count);
+                    let side = if split {
+                        (width * 0.33).clamp(318.0, 388.0)
+                    } else {
+                        width
+                    };
+                    let hero = if split { width - side - 16.0 } else { width };
                     view()
-                        .mt(px(32.0))
-                        .mb(px(4.0))
-                        .when(!narrow, |s| s.flex_row().items_end().justify_between())
-                        .gap(px(if narrow { 10.0 } else { 36.0 }))
-                        .px(px(4.0))
-                        .child(
-                            view()
-                                .gap(px(6.0))
-                                .child(kicker(palette, i18n.t("home-quick-access")))
-                                .child(
-                                    PortalText::SectionTitle
-                                        .label(i18n.t("home-workspaces-title"), 700, palette.ink)
-                                        .letter_spacing(px(-1.0)),
-                                ),
-                        )
-                        .child(
-                            label(i18n.t("home-workspaces-intro"), 11.0, 400, palette.muted)
-                                .max_w(px(430.0))
-                                .line_height(px(17.6))
-                                .mb(px(2.0)),
-                        ),
-                )
-                .child(workspace)
-                .child(
-                    view()
-                        .when(!narrow, |s| s.flex_row())
                         .gap(px(16.0))
-                        .child(library_panel(shell, palette, i18n))
-                        .child(start_panel(palette, i18n)),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .px(px(6.0))
-                        .py(px(12.0))
-                        .child(label(i18n.t("app-name"), 11.0, 750, palette.ink))
-                        .child(label(i18n.t("home-footer"), 11.0, 500, palette.muted))
-                        .child(label("by Ed1th · 2026", 11.0, 500, palette.muted)),
-                ),
+                        .when(split, |s| s.flex_row())
+                        .child(welcome(shell, p, lang, hero))
+                        .child(shortcut_section(shell, p, lang, side).w(px(side)))
+                }))
+                .child(dynamic(move || {
+                    io.status.get().map(|(text, _)| {
+                        label(text, 14.0, 550, p.error).test_id("lawnforge-open-error")
+                    })
+                }))
+                .child(dynamic(move || sessions(shell, p, lang, width)))
+                .child(catalog(shell, p, lang, width))
+                .child(footer(shell, p, lang)),
+        );
+    let board = view().flex_1().min_h(px(0.0)).child(content).child(when(
+        move || io.drag_over.get(),
+        move || {
+            view()
+                .absolute()
+                .inset_0()
+                .z_index(10)
+                .rounded(px(26.0))
+                .bg(rgb(p.accent_soft))
+                .items_center()
+                .justify_center()
+                .border(px(2.0))
+                .border_color(rgb(p.accent_text))
+                .pointer_events(PointerEvents::None)
+                .gap(px(18.0))
+                .test_id("lawnforge-home-drop")
+                .child(icon(workspace::OPEN_FOLDER, p.on_soft, 48.0))
+                .child(heading(p, lang.t("desk-drop-now")))
+        },
+    ));
+    crate::file_io::with_drop(board, "lawnforge-dashboard", io, move |files| {
+        shell.receive(files)
+    })
+}
+
+fn footer(shell: Shell, p: Palette, lang: I18n) -> View {
+    view()
+        .test_id("lawnforge-home-footer")
+        .flex_row()
+        .flex_wrap()
+        .justify_end()
+        .gap(px(6.0))
+        .children(
+            [
+                ("nav-libraries", AppRoute::Libraries),
+                ("nav-about", AppRoute::About),
+            ]
+            .map(|(key, route)| {
+                let title = lang.t(key);
+                button(title.clone(), move || shell.open(route))
+                    .focusable(true)
+                    .rounded_full()
+                    .px(px(12.0))
+                    .h(px(36.0))
+                    .hover(move |s| s.bg(rgb(p.accent_soft)))
+                    .child(icon(icons::route(route), p.accent_text, 16.0))
+                    .child(label(title, 13.0, 600, p.accent_text))
+            }),
         )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PreviewLayout {
-    Wide,
-    Compact,
-    Stacked,
-    Miniature,
-}
-
-impl PreviewLayout {
-    fn at_width(width: f32) -> Self {
-        if width <= 480.0 {
-            Self::Miniature
-        } else if width <= 920.0 {
-            Self::Stacked
-        } else if width <= COMPACT_MAX {
-            Self::Compact
-        } else {
-            Self::Wide
-        }
-    }
-
-    fn stacked(self) -> bool {
-        matches!(self, Self::Stacked | Self::Miniature)
-    }
-}
-
-fn welcome(shell: Shell, palette: Palette, i18n: &I18n, width: f32, viewport_width: f32) -> View {
-    // These are viewport breakpoints, independent of sidebar visibility.
-    let narrow = viewport_width <= NARROW_MAX;
-    let preview = PreviewLayout::at_width(viewport_width);
-    let stacked = preview.stacked();
-    let compact = preview == PreviewLayout::Compact;
-    let (padding, top, bottom) = if narrow {
-        (23.0, 30.0, 19.0)
-    } else if stacked {
-        (34.0, 38.0, 25.0)
-    } else if compact {
-        (34.0, 38.0, 38.0)
+fn welcome(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
+    let small = width < 520.0;
+    let inset = if small {
+        20.0
+    } else if width < 735.0 {
+        24.0
     } else {
-        (42.0, 46.0, 46.0)
+        32.0
     };
-    // The legacy compact grid has a 320 px preview track with a 4 px inset.
-    let preview_width = if compact {
-        316.0
+    let copy = if small {
+        width - 2.0 * inset
     } else {
-        (width - 2.0 * (padding + 1.0)).max(0.0)
+        width * 0.54 - inset
     };
-    let hero_size = if narrow {
-        36.0
-    } else {
-        (viewport_width * 0.043).clamp(34.0, 54.0)
+    let title = lang.t("desk-title");
+    let measured = measure_text("800 44px system-ui, sans-serif", &title).0;
+    let size = (44.0 * copy / measured.max(1.0)).clamp(24.0, if small { 32.0 } else { 44.0 });
+    let opening = lang.t("desk-open");
+    let create = lang.t("desk-new");
+    let ink = if p.dark { 0x17181a } else { 0xffffff };
+    let action = |name: String, run: Box<dyn Fn()>, path: &str, primary: bool| {
+        let fg = if primary { ink } else { p.ink };
+        button(name.clone(), run)
+            .focusable(true)
+            .flex_shrink_0()
+            .rounded_full()
+            .h(px(if small { 43.0 } else { 48.0 }))
+            .px(px(if small { 15.0 } else { 18.0 }))
+            .gap(px(7.0))
+            .bg(rgb(if primary { p.ink } else { p.card }))
+            .hover(move |s| {
+                s.bg(rgb(if primary {
+                    mix(p.ink, p.accent, 20)
+                } else {
+                    mix(p.card, p.accent, 10)
+                }))
+            })
+            .child(icon(path, fg, 19.0))
+            .child(label(name, 14.0, 620, fg))
     };
-    let eyebrow = i18n.t("home-eyebrow").to_uppercase();
-    let eyebrow_height = PortalText::Caption.line(&eyebrow);
-    let quick_actions = [
-        AppRoute::Rsb,
-        AppRoute::RsbPatch,
-        AppRoute::Pak,
-        AppRoute::Dzip,
-        AppRoute::Smf,
-        AppRoute::CompiledText,
-        AppRoute::Rton,
-        AppRoute::Pam,
-        AppRoute::Wem,
-        AppRoute::Bnk,
-        AppRoute::Newton,
-    ];
-    glass_card(palette, if narrow { 25.0 } else { 28.0 })
+    view()
         .test_id("lawnforge-welcome")
+        .w(px(width))
+        .min_h(px(if small { 294.0 } else { 288.0 }))
+        .rounded(px(if small { 26.0 } else { 32.0 }))
         .overflow_hidden()
-        .px(px(padding))
-        .pt(px(top))
-        .pb(px(bottom))
-        .gap(px(if stacked {
-            6.0
-        } else if compact {
-            4.0
-        } else {
-            22.0
-        }))
-        .when(!stacked, |s| s.flex_row().items_center())
-        .child(
-            // The Dioxus hero's first wash is centered at 12% along the top
-            // edge and fades to transparent at 28rem (448 logical pixels).
-            view()
-                .absolute()
-                .top(px(-448.0))
-                .left(px(width * 0.12 - 448.0))
-                .size(px(896.0))
-                .pointer_events(PointerEvents::None)
-                .bg_radial()
-                .gradient_from(rgba((palette.accent << 8) | 0x1a))
-                .gradient_to(rgba(palette.accent << 8))
-                .gradient_to_position(percentage(std::f32::consts::FRAC_1_SQRT_2)),
-        )
+        .bg_linear_to_r()
+        .gradient_from(rgb(p.accent_soft))
+        .gradient_to(rgb(mix(
+            p.accent_soft,
+            p.accent,
+            if p.dark { 14 } else { 26 },
+        )))
+        .justify_center()
+        .when(small, |s| s.justify_start())
+        .child(art::scene(p, width))
         .child(
             view()
-                .absolute()
-                .top(px(-144.0))
-                .right(px(-64.0))
-                .size(px(432.0))
-                .pointer_events(PointerEvents::None)
-                .bg_radial()
-                .gradient_from(rgba(0x3dccba2e))
-                .gradient_to(rgba(0x3dccba00))
-                .gradient_to_position(percentage(0.66)),
-        )
-        .child(
-            view()
-                .min_w(px(0.0))
-                .when(preview == PreviewLayout::Wide, |s| s.w(relative(0.525)))
-                .when(compact, |s| s.flex_1())
+                .w(px(copy))
+                .ml(px(inset))
+                .py(px(if small { 20.0 } else { 24.0 }))
+                .gap(px(10.0))
                 .child(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
-                        // The original inline caption is centered on a 19px strut.
-                        .mt(px((19.0 - eyebrow_height) / 2.0))
-                        .mb(px(19.0))
-                        .child(
-                            view()
-                                .size(px(7.0))
-                                .rounded_full()
-                                .bg(rgb(palette.accent))
-                                .ring(px(5.0))
-                                .ring_color(rgb(palette.accent_soft)),
-                        )
-                        .child(
-                            label(eyebrow, 11.0, 700, palette.accent_text)
-                                .line_height(px(eyebrow_height))
-                                .letter_spacing(px(1.32)),
-                        ),
+                        .gap(px(6.0))
+                        .self_start()
+                        .child(icon(workspace::SHIELD, p.on_soft, 15.0))
+                        .child(label(lang.t("home-local"), 12.0, 580, p.on_soft)),
                 )
-                .child(
-                    label(i18n.t("home-title"), hero_size, 800, palette.ink)
-                        .max_w(px(590.0))
-                        .line_height(px(hero_size * 1.08))
-                        .letter_spacing(px(-hero_size * 0.055)),
-                )
+                .child(crate::ui::portal::wordmark(p, title, size))
                 .child(
                     label(
-                        i18n.t("home-description"),
-                        if narrow { 12.0 } else { 14.0 },
-                        400,
-                        palette.muted,
+                        lang.t("desk-drop"),
+                        if small { 14.0 } else { 15.0 },
+                        470,
+                        p.on_soft,
                     )
-                    .max_w(px(560.0))
-                    .line_height(px(if narrow { 20.64 } else { 24.08 }))
-                    .mt(px(19.0)),
+                    .line_height(px(21.0)),
                 )
                 .child(
                     view()
                         .test_id("lawnforge-home-actions")
-                        .when(!narrow, |s| s.flex_row().flex_wrap())
-                        .gap(px(10.0))
-                        .mt(px(27.0))
-                        .children(
-                            quick_actions
-                                .iter()
-                                .filter_map(|route| TOOLS.iter().find(|t| t.route == *route))
-                                .map(|tool| {
-                                    let action = i18n.with_tool(
-                                        if tool.experimental {
-                                            "home-open-experimental-tool"
-                                        } else {
-                                            "home-open-tool"
-                                        },
-                                        tool.label,
-                                    );
-                                    let route = tool.route;
-                                    button(action.clone(), move || shell.open(route))
-                                        .disabled(!available(route))
-                                        .h(px(45.0))
-                                        .px(px(17.0))
-                                        .gap(px(9.0))
-                                        .bg(rgb(palette.control_hover))
-                                        .rounded(px(16.0))
-                                        .border_1()
-                                        .border_color(rgb(palette.border))
-                                        .child(glyph_tile(
-                                            palette.accent_soft,
-                                            palette.accent_text,
-                                            tool.glyph,
-                                            21.0,
-                                            7.0,
-                                            11.0,
-                                            !matches!(
-                                                route,
-                                                AppRoute::RsbPatch
-                                                    | AppRoute::CompiledText
-                                                    | AppRoute::Pam
-                                                    | AppRoute::Wem
-                                            ),
-                                        ))
-                                        .child(label(action, 12.0, 650, palette.ink))
-                                }),
-                        ),
-                ),
-        )
-        .child(welcome_preview(palette, preview_width, preview))
-}
-
-fn welcome_preview(palette: Palette, width: f32, layout: PreviewLayout) -> View {
-    let stacked = layout.stacked();
-    let compact = layout == PreviewLayout::Compact;
-    let miniature = layout == PreviewLayout::Miniature;
-    // The legacy preview scales around its right center on tablets and its
-    // top center on phones. Apply that geometry before decoding the image.
-    let (height, scale, origin_x, origin_y) = match layout {
-        PreviewLayout::Wide => (280.0, 1.0, 0.0, 0.0),
-        PreviewLayout::Compact => (280.0, 0.9, width, 140.0),
-        PreviewLayout::Stacked => (248.0, 1.0, 0.0, 0.0),
-        PreviewLayout::Miniature => (210.0, 0.83, width / 2.0, 0.0),
-    };
-    let left = |x: f32| origin_x + (x - origin_x) * scale;
-    let right = |x: f32| width - left(width - x);
-    let top = |y: f32| origin_y + (y - origin_y) * scale;
-    let window_width = 390.0 * scale;
-    let (rsb_left, rton_right) = if miniature {
-        (width / 2.0 - 190.0, width / 2.0 - 200.0)
-    } else if stacked {
-        (width / 2.0 - 205.0, width / 2.0 - 215.0)
-    } else {
-        (0.0, -12.0)
-    };
-    view()
-        .h(px(height))
-        .pointer_events(PointerEvents::None)
-        .when(layout == PreviewLayout::Wide, |s| s.flex_1())
-        .when(compact, |s| s.w(px(width)).flex_shrink_0())
-        .child(
-            preview_window(palette, scale)
-                .absolute()
-                .top(px(top(if stacked { 21.0 } else { 40.0 })))
-                .w(px(window_width))
-                .when(stacked, |s| s.left(px((width - window_width) / 2.0)))
-                .when(!stacked, |s| {
-                    s.right(px(right(if compact { -55.0 } else { -62.0 })))
-                        .rotate(deg(1.5))
-                })
-                .when(stacked && !miniature, |s| s.rotate(deg(1.0))),
-        )
-        .child(
-            format_badge(palette, "RSB", "Archive", "▤", scale)
-                .absolute()
-                .left(px(left(rsb_left)))
-                .top(px(top(13.0))),
-        )
-        .child(
-            format_badge(palette, "RTON", "Data", "{ }", scale)
-                .absolute()
-                .right(px(right(rton_right)))
-                .top(px(top(height - 49.0 + 12.0))),
-        )
-        .child(
-            format_badge(palette, "PAM", "Animation", "▶", scale)
-                .absolute()
-                .right(px(right(-4.0)))
-                .top(px(top(73.0))),
-        )
-        .child(
-            format_badge(palette, "WEM", "Audio", "♫", scale)
-                .absolute()
-                .left(px(left(-8.0)))
-                .top(px(top(height - 49.0 - 15.0))),
-        )
-}
-
-fn preview_window(palette: Palette, scale: f32) -> View {
-    static SUNFLOWER: OnceLock<String> = OnceLock::new();
-    let src = SUNFLOWER.get_or_init(|| {
-        let bytes = include_bytes!("../assets/home/sunflower-pam.webp");
-        format!("data:image/webp;base64,{}", STANDARD.encode(bytes))
-    });
-    let strong = if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    };
-    // NSH decodes at the layout size, before transforms. Lay out the
-    // square WebP at its displayed size instead of scaling a thumbnail.
-    let sunflower_side = 403.2 * scale;
-    card(palette, 24.0 * scale)
-        .bg(rgba(if palette.dark { 0x182321f0 } else { 0xf1f8f6eb }))
-        .border_color(rgba(if palette.dark { 0xffffff17 } else { 0xffffffcc }))
-        .shadow([shadow(25.0 * scale, 65.0 * scale, 0.0, 0x1a635a2e)])
-        .overflow_hidden()
-        .h(px(240.0 * scale))
-        .child(
-            view()
-                .flex_row()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(5.0 * scale))
-                .h(px(35.0 * scale))
-                .px(px(12.0 * scale))
-                .bg(rgb(strong))
-                .border_b_1()
-                .border_color(rgb(palette.border))
-                .children(
-                    [0x2cb7aab3, 0x6787823b, 0x6787823b]
-                        .map(|color| view().size(px(6.0 * scale)).rounded_full().bg(rgba(color))),
-                )
-                .child(
-                    label("LAWNFORGE", 6.0 * scale, 700, palette.faint)
-                        .ml(px(8.0 * scale))
-                        .letter_spacing(px(0.72 * scale)),
-                ),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_1()
-                .child(
-                    view()
-                        .w(px(46.0 * scale))
-                        .flex_shrink_0()
-                        .gap(px(11.0 * scale))
-                        .items_center()
-                        .pt(px(15.0 * scale))
-                        .bg(rgb(palette.control))
-                        .border_r_1()
-                        .border_color(rgb(palette.border))
-                        .children((0..4).map(|index| {
-                            view()
-                                .size(px(22.0 * scale))
-                                .flex_shrink_0()
-                                .rounded(px(7.0 * scale))
-                                .bg(rgba(if index == 0 {
-                                    (palette.accent_soft << 8) | 0xff
-                                } else {
-                                    0x5b807a17
-                                }))
-                                .when(index == 0, |row| {
-                                    row.shadow([BoxShadow {
-                                        offset_x: px(2.0 * scale),
-                                        color: rgb(palette.accent).into(),
-                                        inset: true,
-                                        ..Default::default()
-                                    }])
-                                })
-                        })),
-                )
-                .child(
-                    view()
-                        .test_id("lawnforge-home-preview-stage")
-                        .overflow_hidden()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .items_center()
-                        .justify_center()
+                        .self_start()
+                        .when(!small, |v| v.flex_row().flex_wrap())
+                        .when(small, |v| v.items_start())
+                        .gap(px(9.0))
+                        .mt(px(if small { 5.0 } else { 12.0 }))
                         .child(
-                            svg(checkerboard_source())
-                                .absolute()
-                                .inset_0()
-                                .w_full()
-                                .h_full()
-                                .object_fit(ResizeMode::Stretch),
+                            action(
+                                opening,
+                                Box::new(move || shell.browse()),
+                                workspace::OPEN_FOLDER,
+                                true,
+                            )
+                            .test_id("lawnforge-open-files")
+                            .disabled(move || shell.desk.io.busy.get()),
                         )
                         .child(
-                            image(src.clone())
-                                .test_id("lawnforge-home-sunflower")
-                                .absolute()
-                                .left(percentage(0.5))
-                                .top(percentage(0.5))
-                                .ml(px(-sunflower_side / 2.0))
-                                .mt(px(-sunflower_side / 2.0))
-                                .size(px(sunflower_side))
-                                .object_fit(ResizeMode::Contain)
-                                .pointer_events(PointerEvents::None),
+                            action(
+                                create,
+                                Box::new(move || shell.show_sheet(Sheet::New)),
+                                icons::PLUS,
+                                false,
+                            )
+                            .test_id("lawnforge-new-file"),
                         ),
-                )
-                .child(
-                    view()
-                        .w(px(76.0 * scale))
-                        .flex_shrink_0()
-                        .gap(px(11.0 * scale))
-                        .px(px(10.0 * scale))
-                        .pt(px(16.0 * scale))
-                        .bg(rgb(palette.control))
-                        .border_l_1()
-                        .border_color(rgb(palette.border))
-                        .children([7.0, 7.0, 35.0, 7.0].into_iter().enumerate().map(
-                            |(index, height)| {
-                                view()
-                                    .h(px(height * scale))
-                                    .flex_shrink_0()
-                                    .bg(rgba(0x5776711f))
-                                    .rounded(px(7.0 * scale))
-                                    .when(index == 1, |line| line.w(relative(0.75)))
-                            },
-                        )),
                 ),
         )
 }
 
-fn checkerboard_source() -> &'static str {
-    static SOURCE: OnceLock<String> = OnceLock::new();
-    SOURCE.get_or_init(|| {
-        // Native SVG backends can draw a filled path without needing pattern support.
-        let mut path = String::new();
-        for row in 0..26 {
-            for column in ((row % 2)..34).step_by(2) {
-                write!(path, "M{} {}h8v8h-8z", column * 8, row * 8).expect("write to String");
-            }
-        }
-        let svg = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="266" height="203"><path d="{path}" fill="#466a63" fill-opacity=".05"/></svg>"##
-        );
-        format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg))
-    })
+fn sessions(shell: Shell, p: Palette, lang: I18n, width: f32) -> Option<View> {
+    let last = shell.dashboard.recent.with(|items| items.first().copied());
+    let n = shell.document_count();
+    if n == 0 && last.is_none() {
+        return None;
+    }
+    let cols = if width < 680.0 {
+        1
+    } else if width < 980.0 {
+        2
+    } else {
+        3
+    };
+    let resume = last.map(|tool| {
+        let name = lang.with_tool("home-resume", tool.label);
+        button(name.clone(), move || shell.open(tool.route))
+            .test_id("lawnforge-resume")
+            .focusable(true)
+            .h(px(38.0))
+            .px(px(13.0))
+            .rounded_full()
+            .bg(rgb(p.accent_soft))
+            .hover(move |s| s.bg(rgb(mix(p.accent_soft, p.accent, 16))))
+            .child(icon(icons::RESUME, p.on_soft, 17.0))
+            .child(label(
+                if width < 600.0 {
+                    tool.label.to_owned()
+                } else {
+                    name
+                },
+                13.0,
+                620,
+                p.on_soft,
+            ))
+    });
+    Some(
+        view()
+            .test_id("lawnforge-sessions")
+            .gap(px(10.0))
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(heading(p, lang.t("desk-continue")))
+                    .child(resume),
+            )
+            .when(n > 0, |s| {
+                s.child(
+                    view()
+                        .gap(px(5.0))
+                        .when(cols > 1, |v| v.flex_row())
+                        .children(
+                            shell
+                                .documents()
+                                .take(if cols == 1 { 2 } else { cols })
+                                .map(|(tool, doc)| {
+                                    view()
+                                        .min_w(px(0.0))
+                                        .when(cols > 1, |v| v.flex_1())
+                                        .bg(rgb(p.tool_surface()))
+                                        .rounded(px(18.0))
+                                        .child(desk::document_button(shell, p, lang, tool, doc))
+                                }),
+                        )
+                        .when(n > if cols == 1 { 2 } else { cols }, |v| {
+                            let title = lang.t("desk-all");
+                            v.child(
+                                button(title.clone(), move || shell.show_sheet(Sheet::Documents))
+                                    .test_id("lawnforge-all-documents")
+                                    .focusable(true)
+                                    .rounded(px(16.0))
+                                    .px(px(18.0))
+                                    .h(px(if cols > 1 { 62.0 } else { 40.0 }))
+                                    .bg(rgb(p.control_hover))
+                                    .hover(move |s| s.bg(rgb(p.accent_soft)))
+                                    .child(label(
+                                        format!("{title} ({n})"),
+                                        13.0,
+                                        620,
+                                        p.accent_text,
+                                    )),
+                            )
+                        }),
+                )
+            }),
+    )
 }
 
-fn format_badge(
-    palette: Palette,
-    title: &'static str,
-    kind: &'static str,
-    glyph: &'static str,
-    scale: f32,
-) -> View {
-    card(palette, 14.0 * scale)
-        .bg(rgb(if palette.dark {
-            palette.control
-        } else {
-            palette.card
-        }))
-        .border_color(rgb(if palette.dark {
-            0x44474a
-        } else {
-            palette.control_hover
-        }))
-        .shadow([shadow(13.0 * scale, 32.0 * scale, 0.0, 0x1c4f4926)])
-        .flex_row()
-        .items_center()
-        .gap(px(9.0 * scale))
-        .px(px(11.0 * scale))
-        .min_w(px(110.0 * scale))
-        .h(px(49.0 * scale))
-        .child(glyph_tile(
-            palette.accent_soft,
-            palette.accent_text,
-            glyph,
-            29.0 * scale,
-            9.0 * scale,
-            11.0 * scale,
-            true,
-        ))
+fn catalog(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
+    let state = shell.dashboard;
+    let target = element_ref();
+    if state.reveal_catalog.replace(false) {
+        after_answer(move || target.reveal(RevealOptions::default().animated(false)));
+    }
+    view()
+        .element_ref(&target)
+        .test_id("lawnforge-catalog")
+        .gap(px(14.0))
         .child(
             view()
-                .gap(px(scale))
-                .child(label(title, 11.0 * scale, 700, palette.ink).line_height(px(12.0 * scale)))
-                .child(label(kind, 7.0 * scale, 400, palette.faint).line_height(px(8.0 * scale))),
+                .gap(px(10.0))
+                .when(width >= 780.0, |s| {
+                    s.flex_row().justify_between().items_center()
+                })
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(heading(p, lang.t("desk-catalog")))
+                        .child(
+                            view()
+                                .rounded_full()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .bg(rgb(p.control_hover))
+                                .child(
+                                    text(move || {
+                                        SharedString::from(
+                                            TOOLS
+                                                .iter()
+                                                .filter(|t| {
+                                                    state.filter.get().is_none_or(|g| t.family == g)
+                                                })
+                                                .count()
+                                                .to_string(),
+                                        )
+                                    })
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight(650))
+                                    .text_color(rgb(p.muted)),
+                                ),
+                        ),
+                )
+                .child(filters(state, p, lang)),
         )
+        .child(dynamic(move || {
+            if let Some(group) = state.filter.get() {
+                let items = TOOLS
+                    .into_iter()
+                    .filter(|t| t.family == group)
+                    .collect::<Vec<_>>();
+                return grid(
+                    &items,
+                    if width > 970.0 {
+                        3
+                    } else if width > 626.0 {
+                        2
+                    } else {
+                        1
+                    },
+                    6.0,
+                    |t| workspace_card(shell, p, lang, t, true),
+                );
+            }
+            let columns = if width >= 1070.0 {
+                4
+            } else if width >= 566.0 {
+                2
+            } else {
+                1
+            };
+            view()
+                .gap(px(12.0))
+                .children(Family::ALL.chunks(columns).map(|groups| {
+                    view().flex_row().gap(px(12.0)).items_start().children(
+                        groups.iter().copied().map(|family| {
+                            let members = TOOLS.into_iter().filter(|t| t.family == family);
+                            let (fg, bg) = family_colors(family, p);
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .gap(px(3.0))
+                                .child(
+                                    button(lang.t(family.key()), move || {
+                                        state.filter.set(Some(family))
+                                    })
+                                    .test_id(&format!("lawnforge-family-{}", family.key()))
+                                    .justify_start()
+                                    .h(px(46.0))
+                                    .px(px(16.0))
+                                    .rounded(px(15.0))
+                                    .rounded_t(px(22.0))
+                                    .focusable(true)
+                                    .bg(rgb(bg))
+                                    .hover(move |s| s.bg(rgb(mix(bg, fg, 8))))
+                                    .child(
+                                        label(lang.t(family.key()), 15.0, 680, fg)
+                                            .flex_1()
+                                            .truncate(),
+                                    )
+                                    .child(icon(
+                                        icons::ARROW,
+                                        fg,
+                                        17.0,
+                                    )),
+                                )
+                                .children(members.map(|t| workspace_card(shell, p, lang, t, false)))
+                        }),
+                    )
+                }))
+        }))
+}
+
+fn heading(p: Palette, title: String) -> Text {
+    label(title, 21.0, 650, p.ink)
+        .line_height(px(28.0))
+        .role(AccessibilityRole::Header)
+}
+
+fn grid<T: Copy>(tools: &[T], columns: usize, gap: f32, render: impl Fn(T) -> View) -> View {
+    view()
+        .gap(px(gap))
+        .children(tools.chunks(columns).map(|row| {
+            view()
+                .flex_row()
+                .gap(px(gap))
+                .children(row.iter().copied().map(&render))
+                .children((row.len()..columns).map(|_| view().flex_1()))
+        }))
+}
+
+fn shortcut_section(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
+    let state = shell.dashboard;
+    let columns = if width < 500.0 {
+        3
+    } else if width < 720.0 {
+        4
+    } else {
+        6
+    };
+    view()
+        .p(px(if width < 360.0 { 12.0 } else { 16.0 }))
+        .rounded(px(28.0))
+        .bg(rgb(p.tool_surface()))
+        .gap(px(10.0))
+        .child(
+            view()
+                .flex_row()
+                .justify_between()
+                .gap(px(6.0))
+                .items_center()
+                .child(
+                    heading(p, lang.t("home-quick-access"))
+                        .flex_1()
+                        .text_size(px(18.0))
+                        .number_of_lines(2),
+                )
+                .child(
+                    button("", move || {
+                        state.editing.update(|editing| *editing = !*editing)
+                    })
+                    .test_id("lawnforge-customize")
+                    .focusable(true)
+                    .label(move || {
+                        SharedString::from(lang.t(if state.editing.get() {
+                            "home-done"
+                        } else {
+                            "home-customize"
+                        }))
+                    })
+                    .rounded_full()
+                    .h(px(34.0))
+                    .px(px(13.0))
+                    .bg(rgb(p.accent_soft))
+                    .hover(move |s| s.bg(rgb(mix(p.accent_soft, p.accent, 14))))
+                    .child(dynamic(move || {
+                        let (glyph, key) = if state.editing.get() {
+                            (icons::CHECK, "home-done")
+                        } else {
+                            (icons::EDIT, "home-customize")
+                        };
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(icon(glyph, p.on_soft, 15.0))
+                            .child(label(lang.t(key), 12.0, 650, p.on_soft))
+                    })),
+                ),
+        )
+        .child(dynamic(move || {
+            if state.editing.get() {
+                let reset = lang.t("home-reset");
+                view()
+                    .gap(px(12.0))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(label(lang.t("home-choose"), 13.0, 400, p.muted).flex_1())
+                            .child(
+                                button(reset.clone(), move || {
+                                    state.save(shortcuts(DEFAULT_SHORTCUTS))
+                                })
+                                .test_id("lawnforge-shortcuts-reset")
+                                .focusable(true)
+                                .h(px(34.0))
+                                .px(px(12.0))
+                                .rounded_full()
+                                .bg(rgb(p.control_hover))
+                                .child(label(
+                                    reset,
+                                    12.0,
+                                    600,
+                                    p.accent_text,
+                                )),
+                            ),
+                    )
+                    .child(grid(
+                        &Family::ALL
+                            .into_iter()
+                            .flat_map(|group| TOOLS.into_iter().filter(move |t| t.family == group))
+                            .collect::<Vec<_>>(),
+                        columns,
+                        8.0,
+                        |t| shortcut(shell, p, lang, t, true),
+                    ))
+            } else {
+                let pins = state.pins.get();
+                if pins.is_empty() {
+                    return view().child(label(lang.t("home-empty"), 14.0, 450, p.muted));
+                }
+                grid(&pins, columns.min(pins.len().max(3)), 8.0, |t| {
+                    shortcut(shell, p, lang, t, false)
+                })
+            }
+        }))
+}
+
+fn shortcut(shell: Shell, p: Palette, lang: I18n, tool: ToolDescriptor, editing: bool) -> View {
+    let state = shell.dashboard;
+    let selected = move || editing && state.pins.with(|tools| tools.contains(&tool));
+    let title = if editing {
+        tool.label.to_owned()
+    } else {
+        tool.open_label(lang)
+    };
+    button(title, move || {
+        if editing {
+            state.toggle(tool)
+        } else {
+            shell.open(tool.route)
+        }
+    })
+    .test_id(&format!("lawnforge-shortcut-{}", tool.slug))
+    .accessibility_state(move || AccessibilityState {
+        pressed: editing.then(|| checked(selected())),
+        ..Default::default()
+    })
+    .focusable(true)
+    .flex_1()
+    .min_w(px(0.0))
+    .h(px(96.0))
+    .flex_col()
+    .gap(px(7.0))
+    .rounded(px(18.0))
+    .border_1()
+    .border_color(move || rgb(if selected() { p.accent } else { p.surface }))
+    .bg(move || {
+        rgb(if selected() {
+            p.accent_soft
+        } else {
+            p.tool_surface()
+        })
+    })
+    .hover(move |s| s.bg(rgb(mix(p.tool_surface(), p.accent, 9))))
+    .child(tool_badge(p, tool, 40.0))
+    .child(
+        label(tool.label, 12.0, 600, p.ink)
+            .line_height(px(15.0))
+            .text_center()
+            .px(px(4.0))
+            .number_of_lines(2),
+    )
+    .child(when(selected, move || {
+        view()
+            .absolute()
+            .top(px(5.0))
+            .right(px(5.0))
+            .size(px(19.0))
+            .rounded_full()
+            .bg(rgb(p.accent))
+            .items_center()
+            .justify_center()
+            .child(icon(icons::CHECK, Palette::ON_ACCENT, 13.0))
+    }))
+}
+
+fn filters(state: Dashboard, p: Palette, lang: I18n) -> View {
+    view().flex_row().flex_wrap().gap(px(6.0)).children(
+        std::iter::once(None)
+            .chain(Family::ALL.map(Some))
+            .map(|group| {
+                let key = group.map_or("tools-all", Family::key);
+                let title = lang.t(key);
+                let active = move || state.filter.get() == group;
+                button(title.clone(), move || state.filter.set(group))
+                    .test_id(&format!(
+                        "lawnforge-filter-{}",
+                        key.trim_start_matches("tools-")
+                    ))
+                    .accessibility_state(move || AccessibilityState {
+                        pressed: Some(checked(active())),
+                        ..Default::default()
+                    })
+                    .focusable(true)
+                    .h(px(34.0))
+                    .px(px(13.0))
+                    .rounded(px(10.0))
+                    .bg(move || rgb(if active() { p.accent } else { p.control_hover }))
+                    .hover(move |s| {
+                        s.bg(move || rgb(if active() { p.accent } else { p.accent_soft }))
+                    })
+                    .child(label(title, 13.0, 600, p.ink).text_color(move || {
+                        rgb(if active() {
+                            Palette::ON_ACCENT
+                        } else {
+                            p.muted
+                        })
+                    }))
+            }),
+    )
+}
+
+pub(crate) fn family_colors(family: Family, p: Palette) -> (u32, u32) {
+    match (family, p.dark) {
+        (Family::Archives, _) => (p.on_soft, p.accent_soft),
+        (Family::Data, false) => (0x325f9d, 0xe2efff),
+        (Family::Data, true) => (0xadcfff, 0x273d56),
+        (Family::Motion, false) => (0x8553a1, 0xf1e7ff),
+        (Family::Motion, true) => (0xe0baff, 0x483451),
+        (Family::Audio, false) => (0x985014, 0xffecd3),
+        (Family::Audio, true) => (0xffca86, 0x503a25),
+    }
+}
+
+pub(crate) fn tool_badge(p: Palette, tool: ToolDescriptor, size: f32) -> View {
+    let (ink, fill) = family_colors(tool.family, p);
+    view()
+        .size(px(size))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(px(size * 0.34))
+        .bg(rgb(fill))
+        .child(icon(icons::route(tool.route), ink, size * 0.55))
 }
 
 fn workspace_card(
     shell: Shell,
-    palette: Palette,
-    i18n: &I18n,
+    p: Palette,
+    lang: I18n,
     tool: ToolDescriptor,
-    narrow: bool,
+    standalone: bool,
 ) -> View {
-    let description = i18n.t(&format!("tool-{}-description", tool.slug));
-    let action = i18n.t(&format!("tool-{}-action", tool.slug));
-    let primary = if palette.dark {
-        palette.accent
-    } else {
-        palette.accent_text
-    };
-    let (experimental_fill, experimental_border) = if palette.dark {
-        (0x2e2a1e, 0x715f30)
-    } else {
-        (0xf3f0e8, 0xbfb39a)
-    };
-    glass_card(palette, 16.0)
+    let title = tool.open_label(lang);
+    button(title, move || shell.open(tool.route))
         .test_id(&format!("lawnforge-home-workspace-card-{}", tool.slug))
-        .min_h(px(if narrow { 286.0 } else { 296.0 }))
-        .flex_1()
-        .overflow_hidden()
-        .p(px(23.0))
-        .hover(|s| s.shadow(card_shadow(palette, true)))
+        .focusable(true)
+        .when(standalone, |s| s.flex_1())
+        .min_w(px(0.0))
+        .justify_start()
+        .gap(px(11.0))
+        .px(px(13.0))
+        .py(px(12.0))
+        .min_h(px(81.0))
+        .rounded(px(if standalone { 18.0 } else { 12.0 }))
+        .bg(rgb(p.tool_surface()))
+        .hover(move |s| s.bg(rgb(mix(p.tool_surface(), p.accent, 9))))
+        .child(tool_badge(p, tool, 36.0))
         .child(
             view()
-                .absolute()
-                .top(px(-96.0))
-                .right(px(-80.0))
-                .size(px(240.0))
-                .rounded_full()
-                .bg(rgba((palette.accent << 8) | 0x0b))
-                .pointer_events(PointerEvents::None),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(glyph_tile(
-                    palette.accent_soft,
-                    primary,
-                    tool.glyph,
-                    48.0,
-                    16.0,
-                    13.0,
-                    true,
-                ))
-                .child(if tool.experimental {
-                    view()
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgb(experimental_border))
-                        .bg(rgb(experimental_fill))
-                        .child(
-                            label(
-                                i18n.t("experimental").to_uppercase(),
-                                7.0,
-                                850,
-                                palette.warning,
-                            )
-                            .letter_spacing(px(0.56)),
-                        )
-                        .into_element()
-                } else {
-                    view()
-                        .size(px(8.0))
-                        .rounded_full()
-                        .bg(rgb(0x55b579))
-                        .ring(px(5.0))
-                        .ring_color(rgba(0x55b5791a))
-                        .into_element()
-                }),
-        )
-        .child(
-            label(tool.label, 21.0, 700, palette.ink)
-                .letter_spacing(px(-0.735))
-                .line_height(px(24.0))
-                .mt(px(18.0))
-                .mb(px(7.0)),
-        )
-        .child(label(description, 11.0, 400, palette.muted).line_height(px(17.6)))
-        .child(
-            view()
-                .mt(px(15.0))
-                .mb(px(14.0))
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.0))
-                .children(tool.tags.map(|tag| chip(palette, tag))),
-        )
-        .child(view().flex_1())
-        .child(
-            button(action.clone(), move || shell.open(tool.route))
-                .disabled(!available(tool.route))
-                .h(px(40.0))
-                .rounded(px(8.0))
-                .px(px(14.0))
-                .justify_between()
-                .bg(rgb(palette.control))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .hover(|s| s.bg(rgb(palette.control_hover)))
-                .child(label(action, 11.0, 650, palette.ink))
-                .child(label("→", 14.0, 750, palette.ink)),
-        )
-}
-
-fn glyph_tile(
-    bg: u32,
-    ink: u32,
-    glyph: &'static str,
-    size: f32,
-    radius: f32,
-    font: f32,
-    monospace: bool,
-) -> View {
-    view()
-        .size(px(size))
-        .flex_shrink_0()
-        .justify_center()
-        .items_center()
-        .rounded(px(radius))
-        .bg(rgb(bg))
-        .child(
-            label(glyph, font, 800, ink)
-                .when(monospace, |s| s.font_family("monospace"))
-                .number_of_lines(1),
-        )
-}
-
-fn kicker(palette: Palette, title: String) -> Text {
-    portal_kicker(title, palette.accent_text)
-}
-
-fn glass_card(palette: Palette, radius: f32) -> View {
-    card(palette, radius).shadow(card_shadow(palette, false))
-}
-
-fn shadow(y: f32, blur: f32, spread: f32, color: u32) -> BoxShadow {
-    BoxShadow {
-        offset_y: px(y),
-        blur: px(blur),
-        spread: px(spread),
-        color: rgba(color).into(),
-        ..Default::default()
-    }
-}
-
-fn card_shadow(palette: Palette, raised: bool) -> [BoxShadow; 3] {
-    let (edge, contact, ambient) = match (palette.dark, raised) {
-        (true, true) => (0xffffff14, 0x00000059, 0x00000073),
-        (true, false) => (0xffffff14, 0x0000004d, 0x00000066),
-        (false, true) => (0x141a260f, 0x141a261a, 0x141a2638),
-        (false, false) => (0x141a260f, 0x141a260f, 0x141a2629),
-    };
-    let (contact_y, contact_blur, contact_spread, ambient_y, ambient_blur, ambient_spread) =
-        if raised {
-            (4.0, 8.0, -2.0, 16.0, 32.0, -10.0)
-        } else {
-            (1.0, 2.0, 0.0, 4.0, 12.0, -4.0)
-        };
-    [
-        shadow(0.0, 0.0, 1.0, edge),
-        shadow(contact_y, contact_blur, contact_spread, contact),
-        shadow(ambient_y, ambient_blur, ambient_spread, ambient),
-    ]
-}
-
-fn chip(palette: Palette, tag: &'static str) -> View {
-    view()
-        .bg(rgb(palette.control))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .px(px(8.0))
-        .py(px(5.0))
-        .child(
-            label(tag.to_ascii_uppercase(), 11.0, 700, palette.faint)
-                .letter_spacing(px(0.33))
-                .line_height(px(13.0)),
-        )
-}
-
-fn library_panel(shell: Shell, palette: Palette, i18n: &I18n) -> View {
-    glass_card(palette, 16.0)
-        .flex_1()
-        .p(px(24.0))
-        .gap(px(12.0))
-        .child(kicker(palette, i18n.t("home-for-developers")))
-        .child(
-            view()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .child(label(
-                    i18n.t("home-libraries-title"),
-                    20.0,
-                    800,
-                    palette.ink,
-                ))
+                .min_w(px(0.0))
+                .flex_1()
+                .gap(px(4.0))
                 .child(
-                    button(i18n.t("nav-libraries"), move || {
-                        shell.open(AppRoute::Libraries)
-                    })
-                    .child(label(
-                        format!("{} crates →", LIBRARIES.len()),
-                        11.0,
-                        700,
-                        palette.accent_text,
-                    )),
-                ),
-        )
-        .child(label(
-            i18n.t("home-libraries-intro"),
-            12.0,
-            500,
-            palette.muted,
-        ))
-        .children(LIBRARIES.map(|library| library_row(palette, library)))
-}
-
-fn library_row(palette: Palette, library: LibraryDescriptor) -> View {
-    button(library.name, move || {
-        drop(open_url(library.repository));
-    })
-    .justify_between()
-    .flex_wrap()
-    .p(px(9.0))
-    .rounded(px(8.0))
-    .bg(rgb(palette.surface))
-    .child(label(library.name, 13.0, 700, palette.ink))
-    .child(label(
-        format!("{} · {}", library.family, library.version),
-        10.0,
-        600,
-        palette.muted,
-    ))
-    .child(
-        view()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(4.0))
-            .children(library.tags.iter().map(|tag| chip(palette, tag))),
-    )
-}
-
-fn start_panel(palette: Palette, i18n: &I18n) -> View {
-    glass_card(palette, 16.0)
-        .flex_1()
-        .p(px(24.0))
-        .gap(px(14.0))
-        .child(kicker(palette, i18n.t("home-getting-started")))
-        .child(label(i18n.t("home-start-title"), 20.0, 800, palette.ink))
-        .children(
-            ["one", "two", "three"]
-                .iter()
-                .enumerate()
-                .map(|(index, key)| {
                     view()
                         .flex_row()
-                        .gap(px(10.0))
-                        .child(label(
-                            (index + 1).to_string(),
-                            13.0,
-                            800,
-                            palette.accent_text,
-                        ))
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(label(tool.label, 14.0, 650, p.ink).truncate())
                         .child(
-                            view()
-                                .flex_1()
-                                .gap(px(4.0))
-                                .child(label(
-                                    i18n.t(&format!("home-step-{key}-title")),
-                                    13.0,
-                                    750,
-                                    palette.ink,
-                                ))
-                                .child(label(
-                                    i18n.t(&format!("home-step-{key}-body")),
-                                    12.0,
-                                    500,
-                                    palette.muted,
-                                )),
-                        )
-                }),
+                            tool.experimental
+                                .then(|| label("EXP", 10.0, 650, p.warning)),
+                        ),
+                )
+                .child(
+                    label(
+                        lang.t(&format!("tool-{}-summary", tool.slug)),
+                        12.0,
+                        430,
+                        p.muted,
+                    )
+                    .line_height(px(17.0))
+                    .number_of_lines(2),
+                ),
         )
-        .child(label(
-            i18n.t("home-growth-title"),
-            13.0,
-            750,
-            palette.accent_text,
-        ))
-        .child(label(i18n.t("home-growth-body"), 12.0, 500, palette.muted))
+        .when(standalone, |v| v.child(icon(icons::CHEVRON, p.faint, 16.0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shortcuts_keep_user_order_without_stale_or_duplicate_tools() {
+        let tools = shortcuts("pam,removed,rsb,pam,newton");
+        assert_eq!(
+            tools.iter().map(|t| t.slug).collect::<Vec<_>>(),
+            ["pam", "rsb", "newton"]
+        );
+        assert!(shortcuts("").is_empty());
+        assert_eq!(shortcuts(DEFAULT_SHORTCUTS).len(), 6);
+    }
 }

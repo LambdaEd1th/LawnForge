@@ -2,6 +2,7 @@
 // capture can still run without preparing the synthetic format fixtures.
 const { readdir } = require('node:fs/promises');
 const { basename, join, resolve } = require('node:path');
+const { closeRtonFiles } = require('./rton-mode.cjs');
 
 const payload = (name, text) => ({
   name, mimeType: 'application/octet-stream', buffer: Buffer.from(text, 'utf8'),
@@ -71,9 +72,7 @@ async function openLoadedFixture(page, legacy, slug, { files, testId, oldHost, n
       const close = active.getByRole('button', { name: closeMenu, exact: true }).first();
       if (await close.isVisible()) await close.click();
     } else {
-      const files = page.getByTestId('rton-file-sheet');
-      if (await files.isVisible()) await page.keyboard.press('Escape');
-      await files.waitFor({ state: 'hidden' });
+      await closeRtonFiles(page);
     }
   }
   const named = active.getByText(name, { exact: true });
@@ -97,4 +96,4 @@ async function openLoadedFixture(page, legacy, slug, { files, testId, oldHost, n
   return { input: name, relatedFiles: files.length - 1 };
 }
 
-module.exports = { loadedFixtures, openLoadedFixture };
+module.exports = { dropFiles, loadedFixtures, openLoadedFixture };

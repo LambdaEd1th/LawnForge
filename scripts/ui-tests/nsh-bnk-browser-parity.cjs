@@ -45,23 +45,31 @@ async function exercise(browser, width) {
       buffer:pagedBank(await readFile(resolve(dir,'fixture.bnk'))) });
     await page.getByRole('tab',{name:'records.bnk',exact:true}).waitFor();
     const section = name => id('bnk-section').and(page.getByRole('button',{name,exact:true}));
+    const overview = id('bnk-section').first();
+    await id('bnk-overview-kind').filter({ hasText: 'Event' }).click();
+    assert.equal(await id('bnk-search').locator('input').inputValue(), 'Event');
+    await id('bnk-hirc-editor').waitFor();
+    await overview.click();
+    await id('bnk-overview-chunk').filter({ hasText: 'DIDX' }).click();
+    assert.equal(await id('bnk-search').locator('input').inputValue(), 'DIDX');
+    await id('bnk-row').filter({ hasText: 'DIDX' }).waitFor();
     await section('数据块').click();
     const panel = id('bnk-browser'), search = id('bnk-search').locator('input');
     const row = id('bnk-row').first(), shell = id('bnk-search-shell'), sorts = id('bnk-sort-controls');
     await row.waitFor(); await panel.scrollIntoViewIfNeeded();
     const [head, field, group, first, ico] = await Promise.all(
       [id('bnk-list-heading'),shell,sorts,row,row.getByTestId('bnk-row-icon')].map(n => n.boundingBox()));
-    assert.ok(Math.abs(head.height-(width===390?94:55))<=1, 'only phones wrap the list heading');
-    assert.ok(Math.abs(field.height-32)<=1 && Math.abs(group.height-32)<=1 && Math.abs(group.width-124)<=1
+    assert.ok(Math.abs(head.height-(width===390?96:64))<=1, 'only phones wrap the list heading');
+    assert.ok(Math.abs(field.height-40)<=1 && Math.abs(group.height-40)<=1 && group.width >= 130 && group.width < 170
       && Math.abs(group.y-field.y)<=1 && Math.abs(group.x-(field.x+field.width+6))<=1, 'search and sort stay on the same line');
-    assert.ok(Math.abs(first.y-(head.y+head.height+6))<=1 && first.height===45 && ico.width===29 && ico.height===29,
-      'virtual list starts below the heading with a 6px inset and 45px rows');
+    assert.ok(Math.abs(first.y-(head.y+head.height+6))<=1 && first.height===56 && ico.width===36 && ico.height===36,
+      'virtual list starts below the heading with a 6px inset and 56px rows');
     assert.equal(await row.getByTestId('bnk-row-meta').isVisible(), width>480);
     const byName = sorts.getByRole('button',{name:'名称',exact:true});
     const bySize = sorts.getByRole('button',{name:'大小',exact:true});
     await byName.and(page.locator('[aria-pressed="true"]')).waitFor();
     assert.deepEqual(await Promise.all([shell,sorts,byName,row,row.getByTestId('bnk-row-icon')]
-      .map(n=>n.evaluate(e=>getComputedStyle(e).borderRadius))), ['11px','10px','7px','13px','9px']);
+      .map(n=>n.evaluate(e=>getComputedStyle(e).borderRadius))), ['11px','14px','11px','13px','12px']);
     const firstChunk = await row.getAttribute('aria-label');
     await byName.click();
     await byName.getByText('↓',{exact:true}).waitFor();
@@ -83,10 +91,10 @@ async function exercise(browser, width) {
     await page.waitForFunction(expected=>{
       const row=document.querySelector('[data-testid="bnk-row"]');
       return row && getComputedStyle(row).backgroundColor===expected;
-    },dark?'rgb(32, 66, 64)':'rgb(226, 248, 245)');
+    },dark?'rgb(32, 66, 64)':'rgb(224, 247, 245)');
     await row.hover();
     assert.equal(await row.evaluate(e=>getComputedStyle(e).backgroundColor),
-      dark?'rgb(32, 66, 64)':'rgb(226, 248, 245)', 'hover does not erase the selected row');
+      dark?'rgb(32, 66, 64)':'rgb(224, 247, 245)', 'hover does not erase the selected row');
     await section('HIRC 对象').click();
     const pager = id('bnk-pagination'), next = pager.getByRole('button',{name:'下一页'}), prev = pager.getByRole('button',{name:'上一页'});
     await pager.getByText('第 1 / 2 页 · 167 项').waitFor();

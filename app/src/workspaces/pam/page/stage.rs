@@ -4,41 +4,146 @@ use pam_tool::model::Locale;
 use crate::{
     i18n::{I18n, pam as tr},
     ui::{
-        Palette, icon, label,
-        workspace::{stage_folder, stage_formats},
+        Palette, button,
+        expressive::{self, Edge},
+        label, studio,
     },
 };
 
 use super::super::stage::Status;
-use super::{FOLDER, PamWorkspace, drawer};
+use super::PamWorkspace;
 
 mod gesture;
 mod interaction;
 
-pub(super) fn heading(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
+const EXPAND: &str = "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5";
+const SHRINK: &str = "M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5";
+
+pub(super) fn heading(
+    state: PamWorkspace,
+    p: Palette,
+    locale: Locale,
+    size: Signal<[f32; 2]>,
+    focus: nsh_core::element::LinkedSignal<bool>,
+    docked: Memo<bool>,
+) -> View {
+    let zoom = move |factor| {
+        let extent = size.get_untracked();
+        state.zoom(extent, extent.map(|n| n / 2.0), factor);
+    };
     view()
         .test_id("pam-stage-heading")
         .flex_row()
-        .h(px(34.0))
+        .h(px(52.0))
         .flex_shrink_0()
-        .px(px(12.0))
+        .px(px(10.0))
         .items_center()
-        .justify_between()
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .child(label(tr(locale, "stage"), 10.0, 650, palette.muted))
-        .child(dynamic(move || {
-            state.active.get().map(|tab| {
-                let (size, fps) = tab
-                    .model
-                    .with(|tab| (tab.document.pam.size, tab.document.pam.frame_rate));
-                label(
-                    format!("{} × {} · {fps} FPS", size[0], size[1]),
-                    10.0,
-                    400,
-                    palette.faint,
+        .gap(px(5.0))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .overflow_hidden()
+                .child(
+                    when(
+                        move || docked.get(),
+                        move || studio::heading(p, studio::PREVIEW, tr(locale, "stage")),
+                    )
+                    .otherwise(move || super::scenes::chooser(state, p, locale)),
                 )
+                .child(when(
+                    move || focus.get() && window().width.0 >= 540.0,
+                    move || {
+                        text(move || {
+                            SharedString::from(state.active.get().map_or_else(String::new, |tab| {
+                                tab.model.with(|model| model.display_name())
+                            }))
+                        })
+                        .test_id("pam-preview-document")
+                        .ml(px(10.0))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight(600))
+                        .text_color(rgb(p.muted))
+                        .truncate()
+                    },
+                )),
+        )
+        .child(
+            expressive::connected()
+                .flex_shrink_0()
+                .test_id("pam-stage-zoom")
+                .child(
+                    Edge::First.shape(
+                        studio::icon_action(
+                            p,
+                            nsh_core::t!("studio-pam-zoom-out"),
+                            super::MINUS,
+                            move || zoom(0.8),
+                        )
+                        .test_id("pam-stage-zoom-out"),
+                        36.0,
+                    ),
+                )
+                .child(
+                    Edge::Middle.shape(
+                        button(nsh_core::t!("studio-fit-view"), move || state.reset_view())
+                            .tooltip(crate::ui::tooltip(tr(locale, "reset_view")))
+                            .test_id("pam-stage-fit")
+                            .h(px(36.0))
+                            .min_w(px(58.0))
+                            .focusable(true)
+                            .px(px(6.0))
+                            .bg(rgb(p.accent_soft))
+                            .hover(move |s| s.bg(rgb(p.control_hover)))
+                            .child(
+                                text(move || {
+                                    let zoom = state
+                                        .active
+                                        .get()
+                                        .map_or(1.0, |t| t.model.with(|m| m.zoom));
+                                    SharedString::from(format!("{:.0}%", zoom * 100.0))
+                                })
+                                .test_id("pam-zoom-percentage")
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight(650))
+                                .text_color(rgb(p.on_soft))
+                                .tabular_nums(),
+                            ),
+                        36.0,
+                    ),
+                )
+                .child(
+                    Edge::Last.shape(
+                        studio::icon_action(
+                            p,
+                            nsh_core::t!("studio-pam-zoom-in"),
+                            super::PLUS,
+                            move || zoom(1.25),
+                        )
+                        .test_id("pam-stage-zoom-in"),
+                        36.0,
+                    ),
+                ),
+        )
+        .child(dynamic(move || {
+            let (title, glyph) = if focus.get() {
+                (nsh_core::t!("studio-pam-restore"), SHRINK)
+            } else {
+                (nsh_core::t!("studio-pam-stage"), EXPAND)
+            };
+            studio::icon_action(p, title, glyph, move || {
+                state.properties.set(false);
+                focus.update(|value| *value = !*value);
             })
+            .test_id("pam-focus-stage")
+            .style_when(
+                move || focus.get(),
+                move |s| s.bg(rgb(p.accent_soft)).rounded(px(10.0)),
+            )
         }))
 }
 
@@ -47,8 +152,6 @@ pub(super) fn surface(
     palette: Palette,
     locale: Locale,
     size: Signal<[f32; 2]>,
-    loaded: Memo<bool>,
-    width: f32,
 ) -> View {
     let gpu_status = signal(Status::Starting);
     // List regexes, export settings and saved status live on the same tab
@@ -69,145 +172,26 @@ pub(super) fn surface(
             #[cfg(not(target_arch = "wasm32"))]
             size.set(next);
         })
-        .child(when(
-            move || !loaded.get(),
-            move || {
-                view()
-                    .absolute()
-                    .inset_0()
-                    .px(px(28.0))
-                    .items_center()
-                    .justify_center()
-                    .gap(px(9.0))
-                    .child(
-                        canvas(move || {
-                            checkerboard(palette.dark, size.get(), nsh_core::element::pixel_ratio())
-                        })
-                        .absolute()
-                        .inset_0()
-                        .test_id("pam-empty-checkerboard")
-                        .pointer_events(PointerEvents::None),
-                    )
-                    .child(stage_folder(view(), palette, 22.0).test_id("pam-empty-stage-icon"))
-                    .child(
-                        label(tr(locale, "drop_title"), 18.0, 600, palette.ink)
-                            .test_id("pam-empty-stage-title")
-                            .line_height(px(21.0))
-                            .letter_spacing(px(-0.36))
-                            .text_center(),
-                    )
-                    .child(
-                        label(
-                            tr(locale, "drop_subtitle"),
-                            12.0,
-                            400,
-                            if palette.dark {
-                                0x94a3b8
-                            } else {
-                                palette.muted
-                            },
-                        )
-                        .test_id("pam-empty-stage-subtitle")
-                        .max_w(px(410.0))
-                        .line_height(px(19.2))
-                        .text_center(),
-                    )
-                    .child(
-                        (width > 640.0)
-                            .then(|| stage_formats(palette, "PAM").test_id("pam-empty-formats")),
-                    )
-                    .child(
-                        drawer::action_frame(palette, tr(locale, "load").into(), true, move || {
-                            state.open(true)
-                        })
-                        .h(px(42.0))
-                        .px(px(18.0))
-                        .gap(px(7.0))
-                        .mt(px(5.0))
-                        .rounded(px(14.0))
-                        .disabled(move || state.busy.get())
-                        .test_id("pam-load-folder")
-                        .child(icon(FOLDER, 0xffffff, 16.0))
-                        .child(
-                            label(tr(locale, "load"), 13.0, 750, 0xffffff)
-                                .line_height(px(13.0))
-                                .number_of_lines(1),
-                        ),
-                    )
-            },
-        ))
-        .child(when(
-            move || loaded.get(),
-            move || state.stage.surface(move |_| scene.get(), size, gpu_status),
-        ))
-        .child(when(
-            move || loaded.get(),
-            move || {
-                interaction::input(state, size)
-                    .child(dynamic(move || match gpu_status.get() {
-                        Status::Starting => Some(label("WGPU…", 12.0, 600, palette.muted)),
-                        Status::Ready => None,
-                        Status::Failed(error) => Some(label(error, 12.0, 600, palette.error)),
-                    }))
-                    .child(when(
-                        move || gpu_status.get() == Status::Ready,
-                        move || {
-                            view()
-                                .test_id("pam-gpu-ready")
-                                .w(px(1.0))
-                                .h(px(1.0))
-                                .pointer_events(PointerEvents::None)
-                        },
-                    ))
-            },
-        ))
-        .child(when(
-            move || state.drag_over.get(),
-            move || crate::ui::workspace::drop_indicator(palette, tr(locale, "drop_title")),
-        ))
-}
-
-fn checkerboard(dark: bool, [width, height]: [f32; 2], pixel_ratio: f32) -> Painter {
-    // The PAM shader uses framebuffer coordinates: ten device pixels per
-    // tile, with its base color at (0, 0), regardless of display scale.
-    let (base, alternate) = if dark {
-        (0x181b20, 0x212327)
-    } else {
-        (0xfafafa, 0xf4f4f4)
-    };
-    let step = 10.0 / pixel_ratio.max(1.0);
-    let mut painter = Painter::new()
-        .fill_color(rgb(base))
-        .fill_rect(0.0, 0.0, width, height)
-        .fill_color(rgb(alternate))
-        .begin_path();
-    // The odd strips on either axis are alternate; their intersections
-    // cancel. Emit rows + columns rather than a draw command per tile.
-    for column in (1..(width / step).ceil() as usize).step_by(2) {
-        painter = painter.rect(Bounds {
-            origin: Point {
-                x: px(column as f32 * step),
-                y: px(0.0),
-            },
-            size: Size {
-                width: px(step),
-                height: px(height),
-            },
-        });
-    }
-    for row in (1..(height / step).ceil() as usize).step_by(2) {
-        painter = painter.rect(Bounds {
-            origin: Point {
-                x: px(0.0),
-                y: px(row as f32 * step),
-            },
-            size: Size {
-                width: px(width),
-                height: px(step),
-            },
-        });
-    }
-    painter.fill_with(nsh_core::canvas::FillRule::EvenOdd)
+        .child(state.stage.surface(move |_| scene.get(), size, gpu_status))
+        .child(
+            interaction::input(state, size)
+                .child(dynamic(move || match gpu_status.get() {
+                    Status::Starting => Some(label("WGPU…", 12.0, 600, palette.muted)),
+                    Status::Ready => None,
+                    Status::Failed(error) => Some(label(error, 12.0, 600, palette.error)),
+                }))
+                .child(when(
+                    move || gpu_status.get() == Status::Ready,
+                    move || {
+                        view()
+                            .test_id("pam-gpu-ready")
+                            .w(px(1.0))
+                            .h(px(1.0))
+                            .pointer_events(PointerEvents::None)
+                    },
+                )),
+        )
+        .child(super::drop_overlay(state, palette, locale))
 }
 
 pub(super) fn status_bar(
@@ -218,7 +202,7 @@ pub(super) fn status_bar(
 ) -> View {
     let i18n = I18n::new(if locale == Locale::ZhCn { "zh" } else { "en" });
     view()
-        .h(px(29.0))
+        .h(px(34.0))
         .flex_shrink_0()
         .px(px(10.0))
         .flex_row()
@@ -238,36 +222,37 @@ pub(super) fn status_bar(
                 (_, Some((message, error))) => {
                     (message, if error { palette.error } else { palette.muted })
                 }
-                (_, None) => state.active.get().map_or_else(
-                    || (tr(locale, "status_hint"), palette.muted),
-                    |tab| {
-                        tab.model.with(|tab| {
-                            let loaded = tab.loaded_images;
-                            let count = tab.document.pam.image.len();
-                            let message = i18n.t_args(
-                                "pam.stage_summary",
-                                &[
-                                    ("name", tab.display_name()),
-                                    ("loaded", loaded.to_string()),
-                                    ("images", count.to_string()),
-                                    ("sprites", tab.document.pam.sprite.len().to_string()),
-                                ],
-                            );
-                            (
-                                message,
-                                if loaded == count {
-                                    palette.accent_text
-                                } else {
-                                    palette.warning
-                                },
-                            )
-                        })
-                    },
-                ),
+                (_, None) => state.active.get()?.model.with(|tab| {
+                    let loaded = tab.loaded_images;
+                    let count = tab.document.pam.image.len();
+                    let message = i18n.t_args(
+                        "pam.stage_summary",
+                        &[
+                            ("name", tab.display_name()),
+                            ("loaded", loaded.to_string()),
+                            ("images", count.to_string()),
+                            ("sprites", tab.document.pam.sprite.len().to_string()),
+                        ],
+                    );
+                    (
+                        message,
+                        if loaded == count {
+                            palette.accent_text
+                        } else {
+                            palette.warning
+                        },
+                    )
+                }),
             };
-            label(message, 10.0, 450, foreground)
-                .test_id("pam-stage-message")
-                .number_of_lines(1)
+            Some(
+                label(message.clone(), 12.0, 500, foreground)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .tooltip(crate::ui::tooltip(message))
+                    .test_id("pam-stage-message")
+                    .number_of_lines(1),
+            )
         }))
         .child((width > 640.0).then(|| {
             dynamic(move || {
@@ -294,14 +279,6 @@ pub(super) fn status_bar(
                                 format!("{width} x {height}"),
                                 "pam-export-dimensions",
                             )
-                        }))
-                        .child(dynamic(move || {
-                            let zoom = tab.model.with(|tab| tab.zoom);
-                            status_chip(
-                                palette,
-                                format!("{:.0}%", zoom * 100.0),
-                                "pam-zoom-percentage",
-                            )
                         })),
                 )
             })
@@ -309,7 +286,7 @@ pub(super) fn status_bar(
 }
 
 fn status_chip(palette: Palette, value: String, id: &'static str) -> Text {
-    label(value, 9.0, 400, palette.accent_text)
+    label(value, 11.0, 520, palette.on_soft)
         .font_family("monospace")
         .number_of_lines(1)
         .flex_shrink_0()

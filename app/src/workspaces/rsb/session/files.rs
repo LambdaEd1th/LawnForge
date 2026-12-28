@@ -5,12 +5,33 @@ use std::sync::Arc;
 use lawnforge_handoff::ToolFile;
 use nsh_core::prelude::*;
 use rsb_tool::{
-    domain::{BrowserLocation, PacketDocument, RowSelection},
+    domain::{BrowserLocation, PacketDocument, RowSelection, archive_path_components},
+    editing::packet_record_ref,
     processing,
+    view_model::Selection,
 };
 
-use super::super::file_navigation::{Bookmark, Clicks, Selection, Visit};
+use super::super::file_navigation::{
+    Bookmark, Clicks, FileSelection, SavedTarget, Visit, restore_selection,
+};
 use super::{RsbTab, packet_file_tool};
+
+impl crate::workspaces::archive_browser::SelectionStore<RowSelection> for RsbTab {
+    fn state(self) -> Signal<FileSelection> {
+        self.file_selection
+    }
+
+    fn locked(self) -> bool {
+        self.busy()
+    }
+
+    fn change(self, apply: impl FnOnce(&mut FileSelection)) {
+        if !self.busy() {
+            self.file_clicks.set(Clicks::default());
+            self.change_file_selection(apply);
+        }
+    }
+}
 
 impl RsbTab {
     pub(super) fn file_bookmark(self) -> Bookmark {
@@ -26,10 +47,9 @@ impl RsbTab {
             kind: Some(self.file_kind.get_untracked()),
             sort: Some(self.packet_sort.get_untracked()),
             scroll_y: self.file_scroll_y.get_untracked(),
-            selection: self
-                .file_selection
-                .get_untracked()
-                .and_then(|selection| Selection::capture(selection, packet.as_deref())),
+            selection: self.file_selection.with_untracked(|selection| {
+                selection.map_keys(|key| SavedTarget::capture(key, packet.as_deref()))
+            }),
         }
     }
 
@@ -44,11 +64,14 @@ impl RsbTab {
             self.file_history
                 .update(|history| history.record(visit, previous));
         }
+        let folders = packet
+            .as_ref()
+            .map(|p| self.virtual_dirs(p.record.index))
+            .unwrap_or_default();
         let directory = match destination.location {
             BrowserLocation::Archive => Vec::new(),
             BrowserLocation::Packet { mut directory, .. } => {
                 if let Some(packet) = &packet {
-                    let folders = self.virtual_dirs(packet.record.index);
                     while !packet.directory_index.has_directory(&directory)
                         && !folders.iter().any(|path| path.starts_with(&directory))
                         && directory.pop().is_some()
@@ -57,27 +80,24 @@ impl RsbTab {
                 directory
             }
         };
-        let selection = destination
-            .selection
-            .and_then(|value| value.restore(packet.as_deref()));
+        let selection = restore_selection(&destination.selection, packet.as_deref(), &folders);
         batch(|| {
             self.close_preview();
             self.packet_dir.set(directory);
             self.packet_query.set(destination.query);
-            if let Some(kind) = destination.kind {
-                self.file_kind.set(kind);
-            }
+            // A new level contains different row types. Back and Up restore
+            // the filter saved for that location instead.
+            self.file_kind
+                .set(destination.kind.unwrap_or_else(|| "all".into()));
             if let Some(sort) = destination.sort {
                 self.packet_sort.set(sort);
             }
             self.file_scroll_y.set(destination.scroll_y);
             self.file_route_revision
                 .update(|revision| *revision = revision.wrapping_add(1));
-            self.file_selection.set(selection);
-            self.file_clicks.set(Clicks::default());
             self.packet.set(packet);
+            self.install_file_selection(selection);
         });
-        self.update_file_preview();
     }
 
     fn navigate_files(self, destination: Bookmark, visit: Visit) {
@@ -165,11 +185,11 @@ impl RsbTab {
         let selection = self.packet.with_untracked(|packet| {
             packet
                 .as_ref()
-                .map(|packet| Selection::Packet(packet.record.index))
+                .map(|packet| SavedTarget::Packet(packet.record.index))
         });
         self.navigate_files(
             Bookmark {
-                selection,
+                selection: selection.map(Selection::one).unwrap_or_default(),
                 ..Bookmark::default()
             },
             Visit::New,
@@ -184,7 +204,7 @@ impl RsbTab {
         let (location, fallback) = if path.is_empty() {
             (
                 BrowserLocation::Archive,
-                Selection::Packet(packet.record.index),
+                SavedTarget::Packet(packet.record.index),
             )
         } else {
             let mut parent = path.clone();
@@ -194,7 +214,7 @@ impl RsbTab {
                     packet_index: packet.record.index,
                     directory: parent,
                 },
-                Selection::Directory(path),
+                SavedTarget::Directory(path),
             )
         };
         let mut destination = self
@@ -204,7 +224,9 @@ impl RsbTab {
                 location,
                 ..Bookmark::default()
             });
-        destination.selection.get_or_insert(fallback);
+        if destination.selection.targets.is_empty() {
+            destination.selection = Selection::one(fallback);
+        }
         self.navigate_files(destination, Visit::New);
     }
 
@@ -223,10 +245,17 @@ impl RsbTab {
 
     pub(in crate::workspaces::rsb) fn select_file_context(self, target: Option<RowSelection>) {
         self.file_clicks.set(Clicks::default());
-        self.set_file_selection(target);
+        if target.as_ref().is_none_or(|key| {
+            !self
+                .file_selection
+                .with_untracked(|s| s.targets.contains(key))
+        }) {
+            self.set_file_selection(target);
+        }
     }
 
     pub(in crate::workspaces::rsb) fn reset_file_scroll(self) {
+        self.file_clicks.set(Clicks::default());
         self.file_scroll_y.set(Some(0.0));
         self.file_list.scroll_to_offset(Points(0.0), false);
     }
@@ -236,9 +265,67 @@ impl RsbTab {
         self.reset_file_scroll();
     }
 
-    pub(super) fn set_file_selection(self, target: Option<RowSelection>) {
-        if self.file_selection.get_untracked() != target {
-            self.file_selection.set(target);
+    pub(in crate::workspaces::rsb) fn single_file_target(self) -> Option<RowSelection> {
+        self.file_selection.with(|s| s.only().cloned())
+    }
+
+    pub(in crate::workspaces::rsb) fn multiple_file_targets(self) -> bool {
+        self.file_selection.with(|s| s.targets.len() > 1)
+    }
+
+    /// An edit can rename a matching entry out of the current search. Bookmarks
+    /// can also point to renamed packets. Never add an invisible row to a
+    /// later extraction or deletion.
+    pub(super) fn install_file_selection(self, selection: FileSelection) {
+        let query = self
+            .packet_query
+            .with_untracked(|query| query.to_ascii_lowercase());
+        let kind = self.file_kind.get_untracked();
+        let directory = self.packet_dir.get_untracked();
+        let packet = self.packet.get_untracked();
+        let matches = |category: &str, name: &str| {
+            (matches!(kind.as_str(), "" | "all") || kind == category)
+                && (query.is_empty() || name.to_ascii_lowercase().contains(&query))
+        };
+        let visible = self.data.with_untracked(|data| {
+            selection.map_keys(|key| {
+                let keep = match key {
+                    RowSelection::Packet(index) => {
+                        packet.is_none()
+                            && !data.removed.contains(index)
+                            && packet_record_ref(&data.document, &data.edits, *index)
+                                .is_some_and(|record| matches("packet", &record.info.name))
+                    }
+                    RowSelection::Directory(path) => {
+                        let (name, parent) = path.split_last()?;
+                        packet.is_some() && parent == directory && matches("directory", name)
+                    }
+                    RowSelection::File(index) => {
+                        let file = packet.as_ref()?.files.get(*index)?;
+                        let path = archive_path_components(&file.path);
+                        let (name, parent) = path.split_last()?;
+                        parent == directory && matches("file", name)
+                    }
+                };
+                keep.then(|| key.clone())
+            })
+        });
+        self.file_selection.set(visible);
+        self.file_clicks.set(Clicks::default());
+        self.update_file_preview();
+    }
+
+    fn set_file_selection(self, target: Option<RowSelection>) {
+        self.change_file_selection(|s| *s = target.map(FileSelection::one).unwrap_or_default());
+    }
+
+    fn change_file_selection(self, apply: impl FnOnce(&mut FileSelection)) {
+        let previous = self.file_selection.with_untracked(|s| s.only().cloned());
+        self.file_selection.update(apply);
+        if self
+            .file_selection
+            .with_untracked(|s| s.only() != previous.as_ref())
+        {
             self.update_file_preview();
         }
     }
@@ -254,16 +341,28 @@ impl RsbTab {
         }
     }
 
-    pub(in crate::workspaces::rsb) fn press_file_row(self, target: RowSelection, clicks: u32) {
-        if self.busy() {
+    pub(in crate::workspaces::rsb) fn press_file_row(
+        self,
+        rows: &[RowSelection],
+        position: usize,
+        target: &RowSelection,
+        event: &PressEvent,
+    ) {
+        if self.busy() || rows.get(position) != Some(target) {
             return;
         }
+        let toggle = event.modifiers.cmd || event.modifiers.ctrl;
+        let range = event.modifiers.shift;
         let mut activate = false;
-        self.file_clicks
-            .update(|sequence| activate = sequence.press(&target, clicks));
-        self.set_file_selection(Some(target.clone()));
+        if toggle || range {
+            self.file_clicks.set(Clicks::default());
+        } else {
+            self.file_clicks
+                .update(|sequence| activate = sequence.press(target, event.clicks));
+        }
+        self.change_file_selection(|s| s.select(rows, position, toggle, range));
         if activate {
-            self.activate_file_row(target);
+            self.activate_file_row(target.clone());
         }
     }
 
@@ -272,7 +371,13 @@ impl RsbTab {
             return;
         }
         self.file_clicks.set(Clicks::default());
-        self.set_file_selection(Some(target.clone()));
+        if matches!(target, RowSelection::File(_))
+            || !self
+                .file_selection
+                .with_untracked(|s| s.targets.contains(&target))
+        {
+            self.set_file_selection(Some(target.clone()));
+        }
         match target {
             RowSelection::Packet(index) => self.open_packet(index),
             RowSelection::Directory(path) => self.open_file_directory(path),
@@ -292,7 +397,7 @@ impl RsbTab {
 
     pub(in crate::workspaces::rsb) fn can_open_file_item(self) -> bool {
         !self.busy()
-            && match self.file_selection.get() {
+            && match self.single_file_target() {
                 Some(RowSelection::Packet(_) | RowSelection::Directory(_)) => true,
                 Some(RowSelection::File(index)) => self.packet.with(|packet| {
                     packet

@@ -1,4 +1,4 @@
-// Set LEGACY_UI_TEST_URL to run the same geometry assertions on Dioxus.
+// Check the NSH dock/sheet and optionally the original Dioxus sheet.
 // Supplying only LEGACY_UI_TEST_URL runs the reference app on its own.
 const assert = require('node:assert/strict');
 const { mkdir } = require('node:fs/promises');
@@ -62,6 +62,7 @@ async function measure(locator) {
       break;
     }
     return { x, y, width, height, glyph, fill: computed.backgroundColor, stroke: border.borderTopColor,
+      backdropFilter: computed.backdropFilter,
       radius: parseFloat(computed.borderTopLeftRadius), border: parseFloat(border.borderTopWidth) };
   });
 }
@@ -73,20 +74,21 @@ async function settle(page) {
   });
 }
 
-async function checkTabPaint(active, idle, name) {
+async function checkTabPaint(active, idle, name, legacy, spec) {
   const [selected, other] = await Promise.all([measure(active), measure(idle)]);
   color(selected.fill, activeColor, `${name}: active teal pill`);
-  color(selected.glyph.ink, activeInk, `${name}: active pill ink`);
-  color(other.fill, [0, 0, 0], `${name}: idle pill is transparent`, 0);
+  color(selected.glyph.ink, legacy ? activeInk : [16, 33, 31], `${name}: active pill ink`);
+  if (legacy) color(other.fill, [0, 0, 0], `${name}: idle pill is transparent`, 0);
+  else color(other.fill, spec.theme === 'dark' ? [32, 66, 64] : [224, 247, 245], `${name}: unselected tab uses the tonal surface`);
   for (const [label, tab] of [['active', selected], ['idle', other]]) {
     near(tab.height, 36, `${name}: ${label} pill height`);
-    near(tab.radius, 12, `${name}: ${label} pill radius`);
+    near(tab.radius, legacy ? 12 : (tab === selected || tab.x < selected.x ? 18 : 8), `${name}: ${label} pill radius`);
     assert.equal(tab.border, 0, `${name}: ${label} pill has no border`);
-    near(tab.glyph.size, 11, `${name}: ${label} tab label size`);
+    near(tab.glyph.size, legacy ? 11 : 13, `${name}: ${label} tab label size`);
   }
 }
 
-async function checkFocusRing(tab, name, visible) {
+async function checkFocusRing(tab, name, visible, ink = activeColor) {
   const ring = await tab.evaluate(node => {
     const style = getComputedStyle(node);
     return style.outlineStyle !== 'none' ? {
@@ -95,14 +97,13 @@ async function checkFocusRing(tab, name, visible) {
   });
   assert.equal(Boolean(ring), visible, `${name}: correct focus ring visibility`);
   if (ring) {
-    color(ring.ink, activeColor, `${name}: focus ring uses the tab accent`);
+    color(ring.ink, ink, `${name}: focus ring uses the tab accent`);
     near(ring.width, 2, `${name}: focus ring width`);
     near(ring.offset, 2, `${name}: focus ring offset`);
   }
 }
 
-async function verifyGeometry(ui, spec, name) {
-  const { sheet, track, propertiesTab, indexTab, header, metadata, stats, cells, values, counts } = ui;
+async function verifyLegacyLayout({ sheet, track, propertiesTab, indexTab, header, metadata, stats }, spec, name) {
   const [shell, nav, left, rightTab, title, meta, summary] = await Promise.all([
     sheet, track, propertiesTab, indexTab, header, metadata, stats,
   ].map(measure));
@@ -119,32 +120,81 @@ async function verifyGeometry(ui, spec, name) {
   near(right(nav) - right(rightTab), 4, `${name}: last pill inset`);
   near(rightTab.x - right(left), 3, `${name}: pill gap`);
   near(left.width, rightTab.width, `${name}: equal pill widths`);
-  color(nav.fill, spec.control, `${name}: track fill`);
-  color(nav.stroke, spec.stroke, `${name}: track stroke`);
-  await checkTabPaint(propertiesTab, indexTab, name);
-
+  color(nav.fill, spec.control, name + ': track fill');
+  color(nav.stroke, spec.stroke, name + ': track stroke');
   const [headerHeight, metadataHeight, statsHeight] = [76.5, 100.5, 189];
   for (const [box, height, label] of [[title, headerHeight, 'header'], [meta, metadataHeight, 'metadata'], [summary, statsHeight, 'stats']]) {
     near(box.height, height, `${name}: ${label} height`);
     near(box.width, 354, `${name}: ${label} width`);
     near(box.x, nav.x, `${name}: ${label} starts at track edge`);
-    near(box.radius, 16, `${name}: ${label} radius`);
-    color(box.stroke, spec.stroke, `${name}: ${label} stroke`);
-    color(box.fill, spec.control, `${name}: ${label} fill`, label === 'header' ? 0.78 : 1);
+    near(box.radius, 16, name + ': card radius');
+    color(box.stroke, spec.stroke, name + ': card stroke');
+    color(box.fill, spec.control, name + ': card fill', label === 'header' ? 0.78 : 1);
   }
   for (const [a, b] of [[nav, title], [title, meta], [meta, summary]]) {
     near(b.y - bottom(a), 10, `${name}: gap between sections`);
   }
   await header.getByText('File properties', { exact: true }).waitFor();
   await header.getByText('Current file', { exact: true }).waitFor();
+}
+
+async function verifyLayout({ sheet, track, propertiesTab, indexTab, metadata, stats }, spec, name) {
+  const compact = spec.width === 390;
+  const [shell, nav, left, last, close, meta, summary] = await Promise.all([
+    sheet, track, indexTab, propertiesTab, sheet.getByTestId('rton-close-index'), metadata, stats,
+  ].map(measure));
+  const expected = compact ? [0, 287, 390, 550] : [1062, 212, 356, 682];
+  for (const [i, part] of ['x', 'y', 'width', 'height'].entries()) {
+    near(shell[part], expected[i], `${name}: panel ${part}`, 1.5);
+  }
+  near(shell.radius, compact ? 28 : 22, name + ': panel shape');
+  color(shell.fill, compact ? [255, 255, 255] : [26, 27, 29], name + ': solid surface');
+  near(nav.x - shell.x, compact ? 15 : 14, name + ': tab inset');
+  near(nav.y - shell.y, compact ? 30 : 14, name + ': tabs below top edge or grabber');
+  near(nav.height, 40, name + ': tab track height');
+  assert.equal(nav.border, 0);
+  near(left.x, nav.x, name + ': first tab starts the track');
+  near(left.y - nav.y, 2, name + ': vertical tab inset');
+  near(right(nav), right(last), name + ': properties ends the track');
+  near(last.x - right(left), 2, name + ': tab gap');
+  near(left.width, last.width, name + ': equal tabs');
+  near(close.x - right(nav), 8, name + ': close has a dedicated target');
+  near(close.width, 36, name + ': close button diameter');
+  near(meta.x, nav.x, name + ': metadata aligns with tabs');
+  near(meta.y - bottom(nav), 12, name + ': filename immediately follows the tabs');
+  near(right(meta), right(close), name + ': aligned end edges');
+  near(meta.height, 120, name + ': metadata height');
+  near(meta.radius, 18, name + ': metadata shape');
+  color(meta.fill, spec.control, name + ': tonal metadata');
+  assert.equal(meta.border, 0);
+  near(summary.x, meta.x, name + ': stats align with metadata');
+  near(summary.width, meta.width, name + ': stats span the available width');
+  near(summary.y - bottom(meta), 16, name + ': stats section gap');
+  const kinds = sheet.getByTestId('rton-inspector-value-kind');
+  const distribution = await kinds.evaluateAll(rows => rows.map(row => row.textContent));
+  assert.deepEqual(distribution.map(s => clean(s).replace(/\s+/g, '')),
+    ['Strings5', 'Numbers3', 'Booleans1'], name + ': value types counted across folded rows');
+  assert.ok(bottom(await measure(kinds.last())) <= bottom(shell) - 12, name + ': all three types fit');
+}
+
+async function verifyGeometry(ui, spec, name, legacy) {
+  const { metadata, stats, cells, values, counts, propertiesTab, indexTab } = ui;
+  await (legacy ? verifyLegacyLayout : verifyLayout)(ui, spec, name);
+  await checkTabPaint(propertiesTab, indexTab, name, legacy, spec);
+  const [meta, summary] = await Promise.all([metadata, stats].map(measure));
   const [file, input, output] = await Promise.all(values.map(locator => locator.textContent().then(clean)));
   assert.equal(file, filename, `${name}: file name`);
   assert.equal(input, 'Text', `${name}: file input kind`);
   assert.equal(output, '257 B · JSON', `${name}: output size and format`);
   const valueBoxes = await Promise.all(values.map(measure));
   valueBoxes.forEach((value, index) => {
-    near(right(meta) - value.glyph.right, 13, `${name}: metadata value ${index + 1} right aligned`, 2);
-    near(value.y - valueBoxes[0].y, index * 27.5, `${name}: metadata row pitch`);
+    if (!legacy && index === 0) {
+      near(value.x - meta.x, 60, name + ': file name follows its glyph');
+      near(value.glyph.size, 15, name + ': file name hierarchy');
+      return;
+    }
+    near(right(meta) - value.glyph.right, legacy ? 13 : 14, `${name}: metadata value ${index + 1} right aligned`, 2);
+    near(value.y - valueBoxes[0].y, legacy ? index * 27.5 : 36 + (index - 1) * 28, `${name}: metadata row pitch`);
     near(value.glyph.size, 13, `${name}: metadata value size`);
   });
 
@@ -153,24 +203,24 @@ async function verifyGeometry(ui, spec, name) {
   assert.deepEqual(statText, ['13', '2', '2', '3'], `${name}: node, object, array and depth counts`);
   const [first, second, third, fourth] = await Promise.all((await cells.all()).map(measure));
   for (const [index, tile] of [first, second, third, fourth].entries()) {
-    near(tile.width, 160.5, `${name}: tile ${index + 1} width`);
-    near(tile.height, 66, `${name}: tile ${index + 1} height`);
-    near(tile.radius, 10, `${name}: tile ${index + 1} radius`);
-    color(tile.fill, spec.stat, `${name}: tile ${index + 1} fill`);
-    color(tile.stroke, spec.stroke, `${name}: tile ${index + 1} stroke`);
+    near(tile.width, legacy ? 160.5 : (summary.width - 6) / 2, `${name}: tile ${index + 1} width`);
+    near(tile.height, legacy ? 66 : index < 2 ? 64 : 76, `${name}: tile ${index + 1} height`);
+    near(tile.radius, legacy ? 10 : 16, `${name}: tile ${index + 1} radius`);
+    const tonal = spec.theme === 'dark' ? [32, 66, 64] : [224, 247, 245];
+    color(tile.fill, legacy ? spec.stat : index < 2 ? tonal : spec.control, name + ': tile fill');
+    if (legacy) color(tile.stroke, spec.stroke, name + ': tile stroke');
+    else assert.equal(tile.border, 0);
   }
-  near(first.x - summary.x, 13, `${name}: stat grid side inset`);
-  near(first.y - summary.y, 37, `${name}: stat heading plus upper inset`);
+  near(first.x - summary.x, legacy ? 13 : 0, name + ': grid side inset');
+  near(first.y - summary.y, legacy ? 37 : 32, name + ': stats heading');
   near(second.y, first.y, `${name}: first pair shares a row`);
   near(fourth.y, third.y, `${name}: second pair shares a row`);
-  near(second.x - right(first), 7, `${name}: stat column gap`);
-  near(third.y - bottom(first), 7, `${name}: stat row gap`);
+  near(second.x - right(first), legacy ? 7 : 6, `${name}: stat column gap`);
+  near(third.y - bottom(first), legacy ? 7 : 6, `${name}: stat row gap`);
   near(third.x, first.x, `${name}: first stat column aligns`);
   near(fourth.x, second.x, `${name}: second stat column aligns`);
-  near(bottom(summary) - bottom(fourth), 13, `${name}: stat grid bottom inset`);
-  for (const item of await Promise.all(counts.map(measure))) near(item.glyph.size, 20, `${name}: large stat numerals`);
-  if (screenshotDir) console.log(`${name} ${JSON.stringify({ panel: spec.panel, header: title.height,
-    meta: meta.height, stats: summary.height, cell: first.height, track: nav.height })}`);
+  near(bottom(summary) - bottom(fourth), legacy ? 13 : 0, `${name}: stat grid bottom inset`);
+  for (const item of await Promise.all(counts.map(measure))) near(item.glyph.size, legacy ? 20 : 21, `${name}: large stat numerals`);
 }
 
 async function run(engine, { url: rawUrl, legacy }, spec) {
@@ -202,16 +252,17 @@ async function run(engine, { url: rawUrl, legacy }, spec) {
     await openLoadedFixture(page, legacy, 'rton', fixture);
 
     const tool = legacy ? page.locator('.tk-tool-slot--active') : id('rton-workspace');
-    const handle = legacy ? tool.locator('.ui-tool-drawer-handle') : tool.getByTestId('tool-drawer-handle');
-    const drawer = legacy ? tool.locator('.ui-tool-drawer-panel:visible') : id('tool-drawer-panel').filter({ visible: true });
-    const sheet = legacy ? page.locator('#rton-inspector-sheet').locator('..') : id('rton-inspector-sheet');
+    const handle = tool.locator('.ui-tool-drawer-handle');
+    const drawer = tool.locator('.ui-tool-drawer-panel:visible');
+    const docked = !legacy && spec.width === 1440;
+    const sheet = legacy ? page.locator('#rton-inspector-sheet').locator('..') : id(docked ? 'rton-inspector-dock' : 'rton-inspector-sheet');
     const backdrop = legacy ? sheet.locator('..').locator('.ui-context-sheet-backdrop') : id('rton-inspector-backdrop');
     const props = legacy ? sheet.locator('.rton-inspector-summary') : sheet.getByTestId('rton-inspector-properties');
     const index = legacy ? sheet.locator('.rton-index-panel') : sheet.getByTestId('rton-index-panel');
     const track = legacy ? sheet.locator('.rton-inspector-tabs') : sheet.getByTestId('rton-inspector-tabs');
-    const propertiesTab = track.getByRole('tab', { name: 'File properties', exact: true });
-    const indexTab = track.getByRole('tab', { name: 'Inspector', exact: true });
-    const header = legacy ? props.locator('.panel-header') : props.getByTestId('rton-inspector-properties-header');
+    const propertiesTab = track.getByRole('tab', { name: legacy ? 'File properties' : 'Properties', exact: true });
+    const indexTab = track.getByRole('tab', { name: legacy ? 'Inspector' : 'Outline', exact: true });
+    const header = legacy ? props.locator('.panel-header') : null;
     const metadata = legacy ? props.locator('.file-summary-meta-section') : props.getByTestId('rton-inspector-properties-metadata');
     const stats = legacy ? props.locator('.file-summary-stats-section') : props.getByTestId('rton-inspector-properties-stats');
     const cells = legacy ? stats.locator('.stat-cell') : stats.getByTestId('rton-inspector-stat-cell');
@@ -220,14 +271,15 @@ async function run(engine, { url: rawUrl, legacy }, spec) {
     const counts = statKeys.map((key, i) => legacy ? cells.nth(i).locator('strong')
       : stats.getByTestId(`rton-inspector-stat-${key}`));
     const open = async () => {
-      if (!await drawer.isVisible()) await handle.click();
+      if (legacy && !await drawer.isVisible()) await handle.click();
       const trigger = legacy ? drawer.getByRole('button', { name: 'Inspector sections', exact: true })
-        : drawer.getByTestId('rton-inspector');
-      await trigger.click();
+        : id('rton-toggle-outline');
+      if (!docked || !await sheet.isVisible()) await trigger.click();
       await sheet.waitFor();
+      if (!legacy && await index.isVisible()) await propertiesTab.click();
       await props.waitFor();
-      assert.equal(await propertiesTab.getAttribute('aria-selected'), 'true', `${name}: File properties opens by default`);
-      assert.notEqual(await indexTab.getAttribute('aria-selected'), 'true', `${name}: Inspector opens inactive`);
+      assert.equal(await propertiesTab.getAttribute('aria-selected'), 'true', `${name}: Properties is active`);
+      assert.notEqual(await indexTab.getAttribute('aria-selected'), 'true', `${name}: Outline is inactive`);
     };
     await open();
     await counts[3].waitFor();
@@ -235,11 +287,20 @@ async function run(engine, { url: rawUrl, legacy }, spec) {
     await page.mouse.move(4, 4);
     await settle(page);
     try {
-      await verifyGeometry({ sheet, track, propertiesTab, indexTab, header, metadata, stats, cells, values, counts }, spec, name);
-      await checkFocusRing(propertiesTab, name, engine.name() === 'chromium');
-      const scrim = await measure(backdrop);
-      near(scrim.radius, 16, `${name}: backdrop corner radius`);
-      color(scrim.fill, [12, 26, 23], `${name}: backdrop fill`, 0.22);
+      await verifyGeometry({ sheet, track, propertiesTab, indexTab, header, metadata, stats, cells, values, counts }, spec, name, legacy);
+      await checkFocusRing(propertiesTab, name, legacy && engine.name() === 'chromium');
+      if (docked) {
+        assert.equal(await backdrop.count(), 0, 'a dock never blocks the editor');
+      } else {
+        const scrim = await measure(backdrop);
+        near(scrim.radius, 16, `${name}: backdrop corner radius`);
+        if (legacy) {
+          color(scrim.fill, [12, 26, 23], `${name}: backdrop fill`, 0.22);
+        } else {
+          color(scrim.fill, [0, 0, 0], `${name}: neutral scrim`, 0.32);
+          assert.equal(scrim.backdropFilter, 'none', `${name}: no blur behind the inspector`);
+        }
+      }
     } finally {
       if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `rton-properties-${name}.png`), animations: 'disabled' });
     }
@@ -251,34 +312,38 @@ async function run(engine, { url: rawUrl, legacy }, spec) {
     await index.getByText('className', { exact: true }).first().waitFor();
     await page.mouse.move(4, 4);
     await settle(page);
-    await checkTabPaint(indexTab, propertiesTab, name);
-    await checkFocusRing(indexTab, name, engine.name() === 'chromium');
+    await checkTabPaint(indexTab, propertiesTab, name, legacy, spec);
+    await checkFocusRing(indexTab, name, legacy && engine.name() === 'chromium');
     await propertiesTab.click();
     await props.waitFor();
     await index.waitFor({ state: 'hidden' });
     assert.equal(await propertiesTab.getAttribute('aria-selected'), 'true', `${name}: returning restores File properties`);
     assert.equal(clean(await values[0].textContent()), filename, `${name}: switching sections preserves current file`);
-    await page.keyboard.press('Escape');
-    await sheet.waitFor({ state: 'hidden' });
-    await open();
-    await backdrop.click({ position: { x: 10, y: 26 } });
-    await sheet.waitFor({ state: 'hidden' });
-
+    if (docked) {
+      await id('rton-toggle-outline').click();
+      await sheet.waitFor({ state: 'hidden' });
+    } else {
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'hidden' });
+      await open();
+      await backdrop.click({ position: { x: 10, y: 26 } });
+      await sheet.waitFor({ state: 'hidden' });
+    }
     if (!legacy) {
       await open();
-      await propertiesTab.press('ArrowRight');
+      await propertiesTab.press('ArrowLeft');
       await index.waitFor();
-      await indexTab.press('ArrowLeft');
+      await indexTab.press('ArrowRight');
       await props.waitFor();
       await settle(page);
-      await checkFocusRing(propertiesTab, name, true);
+      await checkFocusRing(propertiesTab, name, true, spec.theme === 'dark' ? [108, 248, 230] : [0, 117, 104]);
       const close = sheet.getByTestId('rton-close-index')
-        .and(sheet.getByRole('button', { name: 'Close menu', exact: true }));
+        .and(sheet.getByRole('button', { name: 'Close inspector', exact: true }));
       await close.press('Enter');
       await sheet.waitFor({ state: 'hidden' });
     }
     assert.deepEqual(errors, [], `${name}: no browser errors`);
-    console.log(`${name}: properties shell, metadata, stats and tab interactions match the reference`);
+    console.log(`${name}: properties layout, metadata, statistics and keyboard controls passed`);
   } catch (error) {
     throw new Error(`${name}: ${error.message}`, { cause: error });
   } finally {

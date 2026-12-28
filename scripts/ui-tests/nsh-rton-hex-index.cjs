@@ -5,6 +5,7 @@ const { mkdir, readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
 const { hexAddress, hexByteSelector, hexCellsSelector } = require('./rton-hex-selectors.cjs');
+const { closeRtonFiles } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
@@ -92,8 +93,8 @@ async function checkRecycledCells(page, grid, status) {
 }
 
 async function expectHexStatus(status, offset, byte) {
-  await status.getByTestId('rton-hex-summary-offset').filter({ hasText: `Offset ${hexAddress(offset)}` }).waitFor();
-  await status.getByTestId('rton-hex-summary-value').filter({ hasText: `Value 0x${byte}` }).waitFor();
+  await status.getByTestId('rton-hex-summary-offset').filter({ hasText: `0x${hexAddress(offset)}` }).waitFor();
+  await status.getByTestId('rton-hex-summary-value').filter({ hasText: `0x${byte}` }).waitFor();
 }
 
 async function run(engine) {
@@ -125,11 +126,6 @@ async function run(engine) {
     const selector = hexByteSelector(offset);
     const byte = grid.locator(selector);
     const status = id('rton-hex-status');
-    const toolbar = id('tool-drawer-panel').filter({ visible: true });
-    const openToolbar = async () => {
-      if (!await toolbar.isVisible()) await app.getByTestId('tool-drawer-handle').click();
-      await toolbar.waitFor();
-    };
 
     await page.goto(url);
     await id('lawnforge-nav-toggle').click();
@@ -139,18 +135,16 @@ async function run(engine) {
     await (await chooser).setFiles({ name: 'raw-offset.rton', mimeType: 'application/octet-stream', buffer: binary });
     await id('rton-files').getByRole('button', { name: 'raw-offset.rton', exact: true }).click();
     await grid.waitFor();
-    await page.keyboard.press('Escape');
-    await id('rton-file-sheet').waitFor({ state: 'hidden' });
+    await closeRtonFiles(page);
     await grid.locator(hexByteSelector(0)).waitFor();
     const original = await grid.elementHandle();
     assert.equal(await byte.count(), 0, 'the target starts outside the virtualized viewport');
     await checkRecycledCells(page, grid, status);
 
-    await openToolbar();
-    await toolbar.getByTestId('rton-inspector').click();
+    await id('rton-toggle-outline').click();
     await sheet.getByTestId('rton-inspector-index-tab').click();
-    await panel.getByRole('textbox', { name: 'Search', exact: true, disabled: false }).waitFor();
-    await panel.getByRole('textbox', { name: 'Search', exact: true }).fill(token);
+    await panel.getByRole('textbox', { name: 'Search keys, paths or values', exact: true, disabled: false }).waitFor();
+    await panel.getByRole('textbox', { name: 'Search keys, paths or values', exact: true }).fill(token);
     const target = panel.getByRole('button', { name: '$.duplicate.leaf', exact: true });
     await target.getByText(token, { exact: false }).waitFor();
     await target.click();
@@ -201,9 +195,8 @@ async function run(engine) {
     await page.keyboard.press('ArrowLeft');
     await page.keyboard.type('80');
     await byte.getByText('80', { exact: true }).waitFor();
-    await openToolbar();
     const pending = page.waitForEvent('download');
-    await toolbar.getByTestId('rton-save').click();
+    await id('rton-quick-save').click();
     const download = await pending;
     assert.equal(download.suggestedFilename(), 'raw-offset.rton');
     const expected = Buffer.from(binary);

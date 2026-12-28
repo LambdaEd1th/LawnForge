@@ -67,6 +67,26 @@ pub(super) struct Workspace {
     next: Signal<u64>,
 }
 
+impl crate::session::Session for Workspace {
+    fn count(&self) -> usize {
+        self.tabs.with(Vec::len)
+    }
+    fn documents(&self) -> Vec<crate::session::Document> {
+        let workspace = *self;
+        self.tabs.with(|tabs| {
+            crate::session::ordered(tabs, self.active.get().map(|tab| tab.id), move |tab| {
+                let tab = *tab;
+                crate::session::Document::new(
+                    tab.id,
+                    tab.document.with(|doc| doc.name.clone()),
+                    false,
+                    move || workspace.activate(tab),
+                )
+            })
+        })
+    }
+}
+
 impl Workspace {
     pub fn new() -> Self {
         let tabs = signal(Vec::<Tab>::new());

@@ -85,13 +85,8 @@ pub(super) fn stage_camera(
     scale_factor: f32,
 ) -> Matrix {
     let bounds = scene.stage_bounds().unwrap_or_default();
-    let padding = 36.0 * scale_factor;
-    let available_width = (width as f32 - padding * 2.0).max(1.0);
-    let available_height = (height as f32 - padding * 2.0).max(1.0);
-    let fit = (available_width / bounds.width.max(1.0))
-        .min(available_height / bounds.height.max(1.0))
-        .max(0.0001);
-    let scale = fit * scene.zoom;
+    let size = [width as f32, height as f32].map(|side| side / scale_factor);
+    let scale = StageScene::fit_scale(bounds, size) * scale_factor * scene.zoom;
     [
         scale,
         0.0,
@@ -220,11 +215,13 @@ mod tests {
             ..StageScene::default()
         };
 
-        let css_camera = stage_camera(&scene, 640, 360, 1.0);
-        let hidpi_camera = stage_camera(&scene, 1280, 720, 2.0);
-
-        for (css, hidpi) in css_camera.into_iter().zip(hidpi_camera) {
-            assert!((hidpi - css * 2.0).abs() < 0.001);
+        for (height, available) in [(360, 288.0), (110, 72.0), (64, 48.0)] {
+            let css_camera = stage_camera(&scene, 640, height, 1.0);
+            let hidpi_camera = stage_camera(&scene, 1280, 2 * height, 2.0);
+            assert!((css_camera[0] * 90.0 / scene.zoom - available).abs() < 0.001);
+            for (css, hidpi) in css_camera.into_iter().zip(hidpi_camera) {
+                assert!((hidpi - css * 2.0).abs() < 0.001);
+            }
         }
     }
 }

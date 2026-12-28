@@ -1,3 +1,7 @@
+use crate::{
+    navigation::AppRoute,
+    ui::{sections::Sections, studio},
+};
 use compiled_text_tool::model::{SourceKind, compiled_output_name};
 use compiled_text_worker::HeaderVariant;
 use nsh_base::{editor, input};
@@ -6,8 +10,9 @@ use nsh_core::{LiveRegion, element::AutoFill, keymap::Keystroke, prelude::*};
 use crate::{
     compiled_workspace::{Confirmation, TextTab, Workspace},
     file_io::with_drop,
+    ui::dialog,
     ui::editor::editor_styles,
-    ui::workspace::{self as ui, ARCHIVE, FILE, SETTINGS},
+    ui::workspace::{self as ui, FILE, SETTINGS},
     ui::{Palette, button, card, icon, label},
 };
 
@@ -18,8 +23,6 @@ const PIPE: &str = "M3 7h4c5 0 5 10 10 10h4M3 17h4c5 0 5-10 10-10h4m-3-3 3 3-3 3
 const EXPORT_TEXT: &str = "M5 4h14v16H5zM8 8h8M8 12h8M8 16h5";
 const EXPORT_BINARY: &str = "M12 3v12M7 10l5 5 5-5M5 20h14";
 const LOCK: &str = "M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z";
-const WORKSPACE_RADIUS: f32 = 24.0;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layout {
     Desktop,
@@ -44,14 +47,6 @@ impl Layout {
     fn compact(self) -> bool {
         matches!(self, Self::Compact | Self::Phone)
     }
-
-    fn metric_columns(self) -> u16 {
-        match self {
-            Self::Desktop | Self::SplitBelow => 4,
-            Self::Compact => 2,
-            Self::Phone => 1,
-        }
-    }
 }
 
 pub(super) fn page(
@@ -60,6 +55,7 @@ pub(super) fn page(
     viewport: Memo<f32>,
     viewport_height: Memo<f32>,
 ) -> View {
+    let sections = Sections::new();
     let layout = computed(move || Layout::at(viewport.get()));
     let panel = ui::workspace_card(
         Palette::current(),
@@ -68,10 +64,9 @@ pub(super) fn page(
     )
     .test_id("compiled-document-card")
     .relative()
-    .rounded(px(WORKSPACE_RADIUS))
-    .bg(move || rgb(Palette::current().card))
-    .border_color(move || rgb(Palette::current().border))
-    .style_with(|style| style.shadow(ui::document_shadow(Palette::current().dark)))
+    .rounded(px(0.0))
+    .border(px(0.0))
+    .bg(|| rgb(Palette::current().background))
     .child(when(
         move || state.active.get().is_none(),
         move || dynamic(move || empty(state, Palette::current())),
@@ -92,24 +87,28 @@ pub(super) fn page(
                         style.hidden()
                     }
                 })
-                .child(document(state, tab, layout, viewport, viewport_height))
+                .child(document(sections, state, tab, layout, viewport_height))
         },
     ))
     .child(dynamic(move || {
-        ui::status(state.io, Palette::current())
+        view()
             .test_id("compiled-status")
-            .absolute()
-            .left(px(18.0))
-            .right(px(18.0))
-            .bottom(px(16.0))
-            .z_index(6)
-            .pointer_events(PointerEvents::None)
+            .flex_shrink_0()
+            .child(ui::board_status(
+                state.io,
+                Palette::current(),
+                "compiled-message",
+            ))
     }))
     .child(when(
         move || shown.get() && state.io.busy.get(),
         || dynamic(|| busy_overlay(Palette::current())),
     ));
-    let page = ui::drawerless_frame()
+    let page = ui::frame()
+        .style_when(
+            move || state.active.get().is_none(),
+            crate::ui::launch::frame,
+        )
         .style_with(move |style| {
             if shown.get() {
                 style.flex().flex_col()
@@ -139,7 +138,12 @@ pub(super) fn page(
         })
         .child(when(
             move || !state.tabs.with(|tabs| tabs.is_empty()),
-            move || dynamic(move || tabs(state, Palette::current(), viewport.get())),
+            move || {
+                dynamic(move || {
+                    tabs(state, Palette::current(), viewport.get())
+                        .child(sections.text(Palette::current()))
+                })
+            },
         ))
         .child(panel)
         .child(dynamic(move || {
@@ -164,34 +168,35 @@ fn busy_overlay(palette: Palette) -> View {
         .absolute()
         .inset_0()
         .z_index(8)
-        .rounded(px(WORKSPACE_RADIUS))
-        .bg(rgb(palette.tool_surface()).alpha(0.68))
-        .backdrop_blur(px(7.0))
-        .flex_row()
+        .rounded(px(24.0))
+        .bg(dialog::scrim())
         .items_center()
         .justify_center()
-        .gap(px(10.0))
         .child(
-            view()
-                .test_id("compiled-busy-spinner")
-                .accessibility_elements_hidden(true)
-                .size(px(15.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .border_2()
-                .border_color(rgb(palette.border))
-                .border_t_color(rgb(palette.accent))
-                .animation(KeyframeAnimation::new(Keyframes::Spin).duration(800.0)),
-        )
-        .child(
-            label("正在后台处理 Compiled Text…", 11.0, 800, palette.ink)
-                .test_id("compiled-busy-label"),
+            ui::busy_badge(palette)
+                .child(
+                    view()
+                        .test_id("compiled-busy-spinner")
+                        .accessibility_elements_hidden(true)
+                        .size(px(15.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .border_2()
+                        .border_color(rgb(palette.border))
+                        .border_t_color(rgb(palette.accent))
+                        .animation(KeyframeAnimation::new(Keyframes::Spin).duration(800.0)),
+                )
+                .child(
+                    label("正在后台处理 Compiled Text…", 13.0, 600, palette.ink)
+                        .test_id("compiled-busy-label"),
+                ),
         )
 }
 
 fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
-    ui::tab_row(palette, |row| {
-        row.child(each(
+    ui::tab_row(
+        palette,
+        each(
             state.tabs,
             |tab| tab.id,
             move |tab, _| {
@@ -209,468 +214,263 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                     )
                 })
             },
-        ))
-        .child(
-            button("新建文本", move || state.blank())
-                .test_id("compiled-blank-tab")
-                .w(px(34.0))
-                .h(px(32.0))
-                .flex_shrink_0()
-                .focusable(true)
-                .rounded_t(px(10.0))
-                .hover(move |style| style.bg(rgb(palette.accent_soft)))
-                .focus_visible(move |style| {
-                    style
-                        .inset_ring(px(2.0))
-                        .inset_ring_color(rgb(palette.accent))
-                })
-                .disabled(move || state.io.busy.get())
-                .disabled_style(|style| style.opacity(0.38))
-                .child(icon(NEW, palette.muted, 14.0)),
-        )
-        .child(
-            ui::add_tab(palette, move || state.choose())
-                .test_id("compiled-open-tab")
-                .ml(px(3.0))
-                .disabled(move || state.io.busy.get()),
-        )
-    })
-}
-
-fn empty(state: Workspace, palette: Palette) -> View {
-    const EMPTY_TEXT: &str = "M5 4h14v16H5zM8 8h8M8 12h8M8 16h5";
-    const EMPTY_KEY: &str = "M14 9a5 5 0 1 1-1 6l-4 4H6v-3H3v-3l4-4a5 5 0 0 1 7 0z";
-    const EMPTY_FILE: &str = "M6 3h8l4 4v14H6zM14 3v5h5M9 13h6M9 17h6";
-    const EMPTY_OPEN: &str = "M3 7h6l2 2h10v10H3zM3 7V5h7l2 2";
-    const EMPTY_NEW: &str = "M6 3h8l4 4v14H6zM14 3v5h5M12 11v7M8.5 14.5h7";
-
-    // These are viewport rules, not the narrower width of the sidebar's slot.
-    let small = move || window().width.0 <= 480.0;
-    let title_size = move || (window().width.0 * 0.03).clamp(20.0, 28.0);
-    let surface = if palette.dark {
-        palette.surface
-    } else {
-        palette.card
-    };
-    let badge = |id: &str, glyph: &str, codec: bool| {
-        let color = if codec {
-            palette.accent_text
-        } else {
-            palette.muted
-        };
-        // The key border mixes the legacy accent into the neutral border at 45%.
-        let border = match (codec, palette.dark) {
-            (true, true) => 0x317771,
-            (true, false) => 0x91d6d0,
-            _ => palette.border,
-        };
-        view()
-            .test_id(id)
-            .flex_shrink_0()
-            .size(move || px(if small() { 44.0 } else { 54.0 }))
-            .rounded(move || px(if small() { 14.0 } else { 18.0 }))
-            .border_1()
-            .border_color(rgb(border))
-            .bg(rgb(if codec { palette.accent_soft } else { surface }))
-            .items_center()
-            .justify_center()
-            .child(crate::ui::icon(glyph, color, 24.0))
-    };
-    let arrow = || label("→", 16.0, 400, palette.faint).line_height(px(18.0));
-
-    fn action(
-        palette: Palette,
-        surface: u32,
-        title: &'static str,
-        glyph: &str,
-        primary: bool,
-        press: impl Fn() + 'static,
-    ) -> View {
-        let ink = if primary { 0xffffff } else { palette.ink };
-        crate::ui::button(title, press)
-            .focusable(true)
-            .flex_shrink_0()
-            .min_h(px(38.0))
-            .px(px(17.0))
-            .gap(px(8.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(if primary {
-                rgba(0)
-            } else {
-                rgb(palette.border)
-            })
-            .bg(rgb(if primary { palette.accent } else { surface }))
-            .when(primary, move |button| {
-                button.shadow([BoxShadow {
-                    offset_y: px(10.0),
-                    blur: px(24.0),
-                    color: rgb(palette.accent).alpha(0.24).into(),
-                    ..Default::default()
-                }])
-            })
-            .disabled_style(|style| style.opacity(0.4).cursor(Cursor::Default))
-            .child(crate::ui::icon(glyph, ink, 17.0))
-            .child(label(title, 11.0, 800, ink).line_height(px(15.0)))
-    }
-
-    view()
-        .test_id("compiled-empty")
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .p(move || px(if small() { 20.0 } else { 34.0 }))
-        .items_center()
-        .justify_center()
-        .child(
-            view()
-                .test_id("compiled-empty-visual")
-                .accessible(false)
-                .flex_row()
-                .items_center()
-                .gap(move || px(if small() { 7.0 } else { 14.0 }))
-                .mb(px(22.0))
-                .child(badge("compiled-empty-text", EMPTY_TEXT, false))
-                .child(arrow())
-                .child(badge("compiled-empty-codec", EMPTY_KEY, true))
-                .child(arrow())
-                .child(badge("compiled-empty-file", EMPTY_FILE, false)),
-        )
-        .child(
-            label("COMPILED TEXT WORKSPACE", 9.0, 850, palette.accent_text)
-                .test_id("compiled-empty-eyebrow")
-                .letter_spacing(px(1.44))
-                .line_height(px(11.0))
-                .text_center(),
-        )
-        .child(
-            label("编辑、编码或解码 Compiled Text", 20.0, 600, palette.ink)
-                .test_id("compiled-empty-heading")
-                .role(AccessibilityRole::Header)
-                .accessibility_level(2)
-                .text_size(move || px(title_size()))
-                .line_height(move || px((title_size() * 1.4).round()))
-                .mt(px(9.0))
-                .mb(px(8.0))
-                .text_center(),
-        )
-        .child(
-            label(
-                "本地完成 SMF/zlib、Rijndael-192-CBC 与 Base64 流程；每个文件保留独立 Seed 和编码参数。",
-                12.0,
-                400,
-                palette.muted,
-            )
-            .test_id("compiled-empty-caption")
-            .max_w(px(610.0))
-            .line_height(px(21.0))
-            .text_center(),
-        )
-        .child(
-            view()
-                .test_id("compiled-empty-actions")
-                .flex_row()
-                .flex_wrap()
-                .justify_center()
-                .max_w(percentage(1.0))
-                .gap(px(9.0))
-                .mt(px(24.0))
-                .child(
-                    action(palette, surface, "打开文件", EMPTY_OPEN, true, move || state.choose())
-                        .test_id("compiled-open")
-                        .disabled(move || state.io.busy.get()),
-                )
-                .child(
-                    action(palette, surface, "新建文本", EMPTY_NEW, false, move || state.blank())
-                        .test_id("compiled-blank")
-                        .disabled(move || state.io.busy.get()),
-                ),
-        )
-        .child(
-            label(
-                "支持多文件标签、拖拽打开、32/64-bit SMF 头和 0–9 级 zlib 压缩",
-                9.0,
-                400,
-                palette.faint,
-            )
-            .test_id("compiled-empty-footnote")
-            .line_height(px(13.0))
-            .mt(px(14.0))
-            .text_center(),
-        )
-}
-
-fn document(
-    state: Workspace,
-    tab: TextTab,
-    layout: Memo<Layout>,
-    viewport: Memo<f32>,
-    viewport_height: Memo<f32>,
-) -> View {
-    view().flex_1().min_h(px(0.0)).min_w(px(0.0)).child(
-        scroll().flex_1().min_h(px(0.0)).child(
-            view()
-                .min_w(px(0.0))
-                .p(move || px(if layout.get().compact() { 13.0 } else { 19.0 }))
-                .child(dynamic(move || {
-                    doc_heading(state, tab, Palette::current(), layout, viewport)
-                }))
-                .child(dynamic(move || metrics(tab, Palette::current(), layout)))
-                .child(
-                    view()
-                        .test_id("compiled-document-grid")
-                        .grid()
-                        .grid_template_columns(move || {
-                            SharedString::from(if layout.get() == Layout::Desktop {
-                                "minmax(0px, 1.6fr) minmax(270px, 0.72fr)"
-                            } else {
-                                "minmax(0px, 1fr)"
-                            })
-                        })
-                        .gap(px(11.0))
-                        .mt(px(11.0))
-                        .min_w(px(0.0))
-                        // In wide layouts the old main tracks fill the frame.
-                        // On stacked layouts size by content: the old CSS's
-                        // zero-min editor row could crop nearly all the text.
-                        .min_h(move || {
-                            px(if layout.get() == Layout::Desktop {
-                                (viewport_height.get() - 354.0).max(460.0)
-                            } else {
-                                0.0
-                            })
-                        })
-                        .child(editor_card(state, tab))
-                        .child(
-                            view()
-                                .test_id("compiled-side")
-                                .grid()
-                                .grid_cols(move || {
-                                    if layout.get() == Layout::SplitBelow {
-                                        2u16
-                                    } else {
-                                        1u16
-                                    }
-                                })
-                                .min_w(px(0.0))
-                                .gap(px(11.0))
-                                .self_start()
-                                .child(dynamic(move || encoding(state, tab, Palette::current())))
-                                .child(dynamic(move || pipeline(tab, Palette::current()))),
-                        ),
-                ),
         ),
+        view()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(1.0))
+            .child(
+                button("新建文本", move || state.blank())
+                    .test_id("compiled-blank-tab")
+                    .w(px(34.0))
+                    .h(px(32.0))
+                    .flex_shrink_0()
+                    .focusable(true)
+                    .rounded_t(px(10.0))
+                    .hover(move |style| style.bg(rgb(palette.accent_soft)))
+                    .focus_visible(move |style| {
+                        style
+                            .inset_ring(px(2.0))
+                            .inset_ring_color(rgb(palette.accent))
+                    })
+                    .disabled(move || state.io.busy.get())
+                    .disabled_style(|style| style.opacity(0.38))
+                    .child(icon(NEW, palette.muted, 14.0)),
+            )
+            .child(
+                ui::add_tab(palette, move || state.choose())
+                    .test_id("compiled-open-tab")
+                    .ml(px(3.0))
+                    .disabled(move || state.io.busy.get()),
+            ),
     )
 }
 
-fn doc_heading(
+fn empty(state: Workspace, palette: Palette) -> View {
+    use crate::ui::launch;
+    let busy = move || state.io.busy.get();
+    let open = launch::action(
+        palette,
+        "打开文件",
+        Some(ui::OPEN_FOLDER),
+        true,
+        move || state.choose(),
+    )
+    .disabled(busy)
+    .test_id("compiled-open");
+    let new = launch::action(palette, "新建文本", Some(NEW), false, move || {
+        state.blank()
+    })
+    .disabled(busy)
+    .test_id("compiled-blank");
+    let caption =
+        "本地完成 SMF/zlib、Rijndael-192-CBC 与 Base64 流程。每个文件保留独立 Seed 和编码参数。";
+    let note = "支持多文件标签、拖拽打开、32/64-bit SMF 头和 0–9 级 zlib 压缩";
+    launch::landing(
+        palette,
+        AppRoute::CompiledText,
+        "compiled-empty-visual",
+        view()
+            .test_id("compiled-empty")
+            .child(
+                launch::title(palette, "编辑、编码或解码 Compiled Text")
+                    .test_id("compiled-empty-heading"),
+            )
+            .child(launch::description(palette, caption).test_id("compiled-empty-caption"))
+            .child(
+                launch::actions()
+                    .test_id("compiled-empty-actions")
+                    .child(open)
+                    .child(new),
+            )
+            .child(launch::note(palette, note).test_id("compiled-empty-footnote")),
+    )
+}
+
+fn document(
+    sections: Sections,
     state: Workspace,
     tab: TextTab,
-    palette: Palette,
     layout: Memo<Layout>,
-    viewport: Memo<f32>,
+    height: Memo<f32>,
 ) -> View {
-    let header = tab.model.with(|model| {
-        let length = if tab.initial.with(Option::is_some) {
-            tab.text.with(|text| text.len())
-        } else {
-            model.source.len()
-        };
-        view()
-            .min_w(px(0.0))
-            .flex_shrink(1.0)
-            .pt(px(6.0))
-            .child(compiled_kicker(palette, "COMPILED TEXT"))
-            .child(
-                label(model.name.clone(), 18.0, 600, palette.ink)
-                    .line_height(px(21.0))
-                    .test_id("compiled-filename")
-                    .mt(px(5.0))
-                    .max_w(move || px((viewport.get() * 0.54).min(700.0)))
-                    .truncate(),
-            )
-            .child(
-                label(
-                    format!("{} · {}", model.kind.label(), ui::units(length as u64)),
-                    10.0,
-                    400,
-                    palette.muted,
-                )
-                .mt(px(2.0))
-                .line_height(px(14.0)),
-            )
-    });
+    let wide = move || layout.get() == Layout::Desktop;
+    let locked = move || tab.initial.with(Option::is_none);
+    // Keep the same editor instance (and its undo stack) for every layout.
+    // On phones the seed and decode action precede a locked document.
     view()
-        .test_id("compiled-document-header")
+        .flex_1()
+        .min_h(px(0.0))
         .min_w(px(0.0))
-        .gap(px(18.0))
-        .style_with(move |style| {
-            if layout.get().compact() {
-                style.flex_col().items_start()
-            } else {
-                style.flex_row().items_center().justify_between()
-            }
-        })
-        .child(header)
+        .gap(px(10.0))
+        .child(dynamic(move || {
+            doc_heading(state, tab, Palette::current(), layout)
+        }))
+        .child(
+            scroll().flex_1().min_h(px(0.0)).child(
+                view()
+                    .test_id("compiled-document-grid")
+                    .min_w(px(0.0))
+                    .gap(px(10.0))
+                    .style_when(move || wide() && sections.all(), |s| s.flex_row())
+                    .style_when(
+                        move || !wide() && locked() && sections.all(),
+                        |s| s.flex_col_reverse(),
+                    )
+                    .child(
+                        editor_card(state, tab)
+                            .style_when(move || sections.secondary(), |s| s.hidden())
+                            .style_when(move || wide() && sections.all(), |s| s.flex_1())
+                            .h(move || {
+                                px(if sections.primary() || wide() {
+                                    (height.get()
+                                        - if layout.get().compact() { 325.0 } else { 284.0 })
+                                    .max(375.0)
+                                } else if locked() {
+                                    235.0
+                                } else {
+                                    (height.get() * 0.55).clamp(320.0, 490.0)
+                                })
+                            }),
+                    )
+                    .child(
+                        view()
+                            .test_id("compiled-side")
+                            .min_w(px(0.0))
+                            .gap(px(10.0))
+                            .style_when(move || sections.primary(), |s| s.hidden())
+                            .style_when(
+                                move || wide() && sections.all(),
+                                |s| s.w(percentage(0.31)).min_w(px(334.0)).max_w(px(445.0)),
+                            )
+                            .style_when(
+                                move || sections.secondary() && layout.get().compact(),
+                                |s| s.w_full().max_w(px(630.0)).self_center(),
+                            )
+                            .style_when(
+                                move || {
+                                    (sections.secondary() && wide())
+                                        || layout.get() == Layout::SplitBelow
+                                },
+                                |s| s.grid().grid_cols(2),
+                            )
+                            .child(dynamic(move || encoding(state, tab, Palette::current())))
+                            .child(dynamic(move || pipeline(tab, Palette::current()))),
+                    ),
+            ),
+        )
+}
+
+fn doc_heading(state: Workspace, tab: TextTab, p: Palette, layout: Memo<Layout>) -> View {
+    let compact = move || layout.get().compact();
+    let busy = move || state.io.busy.get();
+    let locked = move || tab.initial.with(Option::is_none);
+    let encoded = move || tab.model.with(|m| m.encoded_current());
+    studio::bar(p)
+        .test_id("compiled-document-header")
+        .child(dynamic(move || {
+            tab.model.with(|m| {
+                let size = if locked() {
+                    m.source.len()
+                } else {
+                    tab.text.with(|t| t.len())
+                };
+                let status = if locked() {
+                    nsh_core::t!("studio-locked")
+                } else if m.encoded_current() {
+                    nsh_core::t!("studio-built")
+                } else {
+                    nsh_core::t!("desk-edit")
+                };
+                studio::identity(
+                    p,
+                    AppRoute::CompiledText,
+                    "compiled-filename",
+                    m.name.clone(),
+                    format!(
+                        "{}  ·  {}  ·  {status}",
+                        m.kind.label(),
+                        ui::units(size as u64)
+                    ),
+                )
+                .style_when(move || !compact(), |s| s.flex_1())
+            })
+        }))
         .child(
             view()
                 .test_id("compiled-export-actions")
+                .flex_row()
                 .gap(px(7.0))
                 .flex_shrink_0()
-                .style_with(move |style| match layout.get() {
-                    Layout::Phone => style.flex_col().w_full(),
-                    Layout::Compact => style.flex_row().w_full(),
-                    _ => style.flex_row(),
-                })
                 .child(
-                    export_button(palette, false, layout, move || state.export(tab, false))
-                        .test_id("compiled-save-text")
-                        .disabled(move || state.io.busy.get() || tab.initial.with(Option::is_none)),
+                    studio::action(p, "导出文本", EXPORT_TEXT, false, move || {
+                        state.export(tab, false)
+                    })
+                    .test_id("compiled-save-text")
+                    .disabled(move || busy() || locked())
+                    .style_when(compact, |s| s.flex_1().px(px(6.0))),
                 )
                 .child(
-                    export_button(palette, true, layout, move || state.export(tab, true))
-                        .test_id("compiled-save-encoded")
-                        .disabled(move || {
-                            state.io.busy.get() || !tab.model.with(|model| model.encoded_current())
-                        }),
+                    studio::action(p, "导出编译文件", EXPORT_BINARY, true, move || {
+                        state.export(tab, true)
+                    })
+                    .test_id("compiled-save-encoded")
+                    .disabled(move || busy() || !encoded())
+                    .style_when(compact, |s| s.flex_grow(1.25).px(px(6.0))),
                 ),
         )
 }
 
-fn compiled_kicker(palette: Palette, value: &'static str) -> Text {
-    label(value, 9.0, 850, palette.accent_text)
-        .line_height(px(11.0))
-        .letter_spacing(px(1.44))
-}
-
-fn export_button(
-    palette: Palette,
-    encoded: bool,
-    layout: Memo<Layout>,
-    activate: impl Fn() + 'static,
-) -> View {
-    let (name, glyph, width) = if encoded {
-        ("导出编译文件", EXPORT_BINARY, 110.0)
-    } else {
-        ("导出文本", EXPORT_TEXT, 90.0)
-    };
-    let ink = if encoded { 0xffffff } else { palette.ink };
-    button(name, activate)
-        .h(px(34.0))
-        .min_w(px(0.0))
-        .gap(px(7.0))
-        .px(px(12.0))
-        .rounded(px(11.0))
-        .border_1()
-        .border_color(if encoded {
-            rgba(0)
-        } else {
-            rgb(palette.border)
-        })
-        .bg(rgb(if encoded {
-            palette.accent
-        } else {
-            palette.tool_surface()
-        }))
-        .focusable(true)
-        .focus_visible(move |style| {
-            style
-                .inset_ring(px(2.0))
-                .inset_ring_color(rgb(palette.accent))
-        })
-        .disabled_style(|style| style.opacity(0.38).cursor(Cursor::Default))
-        .style_with(move |style| match layout.get() {
-            Layout::Phone => style.w_full().flex_shrink_0(),
-            Layout::Compact => style.flex_1(),
-            _ => style.w(px(width)).flex_shrink_0(),
-        })
-        .child(icon(glyph, ink, 17.0))
-        .child(label(name, 10.0, 800, ink).line_height(px(15.0)).truncate())
-}
-
-fn metrics(tab: TextTab, palette: Palette, layout: Memo<Layout>) -> View {
-    tab.model.with(|model| {
-        let kind = model.kind.label().to_string();
-        let plain = model.metadata.map_or_else(
-            || {
-                if tab.initial.with(Option::is_some) {
-                    ui::units(tab.text.with(|text| text.len()) as u64)
-                } else {
-                    "待解码".into()
-                }
-            },
-            |value| ui::units(value.decoded_size),
-        );
-        let cipher = model
-            .metadata
-            .map_or_else(|| "—".into(), |value| ui::units(value.ciphertext_size));
-        let header = model
-            .metadata
-            .map_or(model.variant, |metadata| metadata.variant)
-            .label()
-            .to_owned();
-        view()
-            .test_id("compiled-metrics")
-            .grid()
-            .grid_cols(move || layout.get().metric_columns())
-            .gap(px(9.0))
-            .mt(px(17.0))
-            .children(
-                [
-                    ("输入类型", kind),
-                    ("明文大小", plain),
-                    ("密文大小", cipher),
-                    ("SMF 头", header),
-                ]
-                .map(move |(name, value)| {
-                    let height = if value.is_ascii() || value == "—" {
-                        15.0
-                    } else {
-                        17.0
-                    };
-                    card(palette, 14.0)
-                        .test_id("compiled-metric")
-                        .bg(rgb(palette.tool_surface()).alpha(0.88))
-                        .min_w(px(0.0))
-                        .px(px(15.0))
-                        .py(px(13.0))
-                        .gap(px(5.0))
-                        .child(
-                            label(name, 8.0, 800, palette.faint)
-                                .line_height(px(11.0))
-                                .letter_spacing(px(0.8))
-                                .truncate(),
-                        )
-                        .child(
-                            label(value, 12.0, 700, palette.ink)
-                                .line_height(px(height))
-                                .truncate(),
-                        )
-                }),
-            )
-    })
-}
-
 fn editor_card(state: Workspace, tab: TextTab) -> View {
-    let palette = Palette::current();
+    let wrap = signal(true);
+    let numbers = signal(true);
     let focused = signal(false);
-    card(palette, 17.0)
+    studio::panel(Palette::current())
         .test_id("compiled-editor-card")
-        .min_w(px(0.0))
-        .p(px(17.0))
-        .bg(move || rgb(Palette::current().tool_surface()).alpha(0.92))
-        .border_color(move || rgb(Palette::current().border))
+        .bg(|| rgb(Palette::current().tool_surface()))
         .child(dynamic(move || {
-            compiled_side_heading(Palette::current(), "TEXT", "文本内容", EXPORT_TEXT)
+            let p = Palette::current();
+            studio::heading(p, EXPORT_TEXT, "文本内容")
+                .mb(px(12.0))
+                .child(view().flex_1())
+                .child(when(
+                    move || tab.initial.with(Option::is_some),
+                    move || {
+                        view()
+                            .flex_row()
+                            .gap(px(5.0))
+                            .child(
+                                studio::toggle(
+                                    p,
+                                    nsh_core::t!("studio-numbers"),
+                                    studio::LINES,
+                                    move || numbers.get(),
+                                    move || numbers.update(|v| *v = !*v),
+                                )
+                                .test_id("compiled-lines"),
+                            )
+                            .child(
+                                studio::toggle(
+                                    p,
+                                    nsh_core::t!("studio-wrap"),
+                                    studio::WRAP,
+                                    move || wrap.get(),
+                                    move || wrap.update(|v| *v = !*v),
+                                )
+                                .test_id("compiled-wrap"),
+                            )
+                    },
+                ))
         }))
         .child(dynamic(move || match tab.initial.get() {
             Some(initial) => view()
                 .flex_1()
-                .min_h(px(344.0))
+                .min_h(px(0.0))
                 .min_w(px(0.0))
                 .test_id(&format!("compiled-editor-{}", tab.id))
                 .relative()
-                .p(px(17.0))
+                .p(px(12.0))
                 .cursor(Cursor::Text)
                 .focusable(false)
                 // Draw the chrome behind the editor, outside its focus path.
@@ -683,8 +483,8 @@ fn editor_card(state: Workspace, tab: TextTab) -> View {
                         .pointer_events(PointerEvents::None)
                         .rounded(px(12.0))
                         .border_1()
-                        .border_color(|| rgb(Palette::current().faint))
-                        .bg(|| rgb(Palette::current().card))
+                        .border_color(|| rgb(Palette::current().border))
+                        .bg(|| rgb(Palette::current().tool_surface()))
                         .style_when(
                             move || focused.get(),
                             |style| {
@@ -709,15 +509,15 @@ fn editor_card(state: Workspace, tab: TextTab) -> View {
                         .default_value(initial)
                         .language("text")
                         .accessibility_label("文本内容")
-                        .soft_wrap(true)
-                        .line_numbers(false)
+                        .soft_wrap(move || wrap.get())
+                        .line_numbers(move || numbers.get())
                         .auto_indent(false)
                         .auto_close(false)
                         .folding(false)
                         .indent_guides(false)
                         .highlighting(false)
-                        .font_size(Points(11.0))
-                        .line_height(Points(18.7))
+                        .font_size(Points(14.0))
+                        .line_height(Points(23.0))
                         .read_only(move || state.io.busy.get())
                         .on_focus(move || focused.set(true))
                         .on_blur(move || focused.set(false))
@@ -732,19 +532,27 @@ fn editor_card(state: Workspace, tab: TextTab) -> View {
             move || {
                 dynamic(move || {
                     let palette = Palette::current();
-                    let (count, lines) = tab
-                        .text
-                        .with(|text| (text.chars().count(), text.lines().count().max(1)));
+                    let (count, lines) = tab.text.with(|text| {
+                        (
+                            text.chars().count(),
+                            text.as_bytes().iter().filter(|b| **b == b'\n').count() + 1,
+                        )
+                    });
                     view()
                         .flex_row()
                         .flex_wrap()
                         .items_center()
                         .gap(px(13.0))
                         .mt(px(10.0))
-                        .child(label(format!("{count} 字符"), 9.0, 400, palette.faint))
-                        .child(label(format!("{lines} 行"), 9.0, 400, palette.faint))
+                        .child(label(format!("{count} 字符"), 12.0, 490, palette.muted))
+                        .child(label(format!("{lines} 行"), 12.0, 490, palette.muted))
                         .child(tab.model.with(|model| model.invalid_utf8).then(|| {
-                            label("输入含无效 UTF-8，编辑器使用了替换字符", 9.0, 750, 0xd39a43)
+                            label(
+                                "输入含无效 UTF-8，编辑器使用了替换字符",
+                                11.0,
+                                650,
+                                palette.warning,
+                            )
                         }))
                 })
             },
@@ -772,23 +580,18 @@ fn locked_message() -> View {
     let palette = Palette::current();
     card(palette, 13.0)
         .flex_1()
-        .min_h(px(310.0))
+        .min_h(px(120.0))
         .border_dashed()
         .justify_center()
         .items_center()
-        .p(px(28.0))
-        .bg(rgb(if palette.dark {
-            palette.control
-        } else {
-            palette.card
-        })
-        .alpha(0.58))
+        .p(px(15.0))
+        .bg(rgb(palette.strong_surface()))
         .child(icon(LOCK, palette.accent_text, 30.0))
         .child(label("文本尚未解锁", 13.0, 700, palette.ink).mt(px(13.0)))
         .child(
             label(
                 "输入正确的 Seed 后执行解码。错误 Seed 通常会在 SMF 校验阶段被拒绝。",
-                10.0,
+                11.0,
                 400,
                 palette.muted,
             )
@@ -801,14 +604,9 @@ fn locked_message() -> View {
 
 fn encoding(state: Workspace, tab: TextTab, palette: Palette) -> View {
     let busy = move || state.io.busy.get();
-    compiled_side_card(palette)
+    studio::panel(palette)
         .test_id("compiled-settings")
-        .child(compiled_side_heading(
-            palette,
-            "PARAMETERS",
-            "编解码设置",
-            SETTINGS,
-        ))
+        .child(studio::heading(palette, SETTINGS, "编解码设置").mb(px(16.0)))
         .child(
             view()
                 .mb(px(12.0))
@@ -816,7 +614,7 @@ fn encoding(state: Workspace, tab: TextTab, palette: Palette) -> View {
                 .child(compiled_field_label("输入类型", palette))
                 .child(dynamic(move || {
                     let kind = tab.model.with(|model| model.kind);
-                    compiled_segment_rail(palette)
+                    studio::rail(palette)
                         .test_id("compiled-source-kind")
                         .children(
                             [
@@ -824,9 +622,15 @@ fn encoding(state: Workspace, tab: TextTab, palette: Palette) -> View {
                                 ("Compiled", SourceKind::Compiled),
                             ]
                             .map(|(name, choice)| {
-                                compiled_segment(palette, name, choice == kind, move || {
-                                    state.request(Confirmation::Reinterpret(tab, choice));
-                                })
+                                studio::segment(
+                                    palette,
+                                    name,
+                                    move || choice == kind,
+                                    move || {
+                                        state.request(Confirmation::Reinterpret(tab, choice));
+                                    },
+                                )
+                                .flex_1()
                                 .disabled(busy)
                             }),
                         )
@@ -842,7 +646,7 @@ fn encoding(state: Workspace, tab: TextTab, palette: Palette) -> View {
                         .items_center()
                         .justify_between()
                         .child(compiled_field_label("Seed", palette))
-                        .child(label("UTF-8", 8.0, 800, palette.faint)),
+                        .child(label("UTF-8", 11.0, 650, palette.faint)),
                 )
                 .child(
                     input()
@@ -859,12 +663,12 @@ fn encoding(state: Workspace, tab: TextTab, palette: Palette) -> View {
                         .px(px(11.0))
                         .rounded(px(12.0))
                         .border_1()
-                        .border_color(rgb(palette.faint))
+                        .border_color(rgb(palette.border))
                         .bg(rgb(palette.card))
                         .text_color(rgb(palette.ink))
                         .placeholder_color(rgb(palette.faint))
                         .font_family("ui-monospace, SFMono-Regular, Menlo, monospace")
-                        .text_size(px(10.0))
+                        .text_size(px(14.0))
                         .focus_visible(move |style| {
                             let ink = if palette.dark {
                                 palette.accent
@@ -885,7 +689,7 @@ fn encoding(state: Workspace, tab: TextTab, palette: Palette) -> View {
                 .child(compiled_field_label("SMF 头部", palette))
                 .child(dynamic(move || {
                     let variant = tab.model.with(|model| model.variant);
-                    compiled_segment_rail(palette)
+                    studio::rail(palette)
                         .test_id("compiled-smf-variant")
                         .children(
                             [
@@ -893,9 +697,15 @@ fn encoding(state: Workspace, tab: TextTab, palette: Palette) -> View {
                                 ("64-bit", HeaderVariant::Extended64),
                             ]
                             .map(|(name, choice)| {
-                                compiled_segment(palette, name, choice == variant, move || {
-                                    tab.set_variant(choice);
-                                })
+                                studio::segment(
+                                    palette,
+                                    name,
+                                    move || choice == variant,
+                                    move || {
+                                        tab.set_variant(choice);
+                                    },
+                                )
+                                .flex_1()
                                 .disabled(busy)
                             }),
                         )
@@ -918,228 +728,76 @@ fn encoding(state: Workspace, tab: TextTab, palette: Palette) -> View {
             } else {
                 ("编码为 Compiled Text", FILE)
             };
-            let ink = if needs_encoding {
-                0xffffff
-            } else {
-                palette.ink
-            };
-            crate::ui::button(title, move || state.process(tab))
-                .test_id("compiled-process")
-                .focusable(true)
-                .w_full()
-                .min_h(px(37.0))
-                .flex_shrink_0()
-                .mb(px(11.0))
-                .px(px(6.0))
-                .rounded(px(11.0))
-                .border_1()
-                .border_color(if needs_encoding {
-                    rgba(0)
-                } else {
-                    rgb(if palette.dark { 0x31736d } else { 0x96d7d2 })
-                })
-                .bg(rgb(if needs_encoding {
-                    palette.accent
-                } else {
-                    palette.accent_soft
-                }))
-                .focus_visible(move |style| {
-                    style
-                        .outline(px(2.0))
-                        .outline_offset(px(1.0))
-                        .outline_color(rgb(palette.accent_text))
-                })
-                .disabled_style(|style| style.opacity(0.38))
-                .disabled(move || busy() || tab.model.with(|model| model.seed.is_empty()))
-                .child(crate::ui::icon(glyph, ink, 17.0).flex_shrink_0())
-                .child(label(title, 10.0, 850, ink))
+            studio::action(palette, title, glyph, locked || needs_encoding, move || {
+                state.process(tab)
+            })
+            .test_id("compiled-process")
+            .w_full()
+            .mb(px(10.0))
+            .disabled(move || busy() || tab.model.with(|model| model.seed.is_empty()))
         }))
-        .child(
-            label(
-                "Seed 仅保存在当前本地标签页中；桌面端和 Web 端都在后台线程处理。",
-                8.0,
-                400,
-                palette.faint,
-            )
-            .line_height(px(12.4)),
-        )
+        .child(label("Seed 仅保存在当前标签页中。", 11.0, 400, palette.faint).line_height(px(14.0)))
 }
 
-fn pipeline(tab: TextTab, palette: Palette) -> View {
-    let stages = ["UTF-8", "SMF / zlib", "Rijndael-192", "Base64"];
-    compiled_side_card(palette)
+fn pipeline(tab: TextTab, p: Palette) -> View {
+    studio::panel(p)
         .test_id("compiled-pipeline")
-        .child(compiled_side_heading(palette, "PIPELINE", "格式链路", PIPE))
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .mb(px(13.0))
-                .gap(px(5.0))
-                .children(stages.into_iter().enumerate().map(|(index, stage)| {
-                    view()
-                        .flex_row()
-                        .gap(px(5.0))
-                        .flex_shrink_0()
-                        .items_center()
-                        .child((index > 0).then(|| label("→", 8.0, 400, palette.faint)))
-                        .child(
-                            view()
-                                .rounded(px(8.0))
-                                .px(px(7.0))
-                                .py(px(5.0))
-                                .bg(rgb(if palette.dark {
-                                    palette.control
-                                } else {
-                                    palette.card
-                                }))
-                                .child(
-                                    label(stage, 8.0, 400, palette.muted)
-                                        .font_family(
-                                            "ui-monospace, SFMono-Regular, Menlo, monospace",
-                                        )
-                                        .line_height(px(10.0)),
-                                ),
-                        )
-                })),
-        )
+        .child(studio::heading(p, PIPE, "格式链路").mb(px(10.0)))
         .child(dynamic(move || {
-            tab.model.with(|model| {
-                let encoded = model
-                    .metadata
-                    .map_or_else(|| "—".into(), |value| ui::units(value.encoded_size));
-                let container = model
-                    .metadata
-                    .map_or_else(|| "—".into(), |value| ui::units(value.container_size));
-                view().gap(px(7.0)).children(
-                    [
-                        ("Base64 大小", encoded),
-                        ("SMF 容器", container),
-                        ("输出文件", compiled_output_name(&model.name)),
-                    ]
-                    .map(|(name, value)| {
+            tab.model.with(|m| {
+                let info = m.metadata;
+                let plain = if tab.initial.with(Option::is_some) {
+                    ui::units(tab.text.with(|s| s.len()) as u64)
+                } else {
+                    "待解码".into()
+                };
+                let size = |bytes: Option<u64>| bytes.map(ui::units).unwrap_or_else(|| "—".into());
+                let mut stages = [
+                    ("UTF-8", plain),
+                    ("SMF / zlib", size(info.map(|meta| meta.container_size))),
+                    ("Rijndael-192", size(info.map(|meta| meta.ciphertext_size))),
+                    ("Base64", size(info.map(|meta| meta.encoded_size))),
+                ];
+                if tab.initial.with(Option::is_none) {
+                    stages.reverse();
+                }
+                view()
+                    .min_w(px(0.0))
+                    .gap(px(4.0))
+                    .child(
+                        (info.is_some() && !m.encoded_current()).then(|| {
+                            label(nsh_core::t!("studio-last-build"), 12.0, 600, p.warning)
+                        }),
+                    )
+                    .children(stages.into_iter().enumerate().map(|(i, (name, value))| {
                         view()
+                            .test_id("compiled-step")
                             .flex_row()
-                            .gap(px(10.0))
-                            .justify_between()
                             .items_center()
-                            .border_t_1()
-                            .border_color(rgb(palette.border))
-                            .pt(px(7.0))
-                            .child(label(name, 9.0, 400, palette.faint).flex_shrink_0())
+                            .gap(px(10.0))
                             .child(
-                                label(value, 9.0, 400, palette.muted)
-                                    .text_right()
-                                    .truncate(),
+                                view()
+                                    .size(px(24.0))
+                                    .rounded(px(8.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(rgb(p.accent_soft))
+                                    .child(label((i + 1).to_string(), 12.0, 620, p.on_soft)),
                             )
-                    }),
-                )
+                            .child(studio::fact(p, name, value).flex_1())
+                    }))
+                    .child(studio::fact(
+                        p,
+                        "SMF 头",
+                        info.map_or(m.variant, |meta| meta.variant).label(),
+                    ))
+                    .child(studio::fact(p, "输出文件", compiled_output_name(&m.name)))
             })
         }))
 }
 
-fn compiled_side_card(palette: Palette) -> View {
-    let surface = if palette.dark {
-        palette.surface
-    } else {
-        palette.card
-    };
-    card(palette, 17.0)
-        .flex_shrink_0()
-        .p(px(17.0))
-        .bg(rgb(surface).alpha(0.92))
-}
-
-fn compiled_side_heading(
-    palette: Palette,
-    eyebrow: &'static str,
-    title: &'static str,
-    glyph: &'static str,
-) -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .h(px(38.0))
-        .mb(px(15.0))
-        .gap(px(12.0))
-        .child(
-            view()
-                .pt(px(4.0))
-                .gap(px(3.0))
-                .child(label(eyebrow, 9.0, 850, palette.accent_text).letter_spacing(px(1.44)))
-                .child(label(title, 13.0, 600, palette.ink)),
-        )
-        .child(
-            view()
-                .w(px(31.0))
-                .h(px(31.0))
-                .rounded(px(10.0))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .bg(rgb(palette.accent_soft))
-                .child(crate::ui::icon(glyph, palette.accent_text, 17.0)),
-        )
-}
-
-fn compiled_field_label(title: &'static str, palette: Palette) -> Text {
-    label(title, 9.0, 800, palette.muted).line_height(px(12.0))
-}
-
-fn compiled_segment_rail(palette: Palette) -> View {
-    let surface = if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    };
-    card(palette, 11.0)
-        .flex_row()
-        .p(px(3.0))
-        .bg(rgb(surface).alpha(0.7))
-}
-
-fn compiled_segment(
-    palette: Palette,
-    title: &'static str,
-    selected: bool,
-    run: impl Fn() + 'static,
-) -> View {
-    let surface = if palette.dark {
-        palette.surface
-    } else {
-        palette.card
-    };
-    crate::ui::button(title, run)
-        .focusable(true)
-        .flex_1()
-        .min_w(px(0.0))
-        .h(px(28.0))
-        .rounded(px(8.0))
-        .bg(rgb(surface).alpha(if selected { 1.0 } else { 0.0 }))
-        .style_when(selected, |style| {
-            style.shadow([BoxShadow {
-                offset_y: px(3.0),
-                blur: px(10.0),
-                color: rgba(0x00000017).into(),
-                ..Default::default()
-            }])
-        })
-        .focus_visible(move |style| {
-            style
-                .inset_ring(px(2.0))
-                .inset_ring_color(rgb(palette.accent_text))
-        })
-        .child(
-            label(
-                title,
-                9.0,
-                800,
-                if selected { palette.ink } else { palette.muted },
-            )
-            .truncate(),
-        )
+fn compiled_field_label(title: &'static str, p: Palette) -> Text {
+    label(title, 13.0, 570, p.ink)
 }
 
 fn compiled_level(
@@ -1162,13 +820,13 @@ fn compiled_level(
                 .child(
                     view()
                         .w(px(24.0))
-                        .h(px(15.0))
+                        .h(px(21.0))
                         .rounded(px(7.0))
                         .items_center()
                         .justify_center()
                         .bg(rgb(palette.accent_soft))
                         .child(dynamic(move || {
-                            label(value().to_string(), 9.0, 800, palette.accent_text)
+                            label(value().to_string(), 12.0, 650, palette.accent_text)
                         })),
                 ),
         )
@@ -1209,45 +867,15 @@ fn confirm(state: Workspace, palette: Palette, change: Confirmation) -> Dialog {
         Confirmation::Reinterpret(tab, _) => (tab, "切换输入类型", "放弃并切换"),
     };
     let name = tab.model.with_untracked(|model| model.name.clone());
-    nsh_core::element::modal()
-        .animation(ModalAnimation::None)
-        .close_on_escape(true)
-        .on_cancel(move || state.confirmation.set(None))
-        .bg(rgba(0x00000066))
-        .items_center()
-        .justify_center()
-        .px(px(12.0))
-        .label("未保存的修改")
-        .child(
-            card(palette, 17.0)
-                .w_full()
-                .max_w(px(420.0))
-                .p(px(14.0))
-                .gap(px(10.0))
-                .child(label("未保存的修改", 16.0, 710, palette.ink))
-                .child(label(
-                    format!("{name} 有未保存的修改。要放弃修改并{command}吗？"),
-                    12.0,
-                    520,
-                    palette.muted,
-                ))
-                .child(
-                    view()
-                        .flex_row()
-                        .justify_end()
-                        .gap(px(6.0))
-                        .child(ui::action(palette, "取消", None, false, move || {
-                            state.confirmation.set(None)
-                        }))
-                        .child(ui::action(
-                            palette,
-                            confirm,
-                            Some(ARCHIVE),
-                            true,
-                            move || state.confirm(change),
-                        )),
-                ),
-        )
+    dialog::discard(
+        palette,
+        "compiled-discard",
+        "未保存的修改",
+        format!("{name} 有未保存的修改。要放弃修改并{command}吗？"),
+        confirm,
+        move || state.confirmation.set(None),
+        move || state.confirm(change),
+    )
 }
 
 #[cfg(test)]
@@ -1255,18 +883,18 @@ mod layout_tests {
     use super::Layout;
 
     #[test]
-    fn layout_steps_at_legacy_viewport_breakpoints() {
-        for (width, expected, metrics) in [
-            (390.0, Layout::Phone, 1),
-            (480.0, Layout::Phone, 1),
-            (481.0, Layout::Compact, 2),
-            (720.0, Layout::Compact, 2),
-            (721.0, Layout::SplitBelow, 4),
-            (980.0, Layout::SplitBelow, 4),
-            (981.0, Layout::Desktop, 4),
+    fn editor_and_settings_share_a_row_only_on_wide_windows() {
+        for (width, expected) in [
+            (390.0, Layout::Phone),
+            (480.0, Layout::Phone),
+            (481.0, Layout::Compact),
+            (720.0, Layout::Compact),
+            (721.0, Layout::SplitBelow),
+            (980.0, Layout::SplitBelow),
+            (981.0, Layout::Desktop),
         ] {
             assert_eq!(Layout::at(width), expected);
-            assert_eq!(Layout::at(width).metric_columns(), metrics);
+            assert_eq!(Layout::at(width).compact(), width <= 720.0);
         }
     }
 }

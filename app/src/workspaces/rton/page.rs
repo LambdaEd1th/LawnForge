@@ -1,6 +1,10 @@
+use super::{
+    INLINE_WIDTH, short_window,
+    splitter::{DOCK_MIN, Pane, Panels},
+};
+use crate::ui::file_menu;
 use nsh_base::{
-    EditorApi, EditorContextMenuEvent, EditorSearch, EditorSearchResult, EditorSelection,
-    MenuEvent, MenuItemElement, editor, menu, menu_item,
+    EditorApi, EditorContextMenuEvent, EditorSearch, EditorSearchResult, EditorSelection, editor,
 };
 use nsh_core::{keymap::Keystroke, prelude::*};
 use rton_editor_core::{TextFormat, WorkerEditorMode};
@@ -10,13 +14,14 @@ use crate::{
     ui::{
         Palette, button, card,
         editor::editor_scrollbars,
-        icon, label,
-        workspace::{centered_landing, document_shadow, stage_folder, stage_formats},
+        expressive::{self, Edge},
+        icon, label, studio, workspace,
     },
     workspaces::rton::workspace::{RtonTab, RtonWorkspace, Surface, mode_name},
 };
 
-mod drawer;
+mod desk;
+mod dock;
 mod editor_menu;
 mod files;
 mod find;
@@ -25,20 +30,16 @@ mod tabs;
 mod text_style;
 mod unsaved;
 
+pub(super) const IDENTITY_MIN_WIDTH: f32 = 935.0;
 const FORMATS: [TextFormat; 3] = [TextFormat::Json, TextFormat::Yaml, TextFormat::Toml];
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
 
 fn sheet_header_card(palette: Palette) -> View {
-    card(palette, 16.0)
+    view()
+        .rounded(px(20.0))
         .flex_shrink_0()
-        .bg(rgb(palette.control).alpha(0.78))
-        .shadow([BoxShadow {
-            offset_y: px(1.0),
-            color: rgb(0xffffff).alpha(0.42).into(),
-            inset: true,
-            ..Default::default()
-        }])
-        .p(px(12.0))
+        .bg(rgb(palette.control))
+        .p(px(13.0))
 }
 
 pub(crate) fn rton_page(
@@ -46,29 +47,80 @@ pub(crate) fn rton_page(
     shown: Memo<bool>,
     shortcuts: Memo<bool>,
     width: Memo<f32>,
+    viewport: Memo<f32>,
+    height: Memo<f32>,
     locale: Signal<&'static str>,
 ) -> View {
     let localize = move || I18n::new(locale.get());
     let file_panel = files::Panel::new();
     let text_find = find::TextFind::new();
     text_find.bind_shortcut(state, shortcuts);
-    let viewport = computed(move || window().width.0);
     let narrow = computed(move || viewport.get() <= 720.0);
     let confirmation_compact = computed(move || width.get() <= 640.0);
-    let inset = move || {
-        if narrow.get() {
-            6.0
-        } else if viewport.get() <= 1200.0 {
-            10.0
-        } else {
-            22.0
-        }
+    let inset = move || if narrow.get() { 6.0 } else { 10.0 };
+    let usable = computed(move || width.get() - 2.0 * inset());
+    // In a short workspace, Find temporarily occupies the document
+    // action strip's space. Closing it restores the controls without
+    // unmounting the editor or either search field.
+    let bytes = computed(move || {
+        state.active.get().is_some_and(|tab| {
+            tab.opening_mode().is_none() && tab.surface.with(|s| matches!(s, Surface::Bytes(_)))
+        })
+    });
+    let has_bytes = computed(move || {
+        bytes.get()
+            && state.active.get().is_some_and(|tab| {
+                tab.hex
+                    .current
+                    .with(|doc| doc.as_ref().is_some_and(|data| !data.is_empty()))
+            })
+    });
+    // Use the shell's single viewport snapshot for both axes. Removing
+    // the inspector input inside ResizeObserver interrupts WebKit delivery.
+    let wide = computed(move || usable.get() >= DOCK_MIN && height.get() >= 560.0);
+    let files = dock::Dock::new(wide, state.files_sheet_open, false);
+    let inspector = dock::Dock::new(
+        computed(move || {
+            wide.get()
+                && state.active.get().is_some_and(|tab| {
+                    tab.opening_mode().is_none()
+                        && tab.surface.with(|s| s.mode().text_format().is_some())
+                })
+        }),
+        state.inspector_sheet_open,
+        true,
+    );
+    let panels = Panels::new(
+        usable,
+        computed(move || files.docked()),
+        computed(move || {
+            if inspector.docked() {
+                Some(Pane::Inspector)
+            } else if has_bytes.get() && viewport.get() > 900.0 {
+                Some(Pane::Bytes)
+            } else {
+                None
+            }
+        }),
+    );
+    let finding_text =
+        computed(move || state.search_open.get() && find::active_text(state).is_some());
+    let finding =
+        computed(move || finding_text.get() || (has_bytes.get() && state.search_open.get()));
+    let short = move || (bytes.get() || finding_text.get()) && short_window();
+    let compact_find = move || {
+        finding.get()
+            && height.get()
+                < if panels.workspace.get() < INLINE_WIDTH {
+                    590.0
+                } else {
+                    500.0
+                }
     };
     effect(move || {
         if shown.get()
-            && !state.files_open.get()
+            && !state.files_sheet_open.get()
             && !state.new_open.get()
-            && !state.drawer.open.get_untracked()
             && let Some(tab) = state.active.get()
             && tab.opening_mode().is_none()
             && tab
@@ -78,7 +130,6 @@ pub(crate) fn rton_page(
             after_answer(move || {
                 if shown.get()
                     && state.active.get() == Some(tab)
-                    && !state.drawer.open.get_untracked()
                     && tab.opening_mode().is_none()
                     && let Some(api) = tab.editor.api::<EditorApi>()
                 {
@@ -89,60 +140,14 @@ pub(crate) fn rton_page(
     });
     #[cfg(target_arch = "wasm32")]
     watch_drops(state, locale);
-    let page = view()
-        .test_id("rton-workspace")
-        .element_ref(&state.drawer.content_ref())
-        .style_with(move |style| {
-            if shown.get() {
-                style.flex().flex_col()
-            } else {
-                style.hidden()
-            }
-        })
+    // Text and bytes each dock Find below the editor and its right panel.
+    // The file list keeps its full height when Find opens or closes.
+    let editor_body = view()
+        .test_id("rton-editor-body")
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .mx(move || px(crate::ui::workspace::drawer_margin(viewport.get())))
-        .pl(move || state.drawer.content_padding(width.get(), inset(), 0.0))
-        .pr(move || px(inset()))
-        .pt(move || px(if narrow.get() { 2.0 } else { 4.0 }))
-        .pb(move || px(if narrow.get() { 6.0 } else { 10.0 }))
-        .gap(move || px(if narrow.get() { 7.0 } else { 10.0 }))
-        .capture_keys(KeyCapture::keys(
-            ["ctrl+s", "cmd+s"]
-                .into_iter()
-                .filter_map(|key| Keystroke::parse_with(key, false).ok()),
-        ))
-        .on_key_down(move |event: &KeyEvent| {
-            // Escape on the unsaved-changes Dialog goes through its cancel
-            // event. Clearing here would cut the modal's exit short.
-            if state.pending_close.get_untracked().is_some()
-                || state.pending_file_removal.get_untracked().is_some()
-            {
-                return;
-            }
-            let command = (event.modifiers.cmd || event.modifiers.ctrl) && !event.modifiers.alt;
-            match event.key.as_str() {
-                "s" | "S" if command => state.save(None, localize()),
-                "Escape" => {
-                    if state.files_open.get() {
-                        state.files_open.set(false);
-                    } else if state.index_open.get() {
-                        state.index_open.set(false);
-                    } else if state.drawer.open.get() {
-                        state.drawer.dismiss();
-                    } else if state.new_open.get() {
-                        state.new_open.set(false);
-                    } else {
-                        text_find.close(state);
-                    }
-                }
-                _ => {}
-            }
-        })
-        .child(dynamic(move || {
-            tabs::strip(state, Palette::current(), localize(), viewport.get())
-        }))
+        .flex_row()
         .child(
             view()
                 .test_id("rton-workspace-card")
@@ -150,17 +155,25 @@ pub(crate) fn rton_page(
                 .min_h(px(0.0))
                 .min_w(px(0.0))
                 .overflow_hidden()
-                .rounded(px(16.0))
-                .border_1()
-                .p(move || px(if width.get() <= 640.0 { 6.0 } else { 0.0 }))
-                .bg(move || rgb(Palette::current().card))
-                .border_color(move || rgb(Palette::current().border))
-                .style_with(|style| style.shadow(document_shadow(Palette::current().dark)))
+                .rounded(px(22.0))
+                .bg(move || {
+                    rgb(if state.active.get().is_some() {
+                        Palette::current().tool_surface()
+                    } else {
+                        Palette::current().background
+                    })
+                })
                 .child(when(
                     move || state.active.get().is_none(),
                     move || {
                         dynamic(move || {
-                            empty_stage(state, Palette::current(), localize(), width.get() <= 640.0)
+                            empty_stage(
+                                state,
+                                Palette::current(),
+                                localize(),
+                                files,
+                                panels.workspace,
+                            )
                         })
                     },
                 ))
@@ -196,7 +209,7 @@ pub(crate) fn rton_page(
                                     .into_element(),
                                     Surface::Bytes(_) => super::hex::surface(
                                         tab,
-                                        width,
+                                        panels,
                                         viewport,
                                         locale,
                                         state.search_open,
@@ -210,10 +223,6 @@ pub(crate) fn rton_page(
                     },
                 ))
                 .child(when(
-                    move || state.search_open.get() && find::active_text(state).is_some(),
-                    move || dynamic(move || text_find.panel(state, Palette::current(), localize())),
-                ))
-                .child(when(
                     move || state.hover_drop.get(),
                     move || {
                         dynamic(move || {
@@ -223,65 +232,208 @@ pub(crate) fn rton_page(
                             )
                         })
                     },
-                ))
-                .child(when(
-                    move || {
-                        state
-                            .status
-                            .with(|status| status.as_ref().is_some_and(|(_, error)| *error))
-                    },
-                    move || {
-                        view()
-                            .absolute()
-                            .bottom(px(8.0))
-                            .right(px(8.0))
-                            .left(px(8.0))
-                            .pointer_events(PointerEvents::None)
-                            .child(dynamic(move || {
-                                state.status.get().map(|(message, _)| {
-                                    let palette = Palette::current();
-                                    card(palette, 8.0).p(px(8.0)).child(label(
-                                        message,
-                                        12.0,
-                                        600,
-                                        palette.error,
-                                    ))
-                                })
-                            }))
-                    },
                 )),
         )
         .child(when(
-            move || shown.get(),
+            move || shown.get() && inspector.docked(),
             move || {
                 dynamic(move || {
-                    let host_width = if viewport.get() <= 1200.0 {
-                        viewport.get()
-                    } else {
-                        width.get() + 12.0
-                    };
-                    state
-                        .drawer
-                        .overlay(Palette::current(), width.get(), move || {
-                            drawer::content(
-                                state,
-                                Palette::current(),
-                                localize(),
-                                host_width,
-                                text_find,
-                            )
-                        })
+                    panels.inspector.handle(
+                        Palette::current(),
+                        "rton-inspector-splitter",
+                        localize().t("inspector-resize"),
+                    )
                 })
             },
         ))
         .child(when(
-            move || shown.get() && state.files_open.get(),
-            move || files::panel(state, file_panel, width, locale),
+            move || shown.get() && inspector.docked(),
+            move || {
+                dynamic(move || {
+                    state.active.get().map(|tab| {
+                        inspector::dock(
+                            state,
+                            tab,
+                            Palette::current(),
+                            localize(),
+                            inspector.pinned,
+                        )
+                        .w(move || px(panels.inspector.width()))
+                    })
+                })
+            },
+        ));
+    let page = view()
+        .test_id("rton-workspace")
+        .style_with(move |style| {
+            if shown.get() {
+                style.flex().flex_col()
+            } else {
+                style.hidden()
+            }
+        })
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .px(move || px(inset()))
+        .pt(move || px(if narrow.get() { 2.0 } else { 4.0 }))
+        .pb(move || px(if narrow.get() { 6.0 } else { 10.0 }))
+        .gap(move || px(if narrow.get() { 7.0 } else { 10.0 }))
+        .style_when(short, |s| s.gap(px(4.0)).py(px(2.0)))
+        .style_when(
+            move || state.active.get().is_none(),
+            crate::ui::launch::frame,
+        )
+        .capture_keys(KeyCapture::keys(
+            ["ctrl+s", "cmd+s"]
+                .into_iter()
+                .filter_map(|key| Keystroke::parse_with(key, false).ok()),
+        ))
+        .on_key_down(move |event: &KeyEvent| {
+            // Escape on the unsaved-changes Dialog goes through its cancel
+            // event. Clearing here would cut the modal's exit short.
+            if state.pending_close.get_untracked().is_some()
+                || state.pending_file_removal.get_untracked().is_some()
+            {
+                return;
+            }
+            let command = (event.modifiers.cmd || event.modifiers.ctrl) && !event.modifiers.alt;
+            match event.key.as_str() {
+                "s" | "S" if command => state.save(None, localize()),
+                "Escape" => {
+                    if state.files_sheet_open.get() {
+                        state.files_sheet_open.set(false);
+                    } else if state.inspector_sheet_open.get() {
+                        state.inspector_sheet_open.set(false);
+                    } else if state.new_open.get() {
+                        state.new_open.set(false);
+                    } else {
+                        text_find.close(state);
+                    }
+                }
+                _ => {}
+            }
+        })
+        .child(when(
+            move || state.active.get().is_some(),
+            move || {
+                dynamic(move || {
+                    tabs::strip(state, Palette::current(), localize(), viewport.get()).style_when(
+                        move || compact_find() && height.get() < 370.0,
+                        |s| s.hidden(),
+                    )
+                })
+            },
+        ))
+        .child(dynamic(move || {
+            state.active.get().map(|tab| {
+                desk::tools(
+                    state,
+                    tab,
+                    Palette::current(),
+                    localize(),
+                    text_find,
+                    desk::Layout {
+                        usable,
+                        files,
+                        inspector,
+                    },
+                )
+                .style_when(compact_find, |s| s.hidden())
+            })
+        }))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .min_w(px(0.0))
+                .flex_row()
+                .child(when(
+                    move || shown.get() && files.docked(),
+                    move || files::dock(state, file_panel, locale, files.pinned, panels.files),
+                ))
+                .child(when(
+                    move || shown.get() && files.docked(),
+                    move || {
+                        dynamic(move || {
+                            panels.files.handle(
+                                Palette::current(),
+                                "rton-files-splitter",
+                                localize().t("file-list-resize"),
+                            )
+                        })
+                    },
+                ))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .min_w(px(0.0))
+                        .child(editor_body)
+                        .child(when(
+                            move || finding_text.get(),
+                            move || {
+                                dynamic(move || {
+                                    text_find.panel(
+                                        state,
+                                        panels.workspace,
+                                        Palette::current(),
+                                        localize(),
+                                    )
+                                })
+                            },
+                        )),
+                ),
+        )
+        .child(dynamic(move || {
+            let tab = state.active.get();
+            (tab.is_some()
+                || state
+                    .status
+                    .with(|s| s.as_ref().is_some_and(|(_, error)| *error)))
+            .then(|| {
+                desk::status(state, tab, Palette::current(), localize())
+                    .style_when(short, |s| s.min_h(px(24.0)).py(px(2.0)))
+                    .style_when(
+                        move || {
+                            short()
+                                && (finding.get()
+                                    || (panels.workspace.get() < INLINE_WIDTH
+                                        && height.get() < 360.0))
+                                && !state
+                                    .status
+                                    .with(|s| s.as_ref().is_some_and(|(_, error)| *error))
+                        },
+                        |s| s.hidden(),
+                    )
+            })
+        }))
+        .child(when(
+            move || shown.get() && files.sheet_open(),
+            move || files::sheet(state, file_panel, width, locale),
         ))
         .child(when(
-            move || shown.get() && state.index_open.get(),
-            move || inspector::panel(state, width, locale),
+            move || shown.get() && inspector.sheet_open(),
+            move || inspector::sheet(state, width, locale),
         ))
+        .child(dynamic(move || {
+            state.pending_file_removal.get().map(|keys| {
+                let i18n = localize();
+                let name = untracked(|| state.file_list(i18n))
+                    .into_iter()
+                    .find(|item| item.dirty && keys.contains(&item.key))
+                    .map(|item| item.path)
+                    .unwrap_or_default();
+                unsaved::dialog(
+                    state,
+                    unsaved::Request::Files(keys),
+                    name,
+                    Palette::current(),
+                    i18n,
+                    confirmation_compact,
+                )
+            })
+        }))
         .child(dynamic(move || {
             state.pending_close.get().map(|tab| {
                 unsaved::dialog(
@@ -319,47 +471,126 @@ fn watch_drops(state: RtonWorkspace, locale: Signal<&'static str>) {
     }
 }
 
-fn empty_stage(state: RtonWorkspace, palette: Palette, i18n: I18n, compact: bool) -> View {
-    let open = button(i18n.t("toolbar-open"), move || state.choose(false, i18n))
-        .test_id("rton-open-empty")
-        .focusable(true)
-        .disabled(move || state.busy.get());
-    centered_landing(
+fn empty_stage(
+    state: RtonWorkspace,
+    palette: Palette,
+    i18n: I18n,
+    files: dock::Dock,
+    workspace_width: Memo<f32>,
+) -> View {
+    use crate::ui::launch::{self, AppRoute};
+    let landscape = || window().height.0 < 460.0 && window().width.0 >= 360.0;
+    launch::landing_in(
+        palette,
+        AppRoute::Rton,
+        "rton-empty-stage-icon",
+        move || {
+            if files.docked() {
+                workspace_width.get()
+            } else {
+                window().width.0
+            }
+        },
         view()
-            .p(px(28.0))
-            .gap(px(9.0))
-            .child(stage_folder(open, palette, 24.0))
+            .child(launch::title(palette, i18n.t("drop-title")).test_id("rton-empty-stage-title"))
+            .child(launch::description(
+                palette,
+                i18n.t_args(
+                    "drop-subtitle",
+                    &[(
+                        "hint",
+                        ".rton / .json / .yaml / .yml / .toml / RTON bytes".to_owned(),
+                    )],
+                ),
+            ))
             .child(
-                label(i18n.t("drop-title"), 18.0, 850, palette.ink)
-                    .test_id("rton-empty-stage-title")
-                    .letter_spacing(px(-0.36))
-                    .line_height(px(27.0))
-                    .text_center(),
-            )
-            .child(
-                label(
-                    i18n.t_args(
-                        "drop-subtitle",
-                        &[(
-                            "hint",
-                            ".rton / .json / .yaml / .yml / .toml / RTON bytes".to_owned(),
-                        )],
+                launch::actions()
+                    .test_id("rton-empty-actions")
+                    .child(
+                        view()
+                            .gap(px(8.0))
+                            .style_when(landscape, |s| s.flex_row())
+                            .child(
+                                launch::action(
+                                    palette,
+                                    i18n.t("toolbar-open"),
+                                    Some(crate::ui::workspace::OPEN_FOLDER),
+                                    true,
+                                    move || state.choose(false, i18n),
+                                )
+                                .test_id("rton-open-empty")
+                                .style_when(landscape, |s| s.flex_1().min_w(px(0.0)).px(px(10.0)))
+                                .disabled(move || state.busy.get()),
+                            )
+                            .child(
+                                launch::action(
+                                    palette,
+                                    i18n.t("toolbar-folder"),
+                                    Some(crate::ui::workspace::FOLDER),
+                                    false,
+                                    move || state.choose(true, i18n),
+                                )
+                                .test_id("rton-open-folder-empty")
+                                .style_when(landscape, |s| s.flex_1().min_w(px(0.0)).px(px(10.0)))
+                                .disabled(move || state.busy.get()),
+                            ),
+                    )
+                    .child(when(
+                        move || state.has_indexed_files() && !files.docked(),
+                        move || {
+                            launch::action(
+                                palette,
+                                i18n.t("file-list-title"),
+                                Some(crate::ui::commands::LIST),
+                                false,
+                                move || files.toggle(),
+                            )
+                            .test_id("rton-toggle-files")
+                        },
+                    ))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(
+                                Edge::First.shape(
+                                    launch::action(
+                                        palette,
+                                        nsh_core::t!("desk-new-title"),
+                                        Some(workspace::FILE),
+                                        false,
+                                        move || state.new_default_document(i18n),
+                                    )
+                                    .flex_1()
+                                    .test_id("rton-new")
+                                    .disabled(move || state.busy.get()),
+                                    52.0,
+                                ),
+                            )
+                            .child(new_menu(state, palette, i18n, false)),
                     ),
-                    12.0,
-                    400,
-                    if palette.dark {
-                        0x94a3b8
-                    } else {
-                        palette.muted
-                    },
-                )
-                .w_full()
-                .max_w(px(470.0))
-                .line_height(px(19.2))
-                .text_center(),
             )
             .child(
-                (!compact).then(|| stage_formats(palette, "RTON").test_id("rton-empty-formats")),
+                view()
+                    .test_id("rton-empty-formats")
+                    .w_full()
+                    .gap(px(6.0))
+                    .mt(px(4.0))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(label(
+                                nsh_core::t!("desk-default-format"),
+                                12.0,
+                                580,
+                                palette.muted,
+                            ))
+                            .child(desk::wrap(state, palette, i18n)),
+                    )
+                    .child(desk::formats(state, palette, i18n, || true).w_full()),
             ),
     )
 }
@@ -426,6 +657,7 @@ fn text_editor(
         // Editor handles pointer selection itself. Keep its IME input focused
         // when the Web host receives a press on the painted code above it.
         .focusable(false)
+        .mt(px(8.0))
         .element_ref(&edit_menu.editor_frame)
         .test_id(&format!("rton-code-editor-{}", tab.id))
         .child(
@@ -528,68 +760,70 @@ fn control(
         )
 }
 
-fn new_menu(
-    state: RtonWorkspace,
-    palette: Palette,
-    i18n: I18n,
-    glyph: &'static str,
-) -> impl IntoElement {
-    let choice = |title: String| -> MenuItemElement {
-        menu_item()
-            .h(px(32.0))
-            .w_full()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.0))
-            .px(px(10.0))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.control))
-            .hover(|style| style.opacity(0.85))
-            .child(label(title, 12.0, 630, palette.ink).number_of_lines(1))
-    };
-    menu()
-        .open(move || Some(state.new_open.get()))
-        .on_open_change(move |event: &MenuEvent| {
-            if let MenuEvent::OpenChange(open, _) = event {
-                state.new_open.set(*open);
-            }
-        })
-        .trigger(
-            view()
-                .test_id("rton-new-menu")
-                .role(AccessibilityRole::Button)
-                .label(i18n.t("toolbar-group-file"))
-                .w(px(24.0))
-                .h(px(32.0))
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .items_center()
-                .justify_center()
-                .disabled(move || state.busy.get())
-                .child(icon(glyph, palette.muted, 12.0)),
+fn new_menu(state: RtonWorkspace, palette: Palette, i18n: I18n, loaded: bool) -> impl IntoElement {
+    let height = if loaded { 32.0 } else { 52.0 };
+    let trigger = Edge::Last.shape(
+        button(
+            nsh_core::t!(if loaded { "desk-file" } else { "desk-new" }),
+            || {},
         )
-        .popup_style(|style| {
-            style
-                .w(px(218.0))
-                .p(px(8.0))
-                .gap(px(5.0))
-                .rounded(px(28.0))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgba((palette.card << 8) | 0xc2))
-                .backdrop_blur(px(20.0))
-                .backdrop_saturate(1.7)
-                .shadow_sm()
+        .test_id("rton-new-menu")
+        .h(move || {
+            px(if !loaded && window().height.0 < 460.0 {
+                44.0
+            } else {
+                height
+            })
         })
-        .child(
-            choice(i18n.t("toolbar-open"))
-                .test_id("rton-open-menu")
-                .on_select(move || state.choose(false, i18n)),
-        )
-        .children(FORMATS.map(|format| {
-            choice(i18n.t_args("tabs-new-file", &[("format", format.label().to_owned())]))
-                .test_id(&format!("rton-new-{}", format.extension()))
-                .on_select(move || state.new_document(format, i18n))
+        .w(px(if loaded { 30.0 } else { 48.0 }))
+        .flex_shrink_0()
+        .bg(rgb(if loaded {
+            palette.accent_soft
+        } else {
+            palette.control
         }))
+        .hover(move |s| s.bg(rgb(crate::ui::mix(palette.accent_soft, palette.accent, 16))))
+        .focusable(true)
+        .disabled(move || state.busy.get())
+        .child(expressive::arrow(palette.on_soft, move || {
+            state.new_open.get()
+        })),
+        height,
+    );
+    let mut actions = file_menu::anchored(palette, state.new_open, trigger);
+    if loaded {
+        actions = actions
+            .child(
+                file_menu::item(
+                    palette,
+                    nsh_core::t!("desk-open"),
+                    workspace::OPEN_FOLDER,
+                    move || state.choose(false, i18n),
+                )
+                .test_id("rton-open-menu"),
+            )
+            .child(
+                file_menu::item(
+                    palette,
+                    nsh_core::t!("desk-folder"),
+                    workspace::FOLDER,
+                    move || state.choose(true, i18n),
+                )
+                .test_id("rton-folder-menu"),
+            )
+            .child(file_menu::divider(palette));
+    }
+    actions.children(FORMATS.map(|format| {
+        file_menu::item(
+            palette,
+            i18n.t_args("tabs-new-file", &[("format", format.label().to_owned())]),
+            match format {
+                TextFormat::Json => "M9 3H7v6l-3 3 3 3v6h2M15 3h2v6l3 3-3 3v6h-2",
+                TextFormat::Yaml => "M4 5h10M8 12h12M8 19h9M4 12h.1M4 19h.1",
+                TextFormat::Toml => "M8 3H4v18h4M16 3h4v18h-4M9 10h6m-6 4h6",
+            },
+            move || state.new_document(format, i18n),
+        )
+        .test_id(&format!("rton-new-{}", format.extension()))
+    }))
 }

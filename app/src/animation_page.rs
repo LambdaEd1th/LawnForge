@@ -1,4 +1,5 @@
 //! Shared frame and NSH editor mount for the two animation tools.
+use crate::ui::sections::Sections;
 use nsh_base::editor;
 use nsh_core::{keymap::Keystroke, prelude::*};
 
@@ -7,17 +8,14 @@ use crate::{
     file_io::with_drop,
     ui::editor::editor_styles,
     ui::workspace as ui,
-    ui::{Palette, button, card, dialog::dialog_layer, icon, label},
+    ui::{Palette, dialog, label, studio},
 };
 
 pub(super) const PLUS: &str = "M12 5v14M5 12h14";
 pub(super) const TRASH: &str = "M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5";
-pub(super) const IMAGE: &str = "M4 5h16v14H4zM8 10a2 2 0 1 0 0-4M4 16l5-5 4 4 2-2 5 5";
-pub(super) const FORMAT: &str = "M5 4h14v16H5zM8 8h8M8 12h8M8 16h5";
 pub(super) const CODE: &str = "M8 9l-4 3 4 3M16 9l4 3-4 3M14 5l-4 14";
 pub(super) const DOWNLOAD: &str = "M12 3v12M7 10l5 5 5-5M5 20h14";
 const CHECK: &str = "m4 12 5 5 11-11";
-const WARNING: &str = "M12 4 3 20h18L12 4Zm0 6v4m0 3h.01";
 pub(super) const NEXT: &str = "m9 6 6 6-6 6";
 pub(super) const PREV: &str = "m15 6-6 6 6 6";
 pub(super) const VERSIONS: [(&str, &str); 3] = [
@@ -35,10 +33,10 @@ pub(super) struct Page<D: Model, F> {
     pub loaded: F,
 }
 
-/// The animation tools use the insets of the drawerless Dioxus workspaces.
+/// Keep the source buffer alive while switching documents and workspaces.
 pub(super) fn page_in_frame<
     D: Model,
-    F: Fn(Workspace<D>, Tab<D>, Memo<bool>) -> View + Copy + 'static,
+    F: Fn(Workspace<D>, Tab<D>, Sections) -> View + Copy + 'static,
 >(
     state: Workspace<D>,
     shown: Memo<bool>,
@@ -53,12 +51,12 @@ pub(super) fn page_in_frame<
         empty,
         loaded,
     } = spec;
-    let narrow = computed(move || width.get() <= 760.0);
+    let sections = Sections::new();
     let panel = ui::workspace_card(Palette::current(), state.io, drop_hint)
         .test_id("animation-workspace-card")
-        .rounded(px(24.0))
-        .border_color(move || rgb(Palette::current().border))
-        .bg(move || rgb(Palette::current().card))
+        .rounded(px(0.0))
+        .border(px(0.0))
+        .bg(|| rgb(Palette::current().background))
         .child(when(
             move || state.active.get().is_none(),
             move || dynamic(move || empty(state, Palette::current())),
@@ -83,24 +81,25 @@ pub(super) fn page_in_frame<
                             style.hidden()
                         }
                     })
-                    .child(loaded(state, tab, narrow))
+                    .child(loaded(state, tab, sections))
             },
         ))
-        .child(
-            view()
-                .absolute()
-                .left(px(6.0))
-                .right(px(6.0))
-                .bottom(px(9.0))
-                .pointer_events(PointerEvents::None)
-                .when(D::FORMAT == "XML", |v| v.items_end())
-                .when(D::FORMAT == "JSON", |v| v.items_center())
-                .z_index(6)
-                .child(dynamic(move || {
-                    ui::status(state.io, Palette::current()).test_id(status_id)
-                })),
-        );
-    let page = ui::drawerless_frame()
+        .child(dynamic(move || {
+            ui::board_status_or(state.io, Palette::current(), status_id, move || {
+                let tab = state.active.get()?;
+                let name = tab.name.with(|name| name.to_string());
+                Some(if tab.unsaved() {
+                    format!("{name} · {}", nsh_core::t!("desk-changed"))
+                } else {
+                    name
+                })
+            })
+        }));
+    let page = ui::frame()
+        .style_when(
+            move || state.active.get().is_none(),
+            crate::ui::launch::frame,
+        )
         .overflow_hidden()
         .accessibility_elements_hidden(move || !shown.get())
         .style_with(move |style| {
@@ -135,7 +134,12 @@ pub(super) fn page_in_frame<
         })
         .child(when(
             move || !state.tabs.with(|tabs| tabs.is_empty()),
-            move || dynamic(move || tabs(state, Palette::current(), width.get())),
+            move || {
+                dynamic(move || {
+                    tabs(state, Palette::current(), width.get())
+                        .child(sections.animation(Palette::current()))
+                })
+            },
         ))
         .child(panel)
         .child(dynamic(move || {
@@ -155,8 +159,9 @@ pub(super) fn page_in_frame<
 }
 
 fn tabs<D: Model>(state: Workspace<D>, palette: Palette, width: f32) -> View {
-    ui::tab_row(palette, |row| {
-        row.child(each(
+    ui::tab_row(
+        palette,
+        each(
             state.tabs,
             |tab| tab.id,
             move |entry, _| {
@@ -174,14 +179,12 @@ fn tabs<D: Model>(state: Workspace<D>, palette: Palette, width: f32) -> View {
                     )
                 })
             },
-        ))
-        .child(
-            ui::add_tab(palette, move || state.choose())
-                .label("打开文件")
-                .test_id("animation-open-tab")
-                .disabled(move || state.io.busy.get()),
-        )
-    })
+        ),
+        ui::add_tab(palette, move || state.choose())
+            .label("打开文件")
+            .test_id("animation-open-tab")
+            .disabled(move || state.io.busy.get()),
+    )
 }
 
 fn discard<D: Model>(
@@ -190,37 +193,15 @@ fn discard<D: Model>(
     palette: Palette,
     id: &'static str,
 ) -> Dialog {
-    dialog_layer("放弃未保存的更改？", move || {
-        state.discard.set(None)
-    })
-    .child(
-        card(palette, 17.0)
-            .max_w(px(430.0))
-            .w_full()
-            .p(px(15.0))
-            .gap(px(8.0))
-            .test_id(id)
-            .child(icon(WARNING, palette.warning, 22.0))
-            .child(label("放弃未保存的更改？", 16.0, 720, palette.ink))
-            .child(label(
-                tab.name
-                    .with(|name| format!("{name} 中的未保存内容将丢失。")),
-                12.0,
-                530,
-                palette.muted,
-            ))
-            .child(
-                view()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(ui::action(palette, "取消", None, false, move || {
-                        state.discard.set(None)
-                    }))
-                    .child(ui::action(palette, "放弃修改", None, true, move || {
-                        state.close(tab)
-                    })),
-            ),
+    dialog::discard(
+        palette,
+        id,
+        "放弃未保存的更改？",
+        tab.name
+            .with(|name| format!("{name} 中的未保存内容将丢失。")),
+        "放弃修改",
+        move || state.discard.set(None),
+        move || state.close(tab),
     )
 }
 
@@ -231,15 +212,9 @@ pub(super) struct Source {
     pub title: &'static str,
     pub hint: &'static str,
     pub apply: &'static str,
-    pub revert: bool,
 }
 
-pub(super) fn source<D: Model>(
-    state: Workspace<D>,
-    tab: Tab<D>,
-    narrow: Memo<bool>,
-    spec: Source,
-) -> View {
+pub(super) fn source<D: Model>(state: Workspace<D>, tab: Tab<D>, spec: Source) -> View {
     let Source {
         id,
         label: caption,
@@ -247,98 +222,39 @@ pub(super) fn source<D: Model>(
         title,
         hint,
         apply,
-        revert,
     } = spec;
     let blocked = move || state.io.busy.get() || !tab.draft_changed();
-    let particle = language == "xml";
-    let inset = if particle { 13.0 } else { 12.0 };
-    panel(Palette::current(), 15.0)
+    let wrap = signal(true);
+    let numbers = signal(true);
+    let focused = signal(false);
+    studio::surface(Palette::current())
+        .bg(|| rgb(Palette::current().tool_surface()))
         .test_id(id)
-        .bg(move || {
-            let palette = Palette::current();
-            if particle {
-                rgb(palette.strong_surface()).alpha(0.68)
-            } else {
-                rgb(palette.tool_surface()).alpha(0.80)
-            }
-        })
-        .when(!particle, |v| {
-            v.h(move || px(if narrow.get() { 366.0 } else { 382.0 }))
-        })
-        .flex_shrink_0()
-        .p(px(inset))
-        .gap(px(if particle { 10.0 } else { 8.0 }))
+        .p(px(14.0))
+        .gap(px(12.0))
         .child(dynamic(move || {
-            let palette = Palette::current();
-            let row = !narrow.get();
-            view()
-                .when(particle, |v| v.test_id("particle-source-heading"))
-                .gap(px(if particle { 12.0 } else { 6.0 }))
-                .flex_shrink_0()
-                .when(row, |v| v.flex_row().items_center().justify_between())
+            let p = Palette::current();
+            studio::heading(p, CODE, title)
+                .child(view().flex_1())
                 .child(
-                    view()
-                        .min_w(px(0.0))
-                        .gap(px(3.0))
-                        .when(particle, |v| v.h(px(51.0)).justify_center())
-                        .child(if particle {
-                            particle_eyebrow(palette, "SOURCE")
-                        } else {
-                            ui::kicker(palette, "SOURCE")
-                        })
-                        .child(label(
-                            title,
-                            if particle { 12.0 } else { 14.0 },
-                            if particle { 600 } else { 695 },
-                            palette.ink,
-                        ))
-                        .child(label(
-                            hint,
-                            if particle { 9.0 } else { 10.0 },
-                            if particle { 400 } else { 530 },
-                            palette.muted,
-                        )),
+                    studio::toggle(
+                        p,
+                        nsh_core::t!("studio-numbers"),
+                        studio::LINES,
+                        move || numbers.get(),
+                        move || numbers.update(|v| *v = !*v),
+                    )
+                    .test_id("animation-lines"),
                 )
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(if particle { 8.0 } else { 6.0 }))
-                        .when(particle && !row, |v| v.w_full().justify_end())
-                        .flex_wrap()
-                        .child(tab.draft_changed().then(|| {
-                            if particle {
-                                view()
-                                    .rounded_full()
-                                    .bg(rgb(0xe5ad46).alpha(0.12))
-                                    .px(px(7.0))
-                                    .py(px(4.0))
-                                    .child(label("未应用", 8.0, 800, 0xe5ad46))
-                            } else {
-                                view().child(label("未应用", 10.0, 620, palette.warning))
-                            }
-                        }))
-                        .child(revert.then(|| {
-                            ui::action(palette, "还原", None, false, move || state.revert(tab))
-                                .disabled(blocked)
-                        }))
-                        .child(
-                            (if particle {
-                                particle_action(
-                                    palette,
-                                    apply,
-                                    Some(CHECK),
-                                    move || tab.draft_changed(),
-                                    move || state.apply(tab),
-                                )
-                            } else {
-                                ui::action(palette, apply, Some(CHECK), true, move || {
-                                    state.apply(tab)
-                                })
-                            })
-                            .disabled(blocked)
-                            .test_id("animation-apply-source"),
-                        ),
+                    studio::toggle(
+                        p,
+                        nsh_core::t!("studio-wrap"),
+                        studio::WRAP,
+                        move || wrap.get(),
+                        move || wrap.update(|v| *v = !*v),
+                    )
+                    .test_id("animation-wrap"),
                 )
         }))
         .child(
@@ -346,19 +262,19 @@ pub(super) fn source<D: Model>(
                 .flex_1()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .rounded(px(if particle { 12.0 } else { 9.0 }))
+                .rounded(px(14.0))
                 .overflow_hidden()
-                .px(px(if particle { 15.0 } else { 8.0 }))
-                .py(px(if particle { 13.0 } else { 5.0 }))
+                .p(px(8.0))
                 .border_1()
                 .border_color(move || {
-                    rgb(if particle {
-                        Palette::current().faint
+                    let p = Palette::current();
+                    rgb(if focused.get() {
+                        p.accent_text
                     } else {
-                        Palette::current().border
+                        p.border
                     })
                 })
-                .when(particle, |v| v.bg(move || rgb(Palette::current().card)))
+                .bg(|| rgb(Palette::current().card))
                 .test_id("animation-code")
                 .focusable(false)
                 .child(
@@ -367,84 +283,57 @@ pub(super) fn source<D: Model>(
                         .default_value(tab.draft.get_untracked())
                         .language(language)
                         .accessibility_label(caption)
-                        .soft_wrap(true)
-                        .line_numbers(false)
+                        .soft_wrap(move || wrap.get())
+                        .line_numbers(move || numbers.get())
                         .folding(false)
                         .indent_guides(false)
                         .auto_close(false)
                         .auto_indent(false)
-                        .highlighting(false)
-                        .font_size(Points(if particle { 10.0 } else { 11.0 }))
-                        .line_height(Points(if particle { 16.5 } else { 17.0 }))
+                        .highlighting(language == "json")
+                        .font_size(Points(14.0))
+                        .line_height(Points(23.0))
                         .read_only(move || state.io.busy.get())
                         .styles(move || editor_styles(Palette::current()))
+                        .on_focus(move || focused.set(true))
+                        .on_blur(move || focused.set(false))
                         .on_change(move |value: &SharedString| tab.draft.set(value.clone()))
                         .size_full(),
                 ),
         )
-}
-
-pub(super) fn particle_eyebrow(palette: Palette, title: &'static str) -> Text {
-    label(title, 8.0, 850, palette.accent_text)
-        .line_height(px(10.0))
-        .letter_spacing(px(1.12))
-}
-
-pub(super) fn particle_action(
-    palette: Palette,
-    title: &'static str,
-    path: Option<&'static str>,
-    strong: impl Fn() -> bool + Copy + 'static,
-    press: impl Fn() + 'static,
-) -> View {
-    let ink = move || {
-        if strong() {
-            palette.accent_text
-        } else {
-            palette.ink
-        }
-    };
-    button(title, press)
-        .focusable(true)
-        .flex_shrink_0()
-        .h(px(34.0))
-        .px(px(14.0))
-        .gap(px(7.0))
-        .rounded(px(11.0))
-        .border_1()
-        .border_color(move || {
-            if strong() {
-                rgb(palette.accent).alpha(0.55)
-            } else {
-                rgb(palette.border)
-            }
-        })
-        .bg(move || {
-            if strong() {
-                rgb(palette.accent_soft)
-            } else {
-                rgb(palette.strong_surface()).alpha(0.84)
-            }
-        })
-        .hover(move |s| {
-            s.bg(rgb(palette.accent_soft))
-                .border_color(rgb(palette.accent).alpha(0.48))
-        })
-        .disabled_style(|s| s.opacity(0.42))
-        .child(path.map(|path| dynamic(move || icon(path, ink(), 17.0))))
-        .child(
-            label(title, 9.0, 760, palette.ink)
-                .text_color(move || rgb(ink()))
-                .number_of_lines(1),
-        )
-}
-
-pub(super) fn panel(palette: Palette, radius: f32) -> View {
-    card(palette, radius)
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .border_color(move || rgb(Palette::current().border))
+        .child(dynamic(move || {
+            let p = Palette::current();
+            let pending = tab.draft_changed();
+            view()
+                .gap(px(9.0))
+                .flex_shrink_0()
+                .child(
+                    label(
+                        if pending { "未应用" } else { hint },
+                        12.0,
+                        510,
+                        if pending { p.warning } else { p.muted },
+                    )
+                    .number_of_lines(2),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(7.0))
+                        .child(
+                            studio::action(p, "还原", studio::UNDO, false, move || {
+                                state.revert(tab)
+                            })
+                            .test_id("animation-revert-source")
+                            .disabled(blocked),
+                        )
+                        .child(
+                            studio::action(p, apply, CHECK, true, move || state.apply(tab))
+                                .test_id("animation-apply-source")
+                                .disabled(blocked),
+                        ),
+                )
+        }))
 }
 
 pub(super) fn symbol_button(
@@ -453,16 +342,5 @@ pub(super) fn symbol_button(
     glyph: &'static str,
     click: impl Fn() + 'static,
 ) -> View {
-    button(name, click)
-        .focusable(true)
-        .w(px(29.0))
-        .h(px(29.0))
-        .rounded(px(8.0))
-        .flex_shrink_0()
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.control))
-        .hover(move |style| style.bg(rgb(palette.control_hover)))
-        .disabled_style(|style| style.opacity(0.38))
-        .child(icon(glyph, palette.ink, 13.0))
+    studio::icon_action(palette, name, glyph, click)
 }

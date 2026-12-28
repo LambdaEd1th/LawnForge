@@ -156,6 +156,49 @@ async function loadedLayout(ui, spec, name, legacy) {
   if (screenshots) console.log(`${name}: ${JSON.stringify({ grid, source, player, converter, status, select })}`);
 }
 
+async function studioLayout(ui, spec, name) {
+  const [grid, strip, tab, add, player, heading, now, wave, controls, timeline, play, seek, volume,
+    mute, rate, source, identity, metadata, route, converter, select, detail, encode, placeholder, status] =
+    await Promise.all([ui.grid, ui.strip, ui.tab, ui.open, ui.player, ui.playerHeading, ui.now, ui.wave, ui.controls,
+      ui.timeline, ui.play, ui.seek, ui.volume, ui.mute, ui.rate, ui.source, ui.identity, ui.metadata, ui.route,
+      ui.converter, ui.format, ui.detail, ui.encode, ui.placeholder, ui.status].map(box));
+  const [x,y,w] = spec.frame;
+  near(grid.x, x, name + ': main left');
+  near(grid.y, y, name + ': main top');
+  near(grid.width, w, name + ': main width');
+  rect(strip, [x, y - 44, w, 34], name + ': tabs');
+  near(tab.width, spec.tab, name + ': tab width');
+  assert.ok(add.x >= right(tab) && right(add) <= right(strip));
+  near(player.y, grid.y, name + ': listen first');
+  near(player.width, grid.width, name + ': full player');
+  const inset = spec.mode === 'phone' ? 13 : 18;
+  near(heading.x, x + inset, name + ': heading inset');
+  near(now.y, heading.y, name + ': track title and state share a row');
+  near(wave.y, bottom(heading) + 13, name + ': waveform follows title');
+  near(wave.width, w - 2 * inset, name + ': waveform width');
+  near(controls.y, bottom(wave) + 13, name + ': transport below waveform');
+  near(play.width, 52, name + ': transport target');
+  near(play.height, 52, name + ': transport target height');
+  assert.ok(seek.width > 100 && bottom(controls) <= bottom(player));
+  assert.ok(right(mute) <= volume.x && right(volume) <= rate.x);
+  if (spec.mode === 'wide') assert.ok(right(play) < timeline.x && right(timeline) < mute.x);
+  else assert.ok(bottom(timeline) < play.y);
+  if (spec.mode === 'phone') assert.ok(bottom(play) < volume.y);
+  near(converter.y, bottom(player) + 10, name + ': output below playback');
+  if (spec.mode === 'phone') {
+    near(source.y, bottom(converter) + 10, name + ': phone stacks source after converter');
+    near(converter.width, w, name + ': phone conversion width');
+  } else {
+    near(source.y, converter.y, name + ': metadata beside converter');
+    near(source.x, right(converter) + 10, name + ': conversion gutter');
+  }
+  near(right(source), right(grid), name + ': source reaches edge');
+  assert.ok(identity.y >= source.y && metadata.y > bottom(identity) && route.y >= bottom(metadata));
+  assert.ok(select.y > converter.y && detail.y > bottom(select) && encode.y > bottom(detail));
+  assert.ok(placeholder.y > bottom(encode) && bottom(placeholder) < bottom(converter));
+  near(bottom(grid) + 10, status.y, name + ': feedback clear of the controls');
+}
+
 async function playerLayout(ui, spec, name) {
   const [player, heading, wave, now, controls, timeline, play, seek, mute, rate] = await Promise.all([
     ui.player, ui.playerHeading, ui.wave, ui.now, ui.controls, ui.timeline, ui.play, ui.seek, ui.mute, ui.rate,
@@ -244,11 +287,32 @@ async function smokeControls(page, ui, spec, name, legacy) {
   }
 
   await reachable(ui.format, ui.scroll, `${name}: output selector`);
+  if (!legacy) {
+    const field = await ui.format.evaluate(node => {
+      const css = getComputedStyle(node);
+      return [node.offsetHeight, css.borderRadius, css.backgroundColor, css.boxShadow, css.backdropFilter];
+    });
+    assert.deepEqual(field, [42, '12px', 'rgb(31, 32, 35)', 'none', 'none'],
+      `${name}: opaque format selector without inset lighting`);
+  }
   await ui.format.click();
   const option = page.getByRole('option', { name: 'PCM WEM', exact: true });
   await option.waitFor();
   if (legacy) await ui.format.press('Escape'); // WebKit does not focus a button merely by clicking it.
-  else await page.keyboard.press('Escape');
+  else {
+    const list = page.getByRole('listbox');
+    const current = list.getByRole('option', { selected: true });
+    const paint = await current.evaluate(node => {
+      const popup = node.closest('[role="listbox"]').parentElement;
+      const css = getComputedStyle(popup);
+      return [css.backgroundColor, css.backdropFilter, node.offsetHeight, getComputedStyle(node).backgroundColor];
+    });
+    assert.deepEqual(paint, ['rgb(31, 32, 35)', 'none', 44, 'rgb(32, 66, 64)'],
+      `${name}: solid menu and selected tone even while focused`);
+    assert.equal(await current.getByTestId('lawnforge-select-check')
+      .evaluate(el => getComputedStyle(el).opacity), '1', `${name}: the current format is checked`);
+    await page.keyboard.press('Escape');
+  }
   await option.waitFor({ state: 'hidden' });
   await reachable(ui.encode, ui.scroll, `${name}: convert button`);
   if (!legacy) {
@@ -264,7 +328,7 @@ async function retainPlayerOnResize(page, ui, name) {
     await page.waitForFunction(() => {
       const source = document.querySelector('[data-testid="wem-source"]')?.getBoundingClientRect();
       const player = document.querySelector('[data-testid="wem-player"]')?.getBoundingClientRect();
-      return source && player && player.width < 390 && player.y >= source.bottom;
+      return source && player && player.width < 390 && source.y >= player.bottom;
     });
     assert.ok(await ui.player.evaluate((node, original) => node === original, player), `${name}: player stays mounted across resize`);
     assert.ok(await ui.controls.evaluate((node, original) => node === original, controls), `${name}: playback controls stay mounted across resize`);
@@ -340,8 +404,10 @@ async function run(browser, rawUrl, legacy, spec) {
     else assert.ok(await ui.open.and(ui.strip.getByRole('button', { name: '打开文件', exact: true })).isVisible(), `${name}: icon Open remains named`);
     await settle(page);
     try {
-      await loadedLayout(ui, spec, name, legacy);
-      await playerLayout(ui, spec, name);
+      if (legacy) {
+        await loadedLayout(ui, spec, name, legacy);
+        await playerLayout(ui, spec, name);
+      } else await studioLayout(ui, spec, name);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${name}: no page horizontal overflow`);
     } finally {
       if (screenshots) await page.screenshot({ path: join(screenshots, `wem-layout-${name}.png`), animations: 'disabled' });

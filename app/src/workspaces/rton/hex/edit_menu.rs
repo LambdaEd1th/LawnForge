@@ -1,12 +1,18 @@
-use nsh_base::{ContextMenuEvents, OpenChangeReason, context_menu, menu_item, menu_separator};
+use nsh_base::{ContextMenuEvents, OpenChangeReason};
 use nsh_core::prelude::*;
 
 use crate::{
     i18n::RtonI18n as I18n,
-    ui::{Palette, label},
+    ui::{Palette, file_menu},
 };
 
 use super::{Grid, Lane};
+
+const CUT: &str =
+    "M8 8 21 21M8 16l13-13M9 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z";
+const PASTE: &str = "M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6m-6 4h4";
+const SELECT_ALL: &str =
+    "M3 7V3h4M17 3h4v4m0 10v4h-4M7 21H3v-4M3 11v2M21 11v2M11 3h2M11 21h2M8 8h8v8H8z";
 
 #[derive(Clone, Copy)]
 pub(super) struct EditMenu {
@@ -92,20 +98,10 @@ impl EditMenu {
         dynamic(move || {
             let palette = Palette::current();
             let i18n = I18n::new(locale.get());
-            let choice = |id, title, action: fn(Grid)| {
-                menu_item()
-                    .test_id(id)
-                    .accessibility_label(i18n.t(title))
-                    .h(px(28.0))
-                    .justify_center()
-                    .px(px(8.0))
-                    .rounded(px(6.0))
-                    .hover(move |style| style.bg(rgb(palette.accent_soft)))
-                    .focus(move |style| style.bg(rgb(palette.accent_soft)))
-                    .child(label(i18n.t(title), 12.0, 550, palette.ink))
-                    .on_select(move || action(grid))
+            let choice = |id, title, glyph, action: fn(Grid)| {
+                file_menu::item(palette, i18n.t(title), glyph, move || action(grid)).test_id(id)
             };
-            context_menu()
+            file_menu::context(palette)
                 .open(move || Some(self.open.get() && self.active.get()))
                 // Desktop's shield must receive both buttons. Otherwise the
                 // popup consumes a secondary press before it reaches us.
@@ -129,40 +125,26 @@ impl EditMenu {
                         }
                     }
                 })
-                .popup_style(move |style| {
-                    style
-                        .min_w(px(142.0))
-                        .p(px(4.0))
-                        .rounded(px(9.0))
-                        .border_1()
-                        .border_color(rgb(palette.border))
-                        .bg(rgb(palette.card))
-                        .shadow_md()
-                        .transition_opacity()
-                        .duration(120.0)
-                        .ease_in()
-                })
-                .popup_ending_style(|style| style.opacity(0.0))
-                .child(choice("rton-hex-copy", "editor-context-copy", |grid| {
-                    grid.copy(false)
-                }))
-                .child(choice("rton-hex-cut", "editor-context-cut", |grid| {
+                .child(choice(
+                    "rton-hex-copy",
+                    "editor-context-copy",
+                    file_menu::COPY,
+                    |grid| grid.copy(false),
+                ))
+                .child(choice("rton-hex-cut", "editor-context-cut", CUT, |grid| {
                     grid.copy(true)
                 }))
                 .child(choice(
                     "rton-hex-paste",
                     "editor-context-paste",
+                    PASTE,
                     Grid::paste,
                 ))
-                .child(
-                    menu_separator()
-                        .h(px(1.0))
-                        .my(px(3.0))
-                        .bg(rgb(palette.border)),
-                )
+                .child(file_menu::divider(palette))
                 .child(choice(
                     "rton-hex-select-all",
                     "editor-context-select-all",
+                    SELECT_ALL,
                     Grid::select_all,
                 ))
                 // A single portal serves all virtualized cells. The inert

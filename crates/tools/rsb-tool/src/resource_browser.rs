@@ -66,84 +66,17 @@ pub struct BrowserItem {
     pub count: usize,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BrowserSelection {
-    pub targets: BTreeSet<BrowserTarget>,
-    pub focused: Option<BrowserTarget>,
-    anchor: Option<usize>,
-    last_press: Option<(BrowserTarget, u32)>,
+impl crate::view_model::SelectableRow for BrowserItem {
+    type Key = BrowserTarget;
+
+    fn target(&self) -> &Self::Key {
+        &self.target
+    }
 }
 
+pub type BrowserSelection = crate::view_model::Selection<BrowserTarget>;
+
 impl BrowserSelection {
-    pub fn select(&mut self, items: &[BrowserItem], index: usize, toggle: bool, range: bool) {
-        let Some(item) = items.get(index) else {
-            return;
-        };
-        self.clear_press();
-        self.focused = Some(item.target.clone());
-        if range {
-            let start = self
-                .anchor
-                .unwrap_or(index)
-                .min(items.len().saturating_sub(1));
-            if !toggle {
-                self.targets.clear();
-            }
-            self.targets.extend(
-                items[start.min(index)..=start.max(index)]
-                    .iter()
-                    .map(|item| item.target.clone()),
-            );
-        } else {
-            if toggle {
-                if !self.targets.remove(&item.target) {
-                    self.targets.insert(item.target.clone());
-                }
-            } else {
-                self.targets = BTreeSet::from([item.target.clone()]);
-            }
-            self.anchor = Some(index);
-        }
-    }
-
-    /// Detect a double press on a logical item. A backend's spatial click
-    /// count can outlive the row that used to occupy that screen position.
-    pub fn press(
-        &mut self,
-        items: &[BrowserItem],
-        index: usize,
-        clicks: u32,
-        toggle: bool,
-        range: bool,
-    ) -> bool {
-        let Some(item) = items.get(index) else {
-            return false;
-        };
-        let activate = clicks > 1
-            && self
-                .last_press
-                .as_ref()
-                .is_some_and(|(target, count)| target == &item.target && *count == clicks - 1);
-        self.select(items, index, toggle, range);
-        if !activate {
-            self.last_press = Some((item.target.clone(), clicks));
-        }
-        activate
-    }
-
-    pub fn clear_press(&mut self) {
-        self.last_press = None;
-    }
-
-    pub fn all(items: &[BrowserItem]) -> Self {
-        Self {
-            targets: items.iter().map(|item| item.target.clone()).collect(),
-            focused: items.first().map(|item| item.target.clone()),
-            anchor: Some(0),
-            last_press: None,
-        }
-    }
-
     pub fn resource_indices(&self, tree: &DirectoryIndex) -> Vec<usize> {
         let mut indices = BTreeSet::new();
         let folders = self
@@ -615,6 +548,8 @@ mod tests {
         assert_eq!(selection.targets.len(), 2);
         selection.select(&items, 0, true, false);
         assert_eq!(selection.targets.len(), 1);
+        assert_eq!(selection.only(), Some(&items[1].target));
+        assert_eq!(selection.focused.as_ref(), selection.only());
         selection.select(&items, 1, false, true);
         assert_eq!(selection.targets.len(), 2);
         selection
@@ -638,6 +573,22 @@ mod tests {
             2,
             "plants2 is not a child of plants"
         );
+    }
+
+    #[test]
+    fn unchecking_the_last_row_clears_focus_and_a_stale_press_cannot_open_it() {
+        let items = [BrowserItem {
+            target: BrowserTarget::Resource(42),
+            count: 1,
+        }];
+        let mut selection = BrowserSelection::all(&items);
+        selection.select(&items, 0, true, false);
+        assert!(selection.targets.is_empty());
+        assert!(selection.focused.is_none());
+        assert!(!selection.press(&items, 1, 2, false, false));
+        assert!(selection.targets.is_empty());
+        assert!(!selection.press(&items, 0, 2, false, false));
+        assert_eq!(selection.only(), Some(&items[0].target));
     }
 
     #[test]

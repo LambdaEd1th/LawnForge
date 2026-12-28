@@ -5,7 +5,6 @@
 // NSH_PARITY_FIXTURES adds loaded views from build-nsh-fixtures.sh.
 // NSH_PARITY_LAYOUT can limit captures to a single theme/viewport pair.
 // NSH_PARITY_LOCALE selects the English (default) or Simplified Chinese shell.
-// NSH_PARITY_DRAWER_RATIO seeds the same saved handle position in both apps.
 // From scripts/ui-tests with Playwright and its browsers installed:
 // LEGACY_UI_TEST_URL=http://127.0.0.1:8181/ \
 // UI_TEST_URL=http://127.0.0.1:8182/LawnForge/ \
@@ -16,8 +15,6 @@ const { dirname, join, resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
 const { loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
 
-const drawerRatioKey = 'ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1';
-const drawerRatio = process.env.NSH_PARITY_DRAWER_RATIO;
 const locale = process.env.NSH_PARITY_LOCALE || 'en-US';
 assert.ok(['en-US', 'zh-CN'].includes(locale), 'NSH_PARITY_LOCALE must be en-US or zh-CN');
 const labels = locale === 'zh-CN'
@@ -68,11 +65,10 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
     // profile images or other third-party network dependencies.
     await context.route('**/*', route => new URL(route.request().url()).origin === url.origin
       ? route.continue() : route.abort());
-    await context.addInitScript(({ appearance, locale, drawerRatio, drawerRatioKey }) => {
+    await context.addInitScript(({ appearance, locale }) => {
       localStorage.setItem('ed1ths-pvz-toolkit-locale', locale);
       localStorage.setItem('ed1ths-pvz-toolkit-appearance', appearance);
-      if (drawerRatio !== undefined) localStorage.setItem(drawerRatioKey, drawerRatio);
-    }, { appearance: colorScheme, locale, drawerRatio, drawerRatioKey });
+    }, { appearance: colorScheme, locale });
     const page = await context.newPage();
     page.on('pageerror', error => errors.push({ state: activeState, message: error.message }));
     const recordAssetFailure = (request, error) => {
@@ -109,17 +105,9 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
       });
       const filename = state + '.png';
       await page.screenshot({ path: join(directory, filename), animations: 'disabled' });
-      const handle = (legacy
-        ? page.locator('.tk-tool-slot--active .ui-tool-drawer-handle:visible')
-        : page.locator('[data-testid="tool-drawer-handle"]:visible')).first();
-      const drawerHandle = await handle.isVisible();
       records.push({
         state, filename, document,
         topbar: await topbar.boundingBox(),
-        drawerHandle,
-        drawerHandleBox: drawerHandle ? await handle.boundingBox() : null,
-        drawerHandlePreference: drawerHandle ? await page.evaluate(key =>
-          localStorage.getItem(key), drawerRatioKey) : null,
       });
     };
     const navigate = async (slug, label) => {
@@ -179,15 +167,14 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
         await page.waitForFunction(() =>
           document.querySelector('.tk-tool-slot--active .empty-editor-icon')?.offsetWidth === 56);
       }
-      if (slug === 'pam') {
-        // Before the first resize the 300x150 canvas shows the CSS fallback,
-        // which uses different tiles than the rendered preview.
-        await page.waitForFunction(legacy => {
-          const canvas = document.querySelector(legacy ? '.tk-tool-slot--active .pam-stage-canvas'
-            : 'canvas[data-testid="pam-empty-checkerboard"], [data-testid="pam-empty-checkerboard"] canvas');
+      if (legacy && slug === 'pam') {
+        await page.waitForFunction(() => {
+          const canvas = document.querySelector('.tk-tool-slot--active .pam-stage-canvas');
           return canvas?.clientWidth > 0 && canvas.width > 0
             && (canvas.width !== 300 || canvas.height !== 150);
-        }, legacy);
+        });
+      } else if (slug === 'pam') {
+        await page.getByTestId('pam-empty-actions').waitFor();
       }
       await shot(slug);
       if (fixtures) {
@@ -221,8 +208,6 @@ async function record(browser, url, app, { name, viewport, colorScheme }, output
   const legacy = new URL(required('LEGACY_UI_TEST_URL'));
   const nsh = new URL(required('UI_TEST_URL'));
   assert.notEqual(legacy.href, nsh.href, 'serve two separate builds');
-  if (drawerRatio !== undefined) assert.ok(drawerRatio.trim() && Number(drawerRatio) >= 0
-    && Number(drawerRatio) <= 1, 'NSH_PARITY_DRAWER_RATIO must be a number from 0 to 1');
   const output = resolve(required('NSH_SCREENSHOT_DIR'));
   const engines = [chromium, webkit].filter(engine =>
     !process.env.NSH_TEST_BROWSER || engine.name() === process.env.NSH_TEST_BROWSER);

@@ -1,5 +1,4 @@
-//! The text editor's legacy bottom rail. The NSH Editor still owns all
-//! matching, selection, edits and undo history.
+//! Text search bindings. NSH owns matching, selection, edits and undo history.
 
 use nsh_base::{EditorApi, EditorCommand, EditorSearchResult};
 use nsh_core::{keymap::When, prelude::*};
@@ -8,7 +7,7 @@ use crate::{
     i18n::RtonI18n as I18n,
     ui::Palette,
     workspaces::rton::{
-        find_bar::{action, caption, case_toggle, close, field, filled_field, focus_color, rail},
+        find_bar::{FindBar, Kind},
         workspace::{RtonTab, RtonWorkspace, Surface},
     },
 };
@@ -36,9 +35,8 @@ impl TextFind {
     pub(super) fn bind_shortcut(self, state: RtonWorkspace, available: Memo<bool>) {
         effect(move || {
             if !available.get()
-                || state.drawer.open.get()
-                || state.files_open.get()
-                || state.index_open.get()
+                || state.files_sheet_open.get()
+                || state.inspector_sheet_open.get()
                 || state.new_open.get()
                 || state.pending_close.with(Option::is_some)
                 || state.pending_file_removal.with(Option::is_some)
@@ -85,7 +83,13 @@ impl TextFind {
         }
     }
 
-    pub(super) fn panel(self, state: RtonWorkspace, palette: Palette, i18n: I18n) -> View {
+    pub(super) fn panel(
+        self,
+        state: RtonWorkspace,
+        width: Memo<f32>,
+        palette: Palette,
+        i18n: I18n,
+    ) -> View {
         let find_focused = signal(false);
         let replace_focused = signal(false);
         effect(move || {
@@ -93,7 +97,6 @@ impl TextFind {
             after_answer(move || {
                 if self.focus_request.get_untracked() == request
                     && state.search_open.get_untracked()
-                    && !state.drawer.open.get_untracked()
                 {
                     self.input.focus();
                     self.input.set_selection(
@@ -115,96 +118,54 @@ impl TextFind {
                 on_key_with("escape", editing_keys(true), move |_| self.close(state));
             }
         });
-        let empty = move || match_result(state).is_none_or(|result| result.count == 0);
-        rail(palette)
-            .test_id("rton-find-bar")
-            .border_color(move || {
-                rgb(if find_focused.get() {
-                    focus_color(palette)
+        let bar = FindBar {
+            kind: Kind::Text,
+            palette,
+            i18n,
+        };
+        let query = bar
+            .field(
+                move || i18n.t("editor-find-placeholder"),
+                state.search,
+                || false,
+            )
+            .test_id("rton-find-query")
+            .element_ref(&self.input)
+            .auto_focus(true)
+            .select_text_on_focus(true)
+            .on_focus(move || find_focused.set(true))
+            .on_blur(move || find_focused.set(false))
+            .on_submit(move |_: &str| navigate(state, EditorCommand::FindNext, false));
+        let replacement = bar
+            .field(
+                move || i18n.t("editor-replace-placeholder"),
+                state.replace,
+                || false,
+            )
+            .test_id("rton-replace-query")
+            .on_focus(move || replace_focused.set(true))
+            .on_blur(move || replace_focused.set(false))
+            .on_submit(move |_: &str| replace(state, false, false));
+        let available = move || match_result(state).is_some_and(|result| result.count > 0);
+        bar.panel(
+            width,
+            bar.case_toggle(state.match_case, || true),
+            bar.search(query, available, move |forward| {
+                let command = if forward {
+                    EditorCommand::FindNext
                 } else {
-                    palette.border
-                })
-            })
-            .child(
-                field(
-                    palette,
-                    move || i18n.t("editor-find-placeholder"),
-                    state.search,
-                )
-                .test_id("rton-find-query")
-                .element_ref(&self.input)
-                .auto_focus(true)
-                .select_text_on_focus(true)
-                .h(px(28.0))
-                .basis(px(180.0))
-                .bg(rgba(0))
-                .rounded(px(0.0))
-                .border(px(0.0))
-                .on_focus(move || find_focused.set(true))
-                .on_blur(move || find_focused.set(false))
-                .on_submit(move |_: &str| navigate(state, EditorCommand::FindNext, false)),
-            )
-            .child(
-                action(palette, i18n.t("editor-previous"), move || {
-                    navigate(state, EditorCommand::FindPrevious, true)
-                })
-                .test_id("rton-find-previous")
-                .disabled(empty),
-            )
-            .child(
-                action(palette, i18n.t("editor-next"), move || {
-                    navigate(state, EditorCommand::FindNext, true)
-                })
-                .test_id("rton-find-next")
-                .disabled(empty),
-            )
-            .child(case_toggle(
-                palette,
-                i18n.t("editor-case"),
-                state.match_case,
-                || true,
-                "rton-find-case",
-            ))
-            .child(
-                filled_field(
-                    palette,
-                    move || i18n.t("editor-replace-placeholder"),
-                    state.replace,
-                    160.0,
-                )
-                .test_id("rton-replace-query")
-                .on_focus(move || replace_focused.set(true))
-                .on_blur(move || replace_focused.set(false))
-                .on_submit(move |_: &str| replace(state, false, false)),
-            )
-            .child(
-                action(palette, i18n.t("editor-replace"), move || {
-                    replace(state, false, true)
-                })
-                .test_id("rton-find-replace")
-                .disabled(empty),
-            )
-            .child(
-                action(palette, i18n.t("editor-replace-all"), move || {
-                    replace(state, true, true)
-                })
-                .test_id("rton-find-replace-all")
-                .disabled(empty),
-            )
-            .child(
-                view()
-                    .test_id("rton-find-count")
-                    .h(px(28.0))
-                    .flex_shrink_0()
-                    .justify_center()
-                    .child(dynamic(move || caption(status(state, i18n), palette.muted))),
-            )
-            .child(
-                close(palette, i18n.t("editor-close-search"), move || {
-                    self.close(state)
-                })
-                .test_id("rton-find-close"),
-            )
+                    EditorCommand::FindPrevious
+                };
+                navigate(state, command, true)
+            }),
+            bar.replacements(
+                replacement,
+                move |_| available(),
+                move |all| replace(state, all, true),
+            ),
+            move || (status(state, i18n), false),
+            move || self.close(state),
+        )
     }
 }
 
@@ -242,9 +203,8 @@ pub(super) fn select_first(
         if query(state, tab, visible.get_untracked()).as_ref() == Some(&requested)
             && let Some(editor) = tab.editor.api::<EditorApi>()
         {
-            // The legacy query change highlights its first match. Let
-            // the editor select and reveal that match without taking
-            // keyboard focus away from the Find input.
+            // Reveal the first match without taking keyboard focus away
+            // from the Find input.
             batch(|| {
                 editor.run(EditorCommand::MoveDocumentStart);
                 editor.run(EditorCommand::FindNext);

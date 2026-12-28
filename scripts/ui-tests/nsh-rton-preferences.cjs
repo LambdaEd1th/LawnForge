@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
-const { rtonDrawer, setRtonDrawer, withRtonDrawer, selectRtonMode } = require('./rton-mode.cjs');
+const { activeRtonMode, selectRtonMode, rtonPicker, openRtonFile } = require('./rton-mode.cjs');
 const { hexByteSelector } = require('./rton-hex-selectors.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
@@ -33,15 +33,11 @@ function pakWithRton(name, value) {
 async function controls(page) {
   const id = name => page.getByTestId(name);
   const app = id('rton-workspace');
-  const toolbar = rtonDrawer(page);
-  const action = name => toolbar.getByTestId(name);
   const tab = name => app.getByRole('tab', { name, exact: typeof name === 'string' });
   const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
   const opening = app.getByTestId('rton-opening-conversion');
   const field = editor.locator('textarea');
   const grid = app.getByTestId('rton-hex-grid').filter({ visible: true });
-  const sheet = id('rton-file-sheet');
-  const drawer = open => setRtonDrawer(page, open);
   const go = async name => {
     const toggle = id('lawnforge-nav-toggle');
     await toggle.waitFor();
@@ -54,13 +50,8 @@ async function controls(page) {
     await (await pending).setFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(data) });
   };
   const load = async (name, data) => {
-    const empty = app.getByTestId('rton-open-empty');
-    const first = await empty.isVisible();
-    if (!first) await drawer(true);
-    await choose(first ? empty : action('rton-open'), name, data);
-    await sheet.getByRole('button', { name, exact: true }).click();
-    await page.keyboard.press('Escape');
-    await sheet.waitFor({ state: 'hidden' });
+    await choose(await rtonPicker(page), name, data);
+    await openRtonFile(page, name);
     await tab(name).waitFor();
   };
   const handoff = async (name, marker) => {
@@ -71,46 +62,25 @@ async function controls(page) {
     await tab(name).waitFor();
   };
   const download = async (button, name) => {
-    await drawer(true);
     const pending = page.waitForEvent('download');
     await button.click();
     const file = await pending;
     assert.equal(file.suggestedFilename(), name, 'download suffix follows its selected output format');
-    await drawer(false);
     return readFile(await file.path());
-  };
-  const press = async name => {
-    await drawer(true);
-    await action(name).click();
-    await drawer(false);
   };
   const assertPrefs = async (mode, wrap) => {
     await page.waitForFunction(([keys, expected]) => keys.every((key, i) => localStorage.getItem(key) === expected[i]),
       [keys, [mode, wrap]]);
   };
   const wrapIs = async enabled => {
-    await drawer(true);
-    assert.equal(await action('rton-wrap').getAttribute('aria-checked'), String(enabled));
-    await drawer(false);
+    const wrap = id('rton-toggle-wrap');
+    await wrap.waitFor();
+    assert.equal(await wrap.getAttribute('aria-pressed'), String(enabled));
   };
-  const activeModeIs = format => withRtonDrawer(page, async mode => {
-    const title = format.toUpperCase();
-    await mode.getByText(title, { exact: true }).waitFor();
-    await mode.click();
-    const option = page.getByRole('option', { name: title, exact: true, selected: true });
-    await option.waitFor();
-    await page.keyboard.press('Escape');
-    await option.waitFor({ state: 'hidden' });
-  });
-  const status = async message => {
-    await drawer(true);
-    await action('rton-status').filter({ hasText: message }).waitFor();
-    await drawer(false);
-  };
+  const activeModeIs = format => activeRtonMode(page, format);
+  const status = message => id('rton-feedback').filter({ hasText: message }).waitFor();
   const saveDisabled = async () => {
-    await drawer(true);
-    assert.ok(await action('rton-save').isDisabled(), 'pending mode-on-open does not save an intermediate view');
-    await drawer(false);
+    assert.ok(await id('rton-quick-save').isDisabled(), 'pending mode-on-open does not save an intermediate view');
   };
   const overflowIs = expected => page.waitForFunction(expected => {
     const editor = [...document.querySelectorAll('[data-testid^="rton-code-editor-"]')]
@@ -138,9 +108,12 @@ async function controls(page) {
   return {
     editor, opening, field, tab, go, load, handoff, assertPrefs, blank, closeClean, wrapIs, activeModeIs, status, saveDisabled, overflowIs, modeText,
     mode: format => selectRtonMode(page, format),
-    toggleWrap: () => press('rton-wrap'),
-    save: name => download(action('rton-save'), name),
-    exportJson: name => download(action('rton-export-json'), name),
+    toggleWrap: () => id('rton-toggle-wrap').click(),
+    save: name => download(id('rton-quick-save'), name),
+    exportJson: async name => {
+      await id('rton-export-menu').click();
+      return download(id('rton-download-json'), name);
+    },
     hexByte: (offset, text) => grid.locator(hexByteSelector(offset)).getByText(text, { exact: true }).waitFor(),
   };
 }

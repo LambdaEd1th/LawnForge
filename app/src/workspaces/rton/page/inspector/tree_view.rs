@@ -1,26 +1,19 @@
-//! Legacy row styling on the native Inspector Tree.
+//! Keep the projected NSH tree mounted while individual branches change.
 
 use nsh_base::{SelectValue, TreeEntry, tree};
 use nsh_core::{element::ImageSrc, prelude::*};
 use rton_editor_core::ValueRow;
 
-use super::{INDEX_ROW_HEIGHT, Palette, Target, button, card, label, tree_projection};
+use super::{INDEX_ROW_HEIGHT, Palette, Target, button, label, tree_projection};
 use crate::workspaces::rton::MONO_FONT_FAMILY;
 
-pub(super) fn rows(target: Target) -> View {
+pub(super) fn rows(target: Target, projection: Memo<tree_projection::Projection>) -> View {
     let index = target.tab.index;
     let inspector = target.tab.inspector;
     let palette = target.palette;
-    let projection = computed(move || {
-        index.with(|index| {
-            index.as_ref().map_or_else(Default::default, |index| {
-                tree_projection::Projection::from_rows(&index.rows.rows)
-            })
-        })
-    });
-    card(palette, 16.0)
+    view()
         .test_id("rton-index-tree-card")
-        .bg(rgb(palette.control).alpha(0.62))
+        .rounded(px(16.0))
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
@@ -58,9 +51,9 @@ pub(super) fn rows(target: Target) -> View {
                 .flex_1()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .accessibility_label(target.i18n.t("panel-inspector"))
-                .list_style(|style| style.px(px(8.0)).py(px(10.0)))
-                .item_class("h-7 shrink-0 focus-visible:outline-2 focus-visible:-outline-offset-2")
+                .accessibility_label(nsh_core::t!("studio-outline"))
+                .list_style(|style| style.px(px(2.0)).py(px(6.0)))
+                .item_class("h-9 shrink-0 focus-visible:outline-2 focus-visible:-outline-offset-2")
                 .test_id("rton-index-rows"),
         )
         .child(when(
@@ -82,8 +75,9 @@ pub(super) fn rows(target: Target) -> View {
 fn tree_row(target: Target, row: ValueRow) -> View {
     let palette = target.palette;
     let inspector = target.tab.inspector;
+    let disclosure_width = 26.0;
     let container = row.child_count > 0;
-    let indent = row.depth as f32 * 16.0;
+    let indent = row.depth.min(8) as f32 * 14.0;
     let path = SharedString::from(row.path);
     let selection_path = path.clone();
     let disclosure_path = path.clone();
@@ -119,15 +113,21 @@ fn tree_row(target: Target, row: ValueRow) -> View {
         .h(px(INDEX_ROW_HEIGHT))
         .pl(px(indent + 2.0))
         .pr(px(4.0))
-        .gap(px(7.0))
-        .rounded(px(4.0))
-        .bg(move || rgb(palette.accent).alpha(if selected.get() { 0.12 } else { 0.0 }))
+        .gap(px(3.0))
+        .rounded(px(10.0))
+        .bg(move || {
+            if selected.get() {
+                rgb(palette.accent_soft)
+            } else {
+                rgba(0)
+            }
+        })
         .hover(move |style| {
             style.bg(move || {
                 if selected.get() {
-                    rgb(palette.accent).alpha(0.12)
-                } else {
                     rgb(palette.accent_soft)
+                } else {
+                    rgb(palette.control_hover)
                 }
             })
         })
@@ -156,7 +156,9 @@ fn tree_row(target: Target, row: ValueRow) -> View {
             })
             .focusable(true)
             .h(px(INDEX_ROW_HEIGHT))
-            .w(px(10.0))
+            .w(px(disclosure_width))
+            .rounded_full()
+            .hover(move |s| s.bg(rgb(palette.control_hover)))
             .flex_shrink_0()
             .focus_visible(move |style| {
                 style
@@ -166,7 +168,7 @@ fn tree_row(target: Target, row: ValueRow) -> View {
             })
             .child(disclosure_icon(palette.muted, expanded))
         } else {
-            view().w(px(10.0)).flex_shrink_0()
+            view().w(px(disclosure_width)).flex_shrink_0()
         })
         .child(
             button(title.clone(), move || {
@@ -180,7 +182,7 @@ fn tree_row(target: Target, row: ValueRow) -> View {
             .overflow_hidden()
             .h(px(INDEX_ROW_HEIGHT))
             .gap(px(7.0))
-            .rounded(px(4.0))
+            .rounded(px(10.0))
             .justify_start()
             .focus_visible(move |style| {
                 style
@@ -189,9 +191,11 @@ fn tree_row(target: Target, row: ValueRow) -> View {
                     .outline_color(rgb(palette.accent_text))
             })
             .child(
-                mono(title, 600, palette.accent_text)
+                mono(title.clone(), 600, palette.ink)
                     .test_id("rton-index-row-key")
-                    .flex_shrink(1.0),
+                    .tooltip(crate::ui::tooltip(title))
+                    .max_w(percentage(0.48))
+                    .flex_shrink_0(),
             )
             .child(mono(row.kind, 450, palette.accent_text).flex_shrink_0())
             .child(if container {
@@ -204,8 +208,12 @@ fn tree_row(target: Target, row: ValueRow) -> View {
                     .child(count_pill(palette, row.child_count))
                     .into_element()
             } else {
-                mono(row.preview, 400, palette.muted)
+                mono(row.preview.clone(), 400, palette.muted)
                     .test_id("rton-index-row-preview")
+                    .role(AccessibilityRole::Text)
+                    .accessible(true)
+                    .label(row.preview.clone())
+                    .tooltip(crate::ui::tooltip(row.preview))
                     .flex_shrink(1.0)
                     .into_element()
             }),
@@ -229,16 +237,15 @@ fn disclosure_icon(ink: u32, expanded: Memo<bool>) -> Svg {
         .h(px(16.0))
         .flex_shrink_0()
         .rotate(move || deg(if expanded.get() { 90.0 } else { 0.0 }))
+        .transition_transform()
+        .duration(165.0)
+        .style_when(reduce_motion, |s| s.transition_none())
 }
 
 fn count_pill(palette: Palette, count: usize) -> View {
-    let raised = if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    };
-    card(palette, 999.0)
-        .bg(rgb(raised).alpha(0.86))
+    view()
+        .rounded_full()
+        .bg(rgb(palette.control))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -247,7 +254,7 @@ fn count_pill(palette: Palette, count: usize) -> View {
         .px(px(7.0))
         .pt(px(1.0))
         .child(
-            label(count.to_string(), 11.0, 400, palette.muted)
+            label(count.to_string(), 11.0, 600, palette.ink)
                 .font_family(MONO_FONT_FAMILY)
                 .line_height(px(11.0))
                 .tabular_nums()

@@ -6,19 +6,13 @@ mod legacy_appearance;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod paths;
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "linux",
-    target_os = "windows",
-    target_arch = "wasm32"
-))]
-const DRAWER_HANDLE_KEY: &str = "ed1ths-pvz-toolkit.tool-drawer-handle-ratio.v1";
-
 #[derive(Clone, Copy)]
 pub(crate) enum Preference {
     Locale,
     Appearance,
-    DrawerHandle,
+    Accent,
+    Shortcuts,
+    PanelWidth(&'static str),
     #[cfg(not(target_arch = "wasm32"))]
     WindowSize,
 }
@@ -28,8 +22,13 @@ impl Preference {
     fn paths(self) -> paths::ConfigPaths {
         let name = match self {
             Self::Locale => "locale",
+            Self::Accent => "accent",
+            Self::Shortcuts => "shortcuts",
+            Self::PanelWidth(path) if path.starts_with("rton-editor/") => {
+                return paths::ConfigPaths::for_rton().at(path, path);
+            }
+            Self::PanelWidth(path) => path,
             Self::Appearance => "appearance",
-            Self::DrawerHandle => "tool-drawer-handle-ratio",
             Self::WindowSize => "window-size",
         };
         paths::ConfigPaths::for_host(|| None).at(name, name)
@@ -38,20 +37,37 @@ impl Preference {
 
 #[cfg(target_arch = "wasm32")]
 impl Preference {
-    fn keys(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Locale => ("lawnforge-locale", "ed1ths-pvz-toolkit-locale"),
-            Self::Appearance => ("lawnforge-appearance", "ed1ths-pvz-toolkit-appearance"),
-            Self::DrawerHandle => ("lawnforge.tool-drawer-handle-ratio.v1", DRAWER_HANDLE_KEY),
-        }
+    fn keys(self) -> (std::borrow::Cow<'static, str>, Option<&'static str>) {
+        let (key, previous) = match self {
+            Self::Locale => ("lawnforge-locale", Some("ed1ths-pvz-toolkit-locale")),
+            Self::Appearance => (
+                "lawnforge-appearance",
+                Some("ed1ths-pvz-toolkit-appearance"),
+            ),
+            Self::Accent => ("lawnforge-accent", None),
+            Self::Shortcuts => ("lawnforge-shortcuts", None),
+            Self::PanelWidth(path) => {
+                // The original RTON preferences use rton-editor-* on the Web.
+                let key = path.replace('/', "-");
+                let key = if path.starts_with("panels/") {
+                    format!("lawnforge-{key}")
+                } else {
+                    key
+                };
+                return (key.into(), None);
+            }
+        };
+        (key.into(), previous)
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read(preference: Preference) -> Option<String> {
-    preference
-        .paths()
-        .read(|value| Some(value.trim().to_owned()))
+    read_with(preference, |value| Some(value.to_owned()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_with<T>(preference: Preference, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+    preference.paths().read(|value| parse(value.trim()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -65,18 +81,18 @@ fn storage() -> Option<web_sys::Storage> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn read(preference: Preference) -> Option<String> {
+pub(crate) fn read_with<T>(preference: Preference, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
     let storage = storage()?;
     let (key, previous) = preference.keys();
-    [key, previous]
-        .into_iter()
-        .find_map(|key| storage.get_item(key).ok().flatten())
+    std::iter::once(key.as_ref())
+        .chain(previous)
+        .find_map(|key| parse(&storage.get_item(key).ok().flatten()?))
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn save(preference: Preference, value: &str) {
     if let Some(storage) = storage() {
-        let _ = storage.set_item(preference.keys().0, value);
+        let _ = storage.set_item(&preference.keys().0, value);
     }
 }
 
@@ -117,74 +133,6 @@ pub(crate) fn save_appearance(appearance: Appearance) {
             Appearance::Dark => "dark",
         },
     );
-}
-
-fn parse_drawer_handle_ratio(value: &str) -> Option<f32> {
-    let ratio: f32 = value.trim().parse().ok()?;
-    ratio.is_finite().then(|| ratio.clamp(0.0, 1.0))
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn decode_legacy_drawer_handle(bytes: &[u8]) -> Option<String> {
-    if bytes.len() > 128 {
-        return None;
-    }
-    let narrow = std::str::from_utf8(bytes)
-        .ok()
-        .and_then(parse_drawer_handle_ratio);
-    narrow
-        .or_else(|| {
-            let (units, remainder) = bytes.as_chunks::<2>();
-            if !remainder.is_empty() {
-                return None;
-            }
-            let units: Vec<_> = units.iter().copied().map(u16::from_le_bytes).collect();
-            parse_drawer_handle_ratio(&String::from_utf16(&units).ok()?)
-        })
-        .map(|ratio| ratio.to_string())
-}
-
-pub(crate) fn drawer_handle_ratio() -> Option<f32> {
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    let value = read_or_import(Preference::DrawerHandle, || {
-        legacy_appearance::from_system_profile_value(DRAWER_HANDLE_KEY, decode_legacy_drawer_handle)
-    });
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    let value = read(Preference::DrawerHandle);
-    value.as_deref().and_then(parse_drawer_handle_ratio)
-}
-
-pub(crate) fn save_drawer_handle_ratio(ratio: f32) {
-    save(Preference::DrawerHandle, &ratio.to_string());
-}
-
-#[cfg(test)]
-mod drawer_handle_tests {
-    use super::*;
-
-    #[test]
-    fn drawer_ratio_is_finite_and_clamped() {
-        assert_eq!(parse_drawer_handle_ratio(" 0.25\n"), Some(0.25));
-        assert_eq!(parse_drawer_handle_ratio("-0.1"), Some(0.0));
-        assert_eq!(parse_drawer_handle_ratio("1.2"), Some(1.0));
-        for invalid in ["", "NaN", "Infinity", "oops"] {
-            assert_eq!(parse_drawer_handle_ratio(invalid), None);
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    #[test]
-    fn drawer_ratio_accepts_both_legacy_storage_encodings() {
-        assert_eq!(
-            decode_legacy_drawer_handle(b"0.25").as_deref(),
-            Some("0.25")
-        );
-        assert_eq!(
-            decode_legacy_drawer_handle(&[b'0', 0, b'.', 0, b'5', 0]).as_deref(),
-            Some("0.5")
-        );
-        assert_eq!(decode_legacy_drawer_handle(b"NaN"), None);
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

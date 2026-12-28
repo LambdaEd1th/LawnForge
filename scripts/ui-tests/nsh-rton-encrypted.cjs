@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
-const { selectRtonMode } = require('./rton-mode.cjs');
+const { selectRtonMode, rtonPicker, openRtonFile } = require('./rton-mode.cjs');
 const { copyConverterLogs } = require('./converter-logs.cjs');
 const { hexAddress, hexByteSelector, hexCellsSelector } = require('./rton-hex-selectors.cjs');
 
@@ -43,45 +43,33 @@ function singleFilePak(name, data) {
 async function controls(page) {
   const id = name => page.getByTestId(name);
   const app = id('rton-workspace');
-  const toolbar = id('tool-drawer-panel').filter({ visible: true });
-  const action = name => toolbar.getByTestId(name);
   const tab = name => app.getByRole('tab', { name, exact: true });
   const grid = id('rton-hex-grid').filter({ visible: true });
   const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
   const byte = offset => grid.locator(hexByteSelector(offset));
-  const openToolbar = async () => {
-    if (!await toolbar.isVisible()) await app.getByTestId('tool-drawer-handle').click();
-    await toolbar.waitFor();
-  };
-  const closeToolbar = async () => {
-    if (await toolbar.isVisible()) await action('tool-drawer-close').click();
-    await toolbar.waitFor({ state: 'hidden' });
+  const closeOptions = async () => {
+    await page.keyboard.press('Escape');
+    await id('rton-export-options').waitFor({ state: 'hidden' });
   };
   const press = async name => {
-    await openToolbar();
-    await action(name).click();
-    await closeToolbar();
+    await id('rton-export-menu').click();
+    await id(name).click();
+    await closeOptions();
   };
   const load = async (name, bytes) => {
-    const empty = id('rton-open-empty');
-    const first = await empty.isVisible();
-    if (!first) await openToolbar();
+    const picker = await rtonPicker(page);
     const pending = page.waitForEvent('filechooser');
-    await (first ? empty : action('rton-open')).click();
+    await picker.click();
     await (await pending).setFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
-    const list = id('rton-files');
-    await list.getByRole('button', { name, exact: true }).click();
-    await page.keyboard.press('Escape');
-    await list.waitFor({ state: 'hidden' });
+    await openRtonFile(page, name);
     await tab(name).waitFor();
   };
   const download = async (control, name) => {
-    await openToolbar();
+    if (control === 'rton-download-binary') await id('rton-export-menu').click();
     const pending = page.waitForEvent('download');
-    await action(control).click();
+    await id(control).click();
     const file = await pending;
     assert.equal(file.suggestedFilename(), name);
-    await closeToolbar();
     return readFile(await file.path());
   };
   const expectHex = async (bytes, message) => {
@@ -109,14 +97,14 @@ async function controls(page) {
     await byte(offset).getByText(hexValue(replacement), { exact: true }).waitFor();
   };
   const openInspector = async () => {
-    await openToolbar();
-    await action('rton-inspector').click();
+    await id('rton-toggle-outline').click();
     const sheet = id('rton-inspector-sheet');
     await sheet.waitFor();
     return sheet;
   };
   const inspectSizes = async (clear, wrapped, encoding) => {
     const sheet = await openInspector();
+    await sheet.getByTestId('rton-inspector-properties-tab').click();
     const properties = sheet.getByTestId('rton-inspector-properties');
     await properties.getByTestId('rton-inspector-property-input').filter({ hasText: new RegExp(`^${clear} B$`) }).waitFor();
     const output = `${wrapped} B · ${encoding} · Encrypted RTON`;
@@ -129,8 +117,8 @@ async function controls(page) {
     const sheet = await openInspector();
     await sheet.getByTestId('rton-inspector-index-tab').click();
     const panel = id('rton-index-panel');
-    await panel.getByRole('textbox', { name: 'Search', exact: true, disabled: false }).waitFor();
-    const search = panel.getByRole('textbox', { name: 'Search', exact: true });
+    await panel.getByRole('textbox', { name: 'Search keys, paths or values', exact: true, disabled: false }).waitFor();
+    const search = panel.getByRole('textbox', { name: 'Search keys, paths or values', exact: true });
     await search.fill(marker);
     const hit = panel.getByRole('button', { name: '$.marker', exact: true });
     await hit.getByText(marker, { exact: false }).waitFor();
@@ -160,21 +148,20 @@ async function controls(page) {
   return {
     editor, expectHex, load, write, inspectSizes, selectTagFromInspector,
     assertOptions: async (compact, encrypted) => {
-      await openToolbar();
-      assert.equal(await action('rton-compact').getAttribute('aria-checked'), String(compact));
-      assert.equal(await action('rton-encrypted').getAttribute('aria-checked'), String(encrypted));
-      await closeToolbar();
+      await id('rton-export-menu').click();
+      assert.equal(await id('rton-download-compact').getAttribute('aria-checked'), String(compact));
+      assert.equal(await id('rton-download-encrypted').getAttribute('aria-checked'), String(encrypted));
+      await closeOptions();
     },
     undo: async offset => {
       await byte(offset).click();
       await page.keyboard.press(`${modifier}+z`);
     },
     mode: mode => selectRtonMode(page, mode),
-    compact: () => press('rton-compact'),
-    encrypted: () => press('rton-encrypted'),
-    save: name => download('rton-save', name),
+    compact: () => press('rton-download-compact'),
+    encrypted: () => press('rton-download-encrypted'),
+    save: name => download('rton-quick-save', name),
     failSave: async message => {
-      await openToolbar();
       await page.evaluate(message => {
         const create = URL.createObjectURL;
         URL.createObjectURL = () => {
@@ -182,10 +169,10 @@ async function controls(page) {
           throw message;
         };
       }, message);
-      await action('rton-save').click();
-      await id('rton-status').getByText(message).waitFor();
+      await id('rton-quick-save').click();
+      await id('rton-feedback').getByText(message).waitFor();
     },
-    exportBinary: name => download('rton-export-binary', name),
+    exportBinary: name => download('rton-download-binary', name),
     handoff: async (name, wrapped) => {
       let downloads = 0;
       const count = () => downloads++;

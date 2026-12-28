@@ -55,7 +55,7 @@ impl EditMenu {
                         move |text| {
                             if let Some(api) = tab.editor.api::<EditorApi>() {
                                 menu.open.set(false);
-                                api.insert(text.to_owned());
+                                type_from_menu(&api, text);
                             }
                         },
                     );
@@ -256,6 +256,19 @@ impl EditMenu {
                 .left(move || px(self.point.get().x.0))
                 .top(move || px(self.point.get().y.0))
         })
+    }
+}
+
+fn type_from_menu(api: &EditorApi, text: &str) {
+    api.insert(text.to_owned());
+    // NSH follows a selection through a replacement. Collapse it at the end
+    // of the inserted text so the next key appends, even for a reversed range.
+    let mut selections = api.selections();
+    if has_text_selection(&selections) {
+        for range in &mut selections {
+            *range = EditorSelection::caret(range.anchor.max(range.head));
+        }
+        api.set_selections(selections);
     }
 }
 

@@ -1,3 +1,4 @@
+const { selectScene } = require('./pam-scenes.cjs');
 // Serve the packaged NSH Web app at UI_TEST_URL.
 const assert = require('node:assert/strict');
 const { mkdir, readFile } = require('node:fs/promises');
@@ -144,31 +145,34 @@ async function inspectorGeometry(ui) {
   await ui.properties.page().waitForFunction(() => {
     const panel = document.querySelector('[data-testid="pam-properties-panel"]')?.getBoundingClientRect();
     const right = innerWidth - (innerWidth > 1200 ? 22 : innerWidth > 720 ? 10 : 6);
-    return panel && panel.right === right && [292, 260, 300].includes(panel.width);
+    return panel && panel.right === right && [318, 276, 300].includes(panel.width);
   });
   const panel = await ui.properties.boundingBox();
   const sheet = panel.width === 300;
-  const inset = panel.width === 292 ? 15 : 13;
+  const inset = panel.width === 318 ? 14 : 12;
   const surface = await ui.properties.evaluate(node => {
     const style = getComputedStyle(node);
-    return [style.backgroundColor, style.boxShadow];
+    return [style.backgroundColor, style.boxShadow, style.backdropFilter];
   });
-  assert.equal(surface[0], 'rgb(31, 32, 35)');
+  assert.equal(surface[0], 'rgb(26, 27, 29)');
+  assert.equal(surface[2], 'none', 'the inspector remains solid when undocked');
   if (sheet) {
-    assert.match(surface[1], /-12px 0px 36px/);
+    assert.match(surface[1], /0px 0px 0px 1px/);
+    assert.match(surface[1], /0px 1px 2px 0px/);
+    assert.match(surface[1], /0px 4px 12px -4px/);
     const close = await ui.id('pam-close-properties').boundingBox();
     assert.deepEqual([close.width, close.height], [36, 36]);
   } else assert.equal(surface[1], 'none');
-  for (const [name, y] of [['Document', 43], ['Sprite', 152], ['Instance', 286], ['Frame', 685],
-    ['Frame events / advanced editing', 817]]) {
+  for (const [name, y] of [['Document', 100], ['Sprite', 218], ['Instance', 383], ['Frame', 855],
+    ['Frame events / advanced editing', 999]]) {
     const box = await ui.properties.getByRole('button', { name, exact: true }).boundingBox();
     assert.ok(Math.abs(box.y - panel.y - y) <= 1, name + ' header offset: expected ' + y + ', got ' + (box.y - panel.y));
     assert.equal(box.x - panel.x, inset, name + ' section inset');
-    assert.equal(box.height, 39);
+    assert.equal(box.height, 44);
   }
   const select = await ui.instance.boundingBox();
   assert.deepEqual([select.x - panel.x, select.width, select.height], [inset, panel.width - 2 * inset, 32]);
-  assert.ok(Math.abs(select.y - panel.y - 342) <= 1, 'native instance Select placement');
+  assert.ok(Math.abs(select.y - panel.y - 448) <= 1, 'native instance Select placement');
   assert.equal(await ui.id('pam-instance-select').evaluate(node => getComputedStyle(node).borderRadius), '11px');
   for (const [first, second] of [['pam-sprite-name', 'pam-sprite-fps'],
     ['pam-instance-transform-a', 'pam-instance-transform-b'], ['pam-instance-red', 'pam-instance-green']]) {
@@ -192,8 +196,6 @@ async function workspaceGeometry(page, ui, initial) {
   const nav = ui.id('lawnforge-nav-toggle');
   const sidebar = ui.id('lawnforge-sidebar');
   const initialNav = await nav.getAttribute('aria-expanded');
-  const handle = ui.id('pam-workspace').getByTestId('tool-drawer-handle');
-  const drawer = ui.id('tool-drawer-panel').filter({ visible: true });
   const geometry = async (stageX, stageWidth, propertiesX, propertiesWidth) => {
     await page.waitForFunction(expected => {
       const r = key => document.querySelector(`[data-testid="pam-${key}"]`)?.getBoundingClientRect();
@@ -201,51 +203,51 @@ async function workspaceGeometry(page, ui, initial) {
       const near = (actual, value) => Math.abs(actual - value) <= 1;
       return stage && heading &&
         near(stage.left, expected.stageX) && near(stage.width, expected.stageWidth) &&
-        near(stage.top, 215) && near(stage.height, 535) && near(heading.top, 181) && near(heading.height, 34) &&
+        near(stage.top, 256) && near(stage.height, innerWidth === 781 ? 428 : 471) && near(heading.top, 204) && near(heading.height, 52) &&
         (!expected.propertiesWidth ? !properties
           : properties && near(properties.left, expected.propertiesX) && near(properties.width, expected.propertiesWidth) &&
-            near(properties.top, 180) && near(properties.height, 758));
+            near(properties.top, 204) && near(properties.height, 734));
     }, { stageX, stageWidth, propertiesX, propertiesWidth });
     await sameStageCanvas(ui, initial, 'retaining the stage across workspace layout changes');
   };
 
   if (initialNav === 'true') await nav.click();
   await sidebar.waitFor({ state: 'hidden' });
-  await geometry(23, 1092, 1126, 292);
-  await handle.click();
-  await drawer.waitFor();
-  await geometry(347, 768, 1126, 292);
-  await drawer.getByTestId('tool-drawer-close').click();
-  await drawer.waitFor({ state: 'hidden' });
+  await geometry(294, 794, 1100, 318);
+  await ui.id('pam-render-menu').click();
+  await ui.id('pam-render-options').waitFor();
+  await geometry(294, 794, 1100, 318);
+  await page.keyboard.press('Escape');
+  await ui.id('pam-render-options').waitFor({ state: 'hidden' });
 
   await nav.click();
   await sidebar.waitFor();
-  await geometry(291, 824, 1126, 292);
-  await handle.click();
-  await drawer.waitFor();
-  await geometry(615, 500, 1126, 292);
-  await drawer.getByTestId('tool-drawer-close').click();
-  await drawer.waitFor({ state: 'hidden' });
+  await geometry(290, 798, 1100, 318);
+  await ui.id('pam-choose-clip').click();
+  await ui.id('pam-scenes').waitFor();
+  await geometry(290, 798, 1100, 318);
+  await page.keyboard.press('Escape');
+  await ui.id('pam-scenes').waitFor({ state: 'hidden' });
 
   await page.setViewportSize({ width: 780, height: 960 });
   await sidebar.waitFor({ state: 'hidden' });
-  await geometry(11, 758, 0, 0);
+  await geometry(10, 760, 0, 0);
   await ui.id('pam-properties-toggle').click();
-  await geometry(11, 758, 470, 300);
+  await geometry(10, 760, 470, 300);
   await inspectorGeometry(ui);
   await ui.id('pam-close-properties').click();
   await ui.properties.waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 781, height: 960 });
-  await geometry(11, 491, 511, 260);
+  await geometry(10, 473, 495, 276);
   await inspectorGeometry(ui);
-  await ui.id('pam-properties-toggle').waitFor({ state: 'hidden' });
+  assert.equal(await ui.id('pam-properties-toggle').getAttribute('aria-pressed'), 'true');
 
   await page.setViewportSize({ width: 1440, height: 960 });
-  await geometry(291, 824, 1126, 292);
+  await geometry(290, 798, 1100, 318);
   if (initialNav === 'false') {
     await nav.click();
     await sidebar.waitFor({ state: 'hidden' });
-    await geometry(23, 1092, 1126, 292);
+    await geometry(294, 794, 1100, 318);
   }
 }
 
@@ -337,7 +339,7 @@ async function v6(page, engine) {
   await frame(2, 5);
   await ui.advanced();
   assert.deepEqual(await inputShell(source), { height: 210, radius: '12px' }, 'advanced frame editor field');
-  assert.equal((await id('pam-apply-frame-source').boundingBox()).height, 29);
+  assert.equal((await id('pam-apply-frame-source').boundingBox()).height, 36);
   await page.waitForFunction(() => {
     const root = window.document.querySelector('[data-testid="pam-frame-source-input"]');
     const value = (root?.matches('textarea') ? root : root?.querySelector('textarea'))?.value;
@@ -454,13 +456,8 @@ async function v6(page, engine) {
   await id('pam-undo').click();
   await value('pam-sprite-name', 'renamed-main');
   await id('pam-redo').click();
-  const handle = id('pam-workspace').getByTestId('tool-drawer-handle');
-  await handle.click();
-  const drawer = id('tool-drawer-panel').and(page.locator(':visible'));
-  const sprite = drawer.getByRole('combobox', { name: 'Sprite', exact: true });
-  await ui.choose(sprite, 'sprite_1');
-  await ui.choose(sprite, 'MainSprite');
-  await drawer.getByTestId('tool-drawer-close').click();
+  await selectScene(page, 'list', 1);
+  await selectScene(page, 'list', 'main');
   await value('pam-sprite-name', 'renamed-main');
   await value('pam-sprite-fps', 24.5);
   await frame(2, 5);
@@ -524,11 +521,7 @@ async function oldVersions(page) {
   assert.equal(bytes.readUInt32LE(4), 3);
   await ui.load('legacy-reopened.pam', bytes);
   await id('pam-frame-number').getByText('1/2', { exact: true }).waitFor();
-  const handle = id('pam-workspace').getByTestId('tool-drawer-handle');
-  await handle.click();
-  const drawer = id('tool-drawer-panel').and(page.locator(':visible'));
-  await ui.choose(drawer.getByRole('combobox', { name: 'Sprite', exact: true }), 'sprite_0');
-  await drawer.getByTestId('tool-drawer-close').click();
+  await selectScene(page, 'list', 0);
   await id('pam-frame-number').getByText('1/1', { exact: true }).waitFor();
 
   // Version 4 is the exact boundary at which the codec stores these fields.

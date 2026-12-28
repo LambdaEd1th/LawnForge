@@ -1,6 +1,7 @@
 // An existing document gets an Inspector index without an explicit Validate.
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
+const { rtonPicker, closeRtonFiles } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 
@@ -54,8 +55,9 @@ async function run(engine) {
 
     const id = name => page.getByTestId(name);
     const app = id('rton-workspace');
-    const toolbar = id('tool-drawer-panel').filter({ visible: true });
     const sheet = id('rton-inspector-sheet');
+    const dock = id('rton-inspector-dock');
+    const inspector = dock.or(sheet);
     const panel = id('rton-index-panel');
     const tree = panel.getByTestId('rton-index-rows');
     const row = text => panel.getByTestId('rton-index-row').filter({ hasText: text });
@@ -69,12 +71,8 @@ async function run(engine) {
     };
     const tab = name => app.getByRole('tab', { name, exact: true });
     const close = async () => {
-      await sheet.getByTestId('rton-close-index').click();
-      await sheet.waitFor({ state: 'hidden' });
-    };
-    const openToolbar = async () => {
-      if (!await toolbar.isVisible()) await app.getByTestId('tool-drawer-handle').click();
-      await toolbar.waitFor();
+      await inspector.getByTestId('rton-close-index').click();
+      await inspector.waitFor({ state: 'hidden' });
     };
     const choose = async (button, name, data) => {
       const request = page.waitForEvent('filechooser');
@@ -82,28 +80,30 @@ async function run(engine) {
       await (await request).setFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(data) });
     };
     const load = async (name, data) => {
-      const empty = app.getByTestId('rton-open-empty');
-      const first = await empty.isVisible();
-      if (!first) await openToolbar();
-      await choose(first ? empty : toolbar.getByTestId('rton-open'), name, data);
+      await choose(await rtonPicker(page), name, data);
       await id('rton-files').getByRole('button', { name, exact: true }).click();
       await tab(name).waitFor();
-      await page.keyboard.press('Escape');
-      await id('rton-file-sheet').waitFor({ state: 'hidden' });
+      await closeRtonFiles(page);
     };
-    const inspect = async (label = 'Inspector sections') => {
-      await openToolbar();
-      await toolbar.getByRole('button', { name: label, exact: true }).click();
-      await sheet.getByTestId('rton-inspector-index-tab').click();
+    const inspect = async (validate = false) => {
+      if (validate) {
+        const wasDocked = await dock.isVisible();
+        await id('rton-quick-check').click();
+        await id('rton-feedback').filter({ hasText: 'Document parsed successfully' }).waitFor();
+        assert.equal(await sheet.count(), 0, 'validation never presents a sheet');
+        assert.equal(await dock.isVisible(), wasDocked, 'validation preserves the dock setting');
+      }
+      if (!await dock.isVisible()) await id('rton-toggle-outline').click();
+      await inspector.waitFor();
+      assert.equal(await inspector.count(), 1, 'only one inspector mounts at a time');
       await panel.waitFor();
-      await toolbar.waitFor({ state: 'hidden' });
     };
     const indexed = async marker => {
       await tree.waitFor();
       await row(marker).waitFor();
     };
     const emptyIndex = async () => {
-      await panel.getByText('No RTON value', { exact: true }).waitFor();
+      await panel.getByTestId('rton-refresh-index').waitFor();
       assert.equal(await tree.count(), 0);
     };
     const completed = () => page.evaluate(() => window.inspectorGate.completed);
@@ -145,9 +145,13 @@ async function run(engine) {
     await load('broken.json', '{"broken_source":');
     await editor.getByText(/broken_source/).waitFor();
     await afterCompletion(beforeInvalid);
+    await page.setViewportSize({ width: 900, height: 760 });
     await inspect();
     await emptyIndex();
+    await id('rton-refresh-index').click();
+    await sheet.getByTestId('rton-inspector-validation-error').waitFor();
     await close();
+    await page.setViewportSize({ width: 1440, height: 960 });
     await editor.getByText(/broken_source/).waitFor();
 
     await pause();
@@ -165,7 +169,7 @@ async function run(engine) {
     await afterCompletion(beforeStale);
     await emptyIndex();
     await close();
-    await inspect('Validate');
+    await inspect(true);
     await indexed('edited_marker');
     assert.equal(await row('stale_auto_marker').count(), 0);
     await close();

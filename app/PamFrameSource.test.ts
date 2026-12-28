@@ -1,5 +1,6 @@
 import { open, test } from "nsh/test";
 import { platform } from "process";
+import { launchEditor } from "./test-utils/editors";
 
 // The NSH native IME driver sends AppKit NSTextInputClient operations.
 const appKitTest = platform === "macos" ? test : test.skip;
@@ -12,8 +13,9 @@ appKitTest("applies PAM frame source after cancelling AppKit marked text", async
   const original = left + right;
 
   await app.setViewport(1440, 960);
-  await app.press("PAM Editor");
+  await launchEditor(app, "pam");
   await app.press("id:pam-new");
+  await app.waitFor("id:pam-frame-source-toggle");
   await app.press("id:pam-frame-source-toggle");
   await app.waitFor(source);
   await app.clear(source);

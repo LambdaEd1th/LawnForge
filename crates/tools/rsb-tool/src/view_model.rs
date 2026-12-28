@@ -1,3 +1,7 @@
+mod selection;
+
+pub use selection::{SelectableRow, Selection};
+
 use crate::domain::{
     ArchiveDocument, BrowserItem, PacketDirectoryIndex, PacketRecord, file_kind, format_bytes,
 };

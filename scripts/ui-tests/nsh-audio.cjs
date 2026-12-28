@@ -58,16 +58,10 @@ function controls(page, engine) {
     await page.getByRole('combobox', { name: label, exact: true }).click();
     await page.getByRole('option', { name: value, exact: true }).click();
   };
-  const drawer = async (workspace, open) => {
-    const panel = workspace.getByTestId('tool-drawer-panel');
-    if (await panel.isVisible() !== open) await workspace.getByTestId('tool-drawer-handle').click();
-    await panel.waitFor({ state: open ? 'visible' : 'hidden' });
-    return panel;
-  };
   const capture = async name => {
     if (screenshots) await page.screenshot({ path: resolve(screenshots, `${engine}-${name}.png`) });
   };
-  return { id, button, route, pick, download, select, drawer, capture };
+  return { id, button, route, pick, download, select, capture };
 }
 
 async function wem(page, h) {
@@ -105,6 +99,10 @@ async function wem(page, h) {
   await transport.press('ArrowRight');
   await at('0:05');
   await transport.press('Home');
+  await at('0:00');
+  await h.id('wem-forward').click();
+  await at('0:05');
+  await h.id('wem-backward').click();
   await at('0:00');
   const seek = h.id('wem-seek');
   // Seek while paused, so the retained position is independent of clocks.
@@ -191,7 +189,7 @@ async function wem(page, h) {
   await page.waitForFunction(() => {
     const box = name => document.querySelector('[data-testid="' + name + '"]')?.getBoundingClientRect();
     const source = box('wem-source'), player = box('wem-player');
-    return source && player && player.top >= source.bottom;
+    return source && player && source.top >= player.bottom;
   });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await h.capture('wem-mobile');
@@ -239,28 +237,35 @@ async function wemEmptyLayout(page, h) {
     assert.ok(box, `${name} has a visible box`);
     return box;
   };
-  await h.id('wem-empty-copy').getByText('↔', { exact: true }).waitFor();
+  const formats = h.id('wem-empty-copy');
+  for (const name of ['WEM', 'WAV', 'OGG', 'M4A / AAC']) {
+    await formats.getByText(name, { exact: true }).waitFor();
+  }
+  assert.match(await formats.textContent(), /重新封装为 WEM/, 'the copy describes conversion back to WEM');
   const record = await bounds('wem-record');
   const wave = await bounds('wem-empty-wave');
   const copy = await bounds('wem-empty-copy');
   const button = await bounds('wem-open');
-  assert.ok(record.x + record.width < copy.x, 'desktop places the record beside the copy');
+  assert.ok(copy.x + copy.width < record.x, 'desktop places the record beside the copy');
   assert.ok(wave.y < record.y + record.height && wave.width > record.width,
     'desktop waveform overlaps the vinyl and spans the artwork column');
-  assert.ok(Math.abs(button.width - 132) < 2 && Math.abs(button.height - 42) < 2,
-    'preserve the compact 132 × 42 audio picker');
+  assert.ok(Math.abs(button.width - copy.width) < 2 && Math.abs(button.height - 52) < 2,
+    'the audio picker uses the full-width 52px target');
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => {
     const box = name => document.querySelector('[data-testid="' + name + '"]')?.getBoundingClientRect();
     const record = box('wem-record'), copy = box('wem-empty-copy');
-    return record && copy && record.bottom < copy.top;
+    return record && copy && copy.bottom < record.top;
   });
-  const panel = await bounds('wem-empty');
+  const panel = await h.id('wem-empty').getByTestId('workspace-launch').boundingBox();
   const phoneButton = await bounds('wem-open');
-  assert.ok(Math.abs(panel.height - 610) < 2, 'compact panel restores the original 610-point layout');
+  assert.ok(panel.height < 560 && panel.height > 400, 'the shared audio launcher fits a compact viewport');
+  const art = await bounds('wem-empty-mark');
+  assert.equal(art.height, 108, 'the phone record fits the same track as the other tools');
+  assert.ok((await bounds('wem-record')).width <= art.height, 'the record fits inside the artwork');
   assert.ok(Math.abs(phoneButton.x + phoneButton.width / 2 - 195) < 2,
-    'compact picker stays centered and below the artwork');
+    'compact picker stays centered before the artwork');
   assert.ok(phoneButton.y + phoneButton.height < panel.y + panel.height);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -306,129 +311,88 @@ function contents(bank) {
 }
 
 async function bnkEmptyLayout(page, h, app) {
-  for (const [width, height, top, font] of [[390, 844, 125, '25px'], [1440, 960, 136, '36px']]) {
+  for (const [width, height, top, font] of [[390, 844, 90, '21px'], [1440, 960, 96, '27px']]) {
     await page.setViewportSize({ width, height });
     const skin = await page.waitForFunction(({ top, font }) => {
       const get = key => document.querySelector(`[data-testid="bnk-${key}"]`);
       const frame = get('document-frame'), heading = get('empty-heading'), mark = get('empty-mark');
       const tabs = get('workspace')?.querySelector('[data-testid="document-tab-strip"]');
       const pick = get('open'), caution = get('empty-warning');
-      if (!(frame && heading && mark && tabs && pick && caution)) return false;
+      if (!(frame && heading && mark && !tabs && pick && caution)) return false;
       const box = e => e.getBoundingClientRect();
       const style = e => getComputedStyle(e);
       const headingInk = heading.querySelector('.nsh-run') || heading;
       return Math.abs(box(frame).y - top) <= 1 && style(headingInk).fontSize === font && {
         frameRadius: style(frame).borderTopLeftRadius,
-        tabHeight: box(tabs).height,
-        frameGap: Math.round(box(frame).y - box(tabs).bottom),
+        hasTabs: Boolean(tabs),
         markSize: [box(mark).width, box(mark).height, style(mark).borderTopLeftRadius],
         pickSkin: [box(pick).height, style(pick).borderTopLeftRadius, style(pick).backgroundColor],
         cautionRadius: style(caution).borderTopLeftRadius,
       };
     }, { top, font });
     assert.deepEqual(await skin.jsonValue(), {
-      frameRadius: '16px',
-      tabHeight: 34,
-      frameGap: width <= 720 ? 7 : 10,
-      markSize: [62, 62, '21px'],
-      pickSkin: [39, '13px', 'rgb(51, 204, 187)'],
-      cautionRadius: '14px',
+      frameRadius: '0px',
+      hasTabs: false,
+      markSize: [320, width <= 560 ? 108 : 192, '0px'],
+      pickSkin: [52, '18px', 'rgb(51, 204, 187)'],
+      cautionRadius: '16px',
     });
     await skin.dispose();
-    await h.id('bnk-open-tab').waitFor();
-    // The compact drawer is hosted in a modal portal outside the workspace.
-    const panel = h.id('tool-drawer-panel').filter({ visible: true });
-    await app.getByTestId('tool-drawer-handle').click();
-    await panel.waitFor();
-    // Read one layout in the toolbar's coordinate space. Separate viewport
-    // queries can sample different frames of the drawer entrance animation.
-    const [open, validate, save, badge] = await panel.evaluate(root => {
-      const items = ['drawer-open', 'drawer-validate', 'drawer-save', 'experiment']
-        .map(key => root.querySelector(`[data-testid="bnk-${key}"]`));
-      if (!items.every(item => item?.offsetParent && item.offsetParent === items[0].offsetParent)) {
-        throw new Error('BNK controls must share the visible toolbar');
-      }
-      return items.map(item => ({ y: item.offsetTop, height: item.offsetHeight }));
-    });
-    assert.equal(open.height, 36);
-    assert.equal(validate.y, open.y, 'BNK starts both primary tools on one row');
-    assert.equal(save.y - open.y, 44, 'Rebuild wraps to the next toolbar row');
-    assert.equal(badge.y - save.y, 4, 'the experimental pill is centered in the second row');
-    assert.ok(await h.button(panel, '校验当前 BNK').isDisabled());
-    assert.ok(await h.button(panel, '重建并另存当前 BNK').isDisabled());
-    await h.capture(`bnk-empty-drawer-${width}`);
-    if (width <= 720) await page.keyboard.press('Escape');
-    else await app.getByTestId('tool-drawer-handle').click();
-    await panel.waitFor({ state: 'hidden' });
+    await h.id('bnk-empty-warning').getByText(/实验性功能.*保留原文件备份/).waitFor();
+    assert.equal(await h.id('bnk-open-tab').count(), 0);
+    for (const key of ['bnk-quick-check', 'bnk-quick-save']) {
+      assert.equal(await app.getByTestId(key).count(), 0, 'document actions need an open bank');
+    }
     await h.capture(`bnk-empty-${width}`);
   }
+}
+
+async function resizeBank(page, width, height) {
+  await page.setViewportSize({ width, height });
+  // The NSH window and its nested layout callbacks settle on separate frames.
+  await page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
 }
 
 async function bnkLayout(page, h) {
   const close = (got, want, label) =>
     assert.ok(Math.abs(got - want) <= 2, `${label}: got ${got}, expected ${want}`);
-  for (const [width, height, layout, metricHeight, columns] of [
-    [1440, 960, 'wide', 58, 4],
-    [1000, 900, 'wide', 58, 4],
-    [979, 900, 'tablet', 58, 4],
-    [720, 850, 'tablet', 58, 4],
-    [650, 850, 'stack', 58, 2],
-    [390, 844, 'stack', 51, 2],
-  ]) {
-    await page.setViewportSize({ width, height });
-    const snapshot = await page.waitForFunction(({ width, layout, metricHeight }) => {
-      const get = id => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect();
-      // Wait for the Rust workspace, not only window.innerWidth: the shell
-      // publishes its responsive measurements on the next animation frame.
-      // At 720px the pane arrangement is still tablet, but the outer shell
-      // already uses its compact toolbar and top padding.
-      const workspace = get('bnk-workspace'), toolbar = get('lawnforge-topbar');
-      if (!(workspace && toolbar) ||
-          (width <= 1200 && Math.abs(workspace.width - width) >= 2) ||
-          Math.abs(toolbar.height - (width <= 720 ? 58 : 64)) >= 1 ||
-          Math.abs(workspace.y - (width <= 720 ? 82 : 88)) >= 1) return false;
-      const boxes = ['bnk-banner', 'bnk-metrics', 'bnk-panes', 'bnk-navigation', 'bnk-browser', 'bnk-inspector',
-        'bnk-document-frame', 'bnk-status-card'].map(get);
-      if (!boxes.every(box => box?.width > 0 && box?.height > 0) ||
-          !(Math.abs(get('bnk-metric')?.height - metricHeight) <= 1)) return false;
-      const [, , , nav, browser, inspector] = boxes;
-      const oriented = layout === 'wide'
-        ? nav.x < browser.x && browser.x < inspector.x && Math.abs(nav.y - inspector.y) < 1
-        : layout === 'tablet'
-          ? nav.x < browser.x && Math.abs(nav.x - inspector.x) < 1 && nav.bottom < inspector.y
-          : nav.bottom < browser.y && browser.bottom < inspector.y && Math.abs(nav.x - browser.x) < 1;
-      // Capture one paint rather than reading locators independently across
-      // multiple WebKit resize callbacks.
-      return oriented && boxes.map(box => box.toJSON());
-    }, { width, layout, metricHeight });
-    const [banner, metrics, panes, nav, browser, inspector, frame, status] = await snapshot.jsonValue();
+  for (const [width, height] of [[1440,960],[1000,900],[979,900],[720,850],[650,850],[390,844]]) {
+    await resizeBank(page, width, height);
+    const snapshot = await page.waitForFunction(width => {
+      const box = id => document.querySelector('[data-testid="bnk-' + id + '"]')?.getBoundingClientRect();
+      const host = box('workspace');
+      if (!host || (width <= 1200 && Math.abs(host.width - width) > 1)) return false;
+      const boxes = ['banner','navigation','section','panes','browser','inspector','document-frame','status-card'].map(box);
+      if (boxes.some(b => !b?.width || !b.height)) return false;
+      const [,nav,,panes,browser,inspector] = boxes;
+      if (nav.bottom >= panes.y || (width <= 700 ? browser.bottom >= inspector.y : browser.right >= inspector.x)) return false;
+      return boxes.map(b => b.toJSON());
+    },width);
+    const [banner,nav,section,panes,browser,inspector,frame,status] = await snapshot.jsonValue();
     await snapshot.dispose();
-    const caption = `BNK ${width}px`;
-    close(banner.height, 54, `${caption} notice height`);
-    close(frame.y, width <= 720 ? 125 : 136, `${caption} outer frame top`);
-    close(banner.y, width <= 700 ? 133 : width <= 720 ? 137 : 148, `${caption} measured notice position`);
-    close(status.height, 34, `${caption} status-card height`);
-    close(frame.y + frame.height - status.y - status.height, width <= 700 ? 11 : 15,
-      `${caption} status-card bottom inset`);
-    if (width <= 700) close(status.width, frame.width - 22, `${caption} compact full-width status`);
-    close(metrics.height, columns === 4 ? metricHeight : metricHeight * 2 + 8, `${caption} metric rows`);
-    close(panes.y - metrics.y - metrics.height, layout === 'stack' ? 7 : 9, `${caption} rhythm`);
-    if (layout === 'wide') {
-      const tracks = panes.width - 18;
-      // Dioxus uses a 190px floor on the navigation and 270px on the
-      // inspector; at these widths both scales still use the fr tracks.
-      close(nav.width, tracks * 0.68 / 3.31, `${caption} navigation width`);
-      close(browser.width, tracks * 1.65 / 3.31, `${caption} browser width`);
-      close(inspector.width, tracks * 0.98 / 3.31, `${caption} inspector width`);
-      close(nav.height, inspector.height, `${caption} panel height`);
-    } else if (layout === 'tablet') {
-      close(nav.width, (panes.width - 9) * 0.31, `${caption} tablet navigation width`);
-      close(inspector.width, panes.width, `${caption} full-width tablet inspector`);
-      close(inspector.height, (panes.height - 9) * 0.58 / 1.58, `${caption} inspector row`);
+    const name = 'BNK ' + width;
+    close(frame.y, width <= 720 ? 125 : 136, name + ': outer frame');
+    assert.ok(banner.height >= 48 && banner.height < 80);
+    close(nav.y, banner.bottom + 9, name + ': navigation follows warning');
+    close(section.height, width <= 560 ? 44 : 56, name + ': navigation target');
+    const columns = width <= 620 ? 2 : 4;
+    close(section.width, (nav.width - 6 * (columns - 1)) / columns, name + ': navigation width');
+    close(nav.height, columns === 4 ? section.height : 2 * section.height + 6, name + ': navigation rows');
+    close(panes.y, nav.bottom + 9, name + ': no duplicate metrics');
+    close(status.height, 34, name + ': status height');
+    close(status.width, frame.width - 20, name + ': status spans board');
+    close(status.bottom, frame.bottom - 10, name + ': bottom inset');
+    if (width > 700) {
+      close(browser.y, inspector.y, name + ': list and inspector share a row');
+      close(browser.height, inspector.height, name + ': full height inspector');
+      close(inspector.x, browser.right + 12, name + ': splitter');
+      close(inspector.width, Math.min(580, Math.max(305, panes.width * 0.38)), name + ': detail column');
+      assert.ok(panes.bottom < status.y);
     } else {
-      close(nav.height, width <= 480 ? 114 : 63, `${caption} compact navigation`);
-      close(browser.height, height * 0.58, `${caption} browser uses viewport height`);
-      close(inspector.width, panes.width, `${caption} stacked inspector`);
+      close(browser.height, height * 0.58, name + ': compact browser height');
+      close(inspector.y, browser.bottom + 9, name + ': inspector follows browser');
+      close(inspector.width, panes.width, name + ': compact inspector width');
     }
   }
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -439,7 +403,7 @@ async function bnkHircLayout(page, h) {
   const close = (actual, expected, description) =>
     assert.ok(Math.abs(actual - expected) <= 1, `${description}: got ${actual}, expected ${expected}`);
   for (const [width, height] of [[1440, 960], [900, 650], [390, 844]]) {
-    await page.setViewportSize({ width, height });
+    await resizeBank(page, width, height);
     const snapshot = await page.waitForFunction(width => {
       const node = id => document.querySelector(`[data-testid="bnk-${id}"]`);
       const [panel, list, properties, section, editor, actions, reset, apply, note] =
@@ -449,14 +413,15 @@ async function bnkHircLayout(page, h) {
       const rect = el => el.getBoundingClientRect();
       const equal = (a, b) => Math.abs(a - b) < 1;
       const panelBox = rect(panel), listBox = rect(list), propertyBox = rect(properties), sectionBox = rect(section);
+      if (width <= 900 && !equal(rect(node('workspace')).width, width)) return false;
       // Measure after the app has actually adopted the new layout, not
       // just after the browser has changed innerWidth.
-      const ready = width === 1440
+      const ready = width > 700
         ? panelBox.x > listBox.x && equal(panelBox.y, listBox.y) && sectionBox.y > propertyBox.y
         : panelBox.y > listBox.y && equal(panelBox.width, rect(node('panes')).width)
-          && (width === 900 ? sectionBox.x > propertyBox.x && equal(sectionBox.y, propertyBox.y)
-            : equal(sectionBox.x, propertyBox.x) && sectionBox.y > propertyBox.y);
-      if (!ready) return false;
+          && equal(sectionBox.x, propertyBox.x) && sectionBox.y > propertyBox.y;
+      // WebKit can paint the new layout before the Apply color transition ends.
+      if (!ready || apply.getAnimations().some(a => a.pending || a.playState === 'running')) return false;
       const css = el => getComputedStyle(el);
       const border = editor.querySelector(':scope > .nsh-border') || editor;
       return {
@@ -468,18 +433,18 @@ async function bnkHircLayout(page, h) {
     const { boxes: [section, editor, actions, reset, apply, note], skin } = await snapshot.jsonValue();
     await snapshot.dispose();
     const caption = `BNK HIRC ${width}px`;
-    close(editor.height, 88, `${caption}: compact editor`);
-    close(editor.left - section.left, 11, `${caption}: editor starts within bordered card`);
-    close(section.right - editor.right, 11, `${caption}: editor uses card width`);
-    close(editor.top - section.top, 29, `${caption}: compact label above editor`);
+    close(editor.height, Math.max(170, height * 0.26), `${caption}: compact editor`);
+    close(editor.left - section.left, 12, `${caption}: editor starts within bordered card`);
+    close(section.right - editor.right, 12, `${caption}: editor uses card width`);
+    close(editor.top - section.top, 39, `${caption}: compact label above editor`);
     close(actions.top - editor.bottom, 8, `${caption}: editor/action gap`);
-    close(reset.height, 34, `${caption}: Reset height`);
-    close(apply.height, 34, `${caption}: Apply height`);
+    close(reset.height, 40, `${caption}: Reset height`);
+    close(apply.height, 40, `${caption}: Apply height`);
     close(reset.y, apply.y, `${caption}: Reset and Apply share a row`);
     close(apply.left - reset.right, 6, `${caption}: Reset/Apply gap`);
     close(editor.right - apply.right, 0, `${caption}: actions are right-aligned`);
     close(note.top - actions.bottom, 7, `${caption}: validation note gap`);
-    assert.deepEqual(skin, ['12px', 'rgb(138, 142, 148)', '11px', '11px', 'rgb(51, 204, 187)']);
+    assert.deepEqual(skin, ['12px', 'rgb(147, 151, 158)', '9999px', '9999px', 'rgb(51, 204, 187)']);
     if (width === 1440) await h.capture('bnk-hirc-desktop');
   }
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -494,8 +459,8 @@ async function bnkMediaLayout(page, h) {
   const close = (actual, expected, description) =>
     assert.ok(Math.abs(actual - expected) <= 1, `${description}: got ${actual}, expected ${expected}`);
   await page.mouse.move(1, 1); // Compare resting action paint, not hover.
-  for (const [width, height] of [[1440, 960], [900, 650], [390, 844], [320, 844]]) {
-    await page.setViewportSize({ width, height });
+  for (const [width, height] of [[1440, 960], [1880, 960], [900, 650], [390, 844], [320, 844]]) {
+    await resizeBank(page, width, height);
     const snapshot = await page.waitForFunction(width => {
       const node = id => document.querySelector(`[data-testid="bnk-${id}"]`);
       const rect = el => el.getBoundingClientRect();
@@ -508,10 +473,11 @@ async function bnkMediaLayout(page, h) {
       // The two phone layouts have the same orientation. Wait for NSH
       // to adopt the new width before measuring the notice again.
       if (width <= 900 && !equal(rect(node('workspace')).width, width)) return false;
-      const ready = width === 1440
+      if (width > 1200 && !equal(rect(node('workspace')).right, width - 12)) return false;
+      const ready = width > 700
         ? p.x > b.x && equal(p.y, b.y) && equal(f.x, a.x)
         : p.y > b.y && equal(p.width, rect(node('panes')).width)
-          && (width === 900 ? a.x > f.x && equal(a.y, f.y) : equal(f.x, a.x) && a.y > f.y);
+          && equal(f.x, a.x) && a.y > f.y;
       if (!ready) return false;
       const runs = Array.from(copy.querySelectorAll(':scope > .nsh-run'));
       if (!runs.length) return false;
@@ -540,15 +506,15 @@ async function bnkMediaLayout(page, h) {
       await snapshot.jsonValue();
     await snapshot.dispose();
     const caption = `BNK Embedded WEM ${width}px`;
-    close(actions.height, 120, `${caption}: three spaced actions`);
+    close(actions.height, 132, `${caption}: three spaced actions`);
     for (const button of [open, extract, replace]) {
-      close(button.height, 36, `${caption}: action height`);
+      close(button.height, 40, `${caption}: action height`);
       close(button.width, actions.width, `${caption}: action fills its column`);
     }
     close(extract.y - open.bottom, 6, `${caption}: Open/Extract gap`);
     close(replace.y - extract.bottom, 6, `${caption}: Extract/Replace gap`);
     close(notice.x, facts.x, `${caption}: notice begins in the facts column`);
-    close(notice.width, facts.width, `${caption}: notice width`);
+    close(notice.width, Math.max(facts.right, actions.right) - facts.x, `${caption}: notice width`);
     close(notice.y - Math.max(facts.bottom, actions.bottom), 9, `${caption}: separate notice below first row`);
     close(copy.x - notice.x, 11, `${caption}: inset copy`);
     close(notice.right - copy.right, 11, `${caption}: constrained copy`);
@@ -564,17 +530,15 @@ async function bnkMediaLayout(page, h) {
     if (Math.abs(naturalWidth - copy.width) > 0.5) {
       assert.equal(wraps, naturalWidth > copy.width, `${caption}: wrap at the available text width`);
     }
-    // At 390px the 322px text area is right at the system font's wrap
-    // threshold. Exercise both line counts away from that boundary too.
-    if (width === 900) assert.ok(!wraps, `${caption}: notice must fit on one line`);
+    if (width === 1880) assert.ok(!wraps, `${caption}: notice fits on a wide inspector`);
     if (width === 320) assert.ok(wraps, `${caption}: notice must allow more than one line`);
-    close(notice.height, wraps ? 44 : 32, `${caption}: height follows available text width`);
-    close(lineSpan, wraps ? 12 : 0,
+    close(notice.height, wraps ? 48 : 34, `${caption}: height follows available text width`);
+    close(lineSpan, wraps ? 14 : 0,
       `${caption}: rendered line count matches the notice height`);
     assert.match(content, /16 字节 WEM 对齐；其他块和媒体顺序保持不变。/);
     assert.deepEqual(paint, [
-      ['12px', 'rgb(51, 204, 187)'], ['12px', 'rgb(31, 32, 35)'],
-      ['12px', 'rgb(31, 32, 35)'], ['13px', 'rgb(32, 66, 64)'],
+      ['20px', 'rgb(51, 204, 187)'], ['20px', 'rgb(31, 32, 35)'],
+      ['20px', 'rgb(31, 32, 35)'], ['13px', 'rgb(32, 66, 64)'],
     ]);
     if (width === 390) {
       await h.id('bnk-media-notice').scrollIntoViewIfNeeded();
@@ -653,18 +617,14 @@ async function bnk(page, h, { wire, alternate }) {
   await h.pick(app.getByTestId('bnk-open'), 'strict.bnk', strict);
   await mode.filter({ hasText: '严格模式' }).waitFor();
   await bnkLayout(page, h);
-  let panel = await h.drawer(app, true);
-  await h.button(panel, '校验当前 BNK').click();
+  await app.getByTestId('bnk-quick-check').click();
   await status.filter({ hasText: '通过基础校验与严格兼容性校验' }).waitFor();
-  await h.drawer(app, false);
   await h.pick(openTab, 'preserved.bnk', fallback);
   await mode.filter({ hasText: '保留模式' }).waitFor();
   await app.getByTestId('bnk-fallback').waitFor();
   await h.capture('bnk-desktop');
-  panel = await h.drawer(app, true);
-  await h.button(panel, '校验当前 BNK').click();
+  await app.getByTestId('bnk-quick-check').click();
   await status.filter({ hasText: '基础校验通过，但未满足严格块顺序' }).waitFor();
-  await h.drawer(app, false);
 
   const bankId = inspector.getByTestId('bnk-bank-id').locator('input');
   const language = inspector.getByTestId('bnk-language').locator('input');
@@ -680,10 +640,10 @@ async function bnk(page, h, { wire, alternate }) {
       const border = node.querySelector(':scope > .nsh-border') || node;
       return [node.getBoundingClientRect().height, style.borderRadius, getComputedStyle(border).borderTopColor];
     });
-    assert.deepEqual(skin, [40, '12px', 'rgb(138, 142, 148)']);
+    assert.deepEqual(skin, [40, '12px', 'rgb(147, 151, 158)']);
     assert.equal(await field.evaluate(node => getComputedStyle(node).textAlign), 'right');
   }
-  assert.equal((await h.id('bnk-header-apply').boundingBox()).height, 34);
+  assert.equal((await h.id('bnk-header-apply').boundingBox()).height, 40);
   const headerCard = await h.id('bnk-header-editor').boundingBox();
   const headerNote = await h.id('bnk-header-note').boundingBox();
   assert.equal(Math.round(headerNote.y - headerCard.y - headerCard.height), 9,
@@ -752,9 +712,7 @@ async function bnk(page, h, { wire, alternate }) {
   await h.pick(replace, 'alternate.wem', alternate);
   await status.filter({ hasText: '99.wem 已替换为 alternate.wem' }).waitFor();
 
-  panel = await h.drawer(app, true);
-  const rebuilt = await h.download(h.button(panel, '重建并另存当前 BNK'), 'preserved.bnk');
-  await h.drawer(app, false);
+  const rebuilt = await h.download(app.getByTestId('bnk-quick-save'), 'preserved.bnk');
   const parts = contents(rebuilt);
   assert.deepEqual([...parts.keys()], ['BKHD', 'DIDX', 'DATA', 'HIRC', 'INIT', 'PVZ2']);
   assert.deepEqual(parts.get('BKHD'), Buffer.concat([u32s(140, 27, 33), headerExtra]));
@@ -795,6 +753,17 @@ async function bnk(page, h, { wire, alternate }) {
   await h.button(inspector, '提取 WEM').scrollIntoViewIfNeeded();
   assert.deepEqual(await h.download(h.button(inspector, '提取 WEM'), '123.wem'), wire);
   await h.capture('bnk-mobile');
+  const searchRef = await search.elementHandle();
+  await h.id('bnk-view-properties').click();
+  await h.id('bnk-browser').waitFor({ state: 'hidden' });
+  await h.button(inspector, '提取 WEM').waitFor();
+  await h.id('bnk-view-browser').click();
+  await inspector.waitFor({ state: 'hidden' });
+  await row('123.wem').waitFor();
+  assert.ok(await searchRef.evaluate(el => el.isConnected), 'BNK panes stay mounted while switching views');
+  assert.equal(await search.inputValue(), '123');
+  await h.id('bnk-view-all').click();
+  await inspector.waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
     'narrow SoundBank stays within the viewport');
 

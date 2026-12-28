@@ -11,12 +11,16 @@ use rsb_tool::resource_actions::ResourceZip;
 #[cfg(target_arch = "wasm32")]
 use rsb_tool::web_zip::{ZipClient, ZipDownload};
 use rsb_tool::{
-    domain::PacketDocument,
+    domain::{ArchiveDocument, PacketDocument, RowSelection},
+    editing::{self, PacketEdits},
+    packet_edit::selected_file_indices,
+    processing,
     resource_actions::{ResourceExport, ResourceReader, output_path},
     resources::ResourceCatalog,
 };
 
-use super::session::save_small_file;
+use super::session::{ArchiveSnapshot, save_small_file};
+use std::collections::BTreeSet;
 
 pub(super) async fn physical_directory(
     packet: Arc<PacketDocument>,
@@ -108,6 +112,52 @@ mod physical_tests {
     }
 
     #[test]
+    fn physical_zip_reads_unsaved_packet_bytes_and_preserves_original_files() {
+        use std::io::Read;
+        let archive = rsb_tool::loader::open_memory(
+            "sample.rsb".into(),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../scripts/ui-tests/fixtures/rsb-sort.rsb"
+            ))
+            .to_vec(),
+        )
+        .unwrap();
+        let mut snapshot = ArchiveSnapshot::new(archive);
+        let original = snapshot.document.read_packet_raw(0).unwrap();
+        let mut addition = packet();
+        let added = snapshot.document.packets.len();
+        addition.record.index = added;
+        let changed = editing::record_addition(&mut snapshot.edits, addition);
+        let selected = BTreeSet::from([RowSelection::Packet(0), RowSelection::Packet(added)]);
+        let request = Batch::physical(&snapshot, None, &selected).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let path = out.path().join(&request.name);
+        let result =
+            pollster::block_on(native_zip(request, &path, &AtomicBool::new(false))).unwrap();
+        assert!(matches!(
+            result,
+            Outcome::Saved {
+                resources: 2,
+                skipped: 0,
+                parts: 1
+            }
+        ));
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        for (name, expected) in [
+            (original.0.info.name, original.1.as_slice()),
+            ("Review".into(), changed.raw.as_slice()),
+        ] {
+            let mut bytes = Vec::new();
+            zip.by_name(&format!("{name}.rsg"))
+                .unwrap()
+                .read_to_end(&mut bytes)
+                .unwrap();
+            assert_eq!(bytes, expected);
+        }
+    }
+
+    #[test]
     fn selected_directory_keeps_paths_and_does_not_overwrite() {
         let dir = tempfile::tempdir().unwrap();
         let packet = packet();
@@ -144,21 +194,25 @@ pub(super) enum Outcome {
 }
 
 impl Outcome {
-    pub(super) fn message(&self) -> String {
+    pub(super) fn message(&self, physical: bool) -> String {
         match self {
-            Self::Saved {
-                resources,
-                skipped,
-                parts: 0 | 1,
-            } => {
-                format!("已导出 {resources} 个资源 · 跳过 {skipped} 项")
-            }
             Self::Saved {
                 resources,
                 skipped,
                 parts,
             } => {
-                format!("已导出 {resources} 个资源 · 跳过 {skipped} 项 · 共 {parts} 个 ZIP")
+                let mut message = if physical {
+                    format!("已提取 {resources} 个文件")
+                } else {
+                    format!("已导出 {resources} 个资源")
+                };
+                if !physical || *skipped > 0 {
+                    message.push_str(&format!(" · 跳过 {skipped} 项"));
+                }
+                if *parts > 1 {
+                    message.push_str(&format!(" · 共 {parts} 个 ZIP"));
+                }
+                message
             }
             Self::Cancelled { parts: 0 } => "已取消导出，未保存文件".into(),
             Self::Cancelled { parts } => format!("已取消导出，已保存前 {parts} 个分卷"),
@@ -167,78 +221,170 @@ impl Outcome {
     }
 }
 
-pub(super) async fn selected(
-    mut reader: ResourceReader,
-    catalog: Arc<ResourceCatalog>,
-    indices: Arc<Vec<usize>>,
-    display_name: &str,
-    stop: Arc<AtomicBool>,
-) -> Result<Outcome, String> {
-    if let [index] = indices.as_slice() {
-        let result = reader.extract(&catalog.rows[*index]).await;
-        if stopped(&stop) {
-            return Ok(Outcome::Cancelled { parts: 0 });
-        }
-        let file = result?;
-        return if save_small_file(file.leaf_name(), file.bytes.clone()).await? {
-            Ok(Outcome::Saved {
-                resources: 1,
-                skipped: 0,
-                parts: 0,
-            })
-        } else {
-            Ok(Outcome::Dismissed)
-        };
-    }
-    let stem = display_name
-        .rsplit_once('.')
-        .map_or(display_name, |(stem, _)| stem);
-    let name = format!("{stem}-resources.zip");
-    let batch = Batch {
-        reader,
-        catalog,
-        indices,
-        next: 0,
-        issues: Vec::new(),
-    };
-    #[cfg(target_arch = "wasm32")]
-    {
-        web_zip(batch, &name, &stop).await
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let dialog = FileDialog::new().file_name(name);
-        let Some(path) = dialog.save_file().await? else {
-            return Ok(Outcome::Dismissed);
-        };
-        blocking(move || pollster::block_on(native_zip(batch, &path, &stop)))
-            .await
-            .map_err(|error| error.to_string())?
-    }
-}
-
 fn stopped(stop: &AtomicBool) -> bool {
     stop.load(Ordering::Relaxed)
 }
 
-struct Batch {
-    reader: ResourceReader,
-    catalog: Arc<ResourceCatalog>,
+enum Source {
+    Resources(Box<ResourceReader>, Arc<ResourceCatalog>),
+    Packets(Arc<ArchiveDocument>, PacketEdits),
+    Files(Arc<PacketDocument>),
+}
+
+impl Source {
+    async fn read(&mut self, index: usize) -> Result<ResourceExport, String> {
+        match self {
+            Self::Resources(reader, catalog) => {
+                let row = &catalog.rows[index];
+                reader.export_entry(row).await.map_err(|error| {
+                    format!("{} [{}]：{error}", output_path(row), row.entry.subgroup)
+                })
+            }
+            Self::Packets(archive, edits) => {
+                let record =
+                    editing::packet_record(archive, edits, index).ok_or("RSG 包索引已失效")?;
+                let name = record.info.name;
+                #[cfg(target_arch = "wasm32")]
+                if record.info.rsg_length as usize > MAX_EXPORT_BYTES {
+                    return Err(format!("{name}.rsg：单个文件超过 512 MiB，已跳过"));
+                }
+                let raw = match edits.get(&index) {
+                    Some(edit) => edit.document.raw.clone(),
+                    None => Arc::new(
+                        processing::packet_raw(archive.clone(), index)
+                            .await
+                            .map_err(|error| format!("{name}.rsg：{error}"))?,
+                    ),
+                };
+                Ok(ResourceExport::raw_packet(&name, raw))
+            }
+            Self::Files(packet) => ResourceExport::packet_file(packet.clone(), index),
+        }
+    }
+}
+
+/// One export, with a stable set of rows even if the active filter changes.
+/// Only the logical view needs a reader and the full presentation PTX table.
+pub(super) struct Batch {
+    source: Source,
+    name: String,
     indices: Arc<Vec<usize>>,
     next: usize,
     issues: Vec<String>,
 }
 
+fn zip_name(display_name: &str, suffix: &str) -> String {
+    let stem = display_name
+        .rsplit_once('.')
+        .map_or(display_name, |(stem, _)| stem);
+    format!("{stem}-{suffix}.zip")
+}
+
 impl Batch {
+    fn new(source: Source, indices: Arc<Vec<usize>>, name: String) -> Self {
+        Self {
+            source,
+            indices,
+            name,
+            next: 0,
+            issues: Vec::new(),
+        }
+    }
+
+    pub(super) fn resources(
+        snapshot: &ArchiveSnapshot,
+        catalog: Arc<ResourceCatalog>,
+        indices: Arc<Vec<usize>>,
+    ) -> Self {
+        Self::new(
+            Source::Resources(Box::new(snapshot.reader()), catalog),
+            indices,
+            zip_name(&snapshot.document.display_name, "resources"),
+        )
+    }
+
+    pub(super) fn physical(
+        snapshot: &ArchiveSnapshot,
+        packet: Option<Arc<PacketDocument>>,
+        targets: &BTreeSet<RowSelection>,
+    ) -> Result<Self, String> {
+        if let Some(packet) = packet {
+            let files = selected_file_indices(&packet, targets)?;
+            if files.is_empty() {
+                return Err("所选文件夹中没有可提取的文件".into());
+            }
+            let name = format!("{}-files.zip", packet.record.info.name);
+            return Ok(Self::new(
+                Source::Files(packet),
+                Arc::new(files.into_iter().collect()),
+                name,
+            ));
+        }
+        let indices = targets
+            .iter()
+            .map(|key| match key {
+                RowSelection::Packet(index) if !snapshot.removed.contains(index) => Ok(*index),
+                _ => Err("所选 RSG 包已失效"),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::new(
+            Source::Packets(snapshot.document.clone(), snapshot.edits.clone()),
+            Arc::new(indices),
+            zip_name(&snapshot.document.display_name, "packets"),
+        ))
+    }
+
+    pub(super) fn is_physical(&self) -> bool {
+        !matches!(self.source, Source::Resources(..))
+    }
+
+    pub(super) async fn save(mut self, stop: Arc<AtomicBool>) -> Result<Outcome, String> {
+        if let Source::Resources(reader, catalog) = &mut self.source
+            && let [index] = self.indices.as_slice()
+        {
+            let result = reader.extract(&catalog.rows[*index]).await;
+            if stopped(&stop) {
+                return Ok(Outcome::Cancelled { parts: 0 });
+            }
+            let file = result?;
+            return if save_small_file(file.leaf_name(), file.bytes.clone()).await? {
+                Ok(Outcome::Saved {
+                    resources: 1,
+                    skipped: 0,
+                    parts: 0,
+                })
+            } else {
+                Ok(Outcome::Dismissed)
+            };
+        }
+        let name = std::mem::take(&mut self.name);
+        #[cfg(target_arch = "wasm32")]
+        {
+            web_zip(self, &name, &stop).await
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dialog = FileDialog::new().file_name(name);
+            let Some(path) = dialog.save_file().await? else {
+                return Ok(Outcome::Dismissed);
+            };
+            blocking(move || pollster::block_on(native_zip(self, &path, &stop)))
+                .await
+                .map_err(|error| error.to_string())?
+        }
+    }
+
     fn group_by_location(&mut self) {
-        // The reader caches one RSG and one decoded atlas. Visit their
-        // resources together to avoid reading/decoding the packet again.
-        Arc::make_mut(&mut self.indices).sort_unstable_by(|a, b| {
-            self.catalog.rows[*a]
-                .locations
-                .cmp(&self.catalog.rows[*b].locations)
-                .then(a.cmp(b))
-        });
+        // The logical reader caches a packet and a decoded atlas. Physical
+        // selections already arrive in packet/file order.
+        if let Source::Resources(_, catalog) = &self.source {
+            Arc::make_mut(&mut self.indices).sort_unstable_by(|a, b| {
+                catalog.rows[*a]
+                    .locations
+                    .cmp(&catalog.rows[*b].locations)
+                    .then(a.cmp(b))
+            });
+        }
     }
 
     async fn next_file(&mut self, stop: &AtomicBool) -> Option<ResourceExport> {
@@ -254,18 +400,13 @@ impl Batch {
                 }
             }
             self.next += 1;
-            let row = &self.catalog.rows[index];
-            let file = self.reader.export_entry(row).await;
+            let file = self.source.read(index).await;
             if stopped(stop) {
                 return None;
             }
             match file {
                 Ok(file) => return Some(file),
-                Err(error) => self.issues.push(format!(
-                    "{} [{}]：{error}",
-                    output_path(row),
-                    row.entry.subgroup
-                )),
+                Err(error) => self.issues.push(error),
             }
         }
         None
@@ -283,6 +424,13 @@ impl Batch {
     }
 
     fn empty_error(&self) -> String {
+        if self.is_physical() {
+            return self
+                .issues
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "没有可提取的文件".to_string());
+        }
         format!(
             "没有可导出的资源（{} 项未映射或读取失败）",
             self.issues.len()
@@ -562,13 +710,11 @@ mod tests {
                 explanation: "test fixture lacks this file".into(),
                 search: String::new(),
             });
-            let batch = Batch {
-                reader,
-                catalog: Arc::new(catalog),
-                indices: Arc::new(indices),
-                next: 0,
-                issues: Vec::new(),
-            };
+            let batch = Batch::new(
+                Source::Resources(Box::new(reader), Arc::new(catalog)),
+                Arc::new(indices),
+                "archive-resources.zip".into(),
+            );
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("archive-resources.zip");
             let result = native_zip(batch, &path, &AtomicBool::new(false))

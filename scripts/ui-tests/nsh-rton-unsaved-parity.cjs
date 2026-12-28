@@ -111,11 +111,13 @@ async function checkDialog(ui, spec, name, legacy) {
   near(frame.radius, 28, `${name}: top corner radius`);
   near(frame.bottomRadius, 28, `${name}: bottom corner radius`);
   near(frame.stroke, 1, `${name}: card stroke`, 0.1);
-  color(frame.fill, spec.card, `${name}: solid card surface`);
+  const dark = spec.theme === 'dark';
+  color(frame.fill, !legacy && dark ? [26, 27, 29] : spec.card, `${name}: solid card surface`);
   color(frame.strokeColor, spec.stroke, `${name}: card border`);
-  color(scrim.fill, [8, 22, 20], `${name}: backdrop paint`, 0.34);
-  assert.match(scrim.blur, /\bblur\(9(?:\.0+)?px\)/, `${name}: backdrop blur`);
+  color(scrim.fill, legacy ? [8, 22, 20] : [0, 0, 0], `${name}: backdrop paint`, legacy ? 0.34 : 0.32);
+  if (legacy) assert.match(scrim.blur, /\bblur\(9(?:\.0+)?px\)/, `${name}: backdrop blur`);
   if (!legacy) {
+    assert.equal(scrim.blur, 'none', `${name}: sharp backdrop`);
     rect(scrim, [0, bottom(topbar), spec.width, spec.height - bottom(topbar)], `${name}: visual scrim avoids the toolbar`);
     color(backdrop.fill, [0, 0, 0], `${name}: full click backdrop is transparent`, 0);
     assert.equal(backdrop.blur, 'none', `${name}: full click backdrop does not blur the toolbar`);
@@ -134,11 +136,11 @@ async function checkDialog(ui, spec, name, legacy) {
   near(mark.radius, 11, `${name}: warning badge radius`);
   near(mark.x - header.x, 16, `${name}: warning badge left inset`);
   near(mark.y + mark.height / 2, header.y + (header.height - 1) / 2, `${name}: warning badge centered`);
-  color(mark.fill, spec.warning, `${name}: warning badge fill`);
+  color(mark.fill, !legacy && !dark ? [224, 247, 245] : spec.warning, `${name}: warning badge fill`);
   assert.ok(mark.iconSize, `${name}: warning icon is rendered`);
   near(mark.iconSize[0], 16, `${name}: warning icon width`);
   near(mark.iconSize[1], 16, `${name}: warning icon height`);
-  color(mark.iconInk, spec.warningInk, `${name}: warning icon ink`);
+  color(mark.iconInk, !legacy && !dark ? [0, 117, 104] : spec.warningInk, `${name}: warning icon ink`);
   near(heading.x - right(mark), 10, `${name}: title spacing`);
   near(heading.typography.size, 20, `${name}: title font size`, 0.1);
   near(heading.typography.weight, 600, `${name}: title font weight`);
@@ -150,16 +152,17 @@ async function checkDialog(ui, spec, name, legacy) {
   rect(close, [right(header) - 50, header.y + 14, 34, 40], `${name}: X button`);
   color(close.fill, [0, 0, 0], `${name}: idle X button has transparent fill`, 0);
   color(close.iconInk, spec.discardInk, `${name}: X icon ink`);
-  near(cancel.width, 74.48, `${name}: Cancel pill width`, 2);
-  near(discard.width, 138.84, `${name}: discard pill width`, 2);
+  near(cancel.width, legacy ? 74.48 : 76, `${name}: Cancel pill width`, 2);
+  near(discard.width, legacy ? 138.84 : 144, `${name}: discard pill width`, 2);
   for (const [action, label] of [[cancel, 'Cancel'], [discard, 'Discard']]) {
     near(action.height, 40, `${name}: ${label} pill height`);
     near(action.y - footer.y, 13, `${name}: ${label} footer inset`);
     assert.ok(action.radius >= action.height / 2, `${name}: ${label} has a pill shape`);
-    color(action.fill, spec.control, `${name}: ${label} uses a neutral fill`);
+    const fill = legacy || action === cancel ? spec.control : (dark ? [255, 137, 125] : [186, 26, 26]);
+    color(action.fill, fill, `${name}: ${label} action color`);
   }
   color(cancel.typography.ink, spec.cancelInk, `${name}: Cancel ink`);
-  color(discard.typography.ink, spec.discardInk, `${name}: Discard ink`);
+  color(discard.typography.ink, legacy ? spec.discardInk : (dark ? [18, 19, 20] : [244, 245, 246]), `${name}: Discard ink`);
   near(discard.x - right(cancel), 8, `${name}: gap between actions`);
   near(right(footer) - right(discard), 14, `${name}: trailing action inset`);
   if (screenshots) console.log(`${name}: ${JSON.stringify({ frame, mark, cancel, discard, copy, close })}`);
@@ -215,7 +218,7 @@ async function run(browser, rawUrl, legacy, spec) {
 
     await editor.filter({ hasText: /original-marker/ }).waitFor();
     if (legacy) await editor.locator('#rton-virtual-text-input-sink').focus();
-    else await editor.click({ position: { x: 48, y: 13 } });
+    else await editor.click({ position: { x: 120, y: 13 } });
     await page.keyboard.press('ControlOrMeta+A');
     await page.keyboard.insertText('{"value":"edited-marker"}');
     const edit = editor.filter({ hasText: /edited-marker/ });
@@ -244,6 +247,12 @@ async function run(browser, rawUrl, legacy, spec) {
     };
 
     await open();
+    if (!legacy) {
+      await page.keyboard.press('ControlOrMeta+k');
+      await settle(page);
+      assert.equal(await id('lawnforge-search').count(), 0, 'tool search respects the unsaved-changes dialog');
+      await focus(ui.cancel, name + ': keep the safe default focused');
+    }
     await page.mouse.move(5, 5);
     await settle(page);
     try {
@@ -256,6 +265,13 @@ async function run(browser, rawUrl, legacy, spec) {
     await page.keyboard.press('Shift+Tab');
     await focus(legacy ? ui.close : ui.cancel, `${name}: Shift+Tab returns to the initial action`);
     await retain(() => page.keyboard.press('Enter'));
+    if (!legacy) {
+      await page.keyboard.press('ControlOrMeta+k');
+      await id('lawnforge-search-input').waitFor();
+      await page.keyboard.press('Escape');
+      await id('lawnforge-search').waitFor({ state: 'hidden' });
+      await edit.waitFor();
+    }
     await open();
     await retain(() => ui.close.click());
     await open();

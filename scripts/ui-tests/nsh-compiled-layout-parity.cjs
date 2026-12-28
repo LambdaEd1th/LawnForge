@@ -67,7 +67,44 @@ async function waitForShell(card, spec) {
   }
 }
 
-async function geometry(ui, spec, name, webkitReference) {
+async function studioGeometry(ui, spec, name) {
+  const [card, strip, tab, heading, actions, header, save, encoded, grid, editor, side, settings, pipeline] =
+    await Promise.all([ui.card, ui.strip, ui.tab, ui.heading, ui.actions, ui.header, ui.save, ui.encoded,
+      ui.grid, ui.editorCard, ui.side, ui.settings, ui.pipeline].map(box));
+  rect(card, spec.outer, name + ': work area');
+  rect(strip, [card.x, card.y - 44, card.width, 34], name + ': tabs');
+  rect(tab, [strip.x + 8, strip.y, spec.tab, 33], name + ': document tab');
+  near(header.y, card.y, name + ': anchored file bar');
+  near(header.width, card.width, name + ': file bar width');
+  near(grid.y, bottom(header) + 10, name + ': editor directly follows file bar');
+  assert.ok(right(save) < encoded.x && right(encoded) <= right(header));
+  for (const target of [save, encoded]) near(target.height, 40, name + ': export target height');
+  if (spec.width <= 720) assert.ok(actions.y >= bottom(heading));
+  else assert.ok(actions.x >= right(heading));
+  near(editor.x, grid.x, name + ': text at leading edge');
+  if (spec.main === 'desktop') {
+    near(editor.y, side.y, name + ': settings start at text top');
+    near(side.x, right(editor) + 10, name + ': text and settings gap');
+    assert.ok(editor.width > side.width * 2);
+    near(right(side), right(grid), name + ': right alignment');
+  } else {
+    near(editor.width, grid.width, name + ': full width text');
+    near(side.y, bottom(editor) + 10, name + ': inspector follows text');
+    near(side.width, grid.width, name + ': full width inspector');
+  }
+  near(settings.x, side.x, name + ': settings start at left edge');
+  if (spec.main === 'paired') {
+    near(pipeline.x, right(settings) + 10, name + ': pipeline beside settings');
+    near(pipeline.y, settings.y, name + ': pipeline alignment');
+  } else {
+    near(pipeline.y, bottom(settings) + 10, name + ': pipeline below settings');
+  }
+  near(pipeline.width, settings.width, name + ': equal detail widths');
+  assert.equal(await ui.pipeline.getByTestId('compiled-step').count(), 4);
+  await ui.pipeline.getByText('34 B', { exact: true }).waitFor();
+}
+
+async function geometry(ui, spec, name, legacy, webkitReference) {
   const [shell, strip, tab, blank, open, header, heading, actions, save, encoded, metrics, grid,
     editor, side, settings, pipeline] = await Promise.all([
     ui.card, ui.strip, ui.tab, ui.blank, ui.open, ui.header, ui.heading, ui.actions, ui.save, ui.encoded,
@@ -82,14 +119,17 @@ async function geometry(ui, spec, name, webkitReference) {
   const inset = spec.width <= 720 ? 14 : 20;
   // Legacy WebKit's default CJK line boxes are a little shorter. The NSH
   // layout uses explicit line heights, so it does not vary with the engine.
-  const headerHeight = webkitReference ? spec.webkit[0] : spec.header;
+  const headerHeight = legacy ? (webkitReference ? spec.webkit[0] : spec.header)
+    : spec.width > 720 ? 62 : spec.width > 480 ? 114 : 155;
   rect(header, [shell.x + inset, shell.y + inset, shell.width - 2 * inset, headerHeight], `${name}: document header`);
   near(heading.x, header.x, `${name}: filename aligns to header`);
   near(heading.y - header.y, 22, `${name}: filename follows eyebrow`, 3);
   if (spec.width > 720) {
-    rect(actions, [right(header) - 207, header.y + (header.height - 34) / 2, 207, 34], `${name}: trailing exports`);
-    rect(save, [actions.x, actions.y, 90, 34], `${name}: text export`);
-    rect(encoded, [actions.x + 97, actions.y, 110, 34], `${name}: compiled export`);
+    const [plain, packed] = legacy ? [90, 110] : [104, 128];
+    const group = plain + 7 + packed;
+    rect(actions, [right(header) - group, header.y + (header.height - 34) / 2, group, 34], `${name}: trailing exports`);
+    rect(save, [actions.x, actions.y, plain, 34], `${name}: text export`);
+    rect(encoded, [actions.x + plain + 7, actions.y, packed, 34], `${name}: compiled export`);
   } else if (spec.width > 480) {
     rect(actions, [header.x, bottom(header) - 34, header.width, 34], `${name}: equal-width exports`);
     const width = (actions.width - 7) / 2;
@@ -102,7 +142,8 @@ async function geometry(ui, spec, name, webkitReference) {
   }
 
   const [columns] = spec.metrics;
-  const metricHeight = webkitReference ? spec.webkit[1] : spec.metrics[1];
+  const metricHeight = legacy ? (webkitReference ? spec.webkit[1] : spec.metrics[1])
+    : ({ 4: 64, 2: 135, 1: 277 })[columns];
   rect(metrics, [header.x, bottom(header) + 17, header.width, metricHeight], `${name}: metric grid`, 2);
   const cards = await ui.metric.all();
   assert.equal(cards.length, 4, `${name}: exactly four document metrics`);
@@ -167,9 +208,9 @@ async function reachable(locator, card, name) {
 
 async function checkEditorChrome(page, ui, legacy, theme, name) {
   const dark = theme === 'dark';
-  const background = dark ? 'rgb(21, 22, 24)' : 'rgb(255, 255, 255)';
-  const accent = dark ? 'rgb(51, 204, 187)' : 'rgb(0, 126, 114)';
-  const halo = dark ? 'rgb(32, 66, 64)' : 'rgb(226, 248, 245)';
+  const background = dark ? (legacy ? 'rgb(21, 22, 24)' : 'rgb(26, 27, 29)') : 'rgb(255, 255, 255)';
+  const accent = dark ? 'rgb(51, 204, 187)' : legacy ? 'rgb(0, 126, 114)' : 'rgb(0, 117, 104)';
+  const halo = dark ? 'rgb(32, 66, 64)' : legacy ? 'rgb(226, 248, 245)' : 'rgb(224, 247, 245)';
   const read = () => ui.editor.evaluate(el => {
     const frame = el.querySelector(':scope > [data-testid="compiled-text-frame"]') || el;
     const css = getComputedStyle(frame);
@@ -186,7 +227,7 @@ async function checkEditorChrome(page, ui, legacy, theme, name) {
     const paint = await read();
     assert.equal(paint.background, background, `${name}: ${state} background`);
     assert.equal(paint.radius, '12px', `${name}: ${state} corner radius`);
-    assert.deepEqual(paint.border, ['1px', 'rgb(138, 142, 148)'], `${name}: ${state} border`);
+    assert.deepEqual(paint.border, ['1px', legacy ? 'rgb(138, 142, 148)' : dark ? 'rgb(48, 50, 53)' : 'rgb(221, 223, 226)'], `${name}: ${state} border`);
     // WebKit reports the native textarea's automatic I-beam as `auto`.
     assert.ok((legacy ? ['text', 'auto'] : ['text']).includes(paint.cursor), `${name}: ${state} text cursor, got ${paint.cursor}`);
     assert.equal(paint.focused, focused, `${name}: ${state} editable focus`);
@@ -251,12 +292,18 @@ async function checkLiveEditor(page, ui, spec, name) {
       await page.mouse.click(firstLine.x + firstLine.width / 2, firstLine.y + firstLine.height / 2);
       await page.keyboard.insertText('layout-edit');
       await ui.editor.filter({ hasText: /layout-edit/ }).waitFor();
+      for (const id of ['compiled-lines', 'compiled-wrap']) {
+        const control = page.getByTestId(id);
+        assert.equal(await control.getAttribute('aria-pressed'), 'true');
+        await control.click();
+        assert.equal(await control.getAttribute('aria-pressed'), 'false');
+        await ui.editor.filter({ hasText: /layout-edit/ }).waitFor();
+      }
       await page.setViewportSize({ width: 390, height: 844 });
       await page.waitForFunction(() => {
-        const [first, second] = document.querySelectorAll('[data-testid="compiled-workspace"] [data-testid="compiled-metric"]');
-        if (!first || !second) return false;
-        const a = first.getBoundingClientRect(), b = second.getBoundingClientRect();
-        return Math.abs(a.x - b.x) <= 1 && b.y > a.bottom;
+        const a = document.querySelector('[data-testid="compiled-editor-card"]').getBoundingClientRect();
+        const b = document.querySelector('[data-testid="compiled-side"]').getBoundingClientRect();
+        return a.width <= 390 && Math.abs(a.x - b.x) <= 1 && b.y > a.bottom;
       });
       assert.ok(await ui.editor.evaluate((node, original) => node === original, originalEditor), `${name}: editor survives resize`);
       assert.ok(await viewport.evaluate((node, original) => node === original, originalViewport), `${name}: native viewport survives resize`);
@@ -327,7 +374,8 @@ async function run(browser, rawUrl, legacy, spec) {
       process: cell('.compiled-process', 'compiled-process'),
     };
     await strip.getByRole('tab', { name: filename, selected: true, exact: true }).waitFor();
-    await header.getByText('COMPILED TEXT', { exact: true }).waitFor();
+    if (legacy) await header.getByText('COMPILED TEXT', { exact: true }).waitFor();
+    else await ui.heading.waitFor();
     assert.ok(await ui.blank.and(strip.getByRole('button', { name: '新建文本', exact: true })).isVisible(), `${name}: New has an accessible label`);
     if (legacy) {
       assert.equal(await ui.open.getAttribute('aria-label'), '打开文件', `${name}: Open labels the file picker`);
@@ -345,7 +393,8 @@ async function run(browser, rawUrl, legacy, spec) {
     await waitForShell(ui.card, spec);
     await settle(page);
     try {
-      await geometry(ui, spec, name, legacy && browser.browserType().name() === 'webkit');
+      if (!legacy) await studioGeometry(ui, spec, name);
+      else await geometry(ui, spec, name, legacy, legacy && browser.browserType().name() === 'webkit');
     } finally {
       if (screenshots) await page.screenshot({ path: join(screenshots, `compiled-text-${name}.png`), animations: 'disabled' });
     }

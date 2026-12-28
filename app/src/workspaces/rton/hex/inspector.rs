@@ -1,7 +1,5 @@
-//! The Hex rail uses the same ordered, independently bordered sections as
-//! the Dioxus byte inspector. Its header and scroll viewport stay mounted
-//! between caret moves and while the rail is being resized.
-
+//! Live interpretation of the active byte. The dock and the narrow-screen
+//! sheet share the same section order, prefix cache and pinned address.
 use nsh_core::prelude::*;
 use rton_editor_core::{
     ByteDocument, RtonStringInfo, RtonStringInspection, RtonStringMode, RtonStringTableIndex,
@@ -10,23 +8,32 @@ use rton_editor_core::{
 };
 
 use super::{Grid, I18n, Palette, ascii, selected};
-use crate::{ui::label, workspaces::rton::MONO_FONT_FAMILY};
+use crate::{
+    ui::{commands, icon, icons, label, mix, studio},
+    workspaces::rton::MONO_FONT_FAMILY,
+};
+
+const TAG: &str = "M3 4h9l9 9-8 8-10-10ZM8 8h.1";
+const NUMBER: &str = "M10 3 6 21M18 3l-4 18M4 8h17M3 16h17";
+const TEXT: &str = "M4 8V5h16v3M12 5v14m-4 0h8";
 
 type Pick = Option<(ByteDocument, usize, u8)>;
 type StringCache = Stored<Option<(ByteDocument, RtonStringTableIndex)>>;
 
-pub(super) fn panel(grid: Grid, width: Signal<f32>, locale: Signal<&'static str>) -> View {
+pub(super) fn panel(grid: Grid, width: Memo<f32>, locale: Signal<&'static str>) -> View {
     let pick: Memo<Pick> = computed(move || selected(grid));
     let cache: StringCache = stored(None);
     view()
         .w(move || px(width.get()))
         .flex_shrink_0()
         .min_h(px(0.0))
-        .bg(move || rgba(if dark() { 0x1a1d21eb } else { 0xfdfefeeb }))
+        .rounded(px(22.0))
+        .overflow_hidden()
+        .bg(|| rgb(Palette::current().tool_surface()))
         .test_id("rton-hex-inspector")
         .child(when(
             move || pick.with(Option::is_some),
-            move || header(pick, locale),
+            move || header(pick, locale, width),
         ))
         .child(
             scroll()
@@ -56,25 +63,28 @@ pub(super) fn panel(grid: Grid, width: Signal<f32>, locale: Signal<&'static str>
         )
 }
 
-fn header(pick: Memo<Pick>, locale: Signal<&'static str>) -> View {
+fn header(pick: Memo<Pick>, locale: Signal<&'static str>, width: Memo<f32>) -> View {
     view()
         .test_id("rton-hex-inspector-header")
-        .h(px(34.55))
+        .h(|| px(super::summary_height()))
         .flex_shrink_0()
         .flex_row()
         .items_center()
-        .justify_between()
-        .px(px(10.0))
-        .gap(px(10.0))
-        .border_b_1()
-        .border_color(move || rgb(Palette::current().border))
-        .bg(move || rgb(raised(Palette::current())))
+        .px(px(14.0))
+        .gap(px(8.0))
+        .child(when(
+            move || width.get() >= 265.0,
+            move || dynamic(|| icon(commands::INSPECT, Palette::current().accent_text, 20.0)),
+        ))
         .child(
             text(move || SharedString::from(I18n::new(locale.get()).t("hex-inspector-title")))
+                .role(AccessibilityRole::Header)
                 .font_weight(FontWeight(650))
-                .text_size(px(13.0))
-                .line_height(px(17.55))
-                .text_color(move || rgb(Palette::current().ink))
+                .text_size(px(16.0))
+                .line_height(px(22.0))
+                .text_color(|| rgb(Palette::current().ink))
+                .flex_1()
+                .min_w(px(0.0))
                 .truncate(),
         )
         .child(
@@ -86,22 +96,14 @@ fn header(pick: Memo<Pick>, locale: Signal<&'static str>) -> View {
                         })
                     }))
                 },
-                move || rgb(Palette::current().muted),
-                400,
-                14.85,
+                || rgb(Palette::current().accent_text),
+                600,
+                17.0,
             )
             .test_id("rton-hex-inspector-offset")
             .flex_shrink_0()
             .whitespace_nowrap(),
         )
-}
-
-fn raised(palette: Palette) -> u32 {
-    if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    }
 }
 
 fn mono(
@@ -113,7 +115,7 @@ fn mono(
     text(value)
         .font_family(MONO_FONT_FAMILY)
         .font_weight(FontWeight(weight))
-        .text_size(px(11.0))
+        .text_size(px(12.0))
         .line_height(px(line_height))
         .text_color(foreground)
         .min_w(px(0.0))
@@ -121,7 +123,7 @@ fn mono(
 
 #[derive(Clone, Copy)]
 struct Rail {
-    width: Signal<f32>,
+    width: Memo<f32>,
     palette: Palette,
     i18n: I18n,
     cache: StringCache,
@@ -139,27 +141,115 @@ impl Rail {
     }
 
     fn section(self, id: &'static str, heading: Option<&'static str>) -> View {
+        let p = self.palette;
         let block = view()
             .test_id(id)
             .min_w(px(0.0))
             .flex_shrink_0()
-            .p(px(10.0))
-            .gap(px(6.0))
-            .border_b_1()
-            .border_color(rgb(self.palette.border));
-        if let Some(key) = heading {
-            block.child(
-                label(
-                    self.i18n.t(key).to_uppercase(),
-                    11.0,
-                    700,
-                    self.palette.accent_text,
+            .rounded(px(17.0))
+            .p(px(12.0))
+            .gap(px(8.0))
+            .bg(rgb(mix(p.tool_surface(), p.control_hover, 58)));
+        let Some(key) = heading else {
+            return block;
+        };
+        let glyph = match key {
+            "hex-inspector-tag" => TAG,
+            "hex-inspector-payload" => icons::STACK,
+            "hex-inspector-varint" => NUMBER,
+            "hex-inspector-string-table" => studio::LIST,
+            _ => TEXT,
+        };
+        block.child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .mb(px(3.0))
+                .child(icon(glyph, p.accent_text, 16.0))
+                .child(label(self.i18n.t(key), 14.0, 660, p.ink).role(AccessibilityRole::Header)),
+        )
+    }
+
+    fn metrics(self, byte: u8) -> View {
+        let p = self.palette;
+        let width = self.width;
+        let metric = |key, value: String, primary| {
+            let caption = self.i18n.t(key);
+            let ink = if primary { p.on_soft } else { p.ink };
+            view()
+                .test_id("rton-hex-inspector-metric")
+                .min_w(px(0.0))
+                .flex_1()
+                .h(px(62.0))
+                .items_center()
+                .justify_center()
+                .gap(px(3.0))
+                .rounded(px(12.0))
+                .bg(rgb(if primary {
+                    p.accent_soft
+                } else {
+                    p.tool_surface()
+                }))
+                .child(
+                    text(move || {
+                        if key == "hex-inspector-decimal" && width.get() < 296.0 {
+                            SharedString::from("DEC")
+                        } else {
+                            SharedString::from(caption.clone())
+                        }
+                    })
+                    .text_size(px(11.0))
+                    .line_height(px(15.0))
+                    .font_weight(FontWeight(540))
+                    .text_color(rgb(if primary { ink } else { p.muted }))
+                    .truncate(),
                 )
-                .mb(px(2.0)),
-            )
-        } else {
-            block
-        }
+                .child(
+                    mono(SharedString::from(value), rgb(ink), 650, 22.0)
+                        .text_size(move || px(if width.get() < 270.0 { 15.0 } else { 18.0 }))
+                        .number_of_lines(1),
+                )
+        };
+        view()
+            .flex_row()
+            .gap(px(4.0))
+            .child(metric("hex-inspector-byte", format!("0x{byte:02X}"), true))
+            .child(metric("hex-inspector-decimal", byte.to_string(), false))
+            .child(metric(
+                "hex-inspector-ascii",
+                ascii(byte).to_string(),
+                false,
+            ))
+    }
+
+    fn bits(self, byte: u8) -> View {
+        let p = self.palette;
+        view()
+            .test_id("rton-hex-inspector-bits")
+            .flex_row()
+            .gap(px(3.0))
+            .role(AccessibilityRole::Group)
+            .label(format!("0b{byte:08b}"))
+            .children((0..8).rev().map(|shift| {
+                let set = byte & (1 << shift) != 0;
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h(px(26.0))
+                    .accessible(false)
+                    .when(shift == 3, |v| v.ml(px(5.0)))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.0))
+                    .bg(rgb(if set { p.accent_soft } else { p.tool_surface() }))
+                    .child(mono(
+                        if set { "1" } else { "0" },
+                        rgb(if set { p.on_soft } else { p.muted }),
+                        600,
+                        16.0,
+                    ))
+            }))
     }
 
     fn row(self, key: &'static str, value: impl Into<SharedString>, strong: bool) -> View {
@@ -180,24 +270,20 @@ impl Rail {
             .items_start()
             .gap(px(8.0))
             .child(
-                label(title, 12.0, 400, self.palette.muted)
-                    .w(move || px(((width.get() - 28.0) * 0.38 / 1.38).max(72.0)))
-                    // Preserve the 12px × 1.35 row rail. Intrinsic text
-                    // sizing otherwise rounds up each row independently.
-                    .h(px(16.2))
-                    .flex_shrink_0()
-                    .truncate(),
+                label(title, 12.0, 500, self.palette.muted)
+                    .w(move || px(((width.get() - 52.0) * 0.34).clamp(65.0, 124.0)))
+                    .flex_shrink_0(),
             )
             .child(
                 mono(
                     value.into(),
                     rgb(if strong {
-                        self.palette.ink
+                        self.palette.on_soft
                     } else {
-                        self.palette.muted
+                        self.palette.ink
                     }),
-                    500,
-                    14.85,
+                    if strong { 650 } else { 450 },
+                    17.0,
                 )
                 .flex_1(),
             )
@@ -208,14 +294,11 @@ impl Rail {
     }
 
     fn sections(self, document: &ByteDocument, offset: usize, byte: u8) -> View {
-        let address = format_inspector_offset(offset);
-        let hex_byte = format!("0x{byte:02X}");
         let mut basics = self
             .section("rton-hex-inspector-section-basic", None)
-            .child(self.row("hex-inspector-offset", address, false))
-            .child(self.row("hex-inspector-byte", hex_byte.clone(), false))
-            .child(self.row("hex-inspector-decimal", byte.to_string(), false))
-            .child(self.row("hex-inspector-ascii", ascii(byte).to_string(), false));
+            .p(px(9.0))
+            .child(self.metrics(byte))
+            .child(self.bits(byte));
         if let Some(region) = inspect_special_region(document, offset) {
             basics = basics.child(self.row("hex-inspector-region", region, false));
         }
@@ -225,7 +308,7 @@ impl Rail {
             tag_block
                 .child(self.row(
                     "hex-inspector-tag",
-                    format!("{} · {hex_byte}", tag.name),
+                    format!("{} · 0x{byte:02X}", tag.name),
                     true,
                 ))
                 .child(self.row("hex-inspector-category", tag.category, false))
@@ -233,7 +316,12 @@ impl Rail {
         } else {
             tag_block.child(self.note("hex-inspector-unknown-tag"))
         };
-        let mut result = view().child(basics).child(tag_block);
+        let mut result = view()
+            .px(px(10.0))
+            .pb(px(10.0))
+            .gap(px(6.0))
+            .child(basics)
+            .child(tag_block);
         if let Some(payload) = inspect_rton_payload(document, offset, byte, tag) {
             let mut block = self
                 .section(
@@ -295,19 +383,13 @@ impl Rail {
                     scroll()
                         .test_id("rton-hex-inspector-preview")
                         .max_h(px(92.0))
-                        .border_1()
-                        .border_color(rgb(self.palette.border))
-                        .rounded(px(4.0))
-                        .bg(rgb(self.palette.control))
-                        .child(view().p(px(6.0)).child(mono(
+                        .rounded(px(11.0))
+                        .bg(rgb(self.palette.tool_surface()))
+                        .child(view().p(px(9.0)).child(mono(
                             SharedString::from(run.text),
-                            rgb(if self.palette.dark {
-                                0xfdba74
-                            } else {
-                                0xb45309
-                            }),
-                            400,
-                            15.95,
+                            rgb(self.palette.on_soft),
+                            500,
+                            17.0,
                         ))),
                 ),
             );

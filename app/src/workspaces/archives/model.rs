@@ -12,7 +12,7 @@ use pak_archive::{
     EncodeOptions, MetadataConversion, PakArchive, PakEntry, PakEntryKind, PakFormat,
 };
 use pak_tool::model as pak;
-use rsb_tool::view_model::{BrowserSort, BrowserSortKey};
+use rsb_tool::view_model::{BrowserSort, BrowserSortKey, SelectableRow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -50,7 +50,16 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Directory,
+    Files,
+    Volume(u16),
+}
+
+pub(super) type Selection = rsb_tool::view_model::Selection<Target>;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Target {
     Entry(u64),
     Directory(String),
@@ -65,7 +74,22 @@ pub(super) struct Row {
     pub packed: Option<u64>,
     pub compression: Option<Compression>,
     pub volume: Option<u16>,
-    pub detail: String,
+    pub detail: RowDetail,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RowDetail {
+    Folder(usize),
+    Pak(String),
+    Dzip,
+}
+
+impl SelectableRow for Row {
+    type Key = Target;
+
+    fn target(&self) -> &Self::Key {
+        &self.target
+    }
 }
 
 impl Row {
@@ -161,20 +185,10 @@ impl DzipDraft {
         }
     }
 
-    pub fn materialize(&self, target: Option<&Target>) -> MaterializeRequest {
-        let entries = self
-            .entries
-            .iter()
-            .filter(|entry| match target {
-                None => true,
-                Some(Target::Entry(id)) => entry.id == *id,
-                Some(Target::Directory(path)) => contains_path(path, &normalized(&entry.path)),
-            })
-            .cloned()
-            .collect();
+    pub fn materialize(&self, indices: &[usize]) -> MaterializeRequest {
         MaterializeRequest {
             source_session: self.source(),
-            entries,
+            entries: indices.iter().map(|&i| self.entries[i].clone()).collect(),
         }
     }
 
@@ -362,7 +376,7 @@ impl Document {
         Ok(())
     }
 
-    pub fn rename(&mut self, target: &Target, new_name: &str) -> Result<(), String> {
+    pub fn rename(&mut self, target: &Target, new_name: &str) -> Result<Target, String> {
         let name = component(new_name)?;
         let renamed = |path: &str| match target {
             Target::Entry(_) => join(parent(path), name),
@@ -372,12 +386,14 @@ impl Document {
                 format!("{prefix}{suffix}")
             }
         };
+        let indices = self
+            .catalog
+            .selected_indices(&Selection::one(target.clone()));
+        if indices.is_empty() {
+            return Err("条目不存在".into());
+        }
         match &mut self.data {
             Data::Pak(archive) => {
-                let indices = pak_indices(archive, Some(target));
-                if indices.is_empty() {
-                    return Err("条目不存在".into());
-                }
                 let archive = Arc::make_mut(archive);
                 for index in indices {
                     let entry = archive.entry_at(index).ok_or("条目不存在")?;
@@ -392,30 +408,37 @@ impl Document {
                 archive.validate().map_err(|err| err.to_string())?;
             }
             Data::Dzip(draft) => {
-                for entry in Arc::make_mut(&mut draft.entries) {
-                    let path = normalized(&entry.path);
-                    if matches_target(target, entry.id, &path) {
-                        entry.path = renamed(&path);
-                    }
+                let entries = Arc::make_mut(&mut draft.entries);
+                for index in indices {
+                    entries[index].path = renamed(&self.catalog.entries[index].path);
                 }
                 draft.validate(draft.options.volumes)?;
             }
         }
         self.update_index();
-        Ok(())
+        Ok(match target {
+            Target::Entry(id) => Target::Entry(*id),
+            Target::Directory(path) => Target::Directory(renamed(path)),
+        })
     }
 
-    pub fn delete(&mut self, target: &Target) -> Result<(), String> {
+    pub fn delete(&mut self, selection: &Selection) -> Result<(), String> {
+        let indices = self.catalog.selected_indices(selection);
+        if indices.is_empty() {
+            return Err("条目不存在".into());
+        }
         match &mut self.data {
             Data::Pak(archive) => {
-                let indices = pak_indices(archive, Some(target));
                 let archive = Arc::make_mut(archive);
+                // PAK entry keys are positions. Remove each position only once, back to front.
                 for index in indices.into_iter().rev() {
                     archive.remove_entry(index).map_err(|err| err.to_string())?;
                 }
             }
-            Data::Dzip(draft) => Arc::make_mut(&mut draft.entries)
-                .retain(|entry| !matches_target(target, entry.id, &normalized(&entry.path))),
+            Data::Dzip(draft) => {
+                let ids: HashSet<_> = indices.iter().map(|&i| draft.entries[i].id).collect();
+                Arc::make_mut(&mut draft.entries).retain(|entry| !ids.contains(&entry.id));
+            }
         }
         self.update_index();
         Ok(())
@@ -495,10 +518,10 @@ impl Catalog {
                     packed: None,
                     compression: None,
                     volume: None,
-                    detail: entry.zip_metadata().map_or_else(
+                    detail: RowDetail::Pak(entry.zip_metadata().map_or_else(
                         || pak::timestamp_label(entry.timestamp()),
                         |meta| pak::zip_compression_label(meta.compression()).into(),
-                    ),
+                    )),
                 })
                 .collect(),
             Data::Dzip(draft) => draft
@@ -512,7 +535,7 @@ impl Catalog {
                     packed: entry.packed_size,
                     compression: Some(entry.compression),
                     volume: Some(entry.volume),
-                    detail: entry.volume.to_string(),
+                    detail: RowDetail::Dzip,
                 })
                 .collect(),
         };
@@ -564,11 +587,6 @@ impl Catalog {
         }
         let directories = aggregates.keys().cloned().collect();
         for (path, info) in aggregates {
-            let suffix = if matches!(data, Data::Pak(_)) {
-                "个条目"
-            } else {
-                "个文件"
-            };
             folders
                 .entry(parent(&path).to_owned())
                 .or_default()
@@ -580,7 +598,7 @@ impl Catalog {
                     packed: info.packed,
                     compression: None,
                     volume: info.volume,
-                    detail: format!("{} {suffix}", info.count),
+                    detail: RowDetail::Folder(info.count),
                 });
         }
         Self {
@@ -592,15 +610,27 @@ impl Catalog {
         }
     }
 
-    pub fn rows(&self, directory: &str, query: &str, sort: BrowserSort) -> Vec<Row> {
+    pub fn rows(&self, directory: &str, query: &str, sort: BrowserSort, scope: Scope) -> Vec<Row> {
         let query = query.trim().to_ascii_lowercase();
-        let mut rows = if query.is_empty() {
+        let mut rows = if query.is_empty() && scope == Scope::Directory {
             self.folders.get(directory).cloned().unwrap_or_default()
         } else {
             self.entries
                 .iter()
-                .filter(|row| row.path.to_ascii_lowercase().contains(&query))
+                .filter(|row| match scope {
+                    Scope::Directory => true,
+                    Scope::Files => row.kind != PakEntryKind::Directory,
+                    Scope::Volume(v) => row.volume == Some(v),
+                })
+                .filter(|row| query.is_empty() || row.path.to_ascii_lowercase().contains(&query))
                 .cloned()
+                .map(|mut row| {
+                    // Explicit TV ZIP folders are also folders in search results.
+                    if row.kind == PakEntryKind::Directory {
+                        row.target = Target::Directory(row.path.clone());
+                    }
+                    row
+                })
                 .collect()
         };
         rows.sort_by(|left, right| {
@@ -640,22 +670,38 @@ impl Catalog {
             .filter(|row| contains_path(directory, &row.path))
             .count()
     }
-}
 
-pub(super) fn pak_indices(archive: &PakArchive, target: Option<&Target>) -> Vec<usize> {
-    match target {
-        None => (0..archive.len()).collect(),
-        Some(Target::Entry(id)) => archive
-            .entry_at(*id as usize)
-            .map(|_| vec![*id as usize])
-            .unwrap_or_default(),
-        Some(Target::Directory(path)) => archive
-            .entries()
+    /// Entries mirror the archive's storage order, unlike filtered or sorted rows.
+    /// Walking the parents of each path includes descendants exactly once, even
+    /// when a search result contains both an explicit directory and its children.
+    pub fn selected_indices(&self, selection: &Selection) -> Vec<usize> {
+        let folders: HashSet<_> = selection
+            .targets
+            .iter()
+            .filter_map(|target| match target {
+                Target::Directory(path) => Some(path.as_str()),
+                Target::Entry(_) => None,
+            })
+            .collect();
+        self.entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| contains_path(path, &normalized(&entry.path().to_string_lossy())))
-            .map(|(index, _)| index)
-            .collect(),
+            .filter_map(|(i, row)| {
+                if selection.targets.contains(&row.target) {
+                    return Some(i);
+                }
+                if !folders.is_empty() {
+                    let mut path = row.path.as_str();
+                    while !path.is_empty() {
+                        if folders.contains(path) {
+                            return Some(i);
+                        }
+                        path = parent(path);
+                    }
+                }
+                None
+            })
+            .collect()
     }
 }
 
@@ -705,13 +751,6 @@ pub(super) fn contains_path(directory: &str, path: &str) -> bool {
         || path
             .strip_prefix(directory)
             .is_some_and(|rest| rest.starts_with('/'))
-}
-
-fn matches_target(target: &Target, id: u64, path: &str) -> bool {
-    match target {
-        Target::Entry(other) => id == *other,
-        Target::Directory(directory) => contains_path(directory, path),
-    }
 }
 
 fn component(name: &str) -> Result<&str, String> {

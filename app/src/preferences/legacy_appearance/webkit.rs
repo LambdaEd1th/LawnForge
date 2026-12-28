@@ -164,7 +164,8 @@ fn query<T>(path: &Path, key: &str, decode: fn(&[u8]) -> Option<T>) -> Option<T>
 mod tests {
     use super::super::{KEY, decode};
     use super::*;
-    use crate::preferences::{DRAWER_HANDLE_KEY, decode_legacy_drawer_handle};
+
+    const ALTERNATE_KEY: &str = "other-appearance";
 
     fn create(path: &Path, bytes: &[u8]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -187,15 +188,12 @@ mod tests {
             .unwrap()
             .execute(
                 "INSERT INTO ItemTable VALUES (?1, ?2)",
-                rusqlite::params![DRAWER_HANDLE_KEY, b"0.25"],
+                rusqlite::params![ALTERNATE_KEY, b"light"],
             )
             .unwrap();
         let bytes = fs::read(&path).unwrap();
         assert_eq!(linux(temp.path(), KEY, decode), Some("dark"));
-        assert_eq!(
-            linux(temp.path(), DRAWER_HANDLE_KEY, decode_legacy_drawer_handle).as_deref(),
-            Some("0.25")
-        );
+        assert_eq!(linux(temp.path(), ALTERNATE_KEY, decode), Some("light"));
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert!(!wal_path(&path).unwrap().exists());
     }

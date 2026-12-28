@@ -8,14 +8,13 @@ use pam_tool::model::{EditorTab, Locale};
 
 use crate::{
     i18n::pam as tr,
-    ui::{Palette, button, card, icon_with_stroke, label},
+    ui::{Palette, button, card, icon_with_stroke, label, studio},
 };
 
 use super::{
     EDITOR_PROPERTIES, PamWorkspace,
     command_style::{glyph, hit_target, surface},
     controls::{SelectKind, number_field, pam_select, styled_switch},
-    editor_surface,
 };
 
 const PLAY: &str = "M6 3 20 12 6 21Z";
@@ -36,12 +35,10 @@ pub(super) fn transport(
     state: PamWorkspace,
     palette: Palette,
     locale: Locale,
-    width: f32,
-    editor: bool,
+    width: Memo<f32>,
+    floating_timeline: Memo<bool>,
 ) -> View {
-    let narrow = width <= if editor { 480.0 } else { 720.0 };
-    let compact_empty = !editor && narrow;
-    let stacked_empty = !editor && !narrow && width <= 1050.0;
+    let narrow = move || width.get() <= 498.0;
     let range = move || {
         state
             .active
@@ -51,11 +48,11 @@ pub(super) fn transport(
     let frame = move || state.active.get().map_or(0, |tab| tab.frame.get());
     let no_tab = move || state.active.get().is_none();
     let transport_button = move |button: View, primary| {
-        let size = if editor { 28.0 } else { 36.0 };
+        let size = if primary { 42.0 } else { 36.0 };
         surface(button, palette, primary)
             .size(px(size))
             .flex_shrink_0()
-            .rounded(px(if editor { 7.0 } else { 14.0 }))
+            .rounded_full()
             .focusable(true)
             .disabled(no_tab)
     };
@@ -72,7 +69,7 @@ pub(super) fn transport(
                 false,
             )
             .test_id("pam-previous-frame")
-            .child(glyph(PREV, palette, false, 16.0)),
+            .child(glyph(PREV, palette, false, 18.0)),
         ))
         .child(hit_target(
             transport_button(
@@ -94,7 +91,7 @@ pub(super) fn transport(
                     if state.playing.get() { PAUSE } else { PLAY },
                     palette,
                     true,
-                    16.0,
+                    19.0,
                 )
             })),
         ))
@@ -104,7 +101,7 @@ pub(super) fn transport(
                 false,
             )
             .test_id("pam-next-frame")
-            .child(glyph(NEXT, palette, false, 16.0)),
+            .child(glyph(NEXT, palette, false, 18.0)),
         ))
         .child(dynamic(move || {
             let max = state
@@ -113,16 +110,37 @@ pub(super) fn transport(
                 .map_or(0, |tab| tab.model.with(EditorTab::frame_count));
             label(
                 format!("{}/{max}", if max > 0 { frame() + 1 } else { 0 }),
-                if editor { 10.0 } else { 11.0 },
-                400,
+                12.0,
+                550,
                 palette.muted,
             )
-            .min_w(px(if editor { 44.0 } else { 58.0 }))
+            .min_w(px(58.0))
             .font_family("ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace")
             .tabular_nums()
             .text_center()
             .test_id("pam-frame-number")
-        }));
+        }))
+        .child(when(
+            move || floating_timeline.get(),
+            move || {
+                popover()
+                    .placement(Placement::Top)
+                    .align(Align::Center)
+                    .offset(px(8.0))
+                    .margin(px(8.0))
+                    .trigger(
+                        studio::icon_action(palette, tr(locale, "timeline"), studio::LINES, || {})
+                            .test_id("pam-show-timeline"),
+                    )
+                    .child(
+                        studio::surface(palette)
+                            .test_id("pam-floating-timeline")
+                            .w(|| px((window().width.0 - 24.0).clamp(0.0, 700.0)))
+                            .shadow(crate::ui::workspace::document_shadow(palette.dark))
+                            .child(super::timeline(state, palette, locale, true)),
+                    )
+            },
+        ));
     let scrubber = view()
         .flex_row()
         .flex_1()
@@ -142,27 +160,16 @@ pub(super) fn transport(
                     .indicator_style(|style| {
                         style
                             .h(px(8.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(rgb(if palette.dark { 0x858585 } else { 0xb2b2b2 }))
-                            .bg(rgb(if palette.dark { 0x3b3b3b } else { 0xefefef }))
+                            .rounded_full()
+                            .bg(rgb(palette.control_hover))
                     })
-                    .range_style(move |style| {
-                        style.rounded(px(4.0)).bg(rgb(if compact_empty {
-                            palette.border
-                        } else {
-                            palette.accent
-                        }))
-                    })
+                    .range_style(move |style| style.rounded(px(4.0)).bg(rgb(palette.accent)))
                     .thumb_style(move |style| {
                         style
-                            .size(px(15.0))
+                            .w(px(10.0))
+                            .h(px(26.0))
                             .rounded_full()
-                            .bg(rgb(if compact_empty {
-                                palette.border
-                            } else {
-                                palette.accent
-                            }))
+                            .bg(rgb(palette.accent))
                     })
                     .on_change(move |value: &SliderValue| state.seek(value.start() as usize)),
             ),
@@ -186,7 +193,7 @@ pub(super) fn transport(
             .disabled(no_tab)
             .test_id("pam-frame-range-begin"),
         )
-        .child(label("-", 10.0, 700, palette.faint))
+        .child(label("–", 12.0, 620, palette.muted))
         .child(
             number_field(
                 palette,
@@ -206,78 +213,69 @@ pub(super) fn transport(
             .test_id("pam-frame-range-end"),
         );
     let transport_and_range = view()
-        .when(!narrow, |view| view.flex_row().items_center())
+        .style_when(move || !narrow(), |view| view.flex_row().items_center())
         .min_w(px(0.0))
         .flex_1()
-        .gap(px(if editor && !narrow {
-            12.0
-        } else if compact_empty {
-            7.0
-        } else if editor {
-            6.0
-        } else {
-            8.0
-        }))
-        .when(compact_empty, |view| view.flex_shrink_0())
+        .gap(move || px(if narrow() { 4.0 } else { 12.0 }))
         .child(transport)
         .child(scrubber);
 
-    if editor {
-        let title = tr(locale, "playback_settings");
-        let opened = signal(false);
-        view()
-            .test_id("pam-playback-dock")
-            .flex_row()
-            .when(narrow, |view| view.items_end())
-            .when(!narrow, |view| view.items_center())
-            // Match the measured editor dock; wrapped compact transport
-            // gets two rows without changing the stage on popup open.
-            .min_h(px(if narrow { 91.0 } else { 57.0 }))
-            .flex_shrink_0()
-            .gap(px(if narrow { 5.0 } else { 12.0 }))
-            .px(px(10.0))
-            .py(px(8.0))
-            .border_t_1()
-            .border_color(rgb(palette.border))
-            .child(transport_and_range)
-            .child(
-                popover()
-                    .placement(Placement::Top)
-                    .align(Align::End)
-                    .offset(px(12.0))
-                    .margin(px(8.0))
-                    .on_open_change(move |event: &PopoverEvent| {
-                        if let PopoverEvent::OpenChange(next, _) = event {
-                            opened.set(*next);
-                        }
-                    })
-                    .trigger(
-                        button(title.clone(), || {})
-                            .test_id("pam-playback-settings")
-                            .focusable(true)
-                            .flex_shrink_0()
-                            .h(px(25.0))
-                            .px(px(6.0))
-                            .gap(px(5.0))
-                            .rounded(px(6.0))
-                            .active(|s| s.opacity(1.0))
-                            .bg(move || {
-                                if opened.get() {
-                                    rgb(palette.accent_soft)
-                                } else {
-                                    rgba(0)
-                                }
-                            })
-                            .child(dynamic(move || {
-                                let color = if opened.get() {
-                                    palette.accent_text
-                                } else {
-                                    palette.muted
-                                };
-                                icon_with_stroke(EDITOR_PROPERTIES, color, 13.0, 2.0)
-                            }))
-                            .child(
-                                label(title, 10.0, 400, palette.muted)
+    let title = tr(locale, "playback_settings");
+    let opened = signal(false);
+    view()
+        .test_id("pam-playback-dock")
+        .flex_row()
+        .style_when(narrow, |view| view.items_end())
+        .style_when(move || !narrow(), |view| view.items_center())
+        .min_h(move || px(if narrow() { 102.0 } else { 60.0 }))
+        .flex_shrink_0()
+        .gap(move || px(if narrow() { 5.0 } else { 12.0 }))
+        .px(px(10.0))
+        .py(px(8.0))
+        .border_t_1()
+        .border_color(rgb(palette.border))
+        .child(transport_and_range)
+        .child(
+            popover()
+                .placement(Placement::Top)
+                .align(Align::End)
+                .offset(px(12.0))
+                .margin(px(8.0))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(next, _) = event {
+                        opened.set(*next);
+                    }
+                })
+                .trigger(
+                    button(title.clone(), || {})
+                        .test_id("pam-playback-settings")
+                        .focusable(true)
+                        .flex_shrink_0()
+                        .h(px(38.0))
+                        .px(move || px(if narrow() { 10.0 } else { 12.0 }))
+                        .gap(px(5.0))
+                        .rounded_full()
+                        .tooltip(crate::ui::tooltip(title.clone()))
+                        .active(|s| s.opacity(1.0))
+                        .bg(move || {
+                            if opened.get() {
+                                rgb(palette.accent_soft)
+                            } else {
+                                rgb(palette.control)
+                            }
+                        })
+                        .child(dynamic(move || {
+                            let color = if opened.get() {
+                                palette.accent_text
+                            } else {
+                                palette.muted
+                            };
+                            icon_with_stroke(EDITOR_PROPERTIES, color, 17.0, 2.0)
+                        }))
+                        .child(when(
+                            move || width.get() > 610.0,
+                            move || {
+                                label(title.clone(), 12.0, 560, palette.muted)
                                     .text_color(move || {
                                         rgb(if opened.get() {
                                             palette.accent_text
@@ -285,96 +283,33 @@ pub(super) fn transport(
                                             palette.muted
                                         })
                                     })
-                                    .number_of_lines(1),
-                            ),
-                    )
-                    .child(dynamic(move || {
-                        card(palette, 12.0)
-                            .w(px(254.0))
-                            .p(px(12.0))
-                            .bg(rgb(editor_surface(palette)))
-                            .shadow([BoxShadow {
-                                offset_y: px(8.0),
-                                blur: px(30.0),
-                                color: rgba(if palette.dark { 0x0000006b } else { 0x1118272e })
-                                    .into(),
-                                ..Default::default()
-                            }])
-                            .test_id("pam-playback-options")
-                            .child(playback_options(state, palette, locale, true, width))
-                    })),
-            )
-    } else if compact_empty {
-        card(palette, 15.0)
-            .test_id("pam-playback-dock")
-            .flex_shrink_0()
-            .mt(px(2.0))
-            .p(px(8.0))
-            .gap(px(7.0))
-            .bg(rgb(palette.control).alpha(0.76))
-            .child(transport_and_range)
-            .child(playback_options(state, palette, locale, false, width))
-    } else if stacked_empty {
-        card(palette, 18.0)
-            .test_id("pam-playback-dock")
-            .flex_shrink_0()
-            .px(px(9.0))
-            .py(px(7.0))
-            .gap(px(7.0))
-            .bg(rgb(palette.control).alpha(0.76))
-            .child(
-                transport_and_range
-                    .min_h(px(40.0))
-                    .flex_grow(0.0)
-                    .flex_shrink_0(),
-            )
-            .child(playback_options(state, palette, locale, false, width))
-    } else {
-        card(palette, 18.0)
-            .test_id("pam-playback-dock")
-            .flex_shrink_0()
-            .min_h(px(56.0))
-            .py(px(7.0))
-            .px(px(9.0))
-            .gap(px(10.0))
-            .bg(rgb(palette.control).alpha(0.76))
-            .when(!narrow, |view| view.flex_row().items_center())
-            .child(transport_and_range)
-            .child(
-                scroll()
-                    .horizontal()
-                    .h(px(40.0))
-                    .scrollbar(false)
-                    .child(playback_options(state, palette, locale, false, width)),
-            )
-    }
+                                    .number_of_lines(1)
+                            },
+                        )),
+                )
+                .child(dynamic(move || {
+                    card(palette, 21.0)
+                        .w(px(276.0))
+                        .p(px(12.0))
+                        .bg(rgb(palette.strong_surface()))
+                        .shadow(crate::ui::workspace::document_shadow(palette.dark))
+                        .test_id("pam-playback-options")
+                        .child(playback_options(state, palette, locale, width))
+                })),
+        )
 }
 
 fn playback_options(
     state: PamWorkspace,
     palette: Palette,
     locale: Locale,
-    stacked: bool,
-    width: f32,
+    width: Memo<f32>,
 ) -> View {
-    let compact_empty = !stacked && width <= 720.0;
-    let stacked_empty = !stacked && !compact_empty && width <= 1050.0;
-    // Round the legacy translated controls to LawnForge's pixel grid.
-    // They must keep their own width so the empty dock can wrap only the
-    // trailing switches when the workspace or a docked drawer gets narrow.
-    let (speed_width, switch_widths) = if locale == Locale::ZhCn {
-        (182.0, [73.0, 73.0, 95.0, 95.0, 73.0])
-    } else {
-        (214.0, [78.0, 96.0, 101.0, 116.0, 105.0])
-    };
     let speed = view()
         .flex_row()
         .gap(px(5.0))
         .items_center()
-        .when(stacked_empty, |view| {
-            view.min_h(px(40.0)).w(px(speed_width)).flex_shrink_0()
-        })
-        .child((!compact_empty).then(|| label(tr(locale, "speed"), 11.0, 700, palette.muted)))
+        .child(label(tr(locale, "speed"), 11.0, 700, palette.muted))
         .child(
             number_field(
                 palette,
@@ -393,13 +328,7 @@ fn playback_options(
                 },
             )
             .w(px(58.0))
-            // AppKit hosts the popover in its own panel. A click after a
-            // switch must also give the panel keyboard focus, not just
-            // start editing the native text field.
-            .when(stacked && cfg!(target_os = "macos"), |input| {
-                let fps = element_ref();
-                input.element_ref(&fps).on_press(move || fps.focus())
-            })
+            .when(cfg!(target_os = "macos"), super::controls::focus_panel)
             .disabled(move || state.active.get().is_none())
             .test_id("pam-playback-fps"),
         )
@@ -439,62 +368,23 @@ fn playback_options(
         ),
     ];
     view()
-        .gap(px(if stacked {
-            12.0
-        } else if compact_empty {
-            7.0
-        } else {
-            6.0
-        }))
-        .when(stacked && width > 1050.0, |v| v.self_end())
-        .when(stacked && width > 720.0 && width <= 1050.0, |v| {
-            v.self_start()
-        })
-        .when(!stacked && !compact_empty, |view| {
-            view.flex_row().items_center()
-        })
-        .when(compact_empty || stacked_empty, |view| {
-            view.flex_shrink_0()
-                .border_t_1()
-                .border_color(rgb(palette.border).alpha(0.78))
-                .pt(px(7.0))
-        })
-        .child(speed)
-        .child(
-            view()
-                .gap(px(if stacked { 10.0 } else { 6.0 }))
-                .when(!stacked && !compact_empty, |view| {
-                    view.flex_row().items_center()
-                })
-                .when(stacked_empty, |view| {
-                    view.flex_1().min_w(px(0.0)).flex_wrap().justify_end()
-                })
-                .when(compact_empty, |view| {
-                    // Match the old 112px minimum plus 6px gap after
-                    // page and dock insets; let short viewports shrink
-                    // the stage, rather than hiding these controls.
-                    let cols = ((width - 24.0) / 118.0)
-                        .floor()
-                        .clamp(1.0, controls.len() as f32) as u16;
-                    view.grid()
-                        .grid_cols(cols)
-                        .test_id("pam-empty-playback-switches")
-                })
-                .children(controls.into_iter().enumerate().map(
-                    |(index, (key, id, checked, setter))| {
-                        styled_switch(palette, tr(locale, key))
-                            .checked(checked)
-                            .on_change(move |&checked: &bool| setter(state, checked))
-                            .test_id(id)
-                            .when(stacked_empty, |control| {
-                                control.w(px(switch_widths[index])).flex_shrink_0()
-                            })
-                            .when(stacked || compact_empty, |control| {
-                                control.w_full().justify_between()
-                            })
-                    },
-                )),
+        .gap(px(12.0))
+        .style_when(move || width.get() > 1050.0, |v| v.self_end())
+        .style_when(
+            move || (720.0..=1050.0).contains(&width.get()),
+            |v| v.self_start(),
         )
+        .child(speed)
+        .child(view().gap(px(10.0)).children(controls.into_iter().map(
+            |(key, id, checked, setter)| {
+                styled_switch(palette, tr(locale, key))
+                    .checked(checked)
+                    .on_change(move |&checked: &bool| setter(state, checked))
+                    .test_id(id)
+                    .w_full()
+                    .justify_between()
+            },
+        )))
 }
 
 fn playback_speed_select(state: PamWorkspace, palette: Palette, locale: Locale) -> View {

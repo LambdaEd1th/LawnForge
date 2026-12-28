@@ -7,8 +7,8 @@ assert.ok(url, 'Set UI_TEST_URL to the packaged NSH Web app');
 
 const surfaces = [
   { id: 'lawnforge-shell', light: [244, 245, 246], dark: [18, 19, 20], duration: 280 },
-  { id: 'lawnforge-topbar', light: [255, 255, 255], dark: [21, 22, 24], duration: 240 },
-  { id: 'lawnforge-sidebar', light: [255, 255, 255], dark: [21, 22, 24], duration: 240 },
+  { id: 'lawnforge-brand-bar', light: [255, 255, 255], dark: [26, 27, 29], duration: 240 },
+  { id: 'lawnforge-sidebar', light: [255, 255, 255], dark: [26, 27, 29], duration: 240 },
 ];
 const preferenceKey = 'lawnforge-appearance';
 const matches = (rgb, target) => rgb?.every((channel, i) => Math.abs(channel - target[i]) <= 2);

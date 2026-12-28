@@ -5,13 +5,16 @@ use std::{
 };
 
 use lawnforge_handoff::ToolFile;
-use nsh_core::{element::create_root, prelude::*};
+use nsh_core::{
+    element::{LinkedSignal, create_root, linked_signal},
+    prelude::*,
+};
 use pam_editor_core::{ExportKind, PamInfo, SpecialLayerIndices, SpriteKey};
 use pam_editor_formats::{InputFile, LoadedPam, load_pam_document};
 use pam_editor_renderer::StageScene;
 use pam_tool::model::{EditorTab, FrameRange, Locale};
 
-use crate::{app_logs::push_application_log, i18n::pam as tr, tool_drawer::ToolDrawer};
+use crate::{app_logs::push_application_log, i18n::pam as tr};
 
 use super::stage::Presentation;
 
@@ -39,6 +42,25 @@ pub(super) struct PamTab {
     owner: Owner,
     pub(super) model: Signal<EditorTab>,
     pub(super) frame: Signal<usize>,
+    // The shell can replace both side panels while keeping this document open.
+    pub(super) clip_pane: Signal<ClipPane>,
+    pub(super) clip_query: Signal<String>,
+    pub(super) property_group: Signal<PropertyGroup>,
+    pub(super) frame_draft: LinkedSignal<Option<String>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClipPane {
+    Sprites,
+    Labels,
+    Layers,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PropertyGroup {
+    All,
+    Instance,
+    Frame,
 }
 
 impl PartialEq for PamTab {
@@ -54,18 +76,9 @@ pub(super) enum CloseTarget {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ResourceSheet {
+pub(super) enum ResourceKind {
     Images,
     Sprites,
-}
-
-impl ResourceSheet {
-    pub(super) fn index(self) -> usize {
-        match self {
-            Self::Images => 0,
-            Self::Sprites => 1,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -82,11 +95,18 @@ pub(crate) struct PamWorkspace {
     pub(super) status: Signal<Option<(String, bool)>>,
     pub(super) cursor_world: Signal<Option<[f64; 2]>>,
     pub(super) drag_over: Signal<bool>,
-    pub(super) drawer: ToolDrawer,
     pub(super) properties: Signal<bool>,
+    pub(super) show_scenes: Signal<bool>,
+    pub(super) show_details: Signal<bool>,
+    pub(super) resource_focus: ElementRef,
+    pub(super) loaded: Memo<bool>,
+    pub(super) condensed: Memo<bool>,
+    pub(super) stage_focus: LinkedSignal<bool>,
     pub(super) stage: Presentation,
-    pub(super) resource_sheet: Signal<Option<ResourceSheet>>,
-    pub(super) resource_triggers: [ElementRef; 2],
+    // A hidden desktop selection must never open a modal on its own.
+    pub(super) resource_dock: Signal<Option<ResourceKind>>,
+    pub(super) resource_sheet: Signal<Option<ResourceKind>>,
+    resource_trigger: Stored<Option<ElementRef>>,
     pub(super) playing: Signal<bool>,
     play_generation: Signal<u64>,
     pub(super) loop_playback: Signal<bool>,
@@ -97,10 +117,33 @@ pub(crate) struct PamWorkspace {
     speed_fps: Signal<Option<u32>>,
 }
 
+impl crate::session::Session for PamWorkspace {
+    fn count(&self) -> usize {
+        self.tabs.with(Vec::len)
+    }
+    fn documents(&self) -> Vec<crate::session::Document> {
+        let workspace = *self;
+        self.tabs.with(|tabs| {
+            crate::session::ordered(tabs, self.active.get().map(|tab| tab.id), move |tab| {
+                let tab = *tab;
+                crate::session::Document::new(
+                    tab.id,
+                    tab.model.with(EditorTab::display_name),
+                    tab.model.with(EditorTab::is_dirty),
+                    move || workspace.activate(tab),
+                )
+            })
+        })
+    }
+}
+
 impl PamWorkspace {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(height: Memo<f32>) -> Self {
         let preferences = PlaybackPreferences::load();
         let tabs = signal(Vec::<PamTab>::new());
+        let active = signal(None);
+        let loaded = computed(move || active.get().is_some());
+        let condensed = computed(move || height.get() < 540.0);
         cleanup(move || {
             for tab in tabs.get() {
                 tab.owner.dispose();
@@ -118,7 +161,7 @@ impl PamWorkspace {
         Self {
             owner: Owner::current(),
             tabs,
-            active: signal(None),
+            active,
             pending_close: signal(None),
             clear_trigger: element_ref(),
             next_id: signal(1),
@@ -128,11 +171,19 @@ impl PamWorkspace {
             status: signal(None),
             cursor_world: signal(None),
             drag_over: signal(false),
-            drawer: ToolDrawer::new(),
             properties: signal(false),
+            show_scenes: signal(true),
+            show_details: signal(true),
+            resource_focus: element_ref(),
+            loaded,
+            condensed,
+            // The shell remounts the layout on width changes. Keep the user's
+            // choice until the stage closes or the height crosses the breakpoint.
+            stage_focus: linked_signal(move || loaded.get() && condensed.get()),
             stage: Presentation::new(),
+            resource_dock: signal(None),
             resource_sheet: signal(None),
-            resource_triggers: [element_ref(), element_ref()],
+            resource_trigger: stored(None),
             playing: signal(false),
             play_generation: signal(0),
             loop_playback: signal(preferences.loop_playback),
@@ -215,19 +266,52 @@ impl PamWorkspace {
         self.owner.run(move || drop(spawn(task)));
     }
 
-    pub(super) fn open_resource_sheet(self, kind: ResourceSheet) {
-        self.resource_sheet.set(Some(kind));
+    pub(super) fn toggle_scenes(self) {
+        batch(|| {
+            if self.resource_dock.get_untracked().is_some() {
+                self.resource_trigger.replace(None);
+                self.resource_dock.set(None);
+                self.show_scenes.set(true);
+            } else {
+                self.show_scenes.update(|value| *value = !*value);
+            }
+        });
     }
 
-    pub(super) fn close_resource_sheet(self) {
-        let Some(kind) = self.resource_sheet.get_untracked() else {
+    pub(super) fn resource(self, docked: bool) -> Signal<Option<ResourceKind>> {
+        if docked {
+            self.resource_dock
+        } else {
+            self.resource_sheet
+        }
+    }
+
+    pub(super) fn toggle_resource(self, kind: ResourceKind, trigger: ElementRef, docked: bool) {
+        let selection = self.resource(docked);
+        if selection.get_untracked() == Some(kind) {
+            self.close_resource();
+            return;
+        }
+        if docked {
+            after_answer(move || self.resource_focus.focus());
+        }
+        self.resource_trigger.replace(Some(trigger));
+        selection.set(Some(kind));
+    }
+
+    pub(super) fn close_resource(self) {
+        let selection = if self.resource_sheet.get_untracked().is_some() {
+            self.resource_sheet
+        } else {
+            self.resource_dock
+        };
+        selection.set(None);
+        let Some(trigger) = self.resource_trigger.replace(None) else {
             return;
         };
-        self.resource_sheet.set(None);
-        let trigger = self.resource_triggers[kind.index()];
         self.owner.run(move || {
             after_answer(move || {
-                if self.resource_sheet.get_untracked().is_none() {
+                if selection.get_untracked().is_none() {
                     trigger.focus();
                 }
             });
@@ -236,16 +320,30 @@ impl PamWorkspace {
 
     fn append(self, tab: EditorTab, play: bool) {
         let id = tab.id;
-        let frame = tab.current_frame;
-        let (owner, (model, frame)) = self
-            .owner
-            .run(|| create_root(|| (signal_with(tab, SignalEquals::Never), signal(frame))));
-        let tab = PamTab {
-            id,
-            owner,
-            model,
-            frame,
-        };
+        let (_, tab) = self.owner.run(|| {
+            create_root(|| {
+                let frame = signal(tab.current_frame);
+                let model = signal_with(tab, SignalEquals::Never);
+                // Changing the stage zoom or layout must not reset an unapplied
+                // frame edit. A different sprite, revision or frame must.
+                let source =
+                    computed(move || model.with(|m| (m.document_revision, m.active_sprite)));
+                PamTab {
+                    id,
+                    owner: Owner::current(),
+                    model,
+                    frame,
+                    clip_pane: signal(ClipPane::Sprites),
+                    clip_query: signal(String::new()),
+                    property_group: signal(PropertyGroup::All),
+                    frame_draft: linked_signal(move || {
+                        frame.get();
+                        source.get();
+                        None
+                    }),
+                }
+            })
+        });
         self.next_id.set(id.wrapping_add(1).max(1));
         batch(|| {
             self.tabs.update(|tabs| tabs.push(tab));
@@ -254,7 +352,7 @@ impl PamWorkspace {
         });
     }
 
-    pub(super) fn new_document(self) {
+    pub(crate) fn new_document(self) {
         match EditorTab::new_document(self.next_id.get(), &self.preferences()) {
             Ok(tab) => self.append(tab, false),
             Err(error) => self.error(error),
@@ -317,6 +415,13 @@ impl PamWorkspace {
             self.stop();
             self.cursor_world.set(None);
             self.active.set(next);
+            if next.is_none() {
+                self.resource_trigger.replace(None);
+                self.resource_dock.set(None);
+                self.resource_sheet.set(None);
+                self.properties.set(false);
+                self.status.set(None);
+            }
             #[cfg(target_arch = "wasm32")]
             if next.is_none() {
                 self.stage.park();
@@ -372,27 +477,16 @@ impl PamWorkspace {
         if self.pending_close.get_untracked() != Some(target) {
             return;
         }
-        if target != CloseTarget::All {
-            self.pending_close.set(None);
-            return;
-        }
-        // Keep the guard active throughout this key dispatch. The workspace
-        // also handles Escape, but must not close the drawer on the same key.
-        self.owner.run(move || {
-            after_answer(move || {
-                if self.pending_close.get_untracked() != Some(target) {
-                    return;
-                }
-                self.pending_close.set(None);
+        self.pending_close.set(None);
+        if target == CloseTarget::All {
+            self.owner.run(move || {
                 after_answer(move || {
-                    if self.drawer.open.get_untracked()
-                        && self.pending_close.get_untracked().is_none()
-                    {
+                    if self.pending_close.get_untracked().is_none() {
                         self.clear_trigger.focus();
                     }
                 });
             });
-        });
+        }
     }
 
     pub(super) fn confirm_close(self, target: CloseTarget) {
@@ -410,7 +504,6 @@ impl PamWorkspace {
             self.pending_close.set(None);
             self.switch_to(None, false);
             self.tabs.set(Vec::new());
-            self.status.set(None);
         });
         after_answer(move || {
             for tab in tabs {
@@ -464,6 +557,26 @@ impl PamWorkspace {
         }
     }
 
+    pub(crate) fn open_selected(self, files: Vec<crate::platform::files::SelectedFile>) {
+        if self.busy.get_untracked() || files.is_empty() {
+            return;
+        }
+        self.file_busy.set(true);
+        self.task(async move {
+            #[cfg(target_arch = "wasm32")]
+            let result = read_browser(
+                files
+                    .into_iter()
+                    .map(crate::browser_files::named_file)
+                    .collect(),
+            )
+            .await;
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = read_native(files).await;
+            self.loaded(result);
+        });
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(super) fn drop_browser(self, files: crate::browser_files::DroppedFiles) {
         if !self.busy.get() {
@@ -489,12 +602,7 @@ impl PamWorkspace {
             .iter()
             .filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
             .collect::<Vec<_>>();
-        if !paths.is_empty() {
-            self.file_busy.set(true);
-            self.task(async move {
-                self.loaded(read_native(paths).await);
-            });
-        }
+        self.open_selected(paths);
     }
 
     pub(super) fn save(self, images: bool, locale: Locale) {
@@ -902,10 +1010,7 @@ pub(super) fn camera_scale(tab: &EditorTab, size: [f32; 2]) -> f32 {
 }
 
 fn camera_fit(tab: &EditorTab, size: [f32; 2]) -> f32 {
-    let bounds = tab.document.stage_bounds();
-    ((size[0] - 72.0).max(1.0) / bounds.width.max(1.0))
-        .min((size[1] - 72.0).max(1.0) / bounds.height.max(1.0))
-        .max(0.0001)
+    StageScene::fit_scale(tab.document.stage_bounds(), size)
 }
 
 fn supported(name: &str) -> bool {

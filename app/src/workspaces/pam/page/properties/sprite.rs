@@ -43,15 +43,19 @@ pub(super) fn section(
                             .self_start()
                             .mt(px(10.0))
                             .mb(px(3.0))
-                            .h(px(12.0))
+                            .h(px(34.0))
+                            .px(px(11.0))
+                            .rounded_full()
+                            .bg(rgb(palette.accent_soft))
+                            .focusable(true)
                             .gap(px(5.0))
                             .justify_start()
                             .disabled(move || state.busy.get())
                             .active(|style| style.opacity(1.0))
-                            .child(icon(PLUS, palette.accent_text, 12.0))
+                            .child(icon(PLUS, palette.on_soft, 16.0))
                             .child(
-                                label(add, 10.0, 400, palette.accent_text)
-                                    .line_height(px(12.0))
+                                label(add, 12.0, 590, palette.on_soft)
+                                    .line_height(px(16.0))
                                     .group_hover_named("pam-add-sprite", |s| s.underline()),
                             ),
                     ),

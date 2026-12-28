@@ -9,30 +9,6 @@ const near = (value, expected, what, tolerance = 1) =>
   assert.ok(Math.abs(value - expected) <= tolerance, `${what}: expected ${expected}, observed ${value}`);
 const band = (height, tolerance = 1) => [height - tolerance, height + tolerance];
 
-async function dzipReference(page) {
-  return page.evaluate(() => {
-    // Use a browser CSS line box to represent the legacy `normal` leading;
-    // Chrome and WebKit (and their installed CJK fallback fonts) differ.
-    const span = document.createElement('span');
-    span.style.cssText = 'position:fixed;display:block;visibility:hidden;white-space:nowrap';
-    span.style.fontFamily = '"Roboto Flex", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans", "Liberation Sans", Arial, sans-serif';
-    document.body.append(span);
-    const normal = (text, size, weight) => {
-      span.textContent = text;
-      span.style.fontSize = `${size}px`;
-      span.style.fontWeight = String(weight);
-      return span.offsetHeight;
-    };
-    try {
-      const small = normal('数据块', 9, 400);
-      const card = 20 + Math.max(31, normal('文件', 10, 400) + normal('2', 13, 700) + 2);
-      return { overview: 269 + 6 * small, directory: 231 + 2 * small, phoneSummary: 2 * card + 8, pakPill: small + 16 };
-    } finally {
-      span.remove();
-    }
-  });
-}
-
 async function layout(page, slug, requirements) {
   const measured = await page.waitForFunction(({ slug, requirements }) => {
     // Resizing can briefly retain the old workspace while the new stage lays out.
@@ -69,7 +45,7 @@ async function route(page, slug, name) {
 
 async function open(page, workspace, last, names) {
   const picking = page.waitForEvent('filechooser');
-  await workspace.getByTestId('archive-open-tab').click();
+  await workspace.getByTestId('archive-open').or(workspace.getByTestId('archive-open-tab')).click();
   await (await picking).setFiles(files(...names));
   await workspace.getByRole('tab', { name: last, exact: true }).waitFor();
 }
@@ -97,7 +73,7 @@ function holdArchiveRead() {
 async function showBusyWhileReading(page, workspace, slug, names) {
   const busy = workspace.getByTestId('archive-busy-presentation');
   const picker = page.waitForEvent('filechooser');
-  await workspace.getByTestId('archive-open-tab').click();
+  await workspace.getByTestId('archive-open').or(workspace.getByTestId('archive-open-tab')).click();
   const choice = await picker;
   assert.equal(await busy.isVisible(), false, 'the system picker is not a running archive task');
   await page.evaluate(name => window.__pauseArchiveRead(name), names[0]);
@@ -109,18 +85,18 @@ async function showBusyWhileReading(page, workspace, slug, names) {
       busy.getByTestId('archive-busy-spinner').boundingBox(),
     ]);
     assert.ok(card && frame && spinner);
-    near(spinner.width, slug === 'dzip' ? 18 : 7, 'legacy archive spinner diameter');
+    near(spinner.width, slug === 'dzip' ? 18 : 7, 'archive spinner diameter');
     if (slug === 'dzip') {
-      near(frame.x - card.x, 1, 'DZip busy veil inside frame border');
-      near(frame.height + 2, card.height, 'DZip busy veil covers workspace');
+      near(frame.x - card.x, 0, 'DZip busy veil inside frame');
+      near(frame.height, card.height, 'DZip busy veil covers workspace');
       assert.equal(await busy.evaluate(el => {
         const { x, y } = el.getBoundingClientRect();
         return document.elementFromPoint(x + 10, y + 10) === el;
       }), true, 'DZip veil consumes pointer events');
     } else {
-      near(card.x + card.width - (frame.x + frame.width), 21, 'PAK busy pill right inset');
-      near(frame.y - card.y, 16, 'PAK busy pill top inset');
-      near(frame.height, (await dzipReference(page)).pakPill, 'PAK indicator follows the browser font metrics');
+      near(card.x + card.width - (frame.x + frame.width), 20, 'PAK busy pill right inset');
+      near(frame.y - card.y, 15, 'PAK busy pill top inset');
+      near(frame.height, 32, 'PAK indicator height');
       assert.equal(await busy.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(21, 22, 24)', 'PAK indicator uses the opaque archive surface');
       assert.ok(frame.width < 150 && frame.height < 40, 'PAK busy pill does not cover the workspace');
     }
@@ -131,7 +107,7 @@ async function showBusyWhileReading(page, workspace, slug, names) {
   await busy.waitFor({ state: 'hidden' });
 }
 
-async function directoryLayout(workspace, slug) {
+async function directoryLayout(workspace) {
   const tree = workspace.getByTestId('archive-directories');
   const paint = tree.getByTestId('archive-directory-painted-row');
   await paint.nth(1).waitFor();
@@ -145,12 +121,12 @@ async function directoryLayout(workspace, slug) {
     };
   });
   const [root, folder] = result.rows;
-  near(result.heading.height, slug === 'pak' ? 43 : 39, 'directory heading height');
-  near(root.x - result.tree.x, 8, 'directory tree border and inset');
+  near(result.heading.height, 56, 'directory heading height');
+  near(root.x - result.tree.x, 7, 'directory tree border and inset');
   near(root.y - result.heading.bottom, 7, 'gap before first directory');
-  near(root.height, slug === 'pak' ? 32 : 31, 'directory row height');
+  near(root.height, 40, 'directory row height');
   near(folder.y, root.bottom, 'directory rows have no extra gap');
-  near(result.glyphs[1].x - result.glyphs[0].x, slug === 'pak' ? 10 : 0, 'first-level directory indentation');
+  near(result.glyphs[1].x - result.glyphs[0].x, 10, 'first-level directory indentation');
 }
 
 async function entryPaint(page, workspace, slug, light) {
@@ -158,15 +134,12 @@ async function entryPaint(page, workspace, slug, light) {
   const folder = workspace.getByTestId('archive-directory-row')
     .and(workspace.getByRole('button', { name: pak ? 'assets' : 'scene', exact: true }));
   const table = workspace.getByTestId('archive-file-table');
-  const muted = light ? [90, 94, 100, 255] : [165, 168, 173, 255];
   const ink = light ? [23, 24, 26, 255] : [236, 238, 240, 255];
-  const neutral = light ? [239, 240, 241] : [31, 32, 35];
-  const soft = light ? [226, 248, 245, 255] : [32, 66, 64, 255];
-  // Values sampled from the same assets/scene rows in the Dioxus build.
-  const hovered = pak ? (light ? [232, 236, 237, 255] : [38, 44, 46, 255]) : [...neutral, 199];
-  const selected = pak ? (light ? [234, 250, 248, 255] : [32, 56, 56, 255]) : soft;
-  const frame = pak ? (light ? [254, 254, 254, 255] : [29, 30, 33, 255])
-    : [...(light ? [255, 255, 255] : neutral), 153];
+  const soft = light ? [224, 247, 245, 255] : [32, 66, 64, 255];
+  const hovered = light ? [233, 234, 236, 255] : [39, 41, 43, 255];
+  const selected = soft;
+  const idleFill = [0,0,0,0];
+  const frame = light ? [255,255,255,255] : [26,27,29,255];
   const color = (actual, expected, what) => {
     const rgb = actual.match(/[\d.]+/g)?.map(Number);
     assert.ok(rgb && rgb.length >= 3, `${slug} ${what}: expected CSS rgb(a), got ${actual}`);
@@ -194,18 +167,19 @@ async function entryPaint(page, workspace, slug, light) {
     assert.equal(state.hovered, over, `${slug} ${name} pointer state`);
     color(state.fill, fill, `${name} fill`);
     color(state.ink, text, `${name} name ink`);
-    color(state.border, picked ? [51, 204, 187, pak ? 87 : 71] : [0, 0, 0, 0], `${name} stroke`);
+    color(state.border, picked ? [51, 204, 187, 71] : [0, 0, 0, 0], `${name} stroke`);
     return state;
   };
   await folder.waitFor();
   await page.mouse.move(2, 2);
   color(await table.evaluate(el => getComputedStyle(el).backgroundColor), frame, 'table surface');
-  const idle = await expect(folder, 'idle folder', [0, 0, 0, 0], muted, false, false);
-  color(idle.badge, pak ? soft : [168, 117, 32, 46], 'folder badge');
-  near(idle.badgeWidth, pak ? 28 : 27, `${slug} folder badge width`);
-  near(idle.glyphWidth, pak ? 14 : 15, `${slug} folder glyph width`);
+  const idle = await expect(folder, 'idle folder', idleFill, ink, false, false);
+  const folderTint = light ? [126, 87, 0, 31] : [251, 191, 36, 31];
+  color(idle.badge, [...folderTint.slice(0,3), 31], 'folder badge');
+  near(idle.badgeWidth, 36, `${slug} folder badge width`);
+  near(idle.glyphWidth, 19, `${slug} folder glyph width`);
   await folder.hover({ position: { x: 85, y: 22 } });
-  await expect(folder, 'hovered folder', hovered, pak ? ink : muted, false, true);
+  await expect(folder, 'hovered folder', hovered, ink, false, true);
   await folder.click({ position: { x: 85, y: 22 } });
   await expect(folder, 'selected folder under stationary pointer', selected, ink, true, true);
   await page.mouse.move(2, 2);
@@ -218,10 +192,10 @@ async function entryPaint(page, workspace, slug, light) {
   const file = workspace.getByTestId('archive-file-row')
     .and(workspace.getByRole('button', { name: pak ? 'config.txt' : 'extra.txt', exact: true }));
   await file.waitFor();
-  const opened = await expect(file, 'file in opened folder', [0, 0, 0, 0], muted, false, false);
-  color(opened.badge, pak ? [...neutral, 255] : soft, 'file badge');
-  near(opened.badgeWidth, pak ? 28 : 27, `${slug} file badge width`);
-  near(opened.glyphWidth, pak ? 14 : 15, `${slug} file glyph width`);
+  const opened = await expect(file, 'file in opened folder', idleFill, ink, false, false);
+  color(opened.badge, soft, 'file badge');
+  near(opened.badgeWidth, 36, `${slug} file badge width`);
+  near(opened.glyphWidth, 19, `${slug} file glyph width`);
 }
 
 async function checkMiddleFrame(page, slug, width, phase) {
@@ -231,13 +205,33 @@ async function checkMiddleFrame(page, slug, width, phase) {
     return root && Math.abs(root.getBoundingClientRect().width - width) <= 1;
   }, { slug, width });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  const dimensions = await page.getByTestId(`${slug}-workspace`).evaluate(el => {
-    const board = el.querySelector('[data-testid="archive-workspace-card"]').getBoundingClientRect();
-    const tab = el.querySelector('[role="tablist"]').getBoundingClientRect();
-    return [board.x, board.y, board.width, board.bottom, tab.x, tab.y, tab.width, tab.height];
+  const { board, tabs, commands, lane, add } = await page.getByTestId(`${slug}-workspace`).evaluate(el => {
+    const box = selector => el.querySelector(selector)?.getBoundingClientRect().toJSON();
+    return {
+      board: box('[data-testid="archive-workspace-card"]'),
+      tabs: box('[role="tablist"]'),
+      lane: box('[data-testid="document-tab-lane"]'),
+      add: box('[data-testid="archive-open-tab"]'),
+      commands: box('[data-testid="workspace-commands"]'),
+    };
   });
-  const expected = [2, 133, width - 4, 946, 10, 88, width - 20, 34];
-  expected.forEach((value, index) => near(dimensions[index], value, `${slug} ${phase} ${width}px frame[${index}]`));
+  const entry = phase === 'empty';
+  const description = `${slug} ${phase} ${width}px`;
+  const expected = entry ? [8, 96, width - 16, 940] : [2, 133, width - 4, 946];
+  const dimensions = [board.x, board.y, board.width, board.bottom];
+  expected.forEach((value, i) => near(dimensions[i], value, `${description} frame[${i}]`));
+  if (entry) {
+    assert.ok(!tabs && !commands, description + ' has no document controls');
+    return;
+  }
+  near(tabs.height, 34, description + ' tab list height');
+  near(tabs.y, 88, description + ' tab list top');
+  near(tabs.x, 10, description + ' tab inset');
+  near(lane.right + 6, commands.x, description + ' command gap');
+  assert.ok(add.x >= tabs.right && add.right <= lane.right + 1, description + ' add stays outside the scroll viewport');
+  near(commands.right, width - 10, description + ' command group end');
+  assert.ok(lane.width >= 2 * 150 + add.width, description + ' still has space for two tabs and Add');
+
 }
 
 async function checkEntryPresentation(browser) {
@@ -266,8 +260,10 @@ async function checkEntryPresentation(browser) {
         if (!light) {
           for (const width of widths.slice().reverse()) await checkMiddleFrame(page, slug, width, 'loaded');
           await page.setViewportSize({ width: 1440, height: 960 });
-          await page.waitForFunction(slug => document.querySelector(`[data-testid="${slug}-workspace"]`)?.getBoundingClientRect().width > 1000, slug);
-          if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
+          // WebKit can resize the workspace one frame before the desktop rail opens.
+          await nav.and(page.locator('[aria-expanded="true"]')).waitFor();
+          await nav.click();
+          await page.getByTestId('lawnforge-sidebar').waitFor({ state: 'hidden' });
           await page.waitForFunction(slug => document.querySelector(`[data-testid="${slug}-workspace"]`)?.getBoundingClientRect().width > 1300, slug);
         }
         await entryPaint(page, workspace, slug, light);
@@ -291,55 +287,77 @@ async function check(engine) {
     await page.goto(url);
     const dzip = await route(page, 'dzip', 'DZip Archive');
     await showBusyWhileReading(page, dzip, 'dzip', ['split.dz', 'split.001']);
-    await dzip.getByTestId('archive-status').getByText('已打开 split.dz · 2 个文件 · 2 个分卷', { exact: true }).waitFor();
-    await directoryLayout(dzip, 'dzip');
-    const old = await dzipReference(page);
-    const root = await layout(page, 'dzip', { 'browser-grid': band(old.overview), 'directory-row': [43, 43] });
+    await dzip.getByTestId('archive-status').getByText('Opened split.dz · Files: 2 · Volumes: 2', { exact: true }).waitFor();
+    await directoryLayout(dzip);
+    const root = await layout(page, 'dzip', { 'browser-grid': band(688), 'directory-row': [56, 56] });
     assert.equal(root['volume-warning'], undefined);
-    near(root['directory-row'].y - root['table-head'].bottom, 4, 'DZip row inset');
-    near(root['directory-row'].x - root['file-table'].x, 5, 'DZip rounded row horizontal inset');
-    near(root['browser-grid'].bottom, root.inspector.bottom, 'DZip overview sets natural row height');
-    assert.ok(root['workspace-card'].bottom - root['browser-grid'].bottom > 350, 'DZip complete data does not consume the fill track');
+    near(root['directory-row'].y - root['table-head'].bottom, 5, 'DZip row inset');
+    near(root['directory-row'].x - root['file-table'].x, 7, 'DZip rounded row horizontal inset');
+    near(root['browser-grid'].bottom, root.inspector.bottom, 'DZip list and inspector share a full-height row');
+    near(root['workspace-card'].bottom - root['browser-grid'].bottom, 36, 'DZip status gets its own space');
     const scene = dzip.getByRole('button', { name: 'scene', exact: true }).and(dzip.getByTestId('archive-directory-row'));
     await scene.click();
-    await layout(page, 'dzip', { 'browser-grid': band(old.directory) });
+    await layout(page, 'dzip', { 'browser-grid': band(root['browser-grid'].height) });
     await scene.press('Enter');
-    await layout(page, 'dzip', { 'browser-grid': band(old.overview), 'file-row': [43, 43] });
+    await layout(page, 'dzip', { 'browser-grid': band(root['browser-grid'].height), 'file-row': [56, 56] });
     await dzip.getByTestId('archive-breadcrumb').getByRole('button', { name: 'split.dz', exact: true }).click();
 
     await page.setViewportSize({ width: 390, height: 844 });
-    const narrow = await layout(page, 'dzip', { 'browser-grid': band(165), summary: band(old.phoneSummary), 'directory-row': [43, 43] });
+    const narrow = await layout(page, 'dzip', { 'browser-grid': band(550), summary: band(62), 'directory-row': [56, 56] });
     assert.equal(narrow.inspector, undefined);
-    near(narrow['list-toolbar'].height, 81, 'DZip phone toolbar stacks breadcrumbs and search');
-    near(narrow['browser-grid'].y - narrow.summary.bottom, 10, 'DZip phone summary spacing');
-    const pan = dzip.getByTestId('archive-entry-pan');
-    await pan.evaluate(el => { el.scrollLeft = 140; });
-    await page.waitForFunction(() => document.querySelector('[data-testid="archive-entry-pan"]')?.scrollLeft > 100);
-    await pan.evaluate(el => { el.scrollLeft = 0; });
+    near(narrow['workspace-card'].bottom - narrow['browser-grid'].bottom, 36, 'DZip phone status is below the table');
+    near(narrow['list-toolbar'].height, 108, 'DZip navigation and filters');
+    near(narrow['browser-grid'].y - narrow.summary.bottom, 60, 'DZip phone section control');
+    near(narrow['directory-row'].width, narrow['file-table'].width - 14, 'DZip fits the entire name and metadata row');
+    const entries = dzip.getByTestId('archive-entry-list');
+    assert.ok(await entries.evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'no sideways scrolling is required');
+    await dzip.getByTestId('archive-scope').getByRole('combobox').click();
+    await page.getByRole('option', { name: 'Volume 1', exact: true }).click();
+    const aux = dzip.getByTestId('archive-file-row');
+    await aux.and(dzip.getByRole('button', { name: 'extra.txt', exact: true })).click();
+    assert.equal(await aux.count(), 1, 'volume filter spans every directory');
+    await dzip.getByTestId('archive-show-properties').click();
+    await dzip.getByTestId('archive-inspector').getByText('extra.txt', { exact: true }).waitFor();
+    assert.ok(!await dzip.getByTestId('archive-file-table').isVisible());
+    await dzip.getByTestId('archive-show-entries').click();
+    assert.equal(await aux.getAttribute('aria-selected'), 'true');
+    await dzip.getByTestId('archive-grid-mode').click();
+    await layout(page, 'dzip', {'file-row': band(110)});
+    await dzip.getByTestId('archive-list-mode').click();
     await dzip.getByTestId('archive-search').locator('input').fill('no matches');
     await dzip.getByText('没有匹配项', { exact: true }).waitFor();
-    await layout(page, 'dzip', { 'browser-grid': [301, 303] });
-
+    await layout(page, 'dzip', { 'browser-grid': band(narrow['browser-grid'].height) });
     await dzip.getByRole('button', { name: '关闭 split.dz', exact: true }).click();
     await dzip.getByRole('tab', { name: 'split.dz', exact: true }).waitFor({ state: 'hidden' });
     await open(page, dzip, 'split.dz', ['split.dz']);
-    const partial = await layout(page, 'dzip', { 'browser-grid': [440, 600], 'volume-warning': [32, 50] });
-    near(partial['browser-grid'].y - partial['volume-warning'].bottom, 10, 'DZip partial volume warning spacing');
-    near(partial['workspace-card'].bottom - partial['browser-grid'].bottom, 8, 'DZip partial volumes put the browser in the fill track');
+    const partial = await layout(page, 'dzip', { 'browser-grid': [440, 540], 'volume-warning': [32, 54] });
+    near(partial['browser-grid'].y - partial['volume-warning'].bottom, 9, 'DZip partial volume warning spacing');
+    near(partial['workspace-card'].bottom - partial['browser-grid'].bottom, 36, 'DZip partial volume status');
 
     const pak = await route(page, 'pak', 'PAK Archive');
     await showBusyWhileReading(page, pak, 'pak', ['sample.pak']);
-    await pak.getByTestId('archive-status').getByText('已打开 sample.pak · 3 个条目', { exact: true }).waitFor();
-    const phonePak = await layout(page, 'pak', { 'table-head': [34, 34], 'directory-row': [46, 46], 'browser-grid': [675, 710] });
-    assert.equal(phonePak.summary, undefined);
-    near(phonePak['list-toolbar'].height, 47, 'PAK phone toolbar stays horizontal');
-    near(phonePak['directory-row'].y - phonePak['table-head'].bottom, 5, 'PAK row starts inside the table inset');
-    near(phonePak['directory-row'].x - phonePak['file-table'].x, 6, 'PAK rounded row horizontal inset');
+    await pak.getByTestId('archive-status').getByText('Opened sample.pak · Entries: 3', { exact: true }).waitFor();
+    const phonePak = await layout(page, 'pak', { 'table-head': band(38), 'directory-row': band(56), 'browser-grid': band(550) });
+    near(phonePak['list-toolbar'].height, 108, 'PAK phone toolbar');
+    near(phonePak['directory-row'].y - phonePak['table-head'].bottom, 5, 'PAK row starts inside the view');
+    near(phonePak['directory-row'].width, phonePak['file-table'].width - 14, 'PAK always uses full-width list rows');
+    for (const mode of ['grid', 'list']) {
+      assert.equal(await pak.getByTestId('archive-' + mode + '-mode').count(), 0, 'PAK has no view switch');
+    }
+    await pak.getByTestId('archive-scope').getByRole('combobox').click();
+    await page.getByRole('option', { name: 'All files', exact: true }).click();
+    await pak.getByTestId('archive-file-row').nth(2).waitFor();
+    assert.equal(await pak.getByTestId('archive-file-row').count(), 3);
+    await layout(page, 'pak', {'file-row': band(56)});
+    await pak.getByTestId('archive-show-folders').click();
+    await pak.getByTestId('archive-directories').getByText('assets', {exact:true}).click();
+    await pak.getByTestId('archive-file-row').nth(1).waitFor();
+    assert.equal(await pak.getByTestId('archive-file-row').count(), 2, 'entering a folder clears the flat scope');
     await page.setViewportSize({ width: 1440, height: 960 });
-    await layout(page, 'pak', { 'browser-grid': [710, 712], summary: [54, 54], 'directory-row': [46, 46] });
-    await directoryLayout(pak, 'pak');
+    await layout(page, 'pak', { 'browser-grid': band(688), summary: band(68), 'file-row': band(56) });
+    await directoryLayout(pak);
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()}: DZip natural and fill tracks, partial volumes, phone and PAK file rows passed`);
+    console.log(`${engine.name()}: DZip responsive fill tracks, partial volumes, phone and PAK file rows passed`);
     await page.close();
     await checkEntryPresentation(browser);
     console.log(`${engine.name()}: PAK and DZip row paint, badges, keyboard selection and middle frames passed`);

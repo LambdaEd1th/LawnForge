@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+use crate::ui::sections::Pane;
 use lawnforge_handoff::ToolFile;
 use newton_manifest::{
     Resource, ResourceGroup, ResourceManifest, ResourceType, Subgroup, ValidationProfile,
@@ -14,7 +15,7 @@ use newton_tool::model::{
     remove_record,
 };
 use nsh_core::{
-    element::{LinkedSignal, Stored, create_root, linked_signal, stored},
+    element::{Stored, create_root, stored},
     prelude::*,
 };
 
@@ -22,7 +23,6 @@ use crate::{
     app_logs::push_application_log,
     file_io::{FileIo, Tone},
     platform::files::{Input, SelectedFile, save_file},
-    tool_drawer::ToolDrawer,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -240,6 +240,7 @@ pub(super) struct Tab {
     pub validation_stale: Signal<bool>,
     pub group: Signal<usize>,
     pub selection: Signal<ManifestSelection>,
+    pub composite_filter: Signal<Option<bool>>,
     pub group_query: Signal<String>,
     pub group_page: Signal<usize>,
     pub record_query: Signal<String>,
@@ -273,6 +274,7 @@ impl Tab {
             validation_stale: signal(false),
             group: signal(0),
             selection: signal(ManifestSelection::Group),
+            composite_filter: signal(None),
             group_query: signal(String::new()),
             group_page: signal(0),
             record_query: signal(String::new()),
@@ -328,6 +330,15 @@ impl Tab {
             self.selection.set(ManifestSelection::Group);
             self.record_query.set(String::new());
             self.record_page.set(0);
+        });
+    }
+
+    pub fn reveal_group(self, index: usize) {
+        batch(|| {
+            self.group_query.set(String::new());
+            self.composite_filter.set(None);
+            self.group_page.set(index / GROUP_PAGE_SIZE);
+            self.select_group(index);
         });
     }
 
@@ -408,19 +419,40 @@ impl Tab {
 #[derive(Clone, Copy)]
 pub(super) struct Workspace {
     pub io: FileIo,
-    pub drawer: ToolDrawer,
     pub tabs: Signal<Vec<Tab>>,
     pub active: Signal<Option<Tab>>,
     pub discard: Signal<Option<Tab>>,
-    pub export_menu: LinkedSignal<bool>,
+    pub export_menu: Signal<bool>,
+    pub phone_pane: Signal<Pane>,
+    pub show_groups: Signal<bool>,
+    pub show_details: Signal<bool>,
     owner: Owner,
     next: Signal<u64>,
+}
+
+impl crate::session::Session for Workspace {
+    fn count(&self) -> usize {
+        self.tabs.with(Vec::len)
+    }
+    fn documents(&self) -> Vec<crate::session::Document> {
+        let workspace = *self;
+        self.tabs.with(|tabs| {
+            crate::session::ordered(tabs, self.active.get().map(|tab| tab.id), move |tab| {
+                let tab = *tab;
+                crate::session::Document::new(
+                    tab.id,
+                    tab.name.with(|name| name.to_string()),
+                    tab.modified(),
+                    move || workspace.activate(tab),
+                )
+            })
+        })
+    }
 }
 
 impl Workspace {
     pub fn new() -> Self {
         let tabs = signal(Vec::<Tab>::new());
-        let drawer = ToolDrawer::new();
         cleanup(move || {
             for tab in tabs.get_untracked() {
                 tab.owner.dispose();
@@ -428,14 +460,13 @@ impl Workspace {
         });
         Self {
             io: FileIo::new(),
-            drawer,
             tabs,
             active: signal(None),
             discard: signal(None),
-            export_menu: linked_signal(move || {
-                drawer.open.get();
-                false
-            }),
+            phone_pane: signal(Pane::Navigation),
+            show_groups: signal(true),
+            show_details: signal(true),
+            export_menu: signal(false),
             owner: Owner::current(),
             next: signal(1),
         }
@@ -566,7 +597,6 @@ impl Workspace {
         }
         if tab.has_changes() {
             batch(|| {
-                self.drawer.open.set(false);
                 self.export_menu.set(false);
                 self.discard.set(Some(tab));
             });
@@ -599,9 +629,7 @@ impl Workspace {
         }
         let index = tab.edit(|manifest| append_group(manifest, composite));
         batch(|| {
-            tab.group_query.set(String::new());
-            tab.group_page.set(index / GROUP_PAGE_SIZE);
-            tab.select_group(index);
+            tab.reveal_group(index);
             tab.changed(true);
         });
         self.io.notice("已添加资源组。", Tone::Normal);

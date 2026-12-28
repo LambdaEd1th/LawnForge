@@ -29,19 +29,21 @@ impl RsbTab {
         {
             return;
         }
-        let catalog = ready.catalog.clone();
-        let snapshot = self.data.get_untracked();
+        let request = self
+            .data
+            .with_untracked(|data| export::Batch::resources(data, ready.catalog.clone(), indices));
+        self.run_export(request);
+    }
+
+    fn run_export(self, request: export::Batch) {
+        let physical = request.is_physical();
+        let log = move |tone, resources, entries| {
+            archive_log(tone, if physical { entries } else { resources });
+        };
         let stop = Arc::new(AtomicBool::new(false));
         self.export_cancel.set(Some(stop.clone()));
         self.task(async move {
-            let result = export::selected(
-                snapshot.reader(),
-                catalog,
-                indices,
-                &snapshot.document.display_name,
-                stop,
-            )
-            .await;
+            let result = request.save(stop).await;
             if self.owner.is_live() {
                 batch(|| {
                     self.export_cancel.set(None);
@@ -50,27 +52,31 @@ impl RsbTab {
                         Ok(result) => {
                             use export::Outcome;
                             match result {
-                                Outcome::Saved { skipped: 0, .. } => {
-                                    archive_log(Tone::Normal, "Exported selected resources");
-                                }
-                                Outcome::Saved { .. } => {
-                                    archive_log(
-                                        Tone::Warning,
-                                        "Exported resources with skipped entries",
-                                    );
-                                }
-                                Outcome::Cancelled { parts: 1.. } => {
-                                    archive_log(
-                                        Tone::Warning,
-                                        "Cancelled resource export after saving some ZIP parts",
-                                    );
-                                }
+                                Outcome::Saved { skipped: 0, .. } => log(
+                                    Tone::Normal,
+                                    "Exported selected resources",
+                                    "Extracted selected archive entries",
+                                ),
+                                Outcome::Saved { .. } => log(
+                                    Tone::Warning,
+                                    "Exported resources with skipped entries",
+                                    "Extracted archive entries with skipped items",
+                                ),
+                                Outcome::Cancelled { parts: 1.. } => log(
+                                    Tone::Warning,
+                                    "Cancelled resource export after saving some ZIP parts",
+                                    "Cancelled archive extraction after saving some ZIP parts",
+                                ),
                                 Outcome::Cancelled { parts: 0 } | Outcome::Dismissed => {}
                             }
-                            self.status(result.message(), false);
+                            self.status(result.message(physical), false);
                         }
                         Err(error) => {
-                            archive_log(Tone::Error, "Could not export selected resources");
+                            log(
+                                Tone::Error,
+                                "Could not export selected resources",
+                                "Could not extract selected archive entries",
+                            );
                             self.status(format!("导出失败：{error}"), true);
                         }
                     }
@@ -155,7 +161,28 @@ impl RsbTab {
     }
 
     pub(in crate::workspaces::rsb) fn extract_physical_selection(self) {
-        let Some(selection) = self.file_selection.get_untracked() else {
+        if self.busy() {
+            return;
+        }
+        let Some(selection) = self.single_file_target() else {
+            if self.multiple_file_targets() {
+                let request = self.file_selection.with_untracked(|selection| {
+                    self.data.with_untracked(|data| {
+                        export::Batch::physical(
+                            data,
+                            self.packet.get_untracked(),
+                            &selection.targets,
+                        )
+                    })
+                });
+                match request {
+                    Ok(request) if self.begin("正在提取所选项目…") => {
+                        self.run_export(request)
+                    }
+                    Ok(_) => {}
+                    Err(error) => self.status(error, true),
+                }
+            }
             return;
         };
         match selection {
@@ -219,7 +246,7 @@ impl RsbTab {
             match result {
                 Ok(true) => {
                     archive_log(Tone::Normal, success);
-                    self.status("已导出", false);
+                    self.status(nsh_core::t!("studio-rsb-exported"), false);
                 }
                 Ok(false) => {}
                 Err(error) => {

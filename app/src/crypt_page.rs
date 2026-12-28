@@ -1,3 +1,7 @@
+use crate::{
+    navigation::AppRoute,
+    ui::{sections::Sections, studio},
+};
 use crypt_data_tool::{
     model::{
         CryptTab, DEFAULT_LIMIT, PreviewLine, SourceKind, format_bytes, glyph_path,
@@ -12,7 +16,7 @@ use nsh_core::{LiveRegion, element::AutoFill, prelude::*};
 use crate::{
     app_logs::push_application_log,
     file_io::log_file_name,
-    ui::{Palette, button, card, document_tabs as tabs, icon, label},
+    ui::{Palette, card, document_tabs as tabs, icon, label},
 };
 
 const LOG: &str = "CRYPT-DATA";
@@ -50,6 +54,26 @@ pub(crate) struct CryptWorkspace {
 }
 
 type FileRead = Result<(String, Vec<u8>), String>;
+
+impl crate::session::Session for CryptWorkspace {
+    fn count(&self) -> usize {
+        self.tabs.with(Vec::len)
+    }
+    fn documents(&self) -> Vec<crate::session::Document> {
+        let workspace = *self;
+        self.tabs.with(|tabs| {
+            crate::session::ordered(tabs, self.active.get(), move |tab| {
+                let id = tab.id;
+                crate::session::Document::new(
+                    tab.id,
+                    tab.document.name.clone(),
+                    tab.dirty(),
+                    move || workspace.activate(id),
+                )
+            })
+        })
+    }
+}
 
 impl CryptWorkspace {
     pub(crate) fn new() -> Self {
@@ -156,55 +180,56 @@ impl CryptWorkspace {
         );
     }
 
-    fn open(self) {
+    fn activate(self, id: u64) {
+        if !self.busy() {
+            self.active.set(Some(id));
+            self.status.set(None);
+        }
+    }
+
+    pub(crate) fn open_selected(self, files: Vec<crate::platform::files::SelectedFile>) {
+        if self.busy() || files.is_empty() {
+            return;
+        }
+        self.read(files);
+    }
+
+    fn read(self, files: Vec<crate::platform::files::SelectedFile>) {
+        self.begin_read(files.len());
+        self.task(async move {
+            #[cfg(target_arch = "wasm32")]
+            let results = read_browser_files(files).await;
+            #[cfg(not(target_arch = "wasm32"))]
+            let results = read_paths(files).await;
+            self.append(results);
+        });
+    }
+
+    pub(crate) fn open(self) {
         if self.busy() {
             return;
         }
         self.activity.set(Activity::Choosing);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let pick = FileDialog::new().open_files();
-            self.task(async move {
-                match pick.await {
-                    Ok(paths) if paths.is_empty() => self.activity.set(Activity::Idle),
-                    Ok(paths) => {
-                        self.begin_read(paths.len());
-                        self.append(read_paths(paths).await);
-                    }
-                    Err(error) => self.append(vec![Err(error)]),
-                }
-            });
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            match crate::browser_files::pick() {
-                Ok(pick) => self.task(async move {
-                    let files = pick.await;
-                    self.begin_read(files.len());
-                    self.append(read_browser_files(files).await);
-                }),
+        let selection = crate::platform::files::pick_files("", true);
+        self.task(async move {
+            match selection.await {
+                Ok(files) if files.is_empty() => self.activity.set(Activity::Idle),
+                Ok(files) => self.read(files),
                 Err(error) => self.append(vec![Err(error)]),
             }
-        }
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn drop_files(self, event: &FileDropEvent) {
         self.drag_over.set(false);
-        if self.busy() {
-            return;
-        }
-        let paths = event
-            .uris
-            .iter()
-            .filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
-            .collect::<Vec<_>>();
-        if !paths.is_empty() {
-            self.begin_read(paths.len());
-            self.task(async move {
-                self.append(read_paths(paths).await);
-            });
-        }
+        self.open_selected(
+            event
+                .uris
+                .iter()
+                .filter_map(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
+                .collect(),
+        );
     }
 
     fn close(self, id: u64) {
@@ -360,13 +385,10 @@ fn listen_to_browser_drops(state: CryptWorkspace) {
         while let Some(message) = messages.next().await {
             match message {
                 FileDrag::Hovered(hovered) => state.drag_over.set(hovered && !state.busy()),
-                FileDrag::Dropped(files) if !state.busy() => {
-                    state.begin_read(files.files.len());
-                    state.task(async move {
-                        state.append(read_browser_files(files.files).await);
-                    });
+                FileDrag::Dropped(files) => {
+                    state.drag_over.set(false);
+                    state.open_selected(files.files);
                 }
-                FileDrag::Dropped(_) => {}
             }
         }
     }));
@@ -376,21 +398,27 @@ pub(crate) fn crypt_page(state: CryptWorkspace, palette: Palette, width: f32) ->
     #[cfg(target_arch = "wasm32")]
     listen_to_browser_drops(state);
 
-    let page = crate::ui::workspace::drawerless_frame()
+    let sections = Sections::new();
+    let page = crate::ui::workspace::frame()
+        .style_when(
+            move || state.active.get().is_none(),
+            crate::ui::launch::frame,
+        )
         .test_id("crypt-workspace")
         .child(when(
             move || !state.tabs.with(Vec::is_empty),
-            move || tab_strip(state, palette, width),
+            move || tab_strip(state, palette, width).child(sections.converter(Palette::current())),
         ))
         .child(
-            card(palette, 24.0)
+            view()
+                .bg(rgb(palette.background))
                 .test_id("crypt-card")
                 .relative()
                 .flex_1()
                 .min_h(px(0.0))
                 .overflow_hidden()
                 .child(dynamic(move || match state.active.get() {
-                    Some(id) => document_view(state, palette, id).into_element(),
+                    Some(id) => document_view(sections, state, palette, id).into_element(),
                     None => empty_view(state, palette).into_element(),
                 }))
                 .child(dynamic(move || {
@@ -402,14 +430,16 @@ pub(crate) fn crypt_page(state: CryptWorkspace, palette: Palette, width: f32) ->
                         };
                         view()
                             .test_id("crypt-status")
-                            .absolute()
-                            .right(px(14.0))
-                            .bottom(px(11.0))
-                            .z_index(12)
-                            .min_h(px(30.0))
-                            .max_w(px((width - 52.0).clamp(0.0, 520.0)))
+                            .flex_shrink_0()
+                            .min_h(px(32.0))
+                            .min_w(px(0.0))
+                            .bg(rgb(crate::ui::mix(palette.tool_surface(), color, 5)))
+                            .rounded(px(13.0))
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .mt(px(7.0))
                             .justify_center()
-                            .pointer_events(PointerEvents::None)
+                            .tooltip(crate::ui::tooltip(message.clone()))
                             .role(if tone == Tone::Error {
                                 AccessibilityRole::Alert
                             } else {
@@ -422,7 +452,7 @@ pub(crate) fn crypt_page(state: CryptWorkspace, palette: Palette, width: f32) ->
                                     LiveRegion::Polite
                                 }
                             })
-                            .child(label(message, 11.0, 400, color).line_height(px(15.0)))
+                            .child(label(message, 12.0, 500, color).number_of_lines(3))
                     })
                 }))
                 .child(dynamic(move || {
@@ -479,436 +509,270 @@ fn busy_notice(palette: Palette) -> View {
                     }
                 }),
         )
-        .child(label("正在处理 Crypt-Data…", 8.0, 400, palette.muted).line_height(px(11.0)))
+        .child(label("正在处理 Crypt-Data…", 11.0, 400, palette.muted).line_height(px(14.0)))
 }
 
 fn tab_strip(state: CryptWorkspace, palette: Palette, width: f32) -> View {
     let width = tabs::width(width);
-    tabs::strip(palette).child(
-        tabs::scroll("打开的 Crypt-Data 文件").child(
-            tabs::list()
-                .child(each(
-                    state.tabs,
-                    |tab| tab.id,
-                    move |tab, _| {
-                        let id = tab.with_untracked(|tab| tab.id);
-                        let name = computed(move || {
-                            tab.with(|tab| SharedString::from(tab.document.name.clone()))
-                        });
-                        let selected = move || state.active.get() == Some(id);
-                        let busy = move || state.busy();
-                        let dirty = move || tab.with(CryptTab::dirty);
-                        tabs::tab(
-                            palette,
-                            width,
-                            selected,
-                            tabs::tab_label(
-                                palette,
-                                move || name.get(),
-                                selected,
-                                dirty,
-                                move || {
-                                    if !state.busy() {
-                                        state.active.set(Some(id));
-                                        state.status.set(None);
-                                    }
-                                },
-                            )
-                            .focusable(true)
-                            .disabled(busy)
-                            .child(when(dirty, move || {
-                                tabs::pending_dot().test_id("crypt-tab-unsaved")
-                            })),
-                            tabs::close_button(
-                                palette,
-                                move || SharedString::from(format!("关闭 {}", name.get())),
-                                selected,
-                                move || state.close(id),
-                            )
-                            .disabled(busy),
-                        )
-                    },
-                ))
-                .child(
-                    tabs::add_button(palette, "添加文件", move || state.open())
-                        .disabled(move || state.busy()),
-                ),
-        ),
-    )
+    tabs::strip(palette).child(tabs::with_actions(
+        tabs::scroll("打开的 Crypt-Data 文件"),
+        tabs::list().child(each(
+            state.tabs,
+            |tab| tab.id,
+            move |tab, _| {
+                let id = tab.with_untracked(|tab| tab.id);
+                let name =
+                    computed(move || tab.with(|tab| SharedString::from(tab.document.name.clone())));
+                let selected = move || state.active.get() == Some(id);
+                let busy = move || state.busy();
+                let dirty = move || tab.with(CryptTab::dirty);
+                tabs::tab(
+                    palette,
+                    width,
+                    selected,
+                    tabs::tab_label(
+                        palette,
+                        move || name.get(),
+                        selected,
+                        dirty,
+                        move || state.activate(id),
+                    )
+                    .focusable(true)
+                    .disabled(busy)
+                    .child(when(dirty, move || {
+                        tabs::pending_dot().test_id("crypt-tab-unsaved")
+                    })),
+                    tabs::close_button(
+                        palette,
+                        move || SharedString::from(format!("关闭 {}", name.get())),
+                        selected,
+                        move || state.close(id),
+                    )
+                    .disabled(busy),
+                )
+            },
+        )),
+        tabs::add_button(palette, "添加文件", move || state.open())
+            .test_id("crypt-open-tab")
+            .disabled(move || state.busy()),
+    ))
 }
 
 fn empty_view(state: CryptWorkspace, palette: Palette) -> View {
-    let title_size = || (window().width.0 * 0.024).clamp(18.0, 25.0);
-    let arrow = || {
-        label("→", 16.0, 400, palette.faint)
-            .w(px(14.0))
-            .text_center()
+    use crate::ui::{
+        launch::{self, AppRoute},
+        workspace,
     };
-    view()
-        .test_id("crypt-empty")
-        .flex_1()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .px(|| px(if window().width.0 < 360.0 { 16.0 } else { 34.0 }))
-        .py(px(34.0))
-        .items_center()
-        .justify_center()
-        .child(
-            view()
-                .test_id("crypt-empty-visual")
-                .flex_row()
-                .items_center()
-                .gap(px(14.0))
-                .mb(px(24.0))
-                .accessibility_elements_hidden(true)
-                .child(badge(palette, "file", false))
-                .child(arrow())
-                .child(badge(palette, "key", true))
-                .child(arrow())
-                .child(badge(palette, "lock", true)),
-        )
-        .child(eyebrow(palette, "CRYPT-DATA WORKSPACE"))
-        .child(
-            label("加密或解密 PopCap Crypt-Data", 25.0, 600, palette.ink)
-                .test_id("crypt-empty-title")
-                .text_size(move || px(title_size()))
-                .line_height(move || px((title_size() * 1.4).round()))
-                .mt(px(9.0))
-                .mb(px(8.0))
-                .text_center(),
-        )
-        .child(
-            label(
-                "打开任意原始文件可生成 .cdat；打开带 CRYPT_RES 头部的文件会自动切换为解密流程。",
-                11.0,
-                400,
-                palette.muted,
+    launch::landing(
+        palette,
+        AppRoute::CryptData,
+        "crypt-empty-visual",
+        view()
+            .test_id("crypt-empty")
+            .child(
+                launch::title(palette, "加密或解密 PopCap Crypt-Data").test_id("crypt-empty-title"),
             )
-            .max_w(px(580.0))
-            .line_height(px(19.25))
-            .mb(px(22.0))
-            .text_center(),
-        )
-        .child(
-            primary(palette, "选择文件", "open", move || state.open())
+            .child(launch::description(
+                palette,
+                "打开任意原始文件可生成 .cdat。打开带 CRYPT_RES 头部的文件会自动切换为解密流程。",
+            ))
+            .child(
+                launch::action(
+                    palette,
+                    "选择文件",
+                    Some(workspace::OPEN_FOLDER),
+                    true,
+                    move || state.open(),
+                )
+                .mt(px(12.0))
+                .test_id("crypt-open")
                 .disabled(move || state.busy()),
-        )
-        .child(
-            label(
-                "支持任意原始文件、.cdat、多文件标签页与拖拽打开",
-                9.0,
-                400,
-                palette.faint,
             )
-            .mt(px(12.0))
-            .line_height(px(13.0))
-            .text_center(),
-        )
+            .child(launch::note(
+                palette,
+                "支持任意原始文件、.cdat、多文件标签页与拖拽打开",
+            )),
+    )
 }
 
-fn badge(palette: Palette, name: &str, accent: bool) -> View {
-    let codec = name == "key";
-    card(palette, 19.0)
-        .test_id("crypt-empty-badge")
-        .w(px(if codec { 66.0 } else { 58.0 }))
-        .h(px(58.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .border_color(rgb(if accent {
-            mix_border(palette, 38)
-        } else {
-            palette.border
-        }))
-        .bg(if accent {
-            rgb(palette.accent_soft)
-        } else {
-            rgb(palette.strong_surface()).alpha(0.82)
-        })
-        .child(glyph(
-            name,
-            if accent {
-                palette.accent_text
-            } else {
-                palette.muted
-            },
-            if codec { 25.0 } else { 24.0 },
-        ))
-}
-
-fn document_view(state: CryptWorkspace, palette: Palette, id: u64) -> Scroll {
+fn document_view(sections: Sections, state: CryptWorkspace, p: Palette, id: u64) -> View {
     let Some(tab) = untracked(|| state.tab(id)) else {
-        return scroll();
+        return view();
     };
-    let document = tab.document;
-    let operation = operation_label(document.source_kind);
-    let width = window().width.0;
-    let compact = width <= 720.0;
-    let stacked = width <= 920.0;
-    let icon_only = width <= 520.0;
-    let viewport_height = signal(px(0.0));
-    // Like the legacy document grid, the wide preview fills the unused
-    // viewport under the settings. A minimum (not a fixed height) keeps
-    // the entire document scrollable in short windows. Stacked previews
-    // size naturally so the second column remains reachable on phones.
-    let body = view()
-        .w_full()
-        .flex_shrink_0()
-        .min_h(move || {
-            if stacked {
-                px(0.0)
-            } else {
-                viewport_height.get()
-            }
-        })
-        .p(px(if icon_only { 7.0 } else { 11.0 }))
+    let doc = tab.document;
+    let operation = operation_label(doc.source_kind);
+    let wide = || window().width.0 >= 930.0;
+    let ready = move || state.tab(id).is_some_and(|tab| !tab.dirty());
+    view()
+        .flex_1()
+        .min_h(px(0.0))
         .gap(px(10.0))
         .child(
-            view()
+            studio::bar(p)
                 .test_id("crypt-document-header")
-                .h(px(if compact { 114.0 } else { 62.0 }))
-                .min_w(px(0.0))
-                .flex_shrink_0()
-                .px(px(4.0))
-                .py(px(2.0))
-                .when(!compact, |s| s.flex_row().items_center().justify_between())
-                .gap(px(18.0))
-                .child(crate::ui::workspace::converter_heading(
-                    palette,
-                    "CRYPT-DATA WORKSPACE",
-                    "crypt-file-name",
-                    document.name.clone(),
-                    format!("{} · 自动选择{operation}流程", document.source_kind.label()),
-                ))
                 .child(
-                    button("导出结果", move || state.export(id))
-                        .h(px(34.0))
+                    studio::identity(
+                        p,
+                        AppRoute::CryptData,
+                        "crypt-file-name",
+                        doc.name.clone(),
+                        format!(
+                            "{}  ·  {}  ·  {operation}",
+                            doc.source_kind.label(),
+                            format_bytes(doc.source.len())
+                        ),
+                    )
+                    .style_when(|| window().width.0 > 720.0, |s| s.flex_1()),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(10.0))
+                        .items_center()
+                        .justify_between()
                         .flex_shrink_0()
-                        .focusable(true)
-                        .when(compact, |v| v.w_full())
-                        .rounded(px(12.0))
-                        .px(px(11.0))
-                        .gap(px(7.0))
-                        .border_1()
-                        .border_color(rgb(mix_border(palette, 48)))
-                        .bg(rgb(palette.accent_soft))
-                        .child(glyph("download", palette.accent_text, 16.0))
-                        .child(
-                            (!icon_only).then(|| label("导出结果", 9.0, 750, palette.accent_text)),
-                        )
-                        .disabled_style(|style| style.opacity(0.38))
-                        .test_id("crypt-export")
-                        .disabled(move || {
-                            state.busy() || state.tab(id).is_none_or(|tab| tab.dirty())
-                        }),
+                        .child(dynamic(move || {
+                            state.tab(id).map(|tab| {
+                                let text = if !tab.dirty() {
+                                    nsh_core::t!("studio-built")
+                                } else if tab.result.is_some() {
+                                    nsh_core::t!("desk-changed")
+                                } else {
+                                    nsh_core::t!("studio-pending")
+                                };
+                                label(
+                                    text,
+                                    13.0,
+                                    570,
+                                    if tab.dirty() { p.muted } else { p.accent_text },
+                                )
+                                .test_id("crypt-output-state")
+                                .truncate()
+                            })
+                        }))
+                        .child(dynamic(move || {
+                            studio::action(
+                                p,
+                                "导出结果",
+                                glyph_path("download"),
+                                ready(),
+                                move || state.export(id),
+                            )
+                            .test_id("crypt-export")
+                            .disabled(move || state.busy() || !ready())
+                            .flex_shrink_0()
+                        })),
                 ),
         )
-        .child(dynamic(move || {
-            state
-                .tab(id)
-                .map(|tab| summary(palette, &tab, compact, icon_only))
-        }))
         .child(
-            view()
-                .test_id("crypt-main")
-                .grid()
-                .min_w(px(0.0))
-                .grid_template_columns(if stacked {
-                    "minmax(0px, 1fr)"
-                } else {
-                    "minmax(0px, 1.18fr) minmax(280px, 0.82fr)"
-                })
-                .gap(px(9.0))
-                .child(dynamic(move || {
-                    state.tab(id).map(|tab| flow(palette, &tab, icon_only))
-                }))
-                .child(settings(state, palette, id, operation)),
-        )
-        .child(dynamic(move || {
-            state.tab(id).map(|tab| previews(palette, &tab, stacked))
-        }));
-    scroll()
-        .test_id("crypt-document")
-        .flex_1()
-        .min_h(px(0.0))
-        .when(!stacked, |viewport| {
-            viewport.on_layout(move |bounds: &Bounds<Points>| {
-                let height = bounds.size.height;
-                if height != viewport_height.get_untracked() {
-                    viewport_height.set(height);
-                }
-            })
-        })
-        .child(body)
-}
-
-fn summary(palette: Palette, tab: &CryptTab, compact: bool, dense: bool) -> View {
-    let values = [
-        ("file", "输入大小", format_bytes(tab.document.source.len())),
-        (
-            "output",
-            "输出大小",
-            tab.result
-                .as_ref()
-                .map_or_else(|| "待处理".to_owned(), |bytes| format_bytes(bytes.len())),
-        ),
-        (
-            "type",
-            "输入类型",
-            tab.document.source_kind.label().to_owned(),
-        ),
-        ("limit", "加密范围", format!("{} bytes", tab.limit)),
-    ];
-    view().gap(px(8.0)).test_id("crypt-summary").children(
-        values.chunks(if compact { 2 } else { 4 }).map(|items| {
-            view().flex_row().gap(px(8.0)).children(items.iter().map(
-                |(glyph_name, name, value)| {
-                    card(palette, 15.0)
-                        .flex_1()
+            scroll()
+                .test_id("crypt-document")
+                .flex_1()
+                .min_h(px(0.0))
+                .child(
+                    view()
+                        .test_id("crypt-main")
                         .min_w(px(0.0))
-                        .bg(rgb(palette.tool_surface()).alpha(0.82))
-                        .px(px(if dense { 8.0 } else { 12.0 }))
-                        .py(px(if dense { 8.0 } else { 10.0 }))
-                        .flex_row()
-                        .items_center()
                         .gap(px(10.0))
-                        .test_id("crypt-summary-card")
+                        .style_when(move || wide() && sections.all(), |s| s.flex_row())
                         .child(
                             view()
-                                .w(px(31.0))
-                                .h(px(31.0))
-                                .flex_shrink_0()
-                                .rounded(px(10.0))
-                                .items_center()
-                                .justify_center()
-                                .bg(rgb(palette.accent_soft))
-                                .child(glyph(glyph_name, palette.accent_text, 16.0)),
+                                .min_w(px(0.0))
+                                .gap(px(10.0))
+                                .style_when(move || sections.secondary(), |s| s.hidden())
+                                .style_when(
+                                    move || sections.primary(),
+                                    |s| s.w_full().max_w(px(640.0)).self_center(),
+                                )
+                                .style_when(
+                                    move || wide() && sections.all(),
+                                    |s| s.w(percentage(0.32)).max_w(px(445.0)).min_w(px(305.0)),
+                                )
+                                .child(settings(state, p, id, operation))
+                                .child(dynamic(move || state.tab(id).map(|tab| flow(p, &tab)))),
                         )
                         .child(
                             view()
                                 .min_w(px(0.0))
-                                .gap(px(3.0))
-                                .child(label(*name, 8.0, 400, palette.faint).number_of_lines(1))
-                                .child(
-                                    label(value.clone(), 11.0, 700, palette.ink).number_of_lines(1),
-                                ),
-                        )
-                },
-            ))
-        }),
-    )
+                                .style_when(wide, |s| s.flex_1())
+                                .style_when(move || sections.primary(), |s| s.hidden())
+                                .child(dynamic(move || {
+                                    state.tab(id).map(|tab| previews(p, &tab, sections))
+                                })),
+                        ),
+                ),
+        )
 }
 
-fn flow(palette: Palette, tab: &CryptTab, vertical: bool) -> View {
-    let document = &tab.document;
-    let is_wrapped = document.source_kind == SourceKind::Wrapped;
-    let step = |glyph_name, title: &'static str, summary: String, codec| {
-        card(palette, 14.0)
-            .when(vertical, |v| v.w_full())
-            .when(!vertical, |v| v.flex_1())
-            .min_w(px(0.0))
-            .min_h(px(82.0))
-            .p(px(8.0))
-            .gap(px(5.0))
-            .items_center()
-            .justify_center()
-            .border_color(rgb(if codec {
-                mix_border(palette, 34)
-            } else {
-                palette.border
-            }))
-            .bg(if codec {
-                rgb(palette.accent_soft)
-            } else {
-                rgb(palette.strong_surface()).alpha(0.68)
-            })
-            .test_id("crypt-flow-step")
-            .child(glyph(glyph_name, palette.accent_text, 17.0))
-            .child(label(title, 10.0, 700, palette.ink).truncate())
-            .child(label(summary, 7.0, 400, palette.faint).truncate())
-    };
-    let arrow = || {
-        label(if vertical { "↓" } else { "→" }, 16.0, 400, palette.faint)
-            .w(px(14.0))
-            .h(px(18.0))
-            .flex_shrink_0()
-            .text_center()
-    };
-    section_card(palette)
+fn flow(p: Palette, tab: &CryptTab) -> View {
+    let doc = &tab.document;
+    let wrapped = doc.source_kind == SourceKind::Wrapped;
+    let kind = output_kind(tab);
+    let size = tab
+        .result
+        .as_deref()
+        .map(|data| format_bytes(data.len()))
+        .unwrap_or_else(|| "—".to_string());
+    studio::panel(p)
         .test_id("crypt-flow")
-        .child(panel_heading(palette, "TRANSFORM", "文件流", "swap"))
+        .child(studio::heading(p, glyph_path("output"), nsh_core::t!("studio-output")).mb(px(10.0)))
         .child(
-            view()
-                .test_id("crypt-flow-stages")
-                .when(!vertical, |v| v.flex_row())
-                .items_center()
-                .gap(px(8.0))
-                .mb(px(13.0))
-                .child(step(
-                    "file",
-                    document.source_kind.label(),
-                    format_bytes(document.source.len()),
-                    false,
-                ))
-                .child(arrow())
-                .child(step("key", "XOR", format!("前 {} bytes", tab.limit), true))
-                .child(arrow())
-                .child(step("output", output_kind(tab), tab.output_name(), false)),
+            label(tab.output_name(), 15.0, 640, p.ink)
+                .test_id("crypt-output-file")
+                .number_of_lines(2)
+                .tooltip(crate::ui::tooltip(tab.output_name()))
+                .mb(px(6.0)),
         )
-        .children(
-            [
-                ("输入文件", document.name.clone()),
-                ("输出文件", tab.output_name()),
-                (
-                    "声明原始大小",
-                    document
-                        .declared_raw_size
-                        .map_or_else(|| "—".to_owned(), format_bytes),
-                ),
-                (
-                    "格式头部",
-                    if is_wrapped { "CRYPT_RES\\n\\0" } else { "无" }.to_owned(),
-                ),
-            ]
-            .into_iter()
-            .map(|(title, value)| {
-                view()
-                    .flex_row()
-                    .min_w(px(0.0))
-                    .border_t_1()
-                    .border_color(rgb(palette.border))
-                    .px(px(2.0))
-                    .py(px(7.0))
-                    .gap(px(12.0))
-                    .child(
-                        label(title, 8.0, 400, palette.faint)
-                            .line_height(px(10.5))
-                            .w(px(88.0))
-                            .flex_shrink_0(),
-                    )
-                    .child(
-                        label(value, 8.0, 400, palette.muted)
-                            .line_height(px(10.5))
-                            .flex_1()
-                            .text_right()
-                            .truncate(),
-                    )
-            }),
-        )
+        .child(studio::fact(p, "输出大小", size))
+        .child(studio::fact(p, "输出类型", kind))
+        .child(studio::fact(
+            p,
+            "声明原始大小",
+            doc.declared_raw_size
+                .map_or_else(|| "—".to_string(), format_bytes),
+        ))
+        .child(studio::fact(
+            p,
+            "格式头部",
+            if wrapped { r"CRYPT_RES\n\0" } else { "—" },
+        ))
+}
+
+// Show the actual affected prefix of the payload. A short raw file is
+// passed through. The wrapper itself is not part of the prefix.
+fn scope(p: Palette, tab: &CryptTab) -> View {
+    let doc = &tab.document;
+    let len = doc.declared_raw_size.unwrap_or(doc.source.len());
+    let affected = if doc.source_kind == SourceKind::Raw && len < tab.limit {
+        0
+    } else {
+        len.min(tab.limit)
+    };
+    view()
+        .test_id("crypt-scope")
+        .gap(px(6.0))
+        .mb(px(16.0))
+        .child(studio::fact(
+            p,
+            nsh_core::t!("studio-prefix"),
+            format!("{} / {}", format_bytes(affected), format_bytes(len)),
+        ))
+        .child(studio::meter(p, affected as u64, len as u64, p.accent))
 }
 
 fn settings(state: CryptWorkspace, palette: Palette, id: u64, operation: &'static str) -> View {
     let busy = move || state.busy();
-    section_card(palette)
+    studio::panel(palette)
         .test_id("crypt-settings")
         .child(
-            panel_heading(palette, "PARAMETERS", "转换设置", "settings")
-                .test_id("crypt-settings-heading"),
+            studio::heading(palette, glyph_path("settings"), "转换设置")
+                .test_id("crypt-settings-heading")
+                .mb(px(18.0)),
         )
         .child(parameter_row(
             palette,
             "密钥",
-            label("UTF-8", 7.0, 600, palette.faint).test_id("crypt-key-encoding"),
+            label("UTF-8", 11.0, 600, palette.faint).test_id("crypt-key-encoding"),
             field(palette, "密钥")
                 .test_id("crypt-key-field")
                 .masked(true)
@@ -927,7 +791,7 @@ fn settings(state: CryptWorkspace, palette: Palette, id: u64, operation: &'stati
                 })
             })
             .test_id("crypt-range-bytes")
-            .text_size(px(9.0))
+            .text_size(px(11.0))
             .font_weight(FontWeight(700))
             .font_family(PREVIEW_MONO)
             .text_color(rgb(palette.accent_text)),
@@ -949,35 +813,27 @@ fn settings(state: CryptWorkspace, palette: Palette, id: u64, operation: &'stati
                 }),
         ))
         .child(
-            view()
+            studio::rail(palette)
                 .test_id("crypt-presets")
-                .flex_row()
-                .min_w(px(0.0))
-                .gap(px(6.0))
-                .mb(px(11.0))
+                .mb(px(9.0))
                 .children([64, 128, DEFAULT_LIMIT].map(|limit| {
-                    button(limit.to_string(), move || {
-                        state.edit(id, |tab| tab.limit = limit)
-                    })
+                    studio::segment(
+                        palette,
+                        limit.to_string(),
+                        move || state.tab(id).is_some_and(|tab| tab.limit == limit),
+                        move || {
+                            state.edit(id, |tab| tab.limit = limit);
+                            state.status.set(None);
+                        },
+                    )
                     .test_id("crypt-preset")
-                    .focusable(true)
                     .disabled(busy)
-                    .disabled_style(|s| s.opacity(0.38))
                     .flex_1()
-                    .min_w(px(0.0))
-                    .rounded(px(12.0))
-                    .px(px(6.0))
-                    .h(px(30.0))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.strong_surface()).alpha(0.76))
-                    .hover(move |s| {
-                        s.border_color(rgb(mix_border(palette, 54)))
-                            .bg(rgb(palette.accent_soft))
-                    })
-                    .child(label(limit.to_string(), 8.0, 400, palette.muted))
                 })),
         )
+        .child(dynamic(move || {
+            state.tab(id).map(|tab| scope(palette, &tab))
+        }))
         .child(dynamic(move || {
             state.tab(id).map(|tab| {
                 let dirty = tab.dirty();
@@ -1003,12 +859,12 @@ fn settings(state: CryptWorkspace, palette: Palette, id: u64, operation: &'stati
                 let (message, color) = if tab.document.source_kind == SourceKind::Wrapped {
                     (
                         "Crypt-Data 没有密钥校验码；错误密钥仍会产生输出，请结合文件内容确认。",
-                        note_warning(palette),
+                        palette.warning,
                     )
                 } else if tab.document.source.len() < tab.limit {
                     (
                         "输入小于加密范围，将按格式规则原样透传；降低范围可强制生成 CRYPT_RES。",
-                        note_warning(palette),
+                        palette.warning,
                     )
                 } else {
                     (
@@ -1016,11 +872,11 @@ fn settings(state: CryptWorkspace, palette: Palette, id: u64, operation: &'stati
                         palette.faint,
                     )
                 };
-                label(message, 7.0, 400, color)
+                label(message, 12.0, 450, color)
                     .test_id("crypt-settings-note")
                     .mx(px(2.0))
-                    .mt(px(9.0))
-                    .line_height(px(10.85))
+                    .mt(px(11.0))
+                    .line_height(px(18.0))
             })
         }))
 }
@@ -1039,10 +895,10 @@ fn parameter_row(
             view()
                 .test_id("crypt-setting-caption")
                 .flex_row()
-                .h(px(12.0))
+                .h(px(18.0))
                 .items_center()
                 .justify_between()
-                .child(label(name, 9.0, 700, palette.muted))
+                .child(label(name, 13.0, 580, palette.ink))
                 .child(hint),
         )
         .child(control)
@@ -1056,161 +912,111 @@ fn process_button(
     decrypt: bool,
     dirty: bool,
 ) -> View {
-    let ink = if dirty {
-        palette.accent_text
-    } else {
-        palette.muted
-    };
-    button(action.clone(), move || state.process(id))
-        .test_id("crypt-process")
-        .focusable(true)
-        .disabled(move || state.busy())
-        .disabled_style(|s| s.opacity(0.38))
-        .h(px(36.0))
-        .w_full()
-        .gap(px(8.0))
-        .px(px(6.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(rgb(if dirty {
-            mix_border(palette, 54)
-        } else {
-            palette.border
-        }))
-        .bg(if dirty {
-            rgb(palette.accent_soft)
-        } else {
-            rgb(palette.strong_surface()).alpha(0.76)
-        })
-        .text_color(rgb(ink))
-        .hover(move |s| {
-            s.border_color(rgb(mix_border(palette, 54)))
-                .bg(rgb(palette.accent_soft))
-                .text_color(rgb(palette.accent_text))
-        })
-        .child(glyph(if decrypt { "unlock" } else { "lock" }, ink, 17.0))
-        .child(label(action, 9.0, 750, ink))
-}
-
-fn note_warning(palette: Palette) -> u32 {
-    if palette.dark {
-        0xddb56c
-    } else {
-        palette.warning
-    }
+    studio::action(
+        palette,
+        action,
+        glyph_path(if decrypt { "unlock" } else { "lock" }),
+        dirty,
+        move || state.process(id),
+    )
+    .test_id("crypt-process")
+    .disabled(move || state.busy())
+    .w_full()
 }
 
 const PREVIEW_MONO: &str = "ui-monospace, SFMono-Regular, Menlo, monospace";
 
-fn previews(palette: Palette, tab: &CryptTab, stacked: bool) -> View {
-    card(palette, 17.0)
+fn previews(p: Palette, tab: &CryptTab, sections: Sections) -> View {
+    studio::panel(p)
         .test_id("crypt-preview")
-        .min_h(px(220.0))
-        .flex_shrink_0()
-        .when(!stacked, |preview| preview.flex_grow(1.0))
-        .bg(rgb(palette.surface).alpha(0.84))
-        .p(px(13.0))
-        .gap(px(13.0))
+        .gap(px(16.0))
         .child(
-            view()
+            studio::heading(p, glyph_path("code"), nsh_core::t!("studio-compare"))
                 .test_id("crypt-preview-heading")
-                .h(px(40.0))
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    view()
-                        .gap(px(4.0))
-                        .child(
-                            label("BYTES", 8.0, 850, palette.accent_text)
-                                .font_family(PREVIEW_MONO)
-                                .line_height(px(11.0))
-                                .letter_spacing(px(1.28)),
-                        )
-                        .child(label("数据预览", 13.0, 600, palette.ink)),
-                )
-                .child(
-                    view()
-                        .size(px(30.0))
-                        .rounded(px(10.0))
-                        .items_center()
-                        .justify_center()
-                        .bg(rgb(palette.accent_soft))
-                        .child(glyph("code", palette.accent_text, 17.0)),
-                ),
+                .child(view().flex_1())
+                .child(studio::badge(p, "HEX")),
         )
         .child(
-            // Let both stacked columns contribute their natural heights.
-            // Dioxus clips the second column in its fixed 220px phone card.
             view()
                 .test_id("crypt-preview-grid")
-                .grid()
                 .min_w(px(0.0))
-                .grid_template_columns(if stacked {
-                    "minmax(0px, 1fr)"
-                } else {
-                    "minmax(0px, 1fr) minmax(0px, 1fr)"
-                })
-                .gap(px(9.0))
-                .child(hex_preview(
-                    palette,
-                    "输入",
-                    tab.document.source_kind.label(),
-                    &tab.document.source,
-                ))
-                .child(match tab.result.as_deref() {
-                    Some(bytes) => hex_preview(palette, "输出", output_kind(tab), bytes),
-                    None => card(palette, 12.0)
-                        .test_id("crypt-preview-pending")
-                        .min_h(px(150.0))
-                        .border_dashed()
-                        .bg(rgba(0x00000000))
-                        .items_center()
-                        .justify_center()
-                        .p(px(14.0))
-                        .gap(px(7.0))
-                        .child(glyph("output", palette.accent_text, 24.0))
-                        .child(label("输出待生成", 9.0, 700, palette.muted))
-                        .child(
-                            label(
-                                "应用转换参数后可比较输入与输出字节",
-                                7.0,
-                                400,
-                                palette.faint,
-                            )
-                            .text_center(),
+                .gap(px(16.0))
+                .style_when(
+                    move || sections.secondary() && window().width.0 >= 1240.0,
+                    |s| s.flex_row(),
+                )
+                .child(
+                    hex_preview(
+                        p,
+                        "输入",
+                        tab.document.source_kind.label(),
+                        &tab.document.source,
+                    )
+                    .style_when(
+                        move || sections.secondary() && window().width.0 >= 1240.0,
+                        |s| s.flex_1(),
+                    ),
+                )
+                .child(
+                    match tab.result.as_deref() {
+                        Some(bytes) => hex_preview(
+                            p,
+                            "输出",
+                            if tab.dirty() {
+                                "上次生成"
+                            } else {
+                                output_kind(tab)
+                            },
+                            bytes,
                         ),
-                }),
+                        None => card(p, 18.0)
+                            .test_id("crypt-preview-pending")
+                            .min_h(px(172.0))
+                            .border_dashed()
+                            .bg(rgb(p.surface))
+                            .items_center()
+                            .justify_center()
+                            .p(px(16.0))
+                            .gap(px(8.0))
+                            .child(glyph("output", p.accent_text, 26.0))
+                            .child(label("输出待生成", 15.0, 620, p.ink))
+                            .child(
+                                label("应用转换参数后可比较输入与输出字节", 13.0, 440, p.muted)
+                                    .text_center(),
+                            ),
+                    }
+                    .style_when(
+                        move || sections.secondary() && window().width.0 >= 1240.0,
+                        |s| s.flex_1(),
+                    ),
+                ),
         )
 }
 
+// A complete row needs space for eight offset digits, 47 monospaced hex
+// characters with tracking, 16 ASCII characters, and two 10px gutters.
+const PREVIEW_ROW_WIDTH: f32 = 536.0;
+const PREVIEW_ROW_PADDING: f32 = 10.0;
+
 fn hex_preview(palette: Palette, name: &'static str, kind: &'static str, bytes: &[u8]) -> View {
-    const TOP: f32 = 13.0;
+    const META_HEIGHT: f32 = 16.0;
     const FRAME: f32 = 18.0;
     const MIN_HEIGHT: f32 = 92.0;
     let lines = preview_lines(bytes);
     let count = lines.len();
-    let row_height = (74.0 / count.max(1) as f32).max(20.0);
-    let content_height = if count == 0 {
-        90.0
-    } else {
-        row_height * count as f32
-    } + FRAME;
-    let column_height = TOP + content_height;
-    // Match Dioxus's 92px minimum and normal 143px shown for eight rows,
-    // without growing the scroll viewport with its overflowing contents.
-    let scroller_height = MIN_HEIGHT.max(column_height - 48.0);
+    let row_height = 26.0;
+    let scroller_height = ((count as f32) * row_height + FRAME).clamp(MIN_HEIGHT, 168.0);
+    let column_height = scroller_height + META_HEIGHT + 8.0;
     let rows = view()
         .w_full()
-        .px(px(10.0))
+        .px(px(PREVIEW_ROW_PADDING))
         .py(px(8.0))
         .child((count == 0).then(|| {
             view()
                 .h(px(MIN_HEIGHT - FRAME))
                 .items_center()
                 .justify_center()
-                .child(label("文件为空", 9.0, 400, palette.faint))
+                .child(label("文件为空", 11.0, 400, palette.faint))
         }))
         .children(
             lines
@@ -1229,8 +1035,8 @@ fn hex_preview(palette: Palette, name: &'static str, kind: &'static str, bytes: 
                 .absolute()
                 .left(px(0.0))
                 .right(px(0.0))
-                .top(px(-5.0))
-                .h(px(9.0))
+                .top_0()
+                .h(px(META_HEIGHT))
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -1242,13 +1048,13 @@ fn hex_preview(palette: Palette, name: &'static str, kind: &'static str, bytes: 
                             bytes.len().min(128),
                             bytes.len()
                         ),
-                        7.0,
+                        11.0,
                         400,
-                        palette.faint,
+                        palette.muted,
                     )
                     .truncate(),
                 )
-                .child(label(kind, 7.0, 400, palette.accent_text).flex_shrink_0()),
+                .child(label(kind, 11.0, 400, palette.accent_text).flex_shrink_0()),
         )
         .child(
             // Paint outside Scroll so the outline stays around the viewport.
@@ -1256,14 +1062,9 @@ fn hex_preview(palette: Palette, name: &'static str, kind: &'static str, bytes: 
                 .test_id("crypt-hex-frame")
                 .w_full()
                 .h(px(scroller_height))
-                .mt(px(TOP))
+                .mt(px(META_HEIGHT + 6.0))
                 .overflow_hidden()
-                .bg(rgb(if palette.dark {
-                    palette.control
-                } else {
-                    palette.card
-                })
-                .alpha(0.86))
+                .bg(rgb(palette.strong_surface()))
                 .child(
                     scroll()
                         .horizontal()
@@ -1281,7 +1082,11 @@ fn hex_preview(palette: Palette, name: &'static str, kind: &'static str, bytes: 
                                 .test_id("crypt-hex-scroll-y")
                                 .w_full()
                                 .h_full()
-                                .min_w(px(if count == 0 { 0.0 } else { 490.0 }))
+                                .min_w(px(if count == 0 {
+                                    0.0
+                                } else {
+                                    PREVIEW_ROW_WIDTH + 2.0 * PREVIEW_ROW_PADDING
+                                }))
                                 .flex_shrink_0()
                                 .child(rows),
                         ),
@@ -1291,15 +1096,15 @@ fn hex_preview(palette: Palette, name: &'static str, kind: &'static str, bytes: 
 
 fn preview_row(palette: Palette, line: PreviewLine, height: f32) -> View {
     let lane = |value: String, color| {
-        label(value, 8.0, 400, color)
+        label(value, 11.0, 400, color)
             .font_family(PREVIEW_MONO)
-            .line_height(px(11.6))
+            .line_height(px(14.0))
             .number_of_lines(1)
     };
     view()
         .test_id("crypt-hex-line")
         .w_full()
-        .min_w(px(470.0))
+        .min_w(px(PREVIEW_ROW_WIDTH))
         .h(px(height))
         .flex_shrink_0()
         .flex_row()
@@ -1321,50 +1126,8 @@ fn preview_row(palette: Palette, line: PreviewLine, height: f32) -> View {
         .child(
             lane(line.ascii, palette.faint)
                 .test_id("crypt-hex-ascii")
-                .w(px(105.0))
+                .w(px(114.0))
                 .flex_shrink_0(),
-        )
-}
-
-fn section_card(palette: Palette) -> View {
-    card(palette, 17.0)
-        .p(px(13.0))
-        .bg(rgb(palette.tool_surface()).alpha(0.84))
-}
-
-fn mix_border(palette: Palette, accent: u32) -> u32 {
-    crate::ui::mix(palette.border, palette.accent, accent)
-}
-
-fn eyebrow(palette: Palette, title: &'static str) -> Text {
-    label(title, 9.0, 800, palette.accent_text)
-        .line_height(px(11.0))
-        .font_family(PREVIEW_MONO)
-        .letter_spacing(px(1.44))
-}
-
-fn panel_heading(palette: Palette, kicker: &'static str, title: &'static str, name: &str) -> View {
-    view()
-        .h(px(39.0))
-        .flex_shrink_0()
-        .mb(px(13.0))
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(
-            view()
-                .gap(px(4.0))
-                .child(eyebrow(palette, kicker))
-                .child(label(title, 13.0, 600, palette.ink)),
-        )
-        .child(
-            view()
-                .size(px(30.0))
-                .rounded(px(10.0))
-                .items_center()
-                .justify_center()
-                .bg(rgb(palette.accent_soft))
-                .child(glyph(name, palette.accent_text, 17.0)),
         )
 }
 
@@ -1376,11 +1139,11 @@ fn field(palette: Palette, name: &'static str) -> Input {
         .w_full()
         .rounded(px(12.0))
         .border_1()
-        .border_color(rgb(palette.faint))
-        .bg(rgb(palette.card))
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.surface))
         .text_color(rgb(palette.ink))
-        .text_size(px(9.0))
-        .font_weight(FontWeight(700))
+        .text_size(px(14.0))
+        .font_weight(FontWeight(510))
         .px(px(11.0))
         .focus_visible(move |style| {
             let ink = if palette.dark {
@@ -1393,26 +1156,6 @@ fn field(palette: Palette, name: &'static str) -> Input {
                 .outline_offset(px(1.0))
                 .outline_color(rgb(ink))
         })
-}
-
-fn primary(
-    palette: Palette,
-    title: impl Into<String>,
-    name: &str,
-    action: impl Fn() + 'static,
-) -> View {
-    let title = title.into();
-    button(title.clone(), action)
-        .focusable(true)
-        .h(px(38.0))
-        .rounded(px(12.0))
-        .px(px(16.0))
-        .gap(px(9.0))
-        .border_1()
-        .border_color(rgb(palette.accent).alpha(0.62))
-        .bg(rgb(if palette.dark { 0x6cf8e6 } else { 0x33ccbb }))
-        .child(glyph(name, 0x071b24, 17.0))
-        .child(label(title, 10.0, 800, 0x071b24))
 }
 
 fn glyph(name: &str, color: u32, size: f32) -> Svg {

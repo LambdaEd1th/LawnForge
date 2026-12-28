@@ -7,7 +7,7 @@ use crate::ui::{Palette, icon};
 // a full texture to show a resource list row, or encode a new PNG for it.
 const MAX_SIDE: u32 = 64;
 
-pub(super) fn thumbnail(
+pub(in crate::workspaces::pam::page) fn thumbnail(
     palette: Palette,
     asset: Option<ImageAsset>,
     fallback: &'static str,

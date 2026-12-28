@@ -69,11 +69,8 @@ impl RsbTab {
                                 && row.entry.language == entry.language
                         })
                     {
-                        self.selection.update(|selection| {
-                            let target = BrowserTarget::Resource(index);
-                            selection.targets.insert(target.clone());
-                            selection.focused = Some(target);
-                        });
+                        self.selection
+                            .set(BrowserSelection::one(BrowserTarget::Resource(index)));
                     }
                     self.scan.set(Scan::Ready(Arc::new(ready)));
                     archive_log(Tone::Normal, "Indexed resources");
@@ -152,7 +149,7 @@ impl RsbTab {
     }
 
     pub(in crate::workspaces::rsb) fn selected_resource(self) -> Option<MappedResource> {
-        let Some(BrowserTarget::Resource(index)) = self.selection.with(|sel| sel.focused.clone())
+        let Some(BrowserTarget::Resource(index)) = self.selection.with(|sel| sel.only().cloned())
         else {
             return None;
         };
@@ -370,7 +367,7 @@ impl RsbTab {
                         });
                         self.packet.set(None);
                         self.invalidate_file_preview();
-                        self.file_selection.set(None);
+                        self.file_selection.set(Default::default());
                         self.cancel_draft();
                         self.refresh(selection);
                         archive_log(Tone::Normal, "Edited resource; archive is not saved");

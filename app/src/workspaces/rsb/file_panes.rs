@@ -2,54 +2,47 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use nsh_base::{SelectItem, TreeEntry, TreeItem, popover, tree as nsh_tree};
 use nsh_core::{
+    element::linked_signal,
     overlay::{Align, Placement},
     prelude::*,
+    t,
 };
 use rsb_tool::{
     domain::{
         ArchiveChannelOrderMode as Mode, PacketRecord, RowSelection, file_kind, format_bytes,
     },
-    editing::{packet_record, visible_packet_count, visible_packet_records},
-    preview::{
-        ArchiveChannelOrderInference as Inference, PtxPreviewState, detect_archive_channel_order,
-    },
+    editing::{packet_record, packet_record_ref, visible_packet_count, visible_packet_records},
+    preview::{ArchiveChannelOrderInference as Inference, detect_archive_channel_order},
     view_model::{PacketTreeRow, PacketTreeSource},
 };
 
 use super::{
     file_navigation::Visit,
-    page::{ARCHIVE, FILE, FOLDER, LEFT, PACKAGE, RIGHT},
+    page::{ARCHIVE, FILE, FOLDER, LEFT, PACKAGE, PhysicalList, RIGHT},
     preview, resources,
     session::{RsbTab, RsgEditMode},
 };
 use crate::ui::{
     CHEVRON_UP as UP, Palette, button, card,
-    controls::{action, icon_action},
-    dialog::dialog_layer,
-    form::input_field,
-    icon, label,
+    controls::icon_action,
+    dialog::{self, Action},
+    expressive::{self, Edge},
+    file_menu, icon, label,
     list::live_rows,
     select::{SelectAppearance, select_trigger},
-    tree as directory_tree,
+    studio, tree as directory_tree, workspace,
 };
+use crate::workspaces::archive_browser as browser;
 
 const SEARCH: &str = "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-1.5 4.5L21 21";
-const CLEAR: &str = "m6 6 12 12M18 6 6 18";
 
 pub(super) fn address(tab: RsbTab, palette: Palette, host_width: f32) -> View {
     view()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
-        .px(px(14.0))
-        .py(px(8.0))
-        .bg(rgb(if palette.dark {
-            palette.control
-        } else {
-            palette.card
-        }))
-        .border_b_1()
-        .border_color(rgb(palette.border))
+        .gap(px(6.0))
+        .px(px(10.0))
+        .pt(px(10.0))
         .flex_shrink_0()
         .test_id("rsb-file-address")
         .child(
@@ -93,8 +86,6 @@ pub(super) fn address(tab: RsbTab, palette: Palette, host_width: f32) -> View {
                 .h(px(40.0))
                 .bg(rgb(palette.control))
                 .rounded(px(12.0))
-                .border_1()
-                .border_color(rgb(palette.border))
                 .role(AccessibilityRole::Navigation)
                 .label("归档路径")
                 .test_id("rsb-file-path")
@@ -134,56 +125,39 @@ pub(super) fn address(tab: RsbTab, palette: Palette, host_width: f32) -> View {
                     trail
                 })),
         )
-        .child((host_width > 700.0).then(|| search_box(tab, palette, 280.0, element_ref())))
+        .child((host_width > 700.0).then(|| {
+            search_box(
+                tab,
+                palette,
+                if host_width > 1220.0 { 230.0 } else { 166.0 },
+                element_ref(),
+            )
+        }))
+        .child((host_width <= 700.0).then(|| {
+            compact_search(
+                tab,
+                palette,
+                host_width,
+                studio::icon_action(palette, nsh_core::t!("archive-search-here"), SEARCH, || {})
+                    .test_id("rsb-file-search-open")
+                    .style_when(
+                        move || !tab.packet_query.with(String::is_empty),
+                        move |s| s.bg(rgb(palette.accent)),
+                    ),
+            )
+        }))
 }
 
 fn search_box(tab: RsbTab, palette: Palette, width: f32, focus: ElementRef) -> View {
-    card(palette, 12.0)
-        .w(px(width))
-        .h(px(40.0))
-        .flex_row()
-        .items_center()
-        .gap(px(7.0))
-        .px(px(10.0))
-        .child(icon(SEARCH, palette.faint, 15.0).flex_shrink_0())
-        .child(
-            input_field(palette, "搜索当前位置", tab.packet_query, move || {
-                tab.refilter_files()
-            })
-            .flex_1()
-            .h(px(38.0))
-            .px(px(0.0))
-            .border(px(0.0))
-            .bg(rgba(0))
-            .text_size(px(11.0))
-            .role(AccessibilityRole::Search)
-            .element_ref(&focus)
-            .test_id("rsb-file-search"),
-        )
-        .child(when(
-            move || tab.packet_query.with(|query| !query.is_empty()),
-            move || {
-                icon_action(palette, "清除搜索", CLEAR, move || {
-                    batch(|| {
-                        tab.packet_query.set(String::new());
-                        tab.refilter_files();
-                    });
-                    focus.focus();
-                })
-                .size(px(22.0))
-            },
-        ))
-}
-
-pub(super) fn drawer_search(tab: RsbTab, palette: Palette, host_width: f32) -> impl IntoElement {
-    compact_search(
-        tab,
+    browser::search(
         palette,
-        host_width,
-        action(palette, "搜索当前位置", || {})
-            .justify_start()
-            .test_id("rsb-file-search-in-drawer"),
+        nsh_core::t!("archive-search-here"),
+        tab.packet_query,
+        move || tab.refilter_files(),
+        focus,
+        |field| field.test_id("rsb-file-search"),
     )
+    .w(px(width))
 }
 
 fn compact_search(
@@ -236,17 +210,42 @@ pub(super) fn browser_action(
     button(title, run)
         .h(px(36.0))
         .px(px(10.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(rgba(0))
+        .rounded_full()
+        .bg(rgb(palette.control))
         .flex_shrink_0()
         .focusable(true)
         .hover(move |s| s.bg(rgb(palette.accent_soft)))
         .disabled_style(|s| s.opacity(0.36))
-        .child(label(title, 11.0, weight, color).number_of_lines(1))
+        .child(label(title, 12.0, weight, color).number_of_lines(1))
 }
 
-pub(super) fn toolbar(tab: RsbTab, palette: Palette, host_width: f32, show_details: bool) -> View {
+const DETAILS: &str = "M4 6h10m4 0h2M4 12h2m4 0h10M4 18h7m4 0h5M14 4v4M6 10v4m5 2v4";
+
+fn file_action(
+    palette: Palette,
+    narrow: bool,
+    title: &'static str,
+    glyph: &'static str,
+    run: impl Fn() + 'static,
+) -> View {
+    if narrow {
+        icon_action(palette, title, glyph, run)
+            .w(px(34.0))
+            .h(px(34.0))
+            .bg(rgb(palette.control))
+            .tooltip(crate::ui::tooltip(title))
+    } else {
+        browser_action(palette, title, palette.muted, 720, run)
+    }
+}
+
+pub(super) fn toolbar(
+    choices: PhysicalList,
+    palette: Palette,
+    show_details: bool,
+    narrow: bool,
+) -> View {
+    let tab = choices.selection;
     const FILTERS: [(&str, &str); 4] = [
         ("all", "全部项目"),
         ("packet", "RSG 包"),
@@ -255,18 +254,13 @@ pub(super) fn toolbar(tab: RsbTab, palette: Palette, host_width: f32, show_detai
     ];
 
     view()
-        .min_h(px(47.0))
+        .min_h(px(52.0))
         .flex_shrink_0()
         .items_center()
         .flex_row()
-        .px(px(14.0))
-        .py(px(5.0))
-        .gap(px(10.0))
-        .bg(rgb(if palette.dark {
-            palette.control
-        } else {
-            palette.card
-        }))
+        .px(px(10.0))
+        .py(px(7.0))
+        .gap(px(6.0))
         .test_id("rsb-file-toolbar")
         .child(
             resources::resource_select(
@@ -295,75 +289,63 @@ pub(super) fn toolbar(tab: RsbTab, palette: Palette, host_width: f32, show_detai
             .searchable(false)
             .test_id("rsb-file-kind"),
         )
+        .child(choices.counter(palette, move || narrow))
+        .child(view().flex_1().min_w(px(0.0)))
         .child(dynamic(move || {
-            let text = match tab.file_selection.get() {
-                Some(RowSelection::Packet(_)) => "已选择 RSG 包",
-                Some(RowSelection::Directory(_)) => "已选择文件夹",
-                Some(RowSelection::File(_)) => "已选择文件",
-                None => "未选择项目",
-            };
-            label(text, 11.0, 400, palette.muted)
-                .flex_1()
-                .number_of_lines(1)
-        }))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .flex_shrink_0()
-                .child((host_width <= 700.0).then(|| {
-                    when(
-                        move || tab.packet_query.with(|query| !query.is_empty()),
-                        move || {
-                            compact_search(
-                                tab,
-                                palette,
-                                host_width,
-                                icon_action(palette, "搜索当前位置", SEARCH, || {})
-                                    .test_id("rsb-file-search-open"),
-                            )
-                        },
-                    )
-                }))
-                .child(
-                    browser_action(palette, "提取", palette.muted, 720, move || {
-                        tab.extract_physical_selection()
-                    })
-                    .test_id("rsb-extract-selected")
-                    .disabled(move || tab.busy() || tab.file_selection.with(Option::is_none)),
+            if tab.export_cancel.with(Option::is_some) {
+                file_action(
+                    palette,
+                    narrow,
+                    "取消提取",
+                    crate::ui::icons::CLOSE,
+                    move || tab.cancel_export(),
                 )
-                // With a touch selection, retain the explicit Open shortcut;
-                // without one the compact bar matches the legacy two actions.
-                .child((host_width <= 700.0).then(|| {
-                    when(
-                        move || tab.can_open_file_item(),
+                .test_id("rsb-cancel-extraction")
+            } else {
+                file_action(palette, narrow, "提取", workspace::DOWNLOAD, move || {
+                    tab.extract_physical_selection()
+                })
+                .test_id("rsb-extract-selected")
+                .disabled(move || tab.busy() || tab.file_selection.with(|s| s.targets.is_empty()))
+            }
+        }))
+        .child((!show_details).then(|| {
+            when(
+                move || tab.can_open_file_item(),
+                move || {
+                    file_action(
+                        palette,
+                        narrow,
+                        "打开",
+                        workspace::OPEN_FOLDER,
                         move || {
-                            browser_action(palette, "打开", palette.muted, 720, move || {
-                                if let Some(target) = tab.file_selection.get_untracked() {
-                                    tab.activate_file_row(target);
-                                }
-                            })
-                            .test_id("rsb-activate-selected")
+                            if let Some(target) = tab.single_file_target() {
+                                tab.activate_file_row(target);
+                            }
                         },
                     )
-                }))
-                .child(
-                    browser_action(palette, "属性", palette.muted, 720, move || {
-                        if show_details && tab.selected_packet().is_some() {
-                            tab.open_rsg_dialog(RsgEditMode::Properties);
-                        } else if show_details && tab.can_edit_packet_file() {
-                            tab.open_file_attributes();
-                        } else {
-                            tab.show_file_properties.set(true);
-                        }
-                    })
-                    .test_id("rsb-show-file-properties")
-                    // Without the inline inspector this is also the way to
-                    // inspect the archive itself, even before selecting a row.
-                    .disabled(move || show_details && tab.file_selection.with(Option::is_none)),
-                ),
-        )
+                    .test_id("rsb-activate-selected")
+                },
+            )
+        }))
+        .child(when(
+            move || !show_details || !tab.multiple_file_targets(),
+            move || {
+                file_action(palette, narrow, "属性", DETAILS, move || {
+                    if show_details && tab.selected_packet().is_some() {
+                        tab.open_rsg_dialog(RsgEditMode::Properties);
+                    } else if show_details && tab.can_edit_packet_file() {
+                        tab.open_file_attributes();
+                    } else {
+                        tab.show_file_properties.set(true);
+                    }
+                })
+                .test_id("rsb-show-file-properties")
+                .disabled(move || {
+                    tab.busy() || (show_details && tab.single_file_target().is_none())
+                })
+            },
+        ))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -480,7 +462,7 @@ fn physical_directory_tree_does_not_supply_unloaded_packet_children() {
     assert!(model.expanded.iter().any(|id| id.as_ref() == "1/textures"));
 }
 
-pub(super) fn tree(tab: RsbTab, palette: Palette, width: f32) -> View {
+pub(super) fn tree(tab: RsbTab, palette: Palette) -> View {
     let records = computed(move || {
         tab.data.with(|data| {
             Arc::new(visible_packet_records(
@@ -529,50 +511,24 @@ pub(super) fn tree(tab: RsbTab, palette: Palette, width: f32) -> View {
             .map(Arc::new)
     });
     let native = computed(move || model.with(Option::is_some));
-    let cursor = signal(Some(SharedString::from(ARCHIVE_TREE_ROOT)));
-    effect(move || {
+    let cursor = linked_signal(move || {
         let id = tab.packet.with(|packet| match packet {
             Some(packet) => tab
                 .packet_dir
                 .with(|dir| tree_item_id(packet.record.index, dir)),
             None => ARCHIVE_TREE_ROOT.to_owned(),
         });
-        cursor.set(Some(id.into()));
+        Some(SharedString::from(id))
     });
-    view()
-        .w(px(width))
-        .flex_shrink_0()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .bg(rgb(palette.surface))
-        .border_r_1()
-        .border_color(rgb(palette.border))
+    studio::surface(palette)
+        .overflow_hidden()
+        .px(px(7.0))
         .test_id("rsb-file-tree")
         .child(
-            view()
-                .px(px(10.0))
-                .py(px(5.0))
-                .gap(px(2.0))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(icon(ARCHIVE, palette.accent_text, 15.0))
-                        .child(label("归档目录", 11.0, 690, palette.ink)),
-                )
+            browser::panel_title(palette, nsh_core::t!("archive-tree"), ARCHIVE)
+                .px(px(7.0))
                 .child(dynamic(move || {
-                    let name = tab.data.with(|data| data.document.display_name.clone());
-                    label(
-                        format!(
-                            "{name} · {} 个 RSG 包",
-                            records.with(|records| records.len())
-                        ),
-                        10.0,
-                        510,
-                        palette.faint,
-                    )
-                    .number_of_lines(1)
+                    studio::badge(palette, records.with(|records| records.len().to_string()))
                 })),
         )
         .child(dynamic(move || {
@@ -581,14 +537,14 @@ pub(super) fn tree(tab: RsbTab, palette: Palette, width: f32) -> View {
                     .flex_1()
                     .min_h(px(0.0))
                     .role(AccessibilityRole::Tree)
-                    .label("归档目录")
+                    .label(nsh_core::t!("archive-tree"))
                     .child(dynamic(move || {
                         physical_tree_row(tab, palette, root.get(), false)
                     }))
                     .child(
                         live_rows(
                             move || rows.with(|rows| rows.len()),
-                            33.0,
+                            browser::tree::ROW_HEIGHT,
                             move |visual| {
                                 rows.with(|rows| rows.get(visual).cloned())
                                     .map_or_else(view, |row| {
@@ -619,7 +575,7 @@ pub(super) fn tree(tab: RsbTab, palette: Palette, width: f32) -> View {
                         row.navigate(tab);
                     }
                 })
-                .accessibility_label("归档目录")
+                .accessibility_label(nsh_core::t!("archive-tree"))
                 .test_id("rsb-file-tree-rows")
                 .flex_1()
                 .min_h(px(0.0))
@@ -629,12 +585,8 @@ pub(super) fn tree(tab: RsbTab, palette: Palette, width: f32) -> View {
                         model.with(|m| m.as_ref().and_then(|m| m.rows.get(id.as_ref()).cloned()))
                     });
                     dynamic(move || {
-                        row.get().map_or_else(view, |row| {
-                            let root = matches!(row, TreeRow::Archive(..));
-                            view()
-                                .h(px(if root { 30.0 } else { 33.0 }))
-                                .child(physical_tree_row(tab, palette, row, true))
-                        })
+                        row.get()
+                            .map_or_else(view, |row| physical_tree_row(tab, palette, row, true))
                     })
                 })
                 .into_element()
@@ -643,28 +595,29 @@ pub(super) fn tree(tab: RsbTab, palette: Palette, width: f32) -> View {
 
 fn physical_tree_row(tab: RsbTab, palette: Palette, row: TreeRow, native: bool) -> View {
     match row {
-        TreeRow::Archive(name, count) => tree_button(
-            palette,
+        TreeRow::Archive(name, count) => browser::tree::DirectoryRow {
             name,
-            TreeButtonStyle {
-                glyph: ARCHIVE,
-                inset: 7.0,
-                count: Some(count),
-                native,
-            },
+            glyph: ARCHIVE,
+            depth: 0,
+            count: Some(count),
+            native,
+        }
+        .render(
+            palette,
             move || !tab.packet.with(Option::is_some),
             move || tab.open_archive_root(),
+            None,
         )
         .test_id("rsb-tree-archive"),
-        TreeRow::Packet(index, name) => tree_button(
-            palette,
+        TreeRow::Packet(index, name) => browser::tree::DirectoryRow {
             name,
-            TreeButtonStyle {
-                glyph: PACKAGE,
-                inset: 16.0,
-                count: None,
-                native,
-            },
+            glyph: PACKAGE,
+            depth: 1,
+            count: None,
+            native,
+        }
+        .render(
+            palette,
             move || {
                 tab.packet.with(|packet| {
                     packet
@@ -673,141 +626,47 @@ fn physical_tree_row(tab: RsbTab, palette: Palette, row: TreeRow, native: bool) 
                 })
             },
             move || tab.open_packet(index),
+            None,
         )
         .test_id("rsb-tree-packet"),
-        TreeRow::Directory(row) => tree_button(
+        TreeRow::Directory(row) => browser::tree::DirectoryRow {
+            name: row.name,
+            glyph: FOLDER,
+            depth: row.depth,
+            count: Some(row.file_count),
+            native,
+        }
+        .render(
             palette,
-            row.name,
-            TreeButtonStyle {
-                glyph: FOLDER,
-                inset: 8.0 + 10.0 * row.depth.min(9) as f32,
-                count: Some(row.file_count),
-                native,
-            },
             move || row.is_current,
             move || tab.open_file_directory(row.path.clone()),
+            None,
         )
         .test_id("rsb-tree-directory"),
     }
 }
 
-struct TreeButtonStyle {
-    glyph: &'static str,
-    inset: f32,
-    count: Option<usize>,
-    native: bool,
-}
-
-fn tree_button(
-    palette: Palette,
-    name: String,
-    TreeButtonStyle {
-        glyph,
-        inset,
-        count,
-        native,
-    }: TreeButtonStyle,
-    active: impl Fn() -> bool + Clone + 'static,
-    click: impl Fn() + 'static,
-) -> View {
-    let selected = active.clone();
-    button(name.clone(), click)
-        .when(!native, |v| {
-            v.role(AccessibilityRole::TreeItem)
-                .accessibility_state(move || AccessibilityState {
-                    selected: selected(),
-                    ..Default::default()
-                })
-        })
-        .focusable(true)
-        .h(px(30.0))
-        .mx(px(5.0))
-        .min_w(px(0.0))
-        .pl(px(inset))
-        .pr(px(6.0))
-        .justify_start()
-        .rounded(px(6.0))
-        .gap(px(7.0))
-        .bg(move || {
-            rgb(if active() {
-                palette.accent_soft
-            } else {
-                palette.surface
-            })
-        })
-        .hover(move |style| style.bg(rgb(palette.control)))
-        .child(icon(glyph, palette.accent_text, 15.0))
-        .child(
-            label(name, 11.0, 570, palette.ink)
-                .number_of_lines(1)
-                .flex_1(),
-        )
-        .child(count.map(|count| label(count.to_string(), 9.0, 500, palette.faint)))
-}
-
 pub(super) fn inspector(tab: RsbTab, palette: Palette) -> View {
-    const DETAILS: &str = "M4 6h10m4 0h2M4 12h2m4 0h10M4 18h7m4 0h5M14 4v4M6 10v4m5 2v4";
-    view()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .p(px(12.0))
-        .gap(px(10.0))
-        .bg(rgb(inspector_surface(palette)))
+    studio::surface(palette)
+        .p(px(14.0))
+        .gap(px(12.0))
         .test_id("rsb-file-inspector")
         .role(AccessibilityRole::Region)
         .label("详情")
-        .child(
-            card(palette, 16.0)
-                .p(px(12.0))
-                .gap(px(3.0))
-                .flex_shrink_0()
-                .bg(rgba((palette.control << 8) | 0xc7))
-                .shadow([BoxShadow {
-                    offset_y: px(1.0),
-                    color: rgba(0xffffff6b).into(),
-                    inset: true,
-                    ..Default::default()
-                }])
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(9.0))
-                        .child(icon(DETAILS, palette.accent_text, 16.0))
-                        .child(
-                            label("详情", 15.0, 600, palette.ink)
-                                .line_height(px(21.0))
-                                .letter_spacing(px(-0.3)),
-                        ),
-                )
-                .child(
-                    label("当前归档与所选项目", 11.0, 400, palette.faint)
-                        .line_height(px(16.0))
-                        .number_of_lines(1),
-                ),
-        )
+        .child(studio::heading(palette, DETAILS, "详情"))
         .child(
             scroll().flex_1().min_h(px(0.0)).w_full().child(
                 view()
-                    .pr(px(3.0))
-                    .gap(px(10.0))
-                    .child(channel_order(tab, palette))
-                    .child(dynamic(move || selected_inspector(tab, palette))),
+                    .gap(px(14.0))
+                    .child(dynamic(move || selected_inspector(tab, palette)))
+                    .child(channel_order(tab, palette)),
             ),
         )
 }
 
-fn inspector_surface(palette: Palette) -> u32 {
-    if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    }
-}
-
 pub(super) fn properties_dialog(tab: RsbTab, palette: Palette) -> Dialog {
-    dialog_layer("归档属性", move || tab.show_file_properties.set(false)).child(
-        card(palette, 16.0)
+    dialog::dialog_layer("归档属性", move || tab.show_file_properties.set(false)).child(
+        dialog::panel(palette)
             .w_full()
             .max_w(px(460.0))
             .h(percentage(0.75))
@@ -823,7 +682,7 @@ pub(super) fn properties_dialog(tab: RsbTab, palette: Palette) -> Dialog {
                     .child(when(
                         move || tab.selected_packet().is_some() || tab.can_edit_packet_file(),
                         move || {
-                            action(palette, "编辑属性", move || {
+                            dialog::action(palette, "编辑属性", Action::Confirm, move || {
                                 if tab.selected_packet().is_some() {
                                     tab.open_rsg_dialog(RsgEditMode::Properties);
                                 } else {
@@ -834,9 +693,12 @@ pub(super) fn properties_dialog(tab: RsbTab, palette: Palette) -> Dialog {
                             .test_id("rsb-edit-compact-properties")
                         },
                     ))
-                    .child(action(palette, "关闭", move || {
-                        tab.show_file_properties.set(false)
-                    })),
+                    .child(dialog::action(
+                        palette,
+                        "关闭",
+                        Action::Cancel,
+                        move || tab.show_file_properties.set(false),
+                    )),
             ),
     )
 }
@@ -847,134 +709,163 @@ fn channel_order(tab: RsbTab, palette: Palette) -> View {
             .with(|data| detect_archive_channel_order(&data.ptx))
     });
     let mode = computed(move || tab.data.with(|data| data.document.channel_order_mode));
-    let surface = inspector_surface(palette);
-    let text = computed(move || {
-        let result = detection.get();
-        match result.inference {
-            Inference::Apple => (
-                format!("自动识别为 Apple · {} 个 PVRTC 标记", result.apple_evidence),
-                "自动模式将 RGBA8888 按 BGRA 存储顺序处理。".to_string(),
-                palette.accent_text,
-            ),
-            Inference::Rgba => {
-                let palette_note = if result.disambiguated_palettes > 0 {
-                    format!(
-                        "，其中 {} 个代码 30 已识别为 ETC1 Palette",
-                        result.disambiguated_palettes
-                    )
-                } else {
-                    String::new()
-                };
-                (
-                    format!(
-                        "自动识别为 RGBA · {} 个 ETC 标记{palette_note}",
-                        result.rgba_evidence
-                    ),
-                    "自动模式将普通纹理保持为 RGBA 顺序。".to_string(),
-                    palette.accent_text,
-                )
-            }
-            Inference::Conflicting => (
-                "检测到混合平台格式 · 自动使用 RGBA".into(),
-                format!(
-                    "Apple {} 个 · ETC {} 个；可在此手动覆盖。",
-                    result.apple_evidence, result.rgba_evidence
-                ),
-                0xb47a35,
-            ),
-            Inference::Unknown => (
-                "没有可用于判断平台的纹理 · 自动使用 RGBA".into(),
-                "仅有 RGBA8888 等通用格式时无法从数据本身可靠判断。".into(),
-                0xb47a35,
-            ),
-        }
-    });
-    card(palette, 16.0)
+    let title = t!("rsb-channels-name");
+    studio::surface(palette)
         .p(px(12.0))
-        .gap(px(10.0))
-        .bg(rgba((surface << 8) | 0xdb))
+        .gap(px(9.0))
+        .bg(rgb(palette.control))
         .test_id("rsb-file-channel-order")
+        .child(label(title.clone(), 13.0, 650, palette.ink))
         .child(
-            view()
-                .gap(px(4.0))
-                .child(label("纹理通道顺序", 11.0, 750, palette.ink).line_height(px(16.0)))
-                .child(dynamic(move || {
-                    let (result, _, color) = text.get();
-                    label(result, 10.0, 400, color).line_height(px(14.5))
-                })),
-        )
-        .child(
-            card(palette, 12.0)
-                .flex_row()
+            expressive::connected()
                 .role(AccessibilityRole::Group)
-                .label("纹理通道顺序")
-                .bg(rgba((palette.control << 8) | 0xc7))
-                .p(px(3.0))
-                .gap(px(4.0))
+                .label(title)
                 .children(
                     [
-                        (Mode::Auto, "自动"),
-                        (Mode::Rgba, "RGBA"),
-                        (Mode::Apple, "Apple"),
+                        (Mode::Auto, t!("rsb-channels-auto"), Edge::First),
+                        (Mode::Rgba, "RGBA".into(), Edge::Middle),
+                        (Mode::Apple, "Apple".into(), Edge::Last),
                     ]
                     .into_iter()
-                    .map(|(choice, name)| {
-                        button(name, move || tab.set_file_channel_order(choice))
-                            .focusable(true)
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .h(px(28.0))
-                            .rounded(px(9.0))
-                            .accessibility_state(move || AccessibilityState {
-                                pressed: Some(if mode.get() == choice {
-                                    nsh_core::Checked::True
-                                } else {
-                                    nsh_core::Checked::False
-                                }),
-                                ..Default::default()
-                            })
-                            .bg(move || {
-                                if mode.get() == choice {
-                                    rgb(surface)
-                                } else {
-                                    rgba(0)
-                                }
-                            })
-                            .disabled(move || tab.busy())
-                            .child(
-                                label(name, 10.0, 700, palette.faint)
-                                    .text_color(move || {
-                                        rgb(if mode.get() == choice {
-                                            palette.accent_text
-                                        } else {
-                                            palette.faint
-                                        })
-                                    })
-                                    .number_of_lines(1),
-                            )
+                    .map(|(choice, name, edge)| {
+                        expressive::choice(
+                            palette,
+                            name,
+                            edge,
+                            move || mode.get() == choice,
+                            move || tab.set_file_channel_order(choice),
+                        )
+                        .flex_1()
+                        .px(px(4.0))
+                        .disabled(move || tab.busy())
                     }),
                 ),
         )
         .child(dynamic(move || {
-            label(
-                text.with(|(_, detail, _)| detail.clone()),
-                10.0,
-                400,
-                palette.faint,
-            )
-            .line_height(px(15.5))
+            let info = detection.get();
+            let (result, detail, color) = match info.inference {
+                Inference::Apple => (
+                    t!("rsb-channels-apple", count = info.apple_evidence),
+                    t!("rsb-channels-apple-hint"),
+                    palette.accent_text,
+                ),
+                Inference::Rgba => {
+                    let mut detail = t!("rsb-channels-rgba-hint");
+                    if info.disambiguated_palettes > 0 {
+                        detail.push(' ');
+                        detail.push_str(&t!(
+                            "rsb-channels-palette",
+                            count = info.disambiguated_palettes
+                        ));
+                    }
+                    (
+                        t!("rsb-channels-rgba", count = info.rgba_evidence),
+                        detail,
+                        palette.accent_text,
+                    )
+                }
+                Inference::Conflicting => (
+                    t!("rsb-channels-mixed"),
+                    t!(
+                        "rsb-channels-mixed-hint",
+                        apple = info.apple_evidence,
+                        etc = info.rgba_evidence
+                    ),
+                    palette.warning,
+                ),
+                Inference::Unknown => (
+                    t!("rsb-channels-unknown"),
+                    t!("rsb-channels-unknown-hint"),
+                    palette.warning,
+                ),
+            };
+            view()
+                .gap(px(4.0))
+                .child(label(result, 12.0, 550, color))
+                .child(label(detail, 11.0, 450, palette.muted).line_height(px(16.0)))
         }))
 }
 
-fn selected_inspector(tab: RsbTab, palette: Palette) -> View {
+fn multiple_inspector(tab: RsbTab, palette: Palette) -> View {
     let packet = tab.packet.get();
-    match tab.file_selection.get() {
+    tab.file_selection
+        .with(|selection| {
+            tab.data.with(|data| {
+                let record = |index| packet_record_ref(&data.document, &data.edits, index);
+                // Every selected row belongs to this directory. Folder totals are
+                // disjoint and need no recursive traversal or unpacking.
+                let mut entries = 0;
+                let mut bytes = 0;
+                for target in &selection.targets {
+                    let (count, size) = match target {
+                        RowSelection::Packet(index) => {
+                            record(*index).map(|r| (1, u64::from(r.info.rsg_length)))
+                        }
+                        RowSelection::Directory(path) => packet
+                            .as_ref()
+                            .map(|p| p.directory_index.directory_summary(path)),
+                        RowSelection::File(index) => packet
+                            .as_ref()
+                            .and_then(|p| p.files.get(*index))
+                            .map(|f| (1, f.data.len() as u64)),
+                    }
+                    .unwrap_or_default();
+                    entries += count;
+                    bytes += size;
+                }
+                let paths = selection.targets.iter().filter_map(|target| {
+                    Some(match target {
+                        RowSelection::Packet(index) => (record(*index)?.info.name.clone(), false),
+                        RowSelection::Directory(path) => (path.join("/"), true),
+                        RowSelection::File(index) => {
+                            (packet.as_ref()?.files.get(*index)?.path.clone(), false)
+                        }
+                    })
+                });
+                browser::selection_summary(
+                    palette,
+                    selection.targets.len(),
+                    entries,
+                    Some(bytes),
+                    paths,
+                )
+            })
+        })
+        .child(
+            studio::action(
+                palette,
+                t!("archive-delete-selected"),
+                file_menu::DELETE,
+                false,
+                move || tab.ask_delete_selection(),
+            )
+            .test_id("archive-delete-selected")
+            .disabled(move || tab.busy()),
+        )
+}
+
+fn selected_inspector(tab: RsbTab, palette: Palette) -> View {
+    if tab.multiple_file_targets() {
+        return multiple_inspector(tab, palette);
+    }
+    let packet = tab.packet.get();
+    match tab.single_file_target() {
         Some(RowSelection::Packet(index)) => {
             if let Some(record) = tab
                 .data
                 .with(|data| packet_record(&data.document, &data.edits, index))
             {
-                return packet_details(palette, &record);
+                return packet_details(palette, &record).child(
+                    studio::action(
+                        palette,
+                        nsh_core::t!("studio-rsb-packet"),
+                        RIGHT,
+                        true,
+                        move || tab.activate_file_row(RowSelection::Packet(index)),
+                    )
+                    .test_id("rsb-enter-packet")
+                    .disabled(move || tab.busy()),
+                );
             }
         }
         Some(RowSelection::Directory(path)) => {
@@ -1005,7 +896,11 @@ fn selected_inspector(tab: RsbTab, palette: Palette) -> View {
                 && let Some(file) = packet.files.get(index)
             {
                 let path = &file.path;
-                let kind = file_kind(path, file.is_part1);
+                let kind = if file.is_part1 {
+                    "PTX"
+                } else {
+                    file_kind(path, false)
+                };
                 let mut rows = vec![
                     ("大小", format_bytes(file.data.len() as u64)),
                     (
@@ -1043,14 +938,19 @@ fn selected_inspector(tab: RsbTab, palette: Palette) -> View {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
                 return view()
                     .gap(px(10.0))
-                    .child(title(palette, FILE, name, kind))
-                    .child(properties(palette, rows))
+                    .child(title(
+                        palette,
+                        if file.is_part1 { preview::IMAGE } else { FILE },
+                        name,
+                        kind,
+                    ))
                     .child(dynamic(move || {
                         tab.file_preview
                             .get()
                             .filter(|state| state.file_index() == index)
-                            .map(|state| inspector_preview(tab, palette, state))
-                    }));
+                            .map(|state| preview::inspector(tab, palette, state))
+                    }))
+                    .child(properties(palette, rows));
             }
         }
         None => {}
@@ -1095,99 +995,6 @@ fn selected_inspector(tab: RsbTab, palette: Palette) -> View {
     })
 }
 
-fn inspector_preview(tab: RsbTab, palette: Palette, state: PtxPreviewState) -> View {
-    const IMAGE: &str = "M4 4h16v16H4V4Zm0 12 5-5 4 4 2-2 5 5M15.5 8.5h.01";
-    match state {
-        PtxPreviewState::Loading { .. } => card(palette, 15.0)
-            .h(px(168.0))
-            .gap(px(7.0))
-            .items_center()
-            .justify_center()
-            .bg(rgb(inspector_surface(palette)))
-            .child(icon(IMAGE, palette.faint, 16.0))
-            .child(label("正在生成纹理预览…", 9.0, 700, palette.ink)),
-        PtxPreviewState::Error { message, .. } => card(palette, 16.0)
-            .px(px(12.0))
-            .py(px(18.0))
-            .gap(px(5.0))
-            .items_center()
-            .bg(rgba(0xc9676712))
-            .border_color(rgba(0xc9676747))
-            .child(icon(IMAGE, 0xb65c5c, 16.0))
-            .child(label("无法预览此纹理", 11.0, 700, palette.ink))
-            .child(
-                label(message, 10.0, 400, palette.faint)
-                    .line_height(px(15.5))
-                    .text_center(),
-            ),
-        PtxPreviewState::Ready(decoded) => {
-            let dimensions = format!("{} × {}", decoded.width, decoded.height);
-            let mut metadata = vec![dimensions];
-            if decoded.rendered_width != decoded.width || decoded.rendered_height != decoded.height
-            {
-                metadata.push(format!(
-                    "预览 {} × {}",
-                    decoded.rendered_width, decoded.rendered_height
-                ));
-            }
-            metadata.extend([
-                format!("{} PTX", format_bytes(decoded.payload_size as u64)),
-                format!("Global #{}", decoded.global_index),
-            ]);
-            view()
-                .gap(px(8.0))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .px(px(2.0))
-                        .child(
-                            view()
-                                .min_w(px(0.0))
-                                .gap(px(2.0))
-                                .child(label("纹理预览", 11.0, 700, palette.ink))
-                                .child(
-                                    label(decoded.format, 9.0, 400, palette.faint)
-                                        .number_of_lines(1),
-                                ),
-                        )
-                        .child(
-                            button("放大预览", move || tab.open_file_preview())
-                                .h(px(25.0))
-                                .px(px(8.0))
-                                .rounded(px(8.0))
-                                .border_1()
-                                .border_color(rgb(palette.border))
-                                .bg(rgb(inspector_surface(palette)))
-                                .flex_shrink_0()
-                                .focusable(true)
-                                .disabled(move || tab.busy())
-                                .child(label("放大", 10.0, 700, palette.accent_text)),
-                        ),
-                )
-                .child(preview::thumbnail(tab, palette, decoded.asset))
-                .child(view().flex_row().flex_wrap().gap(px(4.0)).children(
-                    metadata.into_iter().map(|value| {
-                        label(value, 9.0, 400, palette.faint)
-                            .px(px(6.0))
-                            .py(px(4.0))
-                            .rounded_full()
-                            .bg(rgb(palette.control))
-                    }),
-                ))
-                .child(
-                    view().items_end().child(
-                        action(palette, "导出 PNG", move || tab.export_file_png())
-                            .h(px(25.0))
-                            .disabled(move || tab.busy()),
-                    ),
-                )
-        }
-    }
-}
-
 fn packet_details(palette: Palette, record: &PacketRecord) -> View {
     let mut rows = vec![
         ("包索引", format!("#{}", record.index)),
@@ -1209,32 +1016,30 @@ fn packet_details(palette: Palette, record: &PacketRecord) -> View {
             record.info.name.clone(),
             "RSG 数据包",
         ))
+        .child({
+            let raw = record.unpacked_data_size();
+            let packed = record.stored_data_size();
+            view()
+                .gap(px(6.0))
+                .child(studio::meter(palette, raw, raw.max(packed), palette.muted))
+                .child(studio::meter(
+                    palette,
+                    packed,
+                    raw.max(packed),
+                    palette.accent,
+                ))
+        })
         .child(properties(palette, rows))
-        .child(
-            card(palette, 16.0)
-                .p(px(12.0))
-                .gap(px(5.0))
-                .bg(rgba((inspector_surface(palette) << 8) | 0xbf))
-                .child(label("双击打开", 11.0, 700, palette.ink))
-                .child(
-                    label(
-                        "进入数据包时才会执行 zlib 解压并读取文件列表。",
-                        10.0,
-                        400,
-                        palette.faint,
-                    )
-                    .line_height(px(16.0)),
-                ),
-        )
 }
 
 fn title(palette: Palette, glyph: &'static str, name: String, kind: &'static str) -> View {
-    card(palette, 16.0)
+    view()
+        .rounded(px(16.0))
         .p(px(12.0))
         .flex_row()
         .items_center()
         .gap(px(11.0))
-        .bg(rgba((palette.control << 8) | 0x9e))
+        .bg(rgb(palette.control))
         .child(
             view()
                 .w(px(40.0))
@@ -1244,58 +1049,24 @@ fn title(palette: Palette, glyph: &'static str, name: String, kind: &'static str
                 .bg(rgb(palette.accent_soft))
                 .items_center()
                 .justify_center()
-                .child(icon(glyph, palette.faint, 19.0)),
+                .child(icon(glyph, palette.on_soft, 19.0)),
         )
         .child(
             view()
                 .min_w(px(0.0))
                 .gap(px(3.0))
                 .child(
-                    label(name, 11.0, 750, palette.ink)
-                        .line_height(px(13.0))
+                    label(name, 14.0, 650, palette.ink)
+                        .line_height(px(18.0))
                         .number_of_lines(1),
                 )
-                .child(label(kind, 10.0, 400, palette.faint).line_height(px(14.0))),
+                .child(label(kind, 12.0, 460, palette.muted).line_height(px(14.0))),
         )
 }
 
 fn properties(palette: Palette, rows: impl IntoIterator<Item = (&'static str, String)>) -> View {
-    card(palette, 16.0)
-        .overflow_hidden()
-        .gap(px(1.0))
-        .bg(rgb(palette.border))
-        .children(rows.into_iter().map(|(key, value)| {
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(10.0))
-                .h(px(38.0))
-                .bg(rgba((inspector_surface(palette) << 8) | 0xed))
-                .min_w(px(0.0))
-                .child(
-                    label(key, 10.0, 400, palette.faint)
-                        .w(px(80.0))
-                        .flex_shrink_0(),
-                )
-                .child(
-                    view()
-                        .min_w(px(0.0))
-                        .flex_1()
-                        .tooltip(
-                            nsh_base::tooltip().child(
-                                card(palette, 8.0)
-                                    .max_w(px(360.0))
-                                    .px(px(8.0))
-                                    .py(px(6.0))
-                                    .child(label(value.clone(), 11.0, 400, palette.ink)),
-                            ),
-                        )
-                        .child(
-                            label(value, 11.0, 650, palette.ink)
-                                .number_of_lines(1)
-                                .text_right(),
-                        ),
-                )
-        }))
+    view().children(
+        rows.into_iter()
+            .map(|(key, value)| studio::fact(palette, key, value)),
+    )
 }

@@ -5,10 +5,13 @@ use nsh_core::prelude::*;
 use rton_editor_core::{ByteDocument, HexSearchMatch, HexSearchResult};
 
 use super::{Grid, I18n, Lane, Palette, Selection, parse_bytes};
-use crate::workspaces::rton::{
-    find_bar::{self, action, caption, case_toggle, close, filled_field, rail},
-    processing,
-    workspace::RtonTab,
+use crate::{
+    ui::expressive::{self, Edge},
+    workspaces::rton::{
+        find_bar::{FindBar, Kind},
+        processing,
+        workspace::RtonTab,
+    },
 };
 
 #[derive(Clone, PartialEq)]
@@ -235,155 +238,103 @@ impl Find {
         }
     }
 
-    pub(super) fn panel(self, grid: Grid, palette: Palette, i18n: I18n) -> View {
-        let available = move |all: bool| {
-            self.current(grid.tab).is_some_and(|answer| {
-                answer
-                    .result
-                    .as_ref()
-                    .is_ok_and(|result| !result.matches.is_empty() && (!all || !result.capped))
-            })
-        };
-        let replacement_valid = move || {
-            let lane = self.lane.get();
-            self.replacement
-                .with(|text| pattern(lane, text, true).is_ok())
-        };
-        let field_hint = move |replacement| {
-            i18n.t(match (self.lane.get(), replacement) {
+    fn available(self, grid: Grid, all: bool) -> bool {
+        self.current(grid.tab).is_some_and(|answer| {
+            answer
+                .result
+                .as_ref()
+                .is_ok_and(|result| !result.matches.is_empty() && (!all || !result.capped))
+        })
+    }
+
+    fn modes(self, bar: FindBar) -> View {
+        let FindBar {
+            palette: p, i18n, ..
+        } = bar;
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .flex_shrink_0()
+            .child(
+                expressive::connected()
+                    .role(AccessibilityRole::Group)
+                    .label(i18n.t("hex-search-mode"))
+                    .children(
+                        [
+                            (Lane::Hex, "HEX", "rton-hex-find-mode-hex", Edge::First),
+                            (Lane::Ascii, "ASCII", "rton-hex-find-mode-ascii", Edge::Last),
+                        ]
+                        .into_iter()
+                        .map(move |(lane, title, id, edge)| {
+                            expressive::choice(
+                                p,
+                                title,
+                                edge,
+                                move || self.lane.get() == lane,
+                                move || self.lane.set(lane),
+                            )
+                            .test_id(id)
+                        }),
+                    ),
+            )
+            .child(bar.case_toggle(self.match_case, move || self.lane.get() == Lane::Ascii))
+    }
+
+    fn field(self, bar: FindBar, replacement: bool) -> Input {
+        let hint = move || {
+            bar.i18n.t(match (self.lane.get(), replacement) {
                 (Lane::Hex, false) => "hex-search-hex",
                 (Lane::Ascii, false) => "hex-search-ascii",
                 (Lane::Hex, true) => "hex-replace-hex",
                 (Lane::Ascii, true) => "hex-replace-ascii",
             })
         };
-        rail(palette)
-            .test_id("rton-hex-find-bar")
-            .child(
-                view()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .gap(px(4.0))
-                    .role(AccessibilityRole::Group)
-                    .label(i18n.t("hex-search-mode"))
-                    .children(
-                        [
-                            (Lane::Hex, "HEX", "rton-hex-find-mode-hex"),
-                            (Lane::Ascii, "ASCII", "rton-hex-find-mode-ascii"),
-                        ]
-                        .into_iter()
-                        .map(move |(lane, title, id)| {
-                            let selected = move || self.lane.get() == lane;
-                            let border = move || mode_border(palette, selected());
-                            let background = move || {
-                                rgb(if selected() {
-                                    palette.accent_soft
-                                } else {
-                                    find_bar::button_background(palette)
-                                })
-                            };
-                            find_bar::action_frame(palette, title.into(), move || {
-                                self.lane.set(lane)
-                            })
-                            .test_id(id)
-                            .border_color(border)
-                            .bg(background)
-                            .hover(move |style| {
-                                style.border_color(border).bg(move || {
-                                    if selected() {
-                                        background()
-                                    } else {
-                                        rgb(palette.control_hover)
-                                    }
-                                })
-                            })
-                            .accessibility_state(move || AccessibilityState {
-                                selected: selected(),
-                                ..Default::default()
-                            })
-                            .child(
-                                caption(title.into(), palette.ink).text_color(move || {
-                                    rgb(if selected() {
-                                        palette.accent_text
-                                    } else {
-                                        palette.ink
-                                    })
-                                }),
-                            )
-                        }),
-                    ),
-            )
-            .child(
-                filled_field(palette, move || field_hint(false), self.query, 170.0)
-                    .test_id("rton-hex-find-input")
-                    .element_ref(&self.input)
-                    .on_submit(move |_: &str| self.navigate(grid, true)),
-            )
-            .child(
-                action(palette, i18n.t("hex-previous"), move || {
-                    self.navigate(grid, false)
-                })
-                .test_id("rton-hex-find-previous")
-                .disabled(move || !available(false)),
-            )
-            .child(
-                action(palette, i18n.t("hex-next"), move || {
-                    self.navigate(grid, true)
-                })
-                .test_id("rton-hex-find-next")
-                .disabled(move || !available(false)),
-            )
-            .child(case_toggle(
-                palette,
-                i18n.t("hex-case-sensitive"),
-                self.match_case,
-                move || self.lane.get() == Lane::Ascii,
-                "rton-hex-find-case",
-            ))
-            .child(
-                filled_field(palette, move || field_hint(true), self.replacement, 170.0)
-                    .test_id("rton-hex-find-replacement"),
-            )
-            .child(
-                action(palette, i18n.t("hex-replace"), move || {
-                    self.replace(grid, false)
-                })
-                .test_id("rton-hex-find-replace")
-                .disabled(move || !available(false) || !replacement_valid()),
-            )
-            .child(
-                action(palette, i18n.t("hex-replace-all"), move || {
-                    self.replace(grid, true)
-                })
-                .test_id("rton-hex-find-replace-all")
-                .disabled(move || !available(true) || !replacement_valid()),
-            )
-            .child(
-                view()
-                    .test_id("rton-hex-find-count")
-                    .h(px(28.0))
-                    .min_w(px(0.0))
-                    .flex_shrink(1.0)
-                    .justify_center()
-                    .child(dynamic(move || {
-                        let (status, failed) = self.status(grid, i18n);
-                        caption(status, if failed { palette.error } else { palette.muted })
-                    })),
-            )
-            .child(
-                close(palette, i18n.t("hex-close-search"), move || {
-                    self.dismiss(grid)
-                })
-                .test_id("rton-hex-find-close"),
-            )
+        let value = if replacement {
+            self.replacement
+        } else {
+            self.query
+        };
+        let invalid = computed(move || {
+            let lane = self.lane.get();
+            value.with(|text| !text.is_empty() && pattern(lane, text, replacement).is_err())
+        });
+        bar.field(hint, value, move || invalid.get())
     }
-}
 
-fn mode_border(palette: Palette, selected: bool) -> AdaptiveColor {
-    if selected {
-        rgb(palette.accent).into()
-    } else {
-        find_bar::button_border(palette)
+    pub(super) fn panel(self, grid: Grid, palette: Palette, i18n: I18n) -> View {
+        let bar = FindBar {
+            kind: Kind::Hex,
+            palette,
+            i18n,
+        };
+        let query = self
+            .field(bar, false)
+            .test_id("rton-hex-find-input")
+            .element_ref(&self.input)
+            .on_submit(move |_: &str| self.navigate(grid, true));
+        let replacement = self.field(bar, true).test_id("rton-hex-find-replacement");
+        let valid = computed(move || {
+            let lane = self.lane.get();
+            self.replacement
+                .with(|text| pattern(lane, text, true).is_ok())
+        });
+        bar.panel(
+            grid.workspace_width,
+            self.modes(bar),
+            bar.search(
+                query,
+                move || self.available(grid, false),
+                move |forward| self.navigate(grid, forward),
+            ),
+            bar.replacements(
+                replacement,
+                move |all| self.available(grid, all) && valid.get(),
+                move |all| self.replace(grid, all),
+            ),
+            move || self.status(grid, i18n),
+            move || self.dismiss(grid),
+        )
     }
 }
 

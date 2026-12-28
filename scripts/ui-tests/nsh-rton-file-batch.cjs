@@ -5,6 +5,7 @@ const { tmpdir } = require('node:os');
 const { dirname, join } = require('node:path');
 const { inflateRawSync } = require('node:zlib');
 const { chromium, webkit } = require('playwright');
+const { closeRtonFiles } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 
@@ -74,17 +75,19 @@ async function controls(page) {
   const id = name => page.getByTestId(name);
   const app = id('rton-workspace');
   const list = id('rton-files');
-  const toolbar = id('tool-drawer-panel').filter({ visible: true });
   const editor = app.locator('[data-testid^="rton-code-editor-"]:visible');
   const button = (scope, name) => scope.getByRole('button', { name, exact: true });
   const file = name => list.getByTestId('rton-file-row').filter({ has: button(page, name) });
   const folder = path => list.getByTestId('rton-file-folder').filter({ has: button(page, path) });
-  const tab = name => app.getByRole('tab', { name, exact: typeof name === 'string' });
+  const strip = id('rton-tab-strip');
+  const tab = name => strip.getByRole('tab', { name, exact: typeof name === 'string' });
   const editing = marker => editor.getByText(new RegExp(marker)).waitFor();
   const status = text => id('rton-files-batch-status').filter({ hasText: text }).waitFor();
-  const openToolbar = async () => {
-    if (!await toolbar.isVisible()) await app.getByTestId('tool-drawer-handle').click();
-    await toolbar.waitFor();
+  const replaceText = async text => {
+    await editor.click({ position: { x: 120, y: 13 } });
+    const modifier = await page.evaluate(() => /Mac/.test(navigator.platform) ? 'Meta' : 'Control');
+    await page.keyboard.press(`${modifier}+a`);
+    await page.keyboard.insertText(text);
   };
   const pick = async (trigger, files) => {
     const pending = page.waitForEvent('filechooser');
@@ -93,21 +96,17 @@ async function controls(page) {
     await list.waitFor();
   };
   const reopen = async () => {
-    await openToolbar();
-    await button(toolbar, 'File List').click();
+    await id('rton-toggle-files').click();
     await list.waitFor();
   };
-  const close = async () => {
-    await page.keyboard.press('Escape');
-    await list.waitFor({ state: 'hidden' });
-  };
+  const close = () => closeRtonFiles(page);
   const selectCount = count => id('rton-files-selection').filter({ hasText: new RegExp(`selected ${count}\\b`, 'i') }).waitFor();
   await page.goto(url);
   const toggle = id('lawnforge-nav-toggle');
   await toggle.waitFor();
   if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
   await button(id('lawnforge-sidebar'), 'RTON Editor').click();
-  return { id, app, list, editor, toolbar, file, folder, tab, editing, status, openToolbar, pick, reopen, close, selectCount, button };
+  return { id, app, list, editor, file, folder, strip, tab, editing, replaceText, status, pick, reopen, close, selectCount, button };
 }
 
 async function gateBatchWorker(page) {
@@ -163,10 +162,116 @@ async function recycler(page) {
   await h.close();
   await h.tab(name(n - 1)).waitFor();
   await h.editing(marker(n - 1));
-  assert.equal(await h.app.getByRole('tab').count(), 1, 'recycled selection opens only the file that was clicked');
+  assert.equal(await h.strip.getByRole('tab').count(), 1, 'recycled selection opens only the file that was clicked');
+  // The active file is far outside the initial window. Neither opening the
+  // dock nor opening the mobile sheet should require another manual scroll.
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await h.reopen();
+    await page.waitForFunction(name => {
+      const rail = document.querySelector('[data-testid="rton-files-rail"]')?.getBoundingClientRect();
+      const row = Array.from(document.querySelectorAll('[data-testid="rton-file-row"]'))
+        .find(node => node.textContent.includes(name))?.getBoundingClientRect();
+      return rail && row && row.top >= rail.top && row.bottom <= rail.bottom;
+    }, name(n - 1));
+    await h.close();
+  }
+}
+
+async function resizablePanels(page) {
+  const h = await controls(page);
+  const file = 'garden.json';
+  const files = h.id('rton-file-dock');
+  const inspector = h.id('rton-inspector-dock');
+  const middle = h.id('rton-workspace-card');
+  const left = h.id('rton-files-splitter');
+  const right = h.id('rton-inspector-splitter');
+  const toggle = h.id('rton-toggle-files');
+  const query = h.id('rton-file-search').getByRole('textbox');
+  const sheet = h.id('rton-file-sheet');
+  const checkWidth = (id, width) => page.waitForFunction(({ id, width }) => {
+    const box = document.querySelector(`[data-testid="rton-${id}"]`)?.getBoundingClientRect();
+    return box && Math.abs(box.width - width) < 1;
+  }, { id, width });
+  const drag = async (handle, dx) => {
+    const box = await handle.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y, { steps: 10 });
+    await page.mouse.up();
+  };
+  await h.pick(h.id('rton-open-empty'), [file, 'plants.json'].map(name => ({
+    name, mimeType: 'application/json', buffer: Buffer.from('{"title":"garden_marker"}'),
+  })));
+  await files.waitFor();
+  assert.equal(await sheet.count(), 0);
+  assert.equal(await files.evaluate(el => !!el.closest('[aria-modal="true"]')), false);
+  await h.file(file).getByTestId('rton-file-open-row').click();
+  await h.editing('garden_marker');
+  await inspector.waitFor();
+  await h.file(file).getByTestId('rton-file-select').click();
+  await query.fill('garden');
+  await h.selectCount(1);
+  await h.replaceText('{"title":"changed_marker"}');
+  await h.editing('changed_marker');
+  await h.id('rton-file-dirty-mark').waitFor();
+  const original = await h.editor.elementHandle();
+  const [a, center, b] = await Promise.all([files, middle, inspector].map(item => item.boundingBox()));
+  assert.ok(a.x + a.width < center.x && center.x + center.width < b.x);
+  await drag(left, 64);
+  await checkWidth('file-dock', a.width + 64);
+  await checkWidth('inspector-dock', b.width);
+  await drag(right, -48);
+  await checkWidth('inspector-dock', b.width + 48);
+  await checkWidth('workspace-card', center.width - 112);
+  assert.deepEqual(await page.evaluate(() => ['files', 'inspector'].map(
+    name => Number(localStorage.getItem(`rton-editor-${name}-width`)),
+  )), [a.width + 64, b.width + 48]);
+  await toggle.click();
+  await files.waitFor({ state: 'hidden' });
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  await h.reopen();
+  await checkWidth('file-dock', a.width + 64);
+  await page.setViewportSize({ width: 1040, height: 780 });
+  // Both panels reach their space constraints at this width.
+  await checkWidth('workspace-card', 360);
+  await checkWidth('file-dock', 280);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await files.waitFor({ state: 'hidden' });
+  assert.equal(await sheet.count(), 0, 'shrinking the editor does not launch a modal');
+  await toggle.click();
+  await sheet.waitFor();
+  assert.equal(await query.inputValue(), 'garden');
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await sheet.waitFor({ state: 'hidden' });
+  // Returning to a desktop viewport reopens the app navigation. Restore
+  // the initial workspace width before checking the saved panel sizes.
+  const nav = h.id('lawnforge-nav-toggle');
+  if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
+  await h.id('lawnforge-sidebar').waitFor({ state: 'hidden' });
+  await checkWidth('file-dock', a.width + 64);
+  await checkWidth('inspector-dock', b.width + 48);
+  assert.equal(await h.list.count(), 1);
+  assert.equal(await query.inputValue(), 'garden');
+  assert.ok(await h.file(file).getByTestId('rton-file-select').isChecked());
+  assert.ok(await h.editor.evaluate((node, prev) => node === prev, original), 'the editor stays mounted');
+  await original.dispose();
+  await h.editing('changed_marker');
+  await h.id('rton-history-undo').click();
+  await h.editing('garden_marker');
+  await left.press('ArrowRight');
+  await checkWidth('file-dock', a.width + 80);
+  await right.press('ArrowRight');
+  await checkWidth('inspector-dock', b.width + 32);
+  await left.press('Enter');
+  await right.press('Enter');
+  await checkWidth('file-dock', a.width);
+  await checkWidth('inspector-dock', b.width);
 }
 
 async function responsiveFileSheet(page) {
+  await page.setViewportSize({ width: 960, height: 960 });
   const h = await controls(page);
   const sheet = h.id('rton-file-sheet');
   const grabber = h.id('rton-file-sheet-grabber');
@@ -225,7 +330,7 @@ async function responsiveFileSheet(page) {
   await sheet.waitFor({ state: 'hidden' });
   await h.tab(second).waitFor();
   await h.editing('compact_marker_1');
-  assert.equal(await h.app.getByRole('tab').count(), 1, 'compact filtering opens only the chosen row');
+  assert.equal(await h.strip.getByRole('tab').count(), 1, 'compact filtering opens only the chosen row');
 
   await h.reopen();
   assert.equal(await search.inputValue(), second.toUpperCase(), 'reopening does not clear the search');
@@ -241,7 +346,7 @@ async function dirtyRemoval(page) {
   const h = await controls(page);
   const name = 'untitled-1.json';
   const marker = 'kept_until_discard';
-  const sheet = h.id('rton-file-sheet');
+  const sheet = h.id('rton-file-sheet').or(h.id('rton-file-dock'));
   const row = h.file(name);
   const select = row.getByTestId('rton-file-select');
   const confirm = h.id('rton-files-remove-confirm');
@@ -260,10 +365,7 @@ async function dirtyRemoval(page) {
   await h.id('rton-new-menu').click();
   await h.id('rton-new-json').click();
   await h.tab(name).waitFor();
-  await h.editor.click({ position: { x: 120, y: 13 } });
-  const modifier = await page.evaluate(() => /Mac/.test(navigator.platform) ? 'Meta' : 'Control');
-  await page.keyboard.press(`${modifier}+a`);
-  await page.keyboard.insertText(`{"value":"${marker}"}`);
+  await h.replaceText(`{"value":"${marker}"}`);
   await h.editing(marker);
   await h.reopen();
   await select.click();
@@ -321,8 +423,7 @@ async function batch(page, directory) {
   const active = /(?:^|\/)level\.json$/;
   const other = /(?:^|\/)level\.toml$/;
   const bad = /(?:^|\/)bad\.json$/;
-  await h.openToolbar();
-  await h.pick(h.button(h.toolbar, 'Folder'), directory);
+  await h.pick(h.id('rton-open-folder-empty'), directory);
 
   const nested = h.folder('bundle/nested');
   const deep = h.folder('bundle/nested/deep');
@@ -334,7 +435,7 @@ async function batch(page, directory) {
   await keep.waitFor();
   assert.equal(await h.id('rton-files-batch-status').count(), 0, 'staging files does not add a batch footer');
   assert.equal(await h.id('rton-files').getAttribute('role'), 'tree');
-  const selectedTabs = page.getByTestId('rton-workspace').locator('[role="tab"][aria-selected="true"]');
+  const selectedTabs = h.strip.locator('[role="tab"][aria-selected="true"]');
   const activeTabBeforeChecks = await selectedTabs.count();
   await nested.getByTestId('rton-file-collapse').click();
   await deep.waitFor({ state: 'hidden' });
@@ -371,10 +472,7 @@ async function batch(page, directory) {
   await h.close();
   await h.tab(active).waitFor();
   await h.editing('stale_disk_json');
-  await h.editor.click({ position: { x: 120, y: 13 } });
-  const modifier = await page.evaluate(() => /Mac/.test(navigator.platform) ? 'Meta' : 'Control');
-  await page.keyboard.press(`${modifier}+a`);
-  await page.keyboard.insertText('{"source":"dirty_in_memory_json"}');
+  await h.replaceText('{"source":"dirty_in_memory_json"}');
   await h.editing('dirty_in_memory_json');
   await h.reopen();
   await h.selectCount(3);
@@ -417,8 +515,13 @@ async function check(engine, directory) {
   try {
     for (const [feature, verify] of [
       ['large recycled list', recycler], ['folder selection, four partial ZIP formats and cancellation', page => batch(page, directory)],
-      ['desktop/compact sheet and filtered opening', responsiveFileSheet],
-      ['nested dirty-removal confirmation, safe dismissal and explicit discard', dirtyRemoval],
+      ['non-modal resizable panels and responsive handoff', resizablePanels],
+      ['side/bottom sheet and filtered opening', responsiveFileSheet],
+      ['docked dirty-removal confirmation', dirtyRemoval],
+      ['nested dirty-removal confirmation, safe dismissal and explicit discard', async page => {
+        await page.setViewportSize({ width: 960, height: 960 });
+        await dirtyRemoval(page);
+      }],
     ]) {
       const page = await browser.newPage({
         locale: 'en-US', colorScheme: 'dark', viewport: { width: 1440, height: 960 }, acceptDownloads: true,

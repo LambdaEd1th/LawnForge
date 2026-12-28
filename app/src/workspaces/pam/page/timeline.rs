@@ -5,14 +5,15 @@ use pam_tool::model::{EditorTab, Locale};
 use super::{PLUS, editor_command, hit_target};
 use crate::{
     i18n::pam as tr,
-    ui::{Palette, button, card, label},
+    ui::{Palette, button, label, studio, tooltip_bubble},
     workspaces::pam::workspace::{PamTab, PamWorkspace},
 };
 
-const FRAME_WIDTH: f32 = 24.0;
-const NUMBER_HEIGHT: f32 = 23.0;
-const CELL_HEIGHT: f32 = 22.0;
-const RAIL_GUTTER: f32 = 8.0;
+const FRAME_WIDTH: f32 = 32.0;
+const NUMBER_HEIGHT: f32 = 24.0;
+const CELL_HEIGHT: f32 = 28.0;
+const RAIL_GUTTER: f32 = 12.0;
+const COPY: &str = "M9 8h11v13H9zM5 16H4V3h11v1";
 const TRASH: &str = "M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2M10 11v6M14 11v6";
 
 pub(super) fn timeline(
@@ -43,7 +44,7 @@ pub(super) fn timeline(
         .flex_row()
         .items_center()
         .flex_shrink_0()
-        .gap(px(if narrow { 1.0 } else { 4.0 }))
+        .gap(px(if narrow { 4.0 } else { 6.0 }))
         .child(hit_target(
             editor_command(
                 palette,
@@ -53,9 +54,23 @@ pub(super) fn timeline(
                 true,
                 move || state.edit(|tab| tab.insert_frame(false)),
             )
-            .size(px(26.0))
-            .min_w(px(26.0))
+            .size(px(34.0))
+            .min_w(px(34.0))
             .test_id("pam-insert-frame")
+            .disabled(move || state.busy.get()),
+        ))
+        .child(hit_target(
+            editor_command(
+                palette,
+                nsh_core::t!("studio-pam-repeat-frame"),
+                COPY,
+                false,
+                true,
+                move || state.edit(|tab| tab.insert_frame(true)),
+            )
+            .size(px(34.0))
+            .min_w(px(34.0))
+            .test_id("pam-duplicate-frame")
             .disabled(move || state.busy.get()),
         ))
         .child(hit_target(
@@ -67,8 +82,8 @@ pub(super) fn timeline(
                 true,
                 move || state.edit(EditorTab::delete_frame),
             )
-            .size(px(26.0))
-            .min_w(px(26.0))
+            .size(px(34.0))
+            .min_w(px(34.0))
             .test_id("pam-delete-frame")
             .disabled(move || {
                 state.busy.get()
@@ -78,33 +93,33 @@ pub(super) fn timeline(
                         .is_none_or(|tab| tab.model.with(EditorTab::frame_count) <= 1)
             }),
         ));
-    card(palette, 14.0)
-        .bg(rgb(super::editor_surface(palette)))
+    view()
         .flex_shrink_0()
         .min_w(px(0.0))
-        .test_id("pam-timeline-card")
         .role(AccessibilityRole::Group)
         .label(tr(locale, "timeline"))
         .child(
             view()
                 .test_id("pam-timeline-heading")
-                .h(px(37.0))
-                .px(px(10.0))
+                .h(px(48.0))
+                .px(px(12.0))
                 .flex_row()
                 .gap(px(10.0))
                 .items_center()
-                .border_b_1()
-                .border_color(rgb(palette.border))
-                .child(label(tr(locale, "timeline"), 11.0, 700, palette.ink))
+                .child(studio::heading(
+                    palette,
+                    studio::LINES,
+                    tr(locale, "timeline"),
+                ))
                 .child(
                     text(move || name.get())
                         .test_id("pam-timeline-name")
-                        .text_size(px(10.0))
-                        .text_color(rgb(palette.faint))
+                        .text_size(px(12.0))
+                        .text_color(rgb(palette.muted))
                         .number_of_lines(1)
                         .min_w(px(0.0))
                         .flex_1()
-                        .tooltip(tooltip(palette, name)),
+                        .tooltip(tooltip(name)),
                 )
                 .child((!narrow).then(|| {
                     view()
@@ -113,7 +128,7 @@ pub(super) fn timeline(
                         .flex_shrink_0()
                         .gap(px(5.0))
                         .child(diamond().bg(rgb(palette.muted)))
-                        .child(label(tr(locale, "keyframe"), 9.0, 400, palette.faint))
+                        .child(label(tr(locale, "keyframe"), 12.0, 490, palette.muted))
                 }))
                 .child(commands),
         )
@@ -308,7 +323,7 @@ fn frame_button(
     })
     .test_id(&format!("pam-timeline-frame-{number}"))
     .accessibility_description(move || description.get())
-    .tooltip(tooltip(palette, description))
+    .tooltip(tooltip(description))
     .focusable(true)
     .group()
     .accessibility_state(move || AccessibilityState {
@@ -340,23 +355,28 @@ fn frame_button(
             .justify_center()
             .style_when(
                 move || selected.get(),
-                move |style| style.rounded_t(px(4.0)).bg(rgb(palette.accent)),
+                move |style| style.rounded_t(px(10.0)).bg(rgb(palette.accent)),
             )
             .child(
-                label(number.to_string(), 9.0, 400, palette.faint)
-                    .test_id("pam-frame-number-ink")
-                    .tabular_nums()
-                    .number_of_lines(1)
-                    .text_color(move || {
-                        if selected.get() {
-                            rgb(0xffffff)
-                        } else if number == 1 || number.is_multiple_of(5) {
-                            rgb(palette.faint)
-                        } else {
-                            rgba(0)
-                        }
-                    })
-                    .style_when(move || selected.get(), |s| s.font_weight(FontWeight(700))),
+                label(
+                    number.to_string(),
+                    if number < 1000 { 12.0 } else { 11.0 },
+                    400,
+                    palette.faint,
+                )
+                .test_id("pam-frame-number-ink")
+                .tabular_nums()
+                .number_of_lines(1)
+                .text_color(move || {
+                    if selected.get() {
+                        rgb(Palette::ON_ACCENT)
+                    } else if number == 1 || number.is_multiple_of(5) {
+                        rgb(palette.faint)
+                    } else {
+                        rgba(0)
+                    }
+                })
+                .style_when(move || selected.get(), |s| s.font_weight(FontWeight(700))),
             ),
     )
     .child(
@@ -370,8 +390,8 @@ fn frame_button(
             .border_b_1()
             .border_r_1()
             .when(index == 0, |view| view.border_l_1())
-            .style_when(move || index == 0 && !last(), |s| s.rounded_l(px(4.0)))
-            .style_when(last, |s| s.rounded_r(px(4.0)))
+            .style_when(move || index == 0 && !last(), |s| s.rounded_l(px(9.0)))
+            .style_when(last, |s| s.rounded_r(px(9.0)))
             .border_color(move || {
                 rgb(if selected.get() {
                     palette.accent
@@ -419,7 +439,7 @@ fn frame_button(
                         .absolute()
                         .right(px(3.0))
                         .top(px(3.0))
-                        .size(px(3.0))
+                        .size(px(5.0))
                         .rounded_full()
                         .bg(rgb(event_color))
                         .test_id(&format!("pam-frame-event-{number}"))
@@ -428,21 +448,12 @@ fn frame_button(
     )
 }
 
-fn tooltip(palette: Palette, value: Memo<SharedString>) -> View {
-    card(palette, 6.0)
-        .max_w(px(260.0))
-        .px(px(6.0))
-        .py(px(4.0))
-        .child(
-            text(move || value.get())
-                .number_of_lines(3)
-                .text_size(px(10.0))
-                .text_color(rgb(palette.ink)),
-        )
+fn tooltip(value: Memo<SharedString>) -> View {
+    tooltip_bubble(text(move || value.get()).number_of_lines(3)).max_w(px(260.0))
 }
 
 fn diamond() -> View {
-    view().size(px(5.0)).rotate(deg(45.0)).flex_shrink_0()
+    view().size(px(7.0)).rotate(deg(45.0)).flex_shrink_0()
 }
 
 #[cfg(test)]
@@ -452,8 +463,8 @@ mod tests {
     #[test]
     fn playhead_follows_nearest_edge_without_fighting_user_scroll() {
         assert_eq!(reveal_offset(3, 300, 160.0, 40.0), 40.0);
-        assert_eq!(reveal_offset(10, 300, 160.0, 40.0), 112.0);
-        assert_eq!(reveal_offset(1, 300, 160.0, 40.0), 32.0);
+        assert_eq!(reveal_offset(10, 300, 160.0, 40.0), 204.0);
+        assert_eq!(reveal_offset(1, 300, 160.0, 60.0), 44.0);
         assert_eq!(reveal_offset(1, 2, 160.0, 0.0), 0.0);
         assert_eq!(reveal_offset(1, 2, 160.0, 120.0), 0.0);
     }

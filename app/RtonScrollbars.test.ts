@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { platform } from "process";
+import { createRtonDocument } from "./test-utils/editors";
 
 test("keeps the RTON scrollbars at the native editor edges", async () => {
   const app = await open(".", { locale: "en-US" });
@@ -13,13 +14,10 @@ test("keeps the RTON scrollbars at the native editor edges", async () => {
   const route = "id:lawnforge-nav-rton";
   if (!app.shows(route)) await app.press("id:lawnforge-nav-toggle");
   await app.press(route);
-  await app.press("id:rton-new-menu");
-  await app.press("id:rton-new-yaml");
+  await createRtonDocument(app, "yaml");
   await app.waitFor(vertical);
   const toggleWrap = async () => {
-    await app.press("id:tool-drawer-handle");
-    await app.press("id:rton-wrap");
-    await app.press("id:tool-drawer-close");
+    await app.press("id:rton-toggle-wrap");
   };
   // The track wrapper is laid out even before the document overflows.
   const initiallyWrapped = !app.shows(horizontal);

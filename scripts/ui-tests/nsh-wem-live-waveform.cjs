@@ -54,8 +54,8 @@ function installProbes() {
     if (!context) return null;
     const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
     const count = 56;
-    const gap = Math.min(6, Math.max(2, width / 165));
-    const bar = Math.min(5, Math.max(2, (width - (count - 1) * gap) / count));
+    const gap = Math.min(8, Math.max(1.5, width / 185));
+    const bar = Math.min(10, Math.max(1.5, (width - (count - 1) * gap) / count));
     const origin = (width - (count * bar + (count - 1) * gap)) / 2;
     const bands = Array.from({ length: count }, (_, index) => {
       const sample = origin + index * (bar + gap) + bar / 2;

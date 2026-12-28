@@ -5,17 +5,26 @@ use nsh_core::{
 };
 
 pub(crate) mod appearance_motion;
+pub(crate) mod commands;
 pub(crate) mod controls;
 pub(crate) mod dialog;
 pub(crate) mod document_tabs;
 pub(crate) mod editor;
+pub(crate) mod expressive;
+pub(crate) mod file_menu;
 pub(crate) mod form;
+pub(crate) mod icons;
+pub(crate) mod launch;
 pub(crate) mod list;
+pub(crate) mod output;
+pub(crate) mod panels;
+pub(crate) mod portal;
+pub(crate) mod sections;
 pub(crate) mod select;
+pub(crate) mod studio;
+pub(crate) mod theme;
 pub(crate) mod tree;
-pub(crate) mod typography;
 pub(crate) mod workspace;
-pub(crate) use typography::{PortalText, portal_kicker};
 
 /// Keep an open surface painted through its exit. Only a real open-to-closed
 /// transition can start an exit; mounting closed or changing the motion
@@ -32,7 +41,7 @@ pub(crate) fn animated_presence(
     })
 }
 
-/// Semantic colors matched to the legacy palette on each platform.
+/// Shared color roles for NSH on native and Web.
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
     pub dark: bool,
@@ -48,63 +57,12 @@ pub(crate) struct Palette {
     pub accent: u32,
     pub accent_text: u32,
     pub accent_soft: u32,
+    pub on_soft: u32,
     pub warning: u32,
     pub error: u32,
 }
 
-impl Palette {
-    /// Legacy --tk-surface, distinct from the low-contrast container
-    /// surface in light mode.
-    pub(crate) fn tool_surface(self) -> u32 {
-        if self.dark { self.surface } else { self.card }
-    }
-
-    pub(crate) fn strong_surface(self) -> u32 {
-        if self.dark { self.control } else { self.card }
-    }
-
-    pub(crate) fn current() -> Self {
-        if dark() {
-            Self {
-                dark: true,
-                background: 0x121314,
-                card: 0x151618,
-                surface: 0x1a1b1d,
-                control: 0x1f2023,
-                control_hover: 0x27292b,
-                ink: 0xeceef0,
-                muted: 0xa5a8ad,
-                faint: 0x8a8e94,
-                border: 0x303235,
-                accent: 0x33ccbb,
-                accent_text: 0x6cf8e6,
-                accent_soft: 0x204240,
-                warning: 0xfbbf24,
-                error: 0xff897d,
-            }
-        } else {
-            Self {
-                dark: false,
-                background: 0xf4f5f6,
-                card: 0xffffff,
-                surface: 0xf8f9f9,
-                control: 0xeff0f1,
-                control_hover: 0xe9eaec,
-                ink: 0x17181a,
-                muted: 0x5a5e64,
-                faint: 0x8a8e94,
-                border: 0xdddfe2,
-                accent: 0x33ccbb,
-                accent_text: 0x007e72,
-                accent_soft: 0xe2f8f5,
-                warning: 0x7e5700,
-                error: 0xba1a1a,
-            }
-        }
-    }
-}
-
-/// sRGB mix, in the same units as the original theme's color-mix percentages.
+/// Mix two sRGB colors by an integer percentage.
 pub(crate) fn mix(base: u32, accent: u32, percent: u32) -> u32 {
     let channel = |shift: u32| {
         let a = (base >> shift) & 255;
@@ -123,26 +81,64 @@ pub(crate) fn label(value: impl Into<SharedString>, size: f32, weight: u16, colo
         .min_w(px(0.0))
 }
 
+/// Give hints their own opaque surface. The overlay does not inherit the
+/// trigger's colors, and the app bar stays mounted through theme changes.
+pub(crate) fn tooltip(caption: impl IntoReactive<SharedString>) -> nsh_base::TooltipElement {
+    nsh_base::tooltip()
+        .offset(px(8.0))
+        .margin(px(8.0))
+        .child(tooltip_bubble(text(caption)))
+}
+
+pub(crate) fn tooltip_bubble(caption: Text) -> View {
+    view()
+        .test_id("lawnforge-tooltip")
+        .max_w(|| px((window().width.0 - 16.0).clamp(0.0, 360.0)))
+        .rounded(px(10.0))
+        .px(px(11.0))
+        .py(px(7.0))
+        .bg(|| rgb(Palette::current().ink))
+        .shadow_sm()
+        .child(
+            caption
+                .min_w(px(0.0))
+                .text_size(px(13.0))
+                .font_weight(FontWeight(550))
+                .line_height(px(18.0))
+                .text_color(|| rgb(Palette::current().background)),
+        )
+}
+
 pub(crate) fn card(palette: Palette, radius: f32) -> View {
     view()
         .rounded(px(radius))
         .border_1()
         .border_color(rgb(palette.border))
-        .bg(rgb(palette.card))
+        .bg(rgb(palette.tool_surface()))
         .min_w(px(0.0))
 }
 
-/// The app bar and navigation rail stay mounted across appearance changes.
-pub(crate) fn island() -> View {
+/// Reserve translucency for the floating app bar and navigation rail.
+/// Forms and panels use solid tones.
+/// The shell stays mounted across appearance changes.
+pub(crate) fn floating_surface() -> View {
     view()
         .min_w(px(0.0))
         .rounded(px(28.0))
         .border_1()
-        .border_color(|| rgba(if dark() { 0xdddfe21f } else { 0xdddfe2e6 }))
-        .bg(|| rgba((Palette::current().card << 8) | 0xc2))
+        .border_color(|| rgba(if dark() { 0xffffff12 } else { 0xffffffb3 }))
+        .bg(|| rgba((Palette::current().tool_surface() << 8) | 0xe8))
         .backdrop_blur(px(20.0))
-        .backdrop_saturate(1.7)
+        .backdrop_saturate(1.35)
         .style_with(|s| s.shadow(workspace::document_shadow(dark())))
+}
+
+pub(crate) fn checked(value: bool) -> nsh_core::Checked {
+    if value {
+        nsh_core::Checked::True
+    } else {
+        nsh_core::Checked::False
+    }
 }
 
 pub(crate) fn button(label_text: impl Into<SharedString>, action: impl Fn() + 'static) -> View {
@@ -154,7 +150,12 @@ pub(crate) fn button(label_text: impl Into<SharedString>, action: impl Fn() + 's
         .cursor(Cursor::Pointer)
         .role(AccessibilityRole::Button)
         .label(label_text.into())
-        .active(|s| s.opacity(0.75))
+        .focus_visible(|s| {
+            s.outline(px(2.0))
+                .outline_color(|| rgb(Palette::current().accent_text))
+                .outline_offset(px(-2.0))
+        })
+        .active(|s| s.opacity(0.84))
         .on_press(action)
 }
 

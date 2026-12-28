@@ -131,6 +131,26 @@ impl<D: Model> Clone for Workspace<D> {
     }
 }
 
+impl<D: Model> crate::session::Session for Workspace<D> {
+    fn count(&self) -> usize {
+        self.tabs.with(Vec::len)
+    }
+    fn documents(&self) -> Vec<crate::session::Document> {
+        let workspace = *self;
+        self.tabs.with(|tabs| {
+            crate::session::ordered(tabs, self.active.get().map(|tab| tab.id), move |tab| {
+                let tab = *tab;
+                crate::session::Document::new(
+                    tab.id,
+                    tab.name.with(|name| name.to_string()),
+                    tab.unsaved(),
+                    move || workspace.activate(tab),
+                )
+            })
+        })
+    }
+}
+
 impl<D: Model> Workspace<D> {
     pub fn new() -> Self {
         let tabs = signal(Vec::<Tab<D>>::new());

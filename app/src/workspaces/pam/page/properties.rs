@@ -4,13 +4,13 @@ use pam_tool::model::Locale;
 
 use crate::{
     i18n::pam as tr,
-    ui::{Palette, button, card, icon, label},
+    ui::{Palette, button, icon, label, studio},
 };
 
+use super::super::workspace::PropertyGroup as Group;
 use super::{
     PLUS, PamTab, PamWorkspace, X, command_style,
     controls::{inspector_input, number_field},
-    editor_surface,
 };
 
 mod frame_source;
@@ -183,11 +183,53 @@ pub(super) fn panel(
                     .child(field_label(palette, tr(locale, "stop_frame"))),
             ),
     );
-    card(palette, 14.0)
+    let group = move || {
+        state
+            .active
+            .get()
+            .map_or(Group::All, |tab| tab.property_group.get())
+    };
+    let content = element_ref();
+    let filters = studio::rail(palette).mx(px(inset)).mb(px(8.0)).children(
+        [
+            (
+                Group::All,
+                nsh_core::t!("studio-pam-all").to_string(),
+                "pam-fields-all",
+            ),
+            (
+                Group::Instance,
+                tr(locale, "instance_settings"),
+                "pam-fields-instance",
+            ),
+            (
+                Group::Frame,
+                tr(locale, "frame_settings"),
+                "pam-fields-frame",
+            ),
+        ]
+        .map(|(section, caption, id)| {
+            studio::segment(
+                palette,
+                caption.clone(),
+                move || group() == section,
+                move || {
+                    if let Some(tab) = state.active.get_untracked() {
+                        tab.property_group.set(section);
+                    }
+                    content.scroll_to_offset(px(0.0), false);
+                },
+            )
+            .test_id(id)
+            .label(format!("{} · {caption}", tr(locale, "properties")))
+            .flex_1()
+            .px(px(4.0))
+        }),
+    );
+    studio::surface(palette)
         .test_id("pam-properties-panel")
         .role(AccessibilityRole::Region)
         .label(tr(locale, "properties"))
-        .bg(rgb(editor_surface(palette)))
         .min_h(px(0.0))
         .overflow_hidden()
         .child(
@@ -195,12 +237,13 @@ pub(super) fn panel(
                 .flex_row()
                 .items_center()
                 .flex_shrink_0()
-                .h(px(42.0))
+                .h(px(52.0))
                 .px(px(14.0))
                 .gap(px(8.0))
-                .border_b_1()
-                .border_color(rgb(palette.border))
-                .child(label(tr(locale, "properties"), 12.0, 700, palette.ink).flex_1())
+                .child(
+                    studio::heading(palette, super::EDITOR_PROPERTIES, tr(locale, "properties"))
+                        .flex_1(),
+                )
                 .child(dynamic(move || {
                     state.active.get().map(|tab| {
                         let version = tab.model.with(|tab| tab.document.pam.version);
@@ -223,45 +266,54 @@ pub(super) fn panel(
                     )
                 })),
         )
+        .child(filters)
         .child(
             scroll()
+                .test_id("pam-properties-scroll")
+                .element_ref(&content)
                 .flex_1()
                 .min_h(px(0.0))
-                .child(document)
-                .child(sprite::section(state, palette, locale, inset))
-                .child(instance::section(state, palette, locale, inset))
-                .child(frame_section)
-                .child(frame_source::section(state, palette, locale, inset)),
+                // Keep the fields mounted. Switching to the current frame
+                // must not discard a draft in the advanced editor.
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .style_when(move || group() != Group::All, |s| s.hidden())
+                        .child(document)
+                        .child(sprite::section(state, palette, locale, inset)),
+                )
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .style_when(move || group() == Group::Frame, |s| s.hidden())
+                        .child(instance::section(state, palette, locale, inset)),
+                )
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .style_when(move || group() == Group::Instance, |s| s.hidden())
+                        .child(frame_section)
+                        .child(frame_source::section(state, palette, locale, inset)),
+                ),
         )
 }
 
 fn badge(palette: Palette, value: String) -> View {
-    view()
-        .border_1()
-        .border_color(rgb(palette.border))
-        .rounded(px(5.0))
-        .px(px(6.0))
-        .py(px(2.0))
-        .child(
-            label(value, 9.0, 400, palette.faint)
-                .font_family("ui-monospace, monospace")
-                .line_height(px(12.6))
-                .tabular_nums(),
-        )
+    studio::badge(palette, value)
 }
 
 fn field_label(palette: Palette, name: impl Into<SharedString>) -> Text {
-    label(name, 10.0, 400, palette.muted).line_height(px(12.0))
+    label(name, 12.0, 490, palette.muted).line_height(px(16.0))
 }
 
 fn inspector_action(palette: Palette, name: String, action: impl Fn() + 'static) -> View {
     command_style::surface(button(name.clone(), action), palette, false)
-        .h(px(29.0))
+        .h(px(36.0))
         .px(px(10.0))
-        .rounded(px(6.0))
+        .rounded(px(14.0))
         .child(
-            label(name, 10.0, 750, palette.ink)
-                .line_height(px(10.0))
+            label(name, 12.0, 630, palette.ink)
+                .line_height(px(16.0))
                 .group_hover_named(command_style::POINTER_GROUP, move |s| {
                     s.text_color(rgb(palette.accent_text))
                 }),
@@ -274,9 +326,6 @@ fn property_field(palette: Palette, name: impl Into<SharedString>, field: Input)
         .min_w(px(0.0))
         .gap(px(5.0))
         .child(field_label(palette, name))
-        // The legacy shell's text-field style overrode PAM's local compact
-        // declarations. Apply it only here: export and transport fields
-        // intentionally keep their own sizes, as does the instance Select.
         .child(
             field
                 .min_w(px(0.0))
@@ -284,7 +333,8 @@ fn property_field(palette: Palette, name: impl Into<SharedString>, field: Input)
                 .px(px(8.0))
                 .rounded(px(12.0))
                 .border_1()
-                .border_color(rgb(palette.faint))
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.control))
                 .focus_within(move |style| {
                     style
                         .outline(px(2.0))
@@ -327,7 +377,7 @@ fn section_heading(palette: Palette, name: String, open: Signal<bool>) -> View {
         .justify_start()
         .active(|s| s.opacity(1.0))
         .gap(px(7.0))
-        .h(px(39.0))
+        .h(px(44.0))
         .accessibility_state(move || AccessibilityState {
             expanded: Some(open.get()),
             ..Default::default()
@@ -347,7 +397,7 @@ fn section_heading(palette: Palette, name: String, open: Signal<bool>) -> View {
                 .style_when(reduce_motion, |s| s.transition_none()),
         )
         .child(
-            label(name, 11.0, 650, palette.ink).group_hover_named("pam-section", move |s| {
+            label(name, 14.0, 650, palette.ink).group_hover_named("pam-section", move |s| {
                 s.text_color(rgb(palette.accent_text))
             }),
         )

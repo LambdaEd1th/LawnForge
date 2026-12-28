@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const { mkdir, readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
-const { rtonDrawer, setRtonDrawer, withRtonDrawer, selectRtonMode } = require('./rton-mode.cjs');
+const { activeRtonMode, selectRtonMode, rtonPicker, openRtonFile } = require('./rton-mode.cjs');
+const { checkFindLayout } = require('./rton-find-layout.cjs');
 const { hexAddress, hexByteSelector } = require('./rton-hex-selectors.cjs');
 
 const base = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
@@ -14,6 +15,8 @@ async function run(engine, launchOptions) {
   const page = await browser.newPage({
     locale: 'zh-CN',
     colorScheme: 'dark',
+    // Measure the final docked and compact layouts with the rail at rest.
+    reducedMotion: 'reduce',
     viewport: { width: 1440, height: 960 },
     acceptDownloads: true,
   });
@@ -28,82 +31,24 @@ async function run(engine, launchOptions) {
     const tool = () => page.getByTestId('lawnforge-sidebar').getByRole('button', { name: 'RTON Editor', exact: true });
     const button = name => app.getByRole('button', { name, exact: true });
     const id = name => app.getByTestId(name);
-    // The compact toolbar is a modal portalled outside the workspace.
-    const panel = rtonDrawer(page);
-    const action = name => panel.getByTestId(name);
     const editor = () => app.locator('[data-testid^="rton-code-editor-"]:visible');
     await tool().click();
-    const option = title => page.getByRole('option', { name: title, exact: true });
     const rail = id('rton-tab-strip');
-    await rail.waitFor();
-    const railMode = rail.getByTestId('rton-mode-select');
-    const noModeOnRail = async () => {
-      assert.equal(await railMode.count(), 0, 'the tab rail has no duplicate format selector');
-      assert.equal(await page.getByTestId('rton-mode-select').filter({ visible: true }).count(), 0,
-        'the editor format selector stays hidden when the tool drawer is closed');
+    await id('rton-open-empty').waitFor();
+    assert.equal(await rail.count(), 0, 'no tab chrome before a document is opened');
+    const oneFormatStrip = async () => {
+      const formats = id('rton-format-strip');
+      await formats.waitFor();
+      assert.equal(await formats.count(), 1);
+      assert.equal(await rail.getByTestId('rton-format-strip').count(), 0);
+      assert.equal(await formats.getByRole('button').count(), 4);
+      assert.equal(await formats.getByRole('button', { pressed: true }).count(), 1);
     };
-    const drawerGroupsAreArranged = async () => {
-      const lead = action('rton-drawer-lead');
-      await lead.getByTestId('rton-mode-select').waitFor();
-      await lead.getByRole('button', { name: '文件列表', exact: true }).waitFor();
-      await lead.getByTestId('rton-inspector').waitFor();
-      const leadBox = await lead.boundingBox();
-      let bottom = leadBox.y + leadBox.height;
-      for (const [group, child] of [
-        ['file', 'rton-open'], ['edit', 'rton-undo'], ['text-export', 'rton-export-json'],
-        ['rton-export', 'rton-export-binary'], ['preferences', 'rton-wrap'],
-      ]) {
-        const section = action('rton-drawer-group-' + group);
-        await section.getByTestId(child).waitFor();
-        const box = await section.boundingBox();
-        assert.ok(box.y >= bottom && box.height >= 58, group + ' has its own stacked action group');
-        if (group === 'file') {
-          assert.ok(Math.abs(box.height - 58) <= 0.5, `the File group fits on one 58px row, got ${box.height}px`);
-        }
-        bottom = box.y + box.height;
-      }
-      for (const name of ['rton-wrap', 'rton-find', 'rton-compact', 'rton-encrypted']) {
-        await panel.getByRole('switch').and(action(name)).waitFor();
-      }
-    };
-    await noModeOnRail();
-    await withRtonDrawer(page, async mode => {
-      await mode.getByText('RTON', { exact: true }).waitFor();
-      await drawerGroupsAreArranged();
-      assert.equal(await railMode.count(), 0);
-      assert.equal(await page.getByTestId('rton-mode-select').filter({ visible: true }).count(), 1);
-      await mode.focus();
-      await page.keyboard.press('ArrowDown');
-      for (const title of ['RTON', 'JSON', 'YAML', 'TOML']) await option(title).waitFor();
-      const current = await option('RTON').getByTestId('rton-mode-option-pill').elementHandle();
-      try {
-        await page.waitForFunction(pill => {
-          const option = pill.closest('[role="option"]');
-          if (!option || option.getAttribute('aria-selected') !== 'true') return false;
-          const style = getComputedStyle(pill);
-          const bounds = pill.getBoundingClientRect();
-          return Math.abs(bounds.width - option.getBoundingClientRect().width) <= 1
-            && Math.abs(bounds.height - 36) <= 1
-            && parseFloat(style.borderTopLeftRadius) >= 18
-            && style.backgroundColor !== 'rgba(0, 0, 0, 0)';
-        }, current);
-      } finally {
-        await current.dispose();
-      }
-      await mode.hover();
-      const trigger = await mode.elementHandle();
-      try {
-        await page.waitForFunction(el => getComputedStyle(el).backgroundColor === 'rgb(32, 66, 64)', trigger);
-      } finally {
-        await trigger.dispose();
-      }
-      await page.keyboard.press('Escape');
-      await option('JSON').waitFor({ state: 'hidden' });
-      assert.equal(await id('tool-drawer-handle').getAttribute('aria-expanded'), 'true',
-        'Escape from the mode list keeps the tool drawer open');
-      await mode.getByText('RTON', { exact: true }).waitFor();
-    });
-    await noModeOnRail();
+    await oneFormatStrip();
+    await activeRtonMode(page, 'rton');
+    assert.equal(await id('rton-toggle-wrap').count(), 1);
+    assert.equal(await id('rton-quick-save').count(), 0);
+    assert.equal(await id('rton-export-menu').count(), 0);
     if (screenshots) {
       await mkdir(screenshots, { recursive: true });
       await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-empty-dark.png`) });
@@ -111,25 +56,12 @@ async function run(engine, launchOptions) {
     const mod = await page.evaluate(() => /Mac/.test(navigator.platform) ? 'Meta' : 'Control');
     const shortcut = key => page.keyboard.press(`${mod}+${key}`);
 
-    const drawer = open => setRtonDrawer(page, open);
-    async function pick(name, data, viaMenu = false) {
-      const empty = id('rton-open-empty');
-      const emptyVisible = await empty.isVisible();
-      if (viaMenu) {
-        await drawer(false);
-        await id('rton-new-menu').click();
-        await page.getByTestId('rton-open-menu').waitFor();
-      } else if (!emptyVisible) {
-        await drawer(true);
-      }
+    async function pick(name, data) {
+      const picker = await rtonPicker(page);
       const choosing = page.waitForEvent('filechooser');
-      await (viaMenu ? page.getByTestId('rton-open-menu') : emptyVisible ? empty : action('rton-open')).click();
+      await picker.click();
       await (await choosing).setFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(data) });
-      // File List is an accessible modal in its own NSH layer.
-      const files = page.getByTestId('rton-file-sheet');
-      await files.getByRole('button', { name, exact: true }).click();
-      await page.keyboard.press('Escape');
-      await files.waitFor({ state: 'hidden' });
+      await openRtonFile(page, name);
       await app.getByRole('tab', { name, exact: true }).waitFor();
     }
     async function download(control, expectedName) {
@@ -140,15 +72,7 @@ async function run(engine, launchOptions) {
       return readFile(await result.path());
     }
     async function save(name) {
-      if (!(await action('rton-save').isVisible())) await drawer(true);
-      const result = await download(action('rton-save'), name);
-      await drawer(false);
-      return result;
-    }
-    async function toggle(name) {
-      if (!(await action(name).isVisible())) await drawer(true);
-      await action(name).click();
-      await drawer(false);
+      return download(id('rton-quick-save'), name);
     }
     async function clickLineEnd() {
       await editor().click({ position: { x: 240, y: 13 } });
@@ -206,17 +130,16 @@ async function run(engine, launchOptions) {
     const start = await pointIn('abcdef', 1);
     const end = await pointIn('abcdef', 4);
     await page.mouse.click(start.x, start.y);
-    await drawer(true);
-    // The native selection event and the newly mounted drawer's status can
-    // commit on separate frames, especially in WebKit.
+    // WebKit can report the native selection one frame before the status updates.
     await page.waitForFunction(() => {
-      const caret = document.querySelector('[data-testid="rton-caret"]');
+      const caret = document.querySelector('[data-testid="rton-live-position"]');
       return /第 1 行，第 2 列/.test(caret?.textContent.replace(/[\u2066-\u2069]/g, '') ?? '');
     });
-    await drawer(false);
-    await page.mouse.move(start.x, start.y);
+    // Drag back from a different glyph so the initial caret click cannot
+    // turn into a word-selecting double click on the same glyph.
+    await page.mouse.move(end.x, end.y);
     await page.mouse.down();
-    await page.mouse.move(end.x, end.y, { steps: 8 });
+    await page.mouse.move(start.x, start.y, { steps: 8 });
     await page.mouse.up();
     await page.keyboard.insertText('X');
     assert.equal((await save('typing.yaml')).toString(), 'aXef', 'drag selects exact columns');
@@ -323,10 +246,9 @@ async function run(engine, launchOptions) {
     // produced file as binary and switch back to its structured representation.
     const marker = 'raw-payload-xyz-xyz';
     const value = { name: '向日葵', levels: [1, 2, 3], marker };
-    await pick('roundtrip.json', JSON.stringify(value, null, 2), true);
-    await drawer(true);
-    const binary = await download(action('rton-export-binary'), 'roundtrip.rton');
-    await drawer(false);
+    await pick('roundtrip.json', JSON.stringify(value, null, 2));
+    await id('rton-export-menu').click();
+    const binary = await download(page.getByTestId('rton-download-binary'), 'roundtrip.rton');
     assert.equal(binary.subarray(0, 4).toString(), 'RTON');
     await pick('roundtrip.rton', binary);
     const hex = id('rton-hex');
@@ -338,6 +260,13 @@ async function run(engine, launchOptions) {
     const selected = byte(address);
     const inspect = id('rton-hex-inspector');
     const place = await hex.elementHandle();
+    const chooseSetting = async option => {
+      await page.getByTestId('lawnforge-settings-open').click();
+      const settings = page.getByTestId('lawnforge-settings');
+      await settings.getByTestId(`lawnforge-${option}`).click();
+      await settings.getByTestId('lawnforge-settings-close').click();
+      await settings.waitFor({ state: 'hidden' });
+    };
 
     // Exercise the Hex context commands independently of text editing: they
     // target a clicked byte or the entire existing range, in the clicked pane.
@@ -351,6 +280,7 @@ async function run(engine, launchOptions) {
       const setClipboard = value => page.evaluate(text => navigator.clipboard.writeText(text), value);
       const clipboardIs = value => page.waitForFunction(async value => await navigator.clipboard.readText() === value, value);
       const rightClick = async (offset, pane) => {
+        await hexPaste.waitFor({ state: 'hidden' });
         await byte(offset, pane).click({ button: 'right' });
         await hexPaste.waitFor();
       };
@@ -380,8 +310,6 @@ async function run(engine, launchOptions) {
         const glyph = node.querySelector('.nsh-run');
         return {
           background: getComputedStyle(node).backgroundColor,
-          // The NSH Web renderer paints borders on a hit-transparent overlay.
-          edge: getComputedStyle(node.querySelector(':scope > .nsh-border') || node).borderTopColor,
           ink: getComputedStyle(glyph || node).color,
           composite,
         };
@@ -397,16 +325,14 @@ async function run(engine, launchOptions) {
           const [prev, caret, next] = await Promise.all([0, 1, 2].map(i => paint(address + i, pane)));
           assert.equal(prev.background, next.background, `${theme}: ${pane} stays selected on both sides`);
           assert.notEqual(caret.background, prev.background, `${theme}: ${pane} highlights the interior caret`);
-          if (pane === 'hex') assert.notEqual(caret.edge, prev.edge, `${theme}: Hex caret has its own border`);
+          assert.notEqual(caret.ink, prev.ink, `${theme}: ${pane} caret has distinct on-accent text`);
           for (const { ink, composite } of [prev, caret]) {
             const ratios = [luminance(ink.match(/[\d.]+/g).slice(0, 3).map(Number)), luminance(composite)].sort((a, b) => a - b);
-            // The legacy light-theme ASCII caret uses #007e72 on a 34%
-            // accent blend; read the actual glyph, not the border overlay.
-            const minimum = theme === 'light' ? 3.8 : 4.5;
             const contrast = (ratios[1] + 0.05) / (ratios[0] + 0.05);
-            assert.ok(contrast >= minimum, `${theme}: ${pane} selection contrast ${contrast.toFixed(2)} (${ink} on ${composite})`);
+            assert.ok(contrast >= 4.5, `${theme}: ${pane} selection contrast ${contrast.toFixed(2)} (${ink} on ${composite})`);
           }
           paints[pane] = caret;
+          paints[pane + "Selection"] = prev;
         }
         if (hover) {
           for (const pane of ['hex', 'ascii']) {
@@ -418,10 +344,7 @@ async function run(engine, launchOptions) {
         return paints;
       };
       const appearance = async (name, theme) => {
-        await page.getByTestId('lawnforge-settings-open').click();
-        const settings = page.getByTestId('lawnforge-settings');
-        await settings.getByTestId(`lawnforge-appearance-${name}`).click();
-        await settings.getByTestId('lawnforge-settings-close').click();
+        await chooseSetting(`appearance-${name}`);
         if (name === 'system') {
           // NSH emits the scheme classes only for an explicit override. In
           // system mode they disappear and the app follows prefers-color-scheme.
@@ -474,8 +397,8 @@ async function run(engine, launchOptions) {
       if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-hex-caret-dark.png`) });
       await appearance('light', 'light');
       const lightCaret = await proveCaretPaint('light', true);
-      assert.notEqual(lightCaret.hex.background, darkCaret.hex.background, 'Hex caret follows the selected theme');
-      assert.notEqual(lightCaret.ascii.background, darkCaret.ascii.background, 'ASCII caret follows the selected theme');
+      assert.notEqual(lightCaret.hexSelection.background, darkCaret.hexSelection.background, 'Hex selection follows the selected theme');
+      assert.notEqual(lightCaret.asciiSelection.background, darkCaret.asciiSelection.background, 'ASCII selection follows the selected theme');
       if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-hex-caret-light.png`) });
       await appearance('system', 'dark');
       assert.deepEqual(await proveCaretPaint('system-dark', false), darkCaret, 'following a dark system restores the caret colors');
@@ -544,11 +467,14 @@ async function run(engine, launchOptions) {
     edited[address] = 0x52;
     assert.deepEqual(await save('roundtrip.rton'), edited, 'hex edit saves exactly one changed byte');
 
-    await byte(address + 1, 'ascii').click();
-    await page.keyboard.type('A');
-    await byte(address + 1).getByText('41', { exact: true }).waitFor();
-    await shortcut('z');
-    await byte(address + 1).getByText('61', { exact: true }).waitFor();
+    for (const [key, value] of [['A', '41'], ['Slash', '2F'], ['Shift+Slash', '3F']]) {
+      await byte(address + 1, 'ascii').click();
+      await page.keyboard.press(key);
+      await byte(address + 1).getByText(value, { exact: true }).waitFor();
+      assert.equal(await page.getByTestId('lawnforge-shortcuts').count(), 0, 'ASCII input takes priority over keyboard help');
+      await shortcut('z');
+      await byte(address + 1).getByText('61', { exact: true }).waitFor();
+    }
 
     await id('rton-hex-mode').click();
     await selected.click();
@@ -584,12 +510,35 @@ async function run(engine, launchOptions) {
       (document.querySelector('[data-testid="rton-hex-status"]')?.textContent || '').replace(/[\u2066-\u2069]/g, '')));
     const firstHit = edited.indexOf('xyz', address);
     assert.ok(firstHit >= 0, 'the fixture contains a visible first ASCII hit');
-    await page.waitForFunction(selector => {
-      const cell = document.querySelector(selector);
-      if (!cell) return false;
-      const [r, g, b, alpha] = getComputedStyle(cell).backgroundColor.match(/[\d.]+/g)?.map(Number) ?? [];
-      return r === 217 && g === 164 && b === 65 && Math.abs(alpha - 0.42) < 0.01;
-    }, hexByteSelector(firstHit));
+    const secondHit = edited.indexOf('xyz', firstHit + 3);
+    assert.ok(secondHit > firstHit, 'the fixture contains another ASCII hit');
+    const fillOf = element => element.evaluate(node => getComputedStyle(node).backgroundColor);
+    const hitColors = async () => {
+      // The action button animates between accents while the grid updates immediately.
+      await page.waitForFunction(selector => {
+        const cell = document.querySelector(selector);
+        const action = document.querySelector('[data-testid="rton-hex-find-replace"]');
+        return cell && action && getComputedStyle(cell).backgroundColor === getComputedStyle(action).backgroundColor;
+      }, hexByteSelector(firstHit));
+      const accent = await fillOf(id('rton-hex-find-replace'));
+      const other = await fillOf(byte(secondHit, 'hex'));
+      assert.notEqual(other, accent, 'other matches have lower emphasis');
+      assert.notEqual(other, await fillOf(byte(firstHit + 3, 'hex')), 'other matches remain visible');
+      for (const pane of ['hex', 'ascii']) {
+        for (let i = 0; i < 3; ++i) {
+          assert.equal(await fillOf(byte(firstHit + i, pane)), accent, `${pane}: byte ${i} uses the active theme`);
+          assert.equal(await fillOf(byte(secondHit + i, pane)), other, `${pane}: other hit covers byte ${i}`);
+        }
+      }
+      return { accent, other };
+    };
+    const mint = await hitColors();
+    await chooseSetting('accent-iris');
+    const iris = await hitColors();
+    assert.notEqual(iris.accent, mint.accent, 'changing the accent repaints the current hit');
+    assert.notEqual(iris.other, mint.other, 'changing the accent also repaints other hits');
+    await chooseSetting('accent-mint');
+    assert.deepEqual(await hitColors(), mint, 'restoring the accent preserves the active match');
     await id('rton-hex-find-replacement').getByRole('textbox').fill('XYZ');
     await id('rton-hex-find-replace-all').click();
     const replaced = Buffer.from(edited);
@@ -603,15 +552,9 @@ async function run(engine, launchOptions) {
     await shortcut('z');
     assert.deepEqual(await save('roundtrip.rton'), edited, 'binary Replace All is one history entry');
 
-    await withRtonDrawer(page, async mode => {
-      await mode.focus();
-      await page.keyboard.press('ArrowDown');
-      await option('JSON').waitFor();
-      await page.keyboard.press('ArrowDown');
-      await page.keyboard.press('Enter');
-      await option('JSON').waitFor({ state: 'hidden' });
-      await mode.getByText('JSON', { exact: true }).waitFor();
-    });
+    await id('rton-view-json').focus();
+    await page.keyboard.press('Enter');
+    await activeRtonMode(page, 'json');
     await editor().waitFor();
     assert.deepEqual(JSON.parse((await save('roundtrip.json')).toString()), {
       ...value, marker: 'Raw-payload-xyz-xyz',
@@ -626,15 +569,10 @@ async function run(engine, launchOptions) {
     // Opening files follows the chosen mode. Stay in YAML here so this test
     // exercises the full original text, including all comment lines.
     await page.setViewportSize({ width: 390, height: 844 });
-    await noModeOnRail();
-    await withRtonDrawer(page, async mode => {
-      await drawerGroupsAreArranged();
-      await selectRtonMode(page, 'yaml');
-      assert.equal(await id('tool-drawer-handle').getAttribute('aria-expanded'), 'true',
-        'selection in the narrow modal retains the open drawer');
-      await mode.getByText('YAML', { exact: true }).waitFor();
-    });
-    await noModeOnRail();
+    await oneFormatStrip();
+    await selectRtonMode(page, 'yaml');
+    await activeRtonMode(page, 'yaml');
+    await oneFormatStrip();
     await page.setViewportSize({ width: 1440, height: 960 });
 
     // Use distinct lines so a native selection or a replacement on the
@@ -666,26 +604,7 @@ async function run(engine, launchOptions) {
       const el = document.querySelector(`[data-testid="rton-${action}"]`);
       return el && (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') === disabled;
     }), [matchedActions, disabled]);
-    const assertFindLayout = async compact => {
-      const [card, code, bar, findBox, replaceBox, closeBox] = await Promise.all([
-        id('rton-workspace-card'), editor(), findBar, query, replacement, findPart('find-close'),
-      ].map(control => control.boundingBox()));
-      assert.ok([card, code, bar, findBox, replaceBox, closeBox].every(Boolean), 'text Find controls have visible bounds');
-      assert.ok(Math.abs(code.y + code.height - bar.y) <= 2, 'Find follows the native Editor instead of taking a top row');
-      const bottomGap = card.y + card.height - (bar.y + bar.height);
-      assert.ok(bottomGap >= -1 && bottomGap <= 8, 'Find sits inside the bottom of the editor card');
-      const centerY = box => box.y + box.height / 2;
-      if (compact) {
-        assert.ok(centerY(replaceBox) - centerY(findBox) >= 20, 'narrow Find wraps Replace onto a later row');
-        assert.ok(centerY(closeBox) >= centerY(replaceBox) - 1, 'the narrow close action stays at the end of the form');
-      } else {
-        assert.ok(Math.abs(centerY(findBox) - centerY(replaceBox)) <= 2, 'desktop Find and Replace share one row');
-      }
-      for (const control of [findBox, replaceBox, closeBox]) {
-        assert.ok(control.x >= bar.x && control.x + control.width <= bar.x + bar.width + 1,
-          'responsive Find fields and close action stay inside the bar');
-      }
-    };
+    const assertFindLayout = layout => checkFindLayout(page, app, findBar, layout, engine.name(), 'text');
     const openTextFind = async () => {
       // Start before the first match, in the real editor input.
       await editor().click({ position: { x: 90, y: 11 } });
@@ -712,7 +631,7 @@ async function run(engine, launchOptions) {
       }
     };
     await openTextFind();
-    await assertFindLayout(false);
+    await assertFindLayout('desktop');
     await expectStatus('输入搜索内容');
     await actionsDisabled(true);
     await query.fill('ABSENT_TEST_TOKEN');
@@ -722,6 +641,23 @@ async function run(engine, launchOptions) {
     await expectStatus(/^1\s*\/\s*3$/);
     await assertCurrentMatchPaint();
     await actionsDisabled(false);
+    // Reopen the desktop rail, then jump directly to phone width. An input
+    // squeezed to zero for even one frame loses focus in the Web host.
+    const focusedQuery = await query.elementHandle();
+    for (const [width, height, layout] of [[860, 760, 'tablet'], [1440, 960, 'desktop'],
+      [320, 640, 'small'], [1440, 960, 'desktop'], [568, 320, 'landscape'], [1440, 960, 'desktop']]) {
+      await page.setViewportSize({ width, height });
+      await assertFindLayout(layout);
+      if (layout === 'landscape') {
+        assert.ok((await editor().boundingBox()).height >= 42, 'landscape leaves at least two lines of code');
+        await id('rton-editor-toolbar').waitFor({ state: 'hidden' });
+      }
+      assert.ok(await focusedQuery.evaluate(el => el.isConnected && el === document.activeElement),
+        `${layout}: resizing keeps the same text search input focused`);
+      assert.equal(await query.inputValue(), 'Needle');
+    }
+    await focusedQuery.dispose();
+    await findPart('find-case').and(findBar.getByRole('checkbox', { name: '区分大小写' })).waitFor();
     await findPart('find-case').click();
     await matchTotal(2);
     await findPart('find-case').click();
@@ -743,7 +679,7 @@ async function run(engine, launchOptions) {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await openTextFind();
-    await assertFindLayout(true);
+    await assertFindLayout('narrow');
     await findPart('find-close').click();
     await findBar.waitFor({ state: 'hidden' });
     await focusIn(editor());
@@ -755,11 +691,9 @@ async function run(engine, launchOptions) {
     await pick('long.yaml', long);
     await editor().waitFor();
     assert.ok(await editor().locator('*').count() < 1500, 'NSH virtualizes offscreen text');
-    await toggle('rton-wrap');
+    await id('rton-toggle-wrap').click();
     await page.setViewportSize({ width: 390, height: 844 });
-    await drawer(true);
-    await action('rton-find').click();
-    await panel.waitFor({ state: 'hidden' });
+    await id('rton-toggle-find').click();
     const find = id('rton-find-bar').getByRole('textbox', { name: '查找', exact: true });
     await find.fill('TARGETTAIL987654');
     await button('下一个').click();

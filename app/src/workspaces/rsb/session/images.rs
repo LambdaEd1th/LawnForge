@@ -12,7 +12,7 @@ use rsb_tool::{
 
 use super::super::preview_geometry::Viewport;
 use super::{
-    ArchiveSnapshot, PreviewSource, RsbImagePreview, RsbPreview, RsbTab, archive_log,
+    ArchiveSnapshot, PreviewKind, PreviewSource, RsbImagePreview, RsbPreview, RsbTab, archive_log,
     save_small_file,
 };
 use crate::file_io::Tone;
@@ -93,6 +93,7 @@ impl RsbTab {
 
     fn show_preview(
         self,
+        kind: PreviewKind,
         name: String,
         thumbnail: Option<RsbImagePreview>,
         load: impl Future<Output = Result<RsbImagePreview, String>> + 'static,
@@ -106,6 +107,7 @@ impl RsbTab {
                     .map_or([1.0; 2], |image| image.rendered.map(|axis| axis as f32)),
             ));
             self.preview.set(Some(RsbPreview::Loading {
+                kind,
                 name: name.clone(),
                 thumbnail,
             }));
@@ -122,7 +124,11 @@ impl RsbTab {
                                 });
                                 RsbPreview::Ready(image)
                             }
-                            Err(message) => RsbPreview::Failed { name, message },
+                            Err(message) => RsbPreview::Failed {
+                                kind,
+                                name,
+                                message,
+                            },
                         }));
                     });
                 }
@@ -150,7 +156,7 @@ impl RsbTab {
         let archive = self
             .data
             .with_untracked(ArchiveSnapshot::presentation_archive);
-        self.show_preview(name, thumbnail, async move {
+        self.show_preview(PreviewKind::Texture, name, thumbnail, async move {
             let prepared =
                 preview::prepare_preview(&archive, packet, index, PreviewQuality::Detail)?;
             let image = preview::decode_for_tab(prepared).await?;
@@ -208,7 +214,12 @@ impl RsbTab {
             #[cfg(target_arch = "wasm32")]
             let result = {
                 let result = match copy {
-                    Ok(copy) => copy.await.map(|_| ()).map_err(|error| format!("{error:?}")),
+                    Ok(copy) => copy.await.map(|_| ()).map_err(|error| {
+                        js_sys::Reflect::get(&error, &"message".into())
+                            .ok()
+                            .and_then(|message| message.as_string())
+                            .unwrap_or_else(|| crate::browser_files::js_error(error))
+                    }),
                     Err(error) => Err(error),
                 };
                 drop(asset);
@@ -220,11 +231,14 @@ impl RsbTab {
                     match result {
                         Ok(()) => {
                             archive_log(Tone::Normal, "Copied preview image");
-                            self.status("已复制预览图像", false);
+                            self.status(nsh_core::t!("rsb-preview-copied"), false);
                         }
                         Err(error) => {
                             archive_log(Tone::Error, "Could not copy preview image");
-                            self.status(format!("复制图像失败：{error}"), true);
+                            self.status(
+                                nsh_core::t!("rsb-preview-copy-error", error = error),
+                                true,
+                            );
                         }
                     }
                 });
@@ -286,7 +300,7 @@ impl RsbTab {
         }
         let snapshot = self.data.get_untracked();
         let name = resource_actions::output_path(&row);
-        self.show_preview(name.clone(), None, async move {
+        self.show_preview(PreviewKind::Resource, name.clone(), None, async move {
             let pixels = snapshot.reader().png_with_size(&row).await?;
             RsbImagePreview::resource(name, pixels)
         });

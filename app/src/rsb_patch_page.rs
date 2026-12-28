@@ -18,24 +18,38 @@ use crate::{
     rsb_patch_workspace::{
         ARCHIVE_ACCEPT, Input, PATCH_ACCEPT, RECORD_PAGE, Tab, Workflow, Workspace,
     },
-    ui::workspace::{self as ui, DOWNLOAD, FOLDER},
+    ui::panels,
+    ui::workspace::{self as ui, FOLDER},
     ui::{
-        Palette, button, card, dialog::toolbar_shade, form::input_field, icon, icon_with_stroke,
-        label, mix,
+        Palette, button, dialog,
+        expressive::{self, Edge},
+        form::input_field,
+        icon, label, mix, studio,
     },
 };
 
-const DIFFERENCE: &str = "M4 6h16m-16 6h11m-11 6h16m-2-8v4";
-const APPLY: &str = "M3 12h15m-5-5 5 5-5 5m8-13v16";
 const CHECK: &str = "m5 12 4 4L19 6";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
 const PACKAGE: &str = "M4 7l8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10";
+// Leave room for three lines of feedback without shifting the record viewport.
+const STATUS_SPACE: f32 = 48.0;
+const SHORT_HEIGHT: f32 = 560.0;
 const SEARCH: &str = "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 4 6 6";
 
-pub fn page(state: Workspace, palette: Palette, width: f32, viewport_width: f32) -> View {
+pub fn page(
+    state: Workspace,
+    palette: Palette,
+    width: f32,
+    viewport_width: f32,
+    height: Memo<f32>,
+) -> View {
+    let short = computed(move || height.get() < SHORT_HEIGHT);
     let keyboard_owner = stored(None::<ElementRef>);
-    let drawer_margin = ui::drawer_margin(viewport_width);
-    let page = ui::document_frame(width, viewport_width, state.drawer)
+    let page = ui::document_frame(viewport_width)
+        .style_when(
+            move || state.active.get().is_none(),
+            crate::ui::launch::frame,
+        )
         .capture_keys(KeyCapture::keys(
             ["ctrl+o", "cmd+o", "ctrl+s", "cmd+s"]
                 .into_iter()
@@ -64,23 +78,30 @@ pub fn page(state: Workspace, palette: Palette, width: f32, viewport_width: f32)
         .child(
             ui::document_card(palette, state.io, || "松开以打开 RSBP 补丁")
                 .test_id("rsb-patch-board")
-                .child(dynamic(move || match state.active.get() {
-                    Some(tab) => document(tab, palette, width, viewport_width, keyboard_owner),
-                    None => empty(state, palette, viewport_width),
+                .bg(rgb(palette.background))
+                .rounded(px(0.0))
+                .border(px(0.0))
+                .child(dynamic(move || {
+                    match state.active.get() {
+                        Some(tab) => document(
+                            tab,
+                            palette,
+                            width,
+                            viewport_width,
+                            short,
+                            keyboard_owner,
+                            state.show_details,
+                        ),
+                        None => empty(state, palette),
+                    }
+                    .style_when(
+                        move || {
+                            state.active.get().is_some() || state.io.status.with(Option::is_some)
+                        },
+                        |s| s.mb(px(STATUS_SPACE)),
+                    )
                 }))
                 .child(workspace_status(state, palette)),
-        )
-        .child(
-            view()
-                .absolute()
-                .inset_0()
-                .left(px(drawer_margin))
-                .pointer_events(PointerEvents::None)
-                .child(
-                    state
-                        .drawer
-                        .overlay(palette, width, move || drawer_actions(state, palette)),
-                ),
         )
         .child(dynamic(move || {
             state
@@ -99,46 +120,41 @@ fn workspace_status(state: Workspace, palette: Palette) -> impl IntoElement {
         if state.draft.workflow.get().is_some() {
             return None;
         }
-        let status = state.io.status.get();
-        let idle = status.is_none() && state.active.get().is_none();
-        status
-            .or_else(|| {
-                idle.then(|| {
-                    (
-                        "打开 RSBP，或创建、应用一个 RSB 差分补丁。".into(),
-                        Tone::Normal,
-                    )
-                })
-            })
-            .map(|(message, tone)| {
-                let (ink, role) = match tone {
-                    Tone::Normal if !idle && !state.io.busy.get() => {
-                        (palette.accent_text, AccessibilityRole::Summary)
-                    }
-                    Tone::Normal => (palette.muted, AccessibilityRole::Summary),
-                    Tone::Warning => (palette.warning, AccessibilityRole::Summary),
-                    Tone::Error => (palette.error, AccessibilityRole::Alert),
-                };
-                // The legacy notice occupies the edge of the workspace, not a
-                // row. Its containing board now has the same inset on phones.
-                view()
-                    .test_id("rsb-patch-status")
-                    .absolute()
-                    .left(px(14.0))
-                    .right(px(14.0))
-                    .bottom(px(14.0))
-                    .min_h(px(30.0))
-                    .justify_center()
-                    .z_index(5)
-                    .pointer_events(PointerEvents::None)
-                    .child(
-                        label(message, 11.0, 400, ink)
-                            .line_height(px(14.0))
-                            .number_of_lines(3)
-                            .role(role)
-                            .pointer_events(PointerEvents::None),
-                    )
-            })
+        state.io.status.get().map(|(message, tone)| {
+            let (ink, role) = match tone {
+                Tone::Normal if !state.io.busy.get() => {
+                    (palette.accent_text, AccessibilityRole::Summary)
+                }
+                Tone::Normal => (palette.muted, AccessibilityRole::Summary),
+                Tone::Warning => (palette.warning, AccessibilityRole::Summary),
+                Tone::Error => (palette.error, AccessibilityRole::Alert),
+            };
+            view()
+                .test_id("rsb-patch-status")
+                .absolute()
+                .left(px(10.0))
+                .right(px(10.0))
+                .bottom(px(5.0))
+                .min_h(px(36.0))
+                .px(px(12.0))
+                .rounded(px(14.0))
+                .bg(rgb(crate::ui::mix(palette.tool_surface(), ink, 7)))
+                .justify_center()
+                .z_index(5)
+                .pointer_events(PointerEvents::None)
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(ui::notice_mark(ink, tone, state.io.busy.get()))
+                .child(
+                    label(message, 12.0, 520, ink)
+                        .flex_1()
+                        .line_height(px(14.0))
+                        .number_of_lines(3)
+                        .role(role)
+                        .pointer_events(PointerEvents::None),
+                )
+        })
     })
 }
 
@@ -154,8 +170,10 @@ fn remember_focus(owner: Stored<Option<ElementRef>>) -> ElementRef {
 }
 
 fn tabs(state: Workspace, palette: Palette, width: f32, owner: Stored<Option<ElementRef>>) -> View {
-    ui::tab_row(palette, |row| {
-        row.child(each(
+    use crate::ui::commands as bar;
+    ui::tab_row(
+        palette,
+        each(
             state.tabs,
             |tab| tab.id,
             move |tab, _| {
@@ -167,164 +185,83 @@ fn tabs(state: Workspace, palette: Palette, width: f32, owner: Stored<Option<Ele
                         tab.summary().name.clone(),
                         state.active.get() == Some(tab),
                         None,
-                        move || {
-                            state.active.set(Some(tab));
-                            if !state.io.busy.get_untracked() {
-                                state.io.status.set(None);
-                            }
-                        },
+                        move || state.activate(tab),
                         move || state.close(tab),
                     )
                 })
             },
-        ))
-        .child(
-            ui::add_tab(palette, move || state.choose())
-                .element_ref(&remember_focus(owner))
-                .test_id("rsb-patch-open-tab")
-                .disabled(move || state.io.busy.get()),
-        )
-    })
-}
-
-fn drawer_actions(state: Workspace, palette: Palette) -> View {
-    view()
-        .gap(px(8.0))
-        .child(
-            ui::action(palette, "打开 RSBP", Some(FOLDER), false, move || {
-                state.choose()
-            })
+        ),
+        ui::add_tab(palette, move || state.choose())
+            .element_ref(&remember_focus(owner))
+            .test_id("rsb-patch-open-tab")
             .disabled(move || state.io.busy.get()),
-        )
-        .child(
-            ui::action(
+    )
+    .child(bar::group(state.active, move |tab, row| {
+        row.child(
+            bar::command(
                 palette,
-                "创建补丁",
-                Some(DIFFERENCE),
-                false,
-                move || state.workflow(Workflow::Create, None),
+                "patch-quick-apply",
+                nsh_core::t!("desk-apply"),
+                bar::RUN,
+                bar::Action::First,
+                move || state.workflow(Workflow::Apply, Some(tab)),
             )
             .disabled(move || state.io.busy.get()),
         )
         .child(
-            ui::action(palette, "应用补丁", Some(APPLY), false, move || {
-                state.workflow(Workflow::Apply, state.active.get_untracked())
-            })
+            bar::command(
+                palette,
+                "patch-quick-export",
+                nsh_core::t!("desk-export"),
+                bar::DOWNLOAD,
+                bar::Action::Primary,
+                move || state.export(tab),
+            )
             .disabled(move || state.io.busy.get()),
         )
-        .child(
-            ui::action(palette, "导出补丁", Some(DOWNLOAD), true, move || {
-                if let Some(tab) = state.active.get_untracked() {
-                    state.export(tab);
-                }
-            })
-            .disabled(move || state.io.busy.get() || state.active.get().is_none()),
-        )
-        .child(dynamic(move || {
-            let count = state
-                .active
-                .get()
-                .map_or(0, |tab| tab.summary().packet_count);
-            label(format!("RSBP · {count} RSG"), 10.0, 650, palette.muted)
-        }))
+    }))
 }
 
-fn empty(state: Workspace, palette: Palette, viewport_width: f32) -> View {
-    let size = (viewport_width * 0.03).clamp(20.0, 30.0);
-    let stacked = viewport_width <= 520.0;
-    let action = |name, glyph, workflow: Option<Workflow>| {
-        let primary = workflow.is_none();
-        let ink = if primary { 0x062b3a } else { palette.ink };
-        ui::landing_action(
+fn empty(state: Workspace, palette: Palette) -> View {
+    use crate::ui::launch::{self, AppRoute};
+    let action = |name: &'static str, glyph: &'static str, workflow: Option<Workflow>| {
+        launch::action(
+            palette,
             name,
             Some(glyph),
-            ink,
-            (11.0, 750),
+            workflow.is_none(),
             move || match workflow {
                 Some(workflow) => state.workflow(workflow, None),
                 None => state.choose(),
             },
         )
-        .px(px(16.0))
-        .gap(px(8.0))
-        .rounded(px(12.0))
-        .border_color(if primary {
-            rgb(palette.accent).alpha(0.70)
-        } else {
-            rgb(palette.border)
-        })
-        .bg(if primary {
-            rgb(palette.accent_text)
-        } else {
-            rgb(palette.strong_surface()).alpha(0.78)
-        })
-        .hover(move |s| {
-            s.bg(rgb(palette.accent_soft)).border_color(rgb(mix(
-                palette.border,
-                palette.accent,
-                48,
-            )))
-        })
-        .when(stacked, |v| v.w_full())
         .disabled(move || state.io.busy.get())
     };
-    ui::centered_landing(view().p(px(34.0))
-        .child(view()
-            .test_id("rsb-patch-hero-mark")
-            .flex_row().gap(px(14.0)).items_center().mb(px(24.0))
-            .accessibility_elements_hidden(true)
-            .child(format_tile(palette, "RSB", false))
-            .child(card(palette, 15.0).size(px(44.0)).items_center().justify_center()
-                .border_color(rgb(mix(palette.border, palette.accent, 38)))
-                .bg(rgb(palette.accent_soft))
-                .child(icon("M8 4v16M16 4v16M4 8h8M12 16h8", palette.accent_text, 17.0)))
-            .child(format_tile(palette, "RSBP", true)))
-        .child(label("RESOURCE STREAM BUNDLE PATCH", 9.0, 800, palette.accent_text)
-            .line_height(px(11.0)).letter_spacing(px(1.26)).text_center())
-        .child(label("创建、检查或应用 RSB 补丁", size, 600, palette.ink)
-            .test_id("rsb-patch-hero-title")
-            .mt(px(9.0)).mb(px(10.0)).line_height(px(size * 1.4)).letter_spacing(px(-0.035 * size)).text_center())
-        .child(label("补丁使用规范化 RSBP 容器与 VCDIFF，可选择直接处理已压缩 RSG，或使用 raw packet 模式。", 12.0, 400, palette.muted)
-            .max_w(px(620.0)).line_height(px(21.0)).text_center())
-        .child(view()
-            .test_id("rsb-patch-hero-actions")
-            .when(stacked, |v| v.w_full().max_w(px(280.0)))
-            .when(!stacked, |v| v.flex_row().flex_wrap().justify_center())
-            .gap(px(8.0)).mt(px(24.0))
-            .child(action("打开补丁", ui::OPEN_FOLDER, None))
-            .child(action("创建补丁", "M4 5h7l2 2h7v12H4zM12 10v6M9 13h6", Some(Workflow::Create)))
-            .child(action("应用补丁", "M4 5h7l2 2h7v12H4zM8 13h8M13 10l3 3-3 3", Some(Workflow::Apply)))))
-}
-
-fn format_tile(palette: Palette, format: &'static str, accent: bool) -> View {
-    card(palette, 19.0)
-        .h(px(58.0))
-        .min_w(px(58.0))
-        .px(px(14.0))
-        .items_center()
-        .justify_center()
-        .bg(if accent {
-            rgb(palette.accent_soft)
-        } else {
-            rgb(palette.strong_surface()).alpha(0.82)
-        })
-        .when(accent, |v| {
-            v.border_color(rgb(mix(palette.border, palette.accent, 38)))
-        })
-        .child(
-            label(
-                format,
-                12.0,
-                800,
-                if accent {
-                    palette.accent_text
-                } else {
-                    palette.muted
-                },
+    let caption = "对比两个 RSB 生成补丁，或打开已有的 RSBP，检查内容后应用到原归档。";
+    let actions = launch::actions()
+        .test_id("rsb-patch-hero-actions")
+        .child(action("打开补丁", ui::OPEN_FOLDER, None))
+        .child(action(
+            "创建补丁",
+            "M4 5h7l2 2h7v12H4zM12 10v6M9 13h6",
+            Some(Workflow::Create),
+        ))
+        .child(action(
+            "应用补丁",
+            "M4 5h7l2 2h7v12H4zM8 13h8M13 10l3 3-3 3",
+            Some(Workflow::Apply),
+        ));
+    launch::landing(
+        palette,
+        AppRoute::RsbPatch,
+        "rsb-patch-hero-mark",
+        view()
+            .child(
+                launch::title(palette, "创建、检查或应用 RSB 补丁").test_id("rsb-patch-hero-title"),
             )
-            .font_family("ui-monospace, SFMono-Regular, Menlo, monospace")
-            .line_height(px(12.0)),
-        )
+            .child(launch::description(palette, caption))
+            .child(actions),
+    )
 }
 
 fn document(
@@ -332,155 +269,195 @@ fn document(
     palette: Palette,
     width: f32,
     viewport_width: f32,
+    short: Memo<bool>,
     owner: Stored<Option<ElementRef>>,
+    show_details: Signal<bool>,
 ) -> View {
-    let phone = viewport_width <= 720.0;
     let summary = tab.summary();
-    let items = [
-        (
-            "补丁大小",
-            ui::units(summary.container_size),
-            format!("VCDIFF {}", ui::units(summary.total_delta_size)),
-            "M4 5h16v4H4zM5 9h14v11H5zM10 13h4",
-        ),
-        (
-            "目标归档",
-            ui::units(summary.target_archive_size),
-            "重建后的有效大小".to_string(),
-            "M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5M12 11a1 1 0 1 0 1 1",
-        ),
-        (
-            "RSG 记录",
-            summary.packet_count.to_string(),
-            format!("{} 个发生变化", summary.changed_packet_count),
-            "M4 7l8-4 8 4-8 4zM4 12l8 4 8-4M4 17l8 4 8-4",
-        ),
-        (
-            "信息区",
-            if summary.information_changed {
-                "已变化"
-            } else {
-                "未变化"
-            }
-            .to_string(),
-            ui::units(summary.information_delta_size),
-            "M12 8h.01M11 12h1v5h1M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z",
-        ),
-    ];
-    let compact_metrics = viewport_width <= 980.0;
-    let metric_row = |items: &[(&'static str, String, String, &'static str)]| {
-        view()
-            .flex_row()
-            .gap(px(8.0))
-            .children(items.iter().map(|(name, value, detail, glyph)| {
-                metric(
-                    palette,
-                    name,
-                    value.clone(),
-                    detail.clone(),
-                    glyph,
-                    viewport_width > 520.0,
-                )
-            }))
-    };
-    let body_width = signal(width - if viewport_width <= 1200.0 { 26.0 } else { 42.0 });
-    let detail_width = computed(move || {
-        if compact_metrics {
-            220.0
-        } else {
-            // The legacy split is minmax(0, 1fr) / minmax(230px, .3fr).
-            // Measure the full track so opening the docked drawer also
-            // updates the split, without feeding back from either column.
-            ((body_width.get() - 10.0) * (0.3 / 1.3)).max(230.0)
-        }
-    });
+    let narrow = viewport_width <= 720.0;
+    let available = width - if viewport_width <= 1200.0 { 4.0 } else { 20.0 };
+    let info = panels::Panel::new("panels/rsb-patch-details-width", 236.0, 520.0);
+    let right = panels::Layout::new(
+        move || available,
+        if width >= 1024.0 { 520.0 } else { 420.0 },
+        || None,
+        move || (!narrow && show_details.get()).then(|| info.request((width * 0.265).min(354.0))),
+    )
+    .right(info);
+    let header = summary.clone();
     view()
         .flex_1()
         .min_h(px(0.0))
-        .p(px(10.0))
-        .gap(px(10.0))
-        .child(
-            view()
-                .test_id("rsb-patch-metrics")
-                .flex_shrink_0()
-                .gap(px(8.0))
-                .child(metric_row(if compact_metrics {
-                    &items[..2]
-                } else {
-                    &items
-                }))
-                .child(compact_metrics.then(|| metric_row(&items[2..]))),
-        )
+        .gap(px(8.0))
+        .child(dynamic(move || {
+            if narrow {
+                compact_summary(tab, &header, palette, short.get())
+            } else {
+                studio::bar(palette)
+                    .test_id("rsb-patch-metrics")
+                    .child(
+                        studio::identity(
+                            palette,
+                            crate::navigation::AppRoute::RsbPatch,
+                            "rsb-patch-name",
+                            header.name.clone(),
+                            format!(
+                                "RSBP  ·  {} RSG  ·  VCDIFF {}",
+                                header.packet_count,
+                                ui::units(header.total_delta_size)
+                            ),
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        size_comparison(&header, palette).w(px((width * 0.4).clamp(248.0, 416.0))),
+                    )
+                    .child(panels::toggle(
+                        palette,
+                        "rsb-patch-toggle-details",
+                        nsh_core::t!("desk-details"),
+                        panels::DETAILS,
+                        show_details,
+                    ))
+            }
+        }))
         .child(
             view()
                 .flex_1()
                 .min_h(px(0.0))
                 .flex_row()
-                .gap(px(10.0))
-                .on_layout(move |bounds: &Bounds<Points>| {
-                    let measured = bounds.size.width.0;
-                    if measured > 0.0 && measured != body_width.get_untracked() {
-                        body_width.set(measured);
-                    }
-                })
-                .child(records(tab, summary.clone(), palette, width, owner))
-                .child((!phone).then(|| details(tab, summary, palette, detail_width))),
+                .child(records(tab, summary.clone(), palette, width, short, owner))
+                .child((!narrow).then(|| right.divider(palette, "rsb-patch-inspector-splitter")))
+                .child((!narrow).then(|| right.dock(details(tab, summary, palette).flex_1()))),
         )
 }
 
-fn metric(
-    palette: Palette,
-    name: &'static str,
-    value: String,
-    detail: String,
-    glyph: &'static str,
-    show_icon: bool,
-) -> View {
-    // The CJK labels and the ASCII byte counts have different line boxes.
-    // Let the tallest card in each flex row determine its natural height.
-    let value_height = if value.is_ascii() { 17.0 } else { 20.0 };
-    let detail_height = if detail.is_ascii() { 11.0 } else { 13.0 };
-    card(palette, 14.0)
-        .test_id("rsb-patch-summary-card")
-        .bg(rgb(palette.strong_surface()).alpha(0.68))
-        .py(px(if show_icon { 10.0 } else { 8.0 }))
-        .flex_1()
-        .min_w(px(0.0))
-        .px(px(if show_icon { 11.0 } else { 8.0 }))
+// A selected packet replaces the summary on a phone. Keep its height fixed so
+// the next press or arrow key addresses the same table row.
+fn compact_summary(tab: Tab, summary: &PatchSummary, p: Palette, short: bool) -> View {
+    let selected = tab.selected.get().and_then(|i| summary.records.get(i));
+    let (title, description) = match selected {
+        Some(record) => (
+            format!("{}  ·  {}", record.name, ui::units(record.delta_size)),
+            format!("MD5  {}", record.before_md5),
+        ),
+        None => (
+            format!(
+                "{}  →  {}  RSB",
+                ui::units(summary.container_size),
+                ui::units(summary.target_archive_size)
+            ),
+            format!(
+                "VCDIFF {}  ·  {} {}",
+                ui::units(summary.total_delta_size),
+                nsh_core::t!("studio-patch-header"),
+                ui::units(summary.information_delta_size)
+            ),
+        ),
+    };
+    studio::surface(p)
+        .test_id("rsb-patch-metrics")
+        .flex_shrink_0()
+        .h(px(if short { 52.0 } else { 68.0 }))
         .flex_row()
         .items_center()
-        .gap(px(10.0))
-        .child(show_icon.then(|| {
-            view()
-                .size(px(34.0))
-                .flex_shrink_0()
-                .rounded(px(11.0))
-                .bg(rgb(palette.accent_soft))
-                .items_center()
-                .justify_center()
-                .child(icon(glyph, palette.accent_text, 17.0))
-        }))
+        .gap(px(6.0))
+        .px(px(13.0))
         .child(
             view()
-                .min_w(px(0.0))
                 .flex_1()
-                .gap(px(2.0))
-                .child(
-                    label(name, 9.0, 400, palette.muted)
-                        .line_height(px(13.0))
-                        .number_of_lines(1),
-                )
-                .child(
-                    label(value, 14.0, 700, palette.ink)
-                        .line_height(px(value_height))
-                        .number_of_lines(1),
-                )
-                .child(
-                    label(detail, 9.0, 400, palette.muted)
-                        .line_height(px(detail_height))
-                        .number_of_lines(1),
-                ),
+                .min_w(px(0.0))
+                .gap(px(3.0))
+                .child(label(title, 14.0, 640, p.ink).truncate())
+                .child(label(description, 11.0, 520, p.muted).truncate()),
         )
+        .child(if selected.is_some() {
+            studio::icon_action(p, nsh_core::t!("pam.close_menu"), CLOSE, move || {
+                tab.selected.set(None)
+            })
+            .test_id("patch-clear-selection")
+        } else {
+            studio::badge(p, "RSBP")
+        })
+}
+
+fn size_comparison(summary: &PatchSummary, p: Palette) -> View {
+    let total = summary.container_size.max(summary.target_archive_size);
+    view().gap(px(5.0)).children(
+        [
+            (
+                nsh_core::t!("studio-patch-size"),
+                summary.container_size,
+                p.accent,
+            ),
+            (
+                nsh_core::t!("studio-patch-target"),
+                summary.target_archive_size,
+                p.muted,
+            ),
+        ]
+        .into_iter()
+        .map(|(title, size, color)| {
+            view()
+                .flex_row()
+                .gap(px(10.0))
+                .items_center()
+                .child(label(title, 12.0, 520, p.muted).w(px(86.0)).truncate())
+                .child(view().flex_1().child(studio::meter(p, size, total, color)))
+                .child(
+                    label(ui::units(size), 12.0, 610, p.ink)
+                        .w(px(78.0))
+                        .text_right(),
+                )
+        }),
+    )
+}
+
+fn packet_filters(tab: Tab, summary: &PatchSummary, p: Palette) -> View {
+    let changed = summary.changed_packet_count;
+    let total = summary.packet_count;
+    studio::rail(p).test_id("patch-filters").children(
+        [
+            (
+                "patch-filter-all",
+                nsh_core::t!("studio-patch-all"),
+                None,
+                total,
+            ),
+            (
+                "patch-filter-changed",
+                nsh_core::t!("studio-patch-changed"),
+                Some(true),
+                changed,
+            ),
+            (
+                "patch-filter-reused",
+                nsh_core::t!("studio-patch-reused"),
+                Some(false),
+                total.saturating_sub(changed),
+            ),
+        ]
+        .into_iter()
+        .map(|(id, title, choice, count)| {
+            studio::segment(
+                p,
+                format!("{title}  {count}"),
+                move || tab.changed.get() == choice,
+                move || {
+                    if tab.changed.get_untracked() != choice {
+                        batch(|| {
+                            tab.changed.set(choice);
+                            tab.selected.set(None);
+                            tab.limit.set(RECORD_PAGE);
+                        });
+                    }
+                },
+            )
+            .test_id(id)
+            .px(px(9.0))
+            .style_when(|| window().width.0 <= 1020.0, |s| s.flex_1())
+        }),
+    )
 }
 
 fn records(
@@ -488,18 +465,21 @@ fn records(
     summary: Arc<PatchSummary>,
     palette: Palette,
     width: f32,
+    short: Memo<bool>,
     owner: Stored<Option<ElementRef>>,
 ) -> View {
-    let show_size = width > 520.0;
+    let inline = move || width >= 1024.0;
     let total = summary.records.len();
     let all = summary.clone();
     let filtered = computed(move || {
         let query = tab.query.with(|v| v.trim().to_ascii_lowercase());
+        let changed = tab.changed.get();
         all.records
             .iter()
             .enumerate()
             .filter(|(_, record)| {
-                query.is_empty() || record.name.to_ascii_lowercase().contains(&query)
+                changed.is_none_or(|expected| expected == record.changed)
+                    && (query.is_empty() || record.name.to_ascii_lowercase().contains(&query))
             })
             .map(|(index, _)| index)
             .collect::<Vec<_>>()
@@ -508,46 +488,37 @@ fn records(
         let limit = tab.limit.get();
         filtered.with(|indices| indices[..limit.min(indices.len())].to_vec())
     });
-    card(palette, 15.0)
-        .bg(rgb(palette.surface))
+    studio::surface(palette)
         .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
         .overflow_hidden()
         .child(
             view()
                 .test_id("rsb-patch-record-header")
-                .when(show_size, |v| v.flex_row().items_center())
-                .border_b_1()
-                .border_color(rgb(palette.border))
-                .gap(px(12.0))
-                .px(px(12.0))
-                .py(px(10.0))
+                .style_when(inline, |v| v.flex_row().items_center())
+                .gap(px(6.0))
+                .px(px(10.0))
+                .py(move || px(if short.get() { 5.0 } else { 10.0 }))
                 .flex_shrink_0()
+                .child(packet_filters(tab, &summary, palette))
                 .child(
                     view()
-                        .min_w(px(110.0))
-                        .flex_shrink_0()
-                        .gap(px(2.0))
-                        .child(
-                            label("Packet records", 11.0, 700, palette.ink).line_height(px(13.0)),
-                        )
+                        .flex_row()
+                        .items_center()
+                        .style_when(inline, |s| s.flex_1())
+                        .min_w(px(0.0))
+                        .gap(px(10.0))
+                        .child(record_search(tab, palette, remember_focus(owner)))
                         .child(dynamic(move || {
                             label(
                                 format!("{} / {total}", filtered.with(Vec::len)),
-                                9.0,
-                                400,
+                                12.0,
+                                590,
                                 palette.muted,
                             )
-                            .line_height(px(11.0))
+                            .flex_shrink_0()
+                            .pr(px(4.0))
                         })),
-                )
-                .child(record_search(
-                    tab,
-                    palette,
-                    show_size,
-                    remember_focus(owner),
-                )),
+                ),
         )
         .child(record_table(tab, summary, displayed, palette, width, owner))
         .child(when(
@@ -564,32 +535,22 @@ fn records(
         ))
 }
 
-fn record_search(tab: Tab, palette: Palette, inline: bool, field: ElementRef) -> View {
-    let solid = if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    };
+fn record_search(tab: Tab, palette: Palette, field: ElementRef) -> View {
     let focus = if palette.dark {
         palette.accent
     } else {
         palette.accent_text
     };
-    card(palette, 11.0)
+    view()
         .test_id("rsb-patch-search-box")
-        .when(inline, |v| v.flex_1())
+        .flex_1()
         .min_w(px(0.0))
-        // The field itself is 40px in both layouts; only its surrounding
-        // icon shell grows in the stacked header.
-        .h(px(if inline { 32.0 } else { 42.0 }))
-        .flex_shrink_0()
+        .h(px(40.0))
         .flex_row()
         .items_center()
-        .px(px(10.0))
-        .gap(px(8.0))
-        .bg(rgb(solid).alpha(0.74))
-        // Like the legacy label, the icon and the field's padding focus
-        // the same editor without adding a second keyboard stop.
+        .pl(px(12.0))
+        .rounded(px(14.0))
+        .bg(rgb(palette.control))
         .focusable(false)
         .role(AccessibilityRole::Group)
         .on_press(move || field.focus())
@@ -605,9 +566,9 @@ fn record_search(tab: Tab, palette: Palette, inline: bool, field: ElementRef) ->
             .h(px(40.0))
             .px(px(10.0))
             .rounded(px(12.0))
-            .border_color(rgb(palette.faint))
-            .bg(rgb(palette.card))
-            .text_size(px(10.0))
+            .border(px(0.0))
+            .bg(rgba(0))
+            .text_size(px(13.0))
             .focus(move |style| {
                 style
                     .outline(px(2.0))
@@ -678,8 +639,7 @@ fn record_table(
     } else {
         0.0
     };
-    // The surrounding drawer and details pane can take width independently
-    // of the page breakpoint; size the leading column from the actual table.
+    // Size the leading column from the space left by the details pane.
     let measured_width = signal((width - 48.0).max(140.0));
     let rows = {
         let summary = summary.clone();
@@ -720,8 +680,8 @@ fn record_table(
                 .flex_1()
                 .min_h(px(0.0))
                 .min_w(px(0.0))
-                .header_height(px(31.0))
-                .row_height(px(37.0))
+                .header_height(px(33.0))
+                .row_height(px(43.0))
                 .row_header(false)
                 .resizable_columns(false)
                 .movable_columns(false)
@@ -763,10 +723,8 @@ fn record_table(
                 .styles(packet_table_styles(palette))
                 .render_header_cell(move |cell: &DataTableHeaderCell| {
                     let name = cell.key.as_str() == "rsg";
-                    label(cell.title.clone(), 8.0, 800, palette.faint)
+                    label(cell.title.clone(), 11.0, 650, palette.faint)
                         .label(cell.title.clone())
-                        .uppercase()
-                        .letter_spacing(px(0.64))
                         .pl(px(if name { 12.0 } else { 0.0 }))
                         .number_of_lines(1)
                 })
@@ -840,7 +798,11 @@ fn record_cell(
     palette: Palette,
     selected: bool,
 ) -> View {
-    let ink = if selected { palette.ink } else { palette.muted };
+    let ink = if selected {
+        palette.on_soft
+    } else {
+        palette.ink
+    };
     match key {
         "rsg" => view()
             .test_id(&format!("rsb-patch-record-{index}"))
@@ -851,7 +813,7 @@ fn record_cell(
             .pr(px(8.0))
             .child(icon(PACKAGE, palette.accent_text, 14.0).flex_shrink_0())
             .child(
-                label(record.name.clone(), 10.0, 400, ink)
+                label(record.name.clone(), 13.0, 520, ink)
                     .number_of_lines(1)
                     .min_w(px(0.0)),
             ),
@@ -860,7 +822,7 @@ fn record_cell(
             .items_start()
             .child(change_badge(palette, record_status(record), record.changed)),
         "delta" => view().pr(px(12.0)).child(
-            label(ui::units(record.delta_size), 10.0, 400, ink)
+            label(ui::units(record.delta_size), 12.0, 500, ink)
                 .font_family("ui-monospace, SFMono-Regular, Menlo, monospace")
                 .text_right(),
         ),
@@ -881,130 +843,169 @@ fn change_badge(palette: Palette, text: &'static str, changed: bool) -> View {
         .child(
             label(
                 text,
-                8.0,
-                750,
+                11.0,
+                650,
                 if changed {
                     palette.accent_text
                 } else {
                     palette.faint
                 },
             )
-            .line_height(px(10.0)),
+            .line_height(px(14.0)),
         )
 }
 
-fn details(tab: Tab, summary: Arc<PatchSummary>, palette: Palette, width: Memo<f32>) -> View {
-    let count = summary.records.len();
-    let has_selected = computed(move || tab.selected.get().is_some_and(|i| i < count));
-    let surface = if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    };
-    card(palette, 16.0)
-        .bg(rgb(surface).alpha(0.54))
-        .w(move || px(width.get()))
+fn details(tab: Tab, summary: Arc<PatchSummary>, p: Palette) -> View {
+    studio::surface(p)
         .flex_shrink_0()
         .overflow_hidden()
         .test_id("rsb-patch-details")
-        .child(
-            when(
-                move || has_selected.get(),
-                move || {
-                    let summary = summary.clone();
-                    scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
-                        tab.selected
-                            .get()
-                            .and_then(|i| summary.records.get(i))
-                            .map(|record| selected_detail(record, palette))
-                    }))
-                },
-            )
-            .otherwise(move || empty_detail(palette)),
-        )
-}
-
-fn selected_detail(record: &PatchRecordSummary, palette: Palette) -> View {
-    view()
-        .p(px(18.0))
-        .gap(px(8.0))
-        .child(ui::badge(palette, PACKAGE, 40.0).mb(px(8.0)))
-        .child(ui::kicker(palette, "RSG RECORD"))
-        .child(label(record.name.clone(), 13.0, 700, palette.ink).number_of_lines(2))
-        .child(view().items_start().mb(px(12.0)).child(change_badge(
-            palette,
-            if record.changed {
-                "包含 VCDIFF"
-            } else {
-                "复用原始包"
-            },
-            record.changed,
-        )))
-        .child(detail_fact(
-            palette,
-            "Delta size",
-            ui::units(record.delta_size),
-        ))
-        .child(detail_fact(
-            palette,
-            "Before MD5",
-            record.before_md5.clone(),
-        ))
-}
-
-fn empty_detail(palette: Palette) -> View {
-    const PACKET: &str = "M4 7l8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10";
-    view().flex_1().min_h(px(0.0)).p(px(18.0)).child(
-        // Center the entire prompt in the available board height rather
-        // than in the intrinsic content box of the selected-detail scroll.
-        view()
-            .test_id("rsb-patch-detail-empty")
-            .flex_1()
-            .min_h(px(0.0))
-            .items_center()
-            .justify_center()
-            .child(
-                view()
-                    .w_full()
-                    .items_center()
-                    .child(
-                        icon_with_stroke(PACKET, palette.accent_text, 28.0, 1.8)
-                            .test_id("rsb-patch-detail-empty-icon")
-                            .flex_shrink_0()
-                            .mb(px(12.0)),
-                    )
-                    .child(
-                        label("选择一个 RSG 记录", 11.0, 700, palette.ink)
-                            .test_id("rsb-patch-detail-empty-title")
-                            .line_height(px(16.0))
-                            .text_center(),
-                    )
-                    .child(
-                        label(
-                            "这里会显示该包是否包含差分、VCDIFF 大小与原始 MD5。",
-                            9.0,
-                            400,
-                            palette.muted,
+        .child(scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
+            let selected = tab.selected.get().and_then(|i| summary.records.get(i));
+            let mut body = view().p(px(16.0)).gap(px(16.0));
+            if let Some(record) = selected {
+                body = body.child(
+                    view()
+                        .gap(px(8.0))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(studio::heading(p, PACKAGE, "RSG"))
+                                .child(
+                                    studio::icon_action(
+                                        p,
+                                        nsh_core::t!("pam.close_menu"),
+                                        CLOSE,
+                                        move || tab.selected.set(None),
+                                    )
+                                    .test_id("patch-clear-selection"),
+                                ),
                         )
-                        .test_id("rsb-patch-detail-empty-description")
-                        .w_full()
-                        .max_w(px(210.0))
-                        .mt(px(8.0))
-                        .line_height(px(14.85))
-                        .text_center(),
+                        .child(label(record.name.clone(), 16.0, 620, p.ink).number_of_lines(3))
+                        .child(view().items_start().child(change_badge(
+                            p,
+                            if record.changed {
+                                "包含 VCDIFF"
+                            } else {
+                                "复用原始包"
+                            },
+                            record.changed,
+                        )))
+                        .child(studio::fact(p, "Delta size", ui::units(record.delta_size)))
+                        .child(
+                            view()
+                                .p(px(12.0))
+                                .gap(px(6.0))
+                                .rounded(px(14.0))
+                                .bg(rgb(p.control))
+                                .child(label("Before MD5", 12.0, 590, p.muted))
+                                .child(
+                                    label(record.before_md5.clone(), 12.0, 530, p.ink)
+                                        .number_of_lines(2),
+                                ),
+                        ),
+                );
+            }
+            body = body.child(
+                view()
+                    .test_id("patch-overview")
+                    .gap(px(5.0))
+                    .child(studio::heading(
+                        p,
+                        studio::STATS,
+                        nsh_core::t!("studio-patch-details"),
+                    ))
+                    .child(studio::fact(
+                        p,
+                        "VCDIFF",
+                        ui::units(summary.total_delta_size),
+                    ))
+                    .child(studio::fact(
+                        p,
+                        "RSG",
+                        ui::units(
+                            summary
+                                .total_delta_size
+                                .saturating_sub(summary.information_delta_size),
+                        ),
+                    ))
+                    .child(studio::fact(
+                        p,
+                        nsh_core::t!("studio-patch-header"),
+                        format!(
+                            "{} · {}",
+                            if summary.information_changed {
+                                nsh_core::t!("studio-patch-changed")
+                            } else {
+                                nsh_core::t!("studio-patch-reused")
+                            },
+                            ui::units(summary.information_delta_size)
+                        ),
+                    ))
+                    .child(studio::meter(
+                        p,
+                        summary.changed_packet_count,
+                        summary.packet_count,
+                        p.accent,
+                    ))
+                    .child(studio::fact(
+                        p,
+                        nsh_core::t!("studio-patch-changed"),
+                        format!(
+                            "{} / {} RSG",
+                            summary.changed_packet_count, summary.packet_count
+                        ),
+                    )),
+            );
+            if selected.is_none()
+                && let Some((index, largest)) = summary
+                    .records
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, record)| record.changed)
+                    .max_by_key(|(_, record)| record.delta_size)
+            {
+                let name = largest.name.clone();
+                body = body.child(
+                    button(name.clone(), move || {
+                        batch(|| {
+                            tab.changed.set(Some(true));
+                            tab.query.set(name.clone());
+                            tab.limit.set(RECORD_PAGE.max(index + 1));
+                            tab.selected.set(Some(index));
+                        });
+                    })
+                    .test_id("patch-open-largest")
+                    .flex_col()
+                    .items_start()
+                    .gap(px(8.0))
+                    .p(px(15.0))
+                    .rounded(px(16.0))
+                    .focusable(true)
+                    .bg(rgb(p.accent_soft))
+                    .hover(move |s| s.bg(rgb(p.control_hover)))
+                    .child(label(
+                        nsh_core::t!("studio-patch-largest"),
+                        12.0,
+                        560,
+                        p.on_soft,
+                    ))
+                    .child(label(largest.name.clone(), 15.0, 650, p.ink).truncate())
+                    .child(
+                        view()
+                            .flex_row()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .child(label(ui::units(largest.delta_size), 13.0, 580, p.on_soft))
+                            .child(icon(studio::NEXT, p.on_soft, 17.0)),
                     ),
-            ),
-    )
-}
-
-fn detail_fact(palette: Palette, caption: &'static str, value: String) -> View {
-    view()
-        .pt(px(8.0))
-        .gap(px(4.0))
-        .border_t_1()
-        .border_color(rgb(palette.border))
-        .child(label(caption, 9.0, 640, palette.faint).letter_spacing(px(0.8)))
-        .child(label(value, 10.0, 550, palette.muted).number_of_lines(2))
+                );
+            }
+            body
+        })))
 }
 
 const WORKFLOW_NOTICE_HEIGHT: f32 = 56.0;
@@ -1018,33 +1019,34 @@ fn workflow_dialog(
     let (title, description, second_title, second_hint, second_accept, submit, glyph) =
         match workflow {
             Workflow::Create => (
-                "创建 RSBP",
-                "比较两个 RSB v4 归档，并生成可复用的差分补丁。",
-                "After archive",
-                "目标 RSB / OBB",
+                nsh_core::t!("studio-patch-create"),
+                nsh_core::t!("studio-patch-compare"),
+                nsh_core::t!("studio-patch-target"),
+                "RSB / OBB",
                 ARCHIVE_ACCEPT,
-                "创建补丁",
+                nsh_core::t!("studio-patch-make"),
                 "M4 5h7l2 2h7v12H4zM12 10v6M9 13h6",
             ),
             Workflow::Apply => (
-                "应用 RSBP",
-                "验证原始归档的 MD5，并重建补丁对应的目标 RSB。",
-                "Patch file",
+                nsh_core::t!("studio-patch-apply"),
+                nsh_core::t!("studio-patch-rebuild"),
+                nsh_core::t!("studio-patch-file"),
                 "RSBP / .rsbpatch",
                 PATCH_ACCEPT,
-                "应用并导出",
+                nsh_core::t!("studio-patch-export"),
                 "M4 5h7l2 2h7v12H4zM8 13h8M13 10l3 3-3 3",
             ),
         };
-    let panel_width = || (window().width.0 - 32.0).clamp(0.0, 610.0);
+    let panel_width = || (window().width.0 - 32.0).clamp(0.0, 648.0);
     let panel_height = || (window().height.0 - 32.0).clamp(0.0, 720.0);
-    let side_by_side = computed(|| window().width.0 > 720.0);
-    let shade = rgb(0x030a12).alpha(0.66);
+    let side_by_side = computed(|| window().width.0 >= 610.0);
     let content_height = signal(0.0_f32);
+    let footer_height = signal(72.0_f32);
+    let inset = move || px(if side_by_side.get() { 24.0 } else { 16.0 });
     let preferred_height = move || match content_height.get() {
         0.0 if side_by_side.get() => 406.0,
         0.0 => 502.0,
-        body => body + 2.0,
+        body => body + footer_height.get() + 2.0,
     };
     let notice_bottom = || {
         let width = window().width.0;
@@ -1057,7 +1059,7 @@ fn workflow_dialog(
         }
     };
     let has_notice = move || state.io.status.with(Option::is_some);
-    // Use the legacy bottom notice when clear of the dialog. On shallow
+    // Use a separate bottom notice when clear of the dialog. On shallow
     // screens, reserve a separate readable tray instead of covering the
     // scrolling form or moving the action buttons when a result arrives.
     let in_card = computed(move || {
@@ -1066,7 +1068,7 @@ fn workflow_dialog(
     });
     let tray = move || {
         if in_card.get() && has_notice() {
-            WORKFLOW_NOTICE_HEIGHT.min((panel_height() - 76.0).max(0.0))
+            WORKFLOW_NOTICE_HEIGHT.min((panel_height() - footer_height.get() - 48.0).max(0.0))
         } else {
             0.0
         }
@@ -1080,8 +1082,9 @@ fn workflow_dialog(
     };
     let body = view()
         .w_full()
-        .p(px(22.0))
-        .gap(px(18.0))
+        .px(inset)
+        .pt(inset)
+        .gap(px(16.0))
         .on_layout(move |bounds: &Bounds<Points>| {
             let height = bounds.size.height.0;
             if content_height.get_untracked() != height {
@@ -1094,71 +1097,117 @@ fn workflow_dialog(
                 .flex_row()
                 .justify_between()
                 .items_start()
-                .gap(px(18.0))
+                .gap(px(12.0))
+                .child(when(
+                    move || side_by_side.get(),
+                    move || {
+                        view()
+                            .size(px(48.0))
+                            .rounded(px(17.0))
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(palette.accent_soft))
+                            .child(icon(glyph, palette.on_soft, 25.0))
+                    },
+                ))
                 .child(
                     view()
                         .min_w(px(0.0))
                         .flex_1()
-                        .pt(px(7.0))
                         .child(
-                            label("RSBP WORKFLOW", 8.0, 850, palette.accent_text)
-                                .test_id("rsb-patch-workflow-kicker")
-                                .line_height(px(10.0))
-                                .letter_spacing(px(1.12)),
-                        )
-                        .child(
-                            label(title, 20.0, 600, palette.ink)
+                            label(title.clone(), 22.0, 660, palette.ink)
                                 .role(AccessibilityRole::Header)
                                 .test_id("rsb-patch-workflow-title")
                                 .line_height(px(28.0))
-                                .letter_spacing(px(-0.2))
-                                .mt(px(6.0)),
+                                .letter_spacing(px(-0.2)),
                         )
                         .child(
-                            label(description, 10.0, 400, palette.muted)
+                            label(description, 13.0, 450, palette.muted)
                                 .test_id("rsb-patch-workflow-caption")
-                                .line_height(px(16.0))
-                                .mt(px(5.0)),
+                                .line_height(px(19.0))
+                                .mt(px(6.0)),
                         ),
                 )
                 .child(
-                    button("关闭", move || state.cancel())
-                        .test_id("rsb-patch-workflow-close")
-                        .h(px(40.0))
-                        .w(px(34.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .focusable(true)
-                        .focus(move |style| {
-                            style.outline(px(2.0)).outline_color(rgb(if palette.dark {
-                                0x9cc9ff
-                            } else {
-                                0x1e5fbc
-                            }))
-                        })
-                        .hover(move |style| style.bg(rgb(palette.accent_soft)))
-                        .disabled(move || state.io.busy.get())
-                        .child(icon(CLOSE, palette.muted, 16.0).translate_x(px(7.0))),
+                    studio::icon_action(palette, nsh_core::t!("studio-close"), CLOSE, move || {
+                        state.cancel()
+                    })
+                    .focus_visible(move |s| s.outline(px(0.0)).bg(rgb(palette.control_hover)))
+                    .test_id("rsb-patch-workflow-close")
+                    .disabled(move || state.io.busy.get()),
                 ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .child(dynamic(move || {
+                    let files = u64::from(state.draft.before.with(Option::is_some))
+                        + u64::from(state.draft.other.with(Option::is_some));
+                    view()
+                        .flex_1()
+                        .gap(px(8.0))
+                        .child(
+                            label(
+                                format!("{}   {files} / 2", nsh_core::t!("studio-entries")),
+                                14.0,
+                                620,
+                                palette.ink,
+                            )
+                            .test_id("patch-input-count"),
+                        )
+                        .child(expressive::connected().children((0..2).map(move |index| {
+                            view()
+                                .flex_1()
+                                .h(px(6.0))
+                                .rounded_full()
+                                .bg(rgb(if index < files {
+                                    palette.accent
+                                } else {
+                                    palette.control_hover
+                                }))
+                        })))
+                }))
+                .child((workflow == Workflow::Create).then(|| {
+                    studio::icon_action(
+                        palette,
+                        nsh_core::t!("studio-swap-sources"),
+                        "M3 7h17m-4-4 4 4-4 4m5 6H4m4-4-4 4 4 4",
+                        move || {
+                            let draft = state.draft;
+                            let left = draft.before.get_untracked();
+                            let right = draft.other.get_untracked();
+                            batch(|| {
+                                draft.before.set(right);
+                                draft.other.set(left);
+                                state.io.status.set(None);
+                            });
+                        },
+                    )
+                    .test_id("patch-swap-sources")
+                    .disabled(move || {
+                        state.io.busy.get()
+                            || (state.draft.before.with(Option::is_none)
+                                && state.draft.other.with(Option::is_none))
+                    })
+                })),
         )
         .child(
             view()
                 .test_id("rsb-patch-workflow-slots")
                 .grid()
                 .grid_template_columns(wrap)
-                .gap(px(10.0))
+                .gap(px(3.0))
                 .child(
                     file_slot(
                         state,
                         state.draft.before,
                         palette,
-                        "Before archive",
-                        if workflow == Workflow::Create {
-                            "原始 RSB / OBB"
-                        } else {
-                            "补丁对应的原始 RSB / OBB"
-                        },
+                        nsh_core::t!("studio-patch-source"),
+                        "RSB / OBB",
                         ARCHIVE_ACCEPT,
+                        true,
                     )
                     .test_id("rsb-patch-workflow-before"),
                 )
@@ -1170,21 +1219,39 @@ fn workflow_dialog(
                         second_title,
                         second_hint,
                         second_accept,
+                        false,
                     )
                     .test_id("rsb-patch-workflow-other"),
                 ),
         )
-        .child(workflow_modes(state, palette))
+        .child(workflow_modes(state, palette));
+    // The two actions can wrap in translation. Measure the actual footer
+    // and give the remaining space to the independently scrollable form.
+    let footer = view()
+        .test_id("rsb-patch-workflow-footer")
+        .w_full()
+        .flex_shrink_0()
+        .px(inset)
+        .pt(px(16.0))
+        .pb(inset)
+        .on_layout(move |b: &Bounds<Points>| {
+            if b.size.height.0 != footer_height.get_untracked() {
+                footer_height.set(b.size.height.0);
+            }
+        })
         .child(
             view()
-                .test_id("rsb-patch-workflow-footer")
+                .test_id("rsb-patch-workflow-buttons")
                 .flex_row()
+                .flex_wrap()
                 .justify_end()
                 .gap(px(8.0))
                 .child(
-                    workflow_button(palette, "取消", None, move || state.cancel())
-                        .test_id("rsb-patch-workflow-cancel")
-                        .disabled(move || state.io.busy.get()),
+                    workflow_button(palette, nsh_core::t!("studio-cancel"), None, move || {
+                        state.cancel()
+                    })
+                    .test_id("rsb-patch-workflow-cancel")
+                    .disabled(move || state.io.busy.get()),
                 )
                 .child(
                     workflow_button(palette, submit, Some(glyph), move || state.submit())
@@ -1196,7 +1263,7 @@ fn workflow_dialog(
                         }),
                 ),
         );
-    nsh_core::element::modal()
+    crate::ui::dialog::workspace_modal()
         .animation(ModalAnimation::None)
         .label(title)
         .close_on_escape(move || !state.io.busy.get())
@@ -1212,19 +1279,8 @@ fn workflow_dialog(
                 .inset_0()
                 .focusable(false)
                 .on_press(move || state.cancel())
-                .child(
-                    view()
-                        .absolute()
-                        .inset_0()
-                        .pointer_events(PointerEvents::None)
-                        .top(move || px(crate::shell::topbar_bottom(window().width.0)))
-                        .bg(shade)
-                        .backdrop_blur(px(8.0)),
-                )
-                .child(toolbar_shade(
-                    shade,
-                    rgb(0x030a12).alpha(if palette.dark { 0.0 } else { 0.075 }),
-                )),
+                .child(dialog::workspace_scrim())
+                .child(dialog::toolbar_shade()),
         )
         .child(when(
             move || !in_card.get() && has_notice(),
@@ -1240,10 +1296,8 @@ fn workflow_dialog(
                     .test_id("rsb-patch-workflow-status")
                     .absolute()
                     .left(move || {
-                        let [origin, _] = crate::shell::drawer_workspace_origin(
-                            window().width.0,
-                            workspace_width,
-                        );
+                        let [origin, _] =
+                            crate::shell::workspace_origin(window().width.0, workspace_width);
                         px(origin + inset())
                     })
                     .right(move || px(inset()))
@@ -1251,13 +1305,9 @@ fn workflow_dialog(
             },
         ))
         .child(
-            card(palette, 28.0)
+            dialog::panel(palette)
                 .test_id("rsb-patch-workflow")
-                .shadow(workflow_shadow(palette))
                 .w(move || px(panel_width()))
-                // The legacy grid starts at its 22px inset when a narrow
-                // 100vw-32px panel is wider than the grid's content box.
-                .translate_x(move || px((22.0 - (window().width.0 - panel_width()) / 2.0).max(0.0)))
                 .overflow_hidden()
                 .child(
                     scroll()
@@ -1270,10 +1320,12 @@ fn workflow_dialog(
                             } else {
                                 panel_height()
                             };
-                            px((cap - 2.0 - reserved).max(0.0))
+                            px((cap - 2.0 - reserved - footer_height.get()).max(0.0))
                         })
+                        .test_id("rsb-patch-workflow-scroll")
                         .child(body),
                 )
+                .child(footer)
                 .child(when(
                     move || tray() > 0.0,
                     move || {
@@ -1289,157 +1341,148 @@ fn workflow_dialog(
         )
 }
 
-fn workflow_notice(state: Workspace, palette: Palette, in_card: bool) -> View {
+fn workflow_notice(state: Workspace, p: Palette, in_card: bool) -> View {
     view()
-        .min_h(px(30.0))
+        .min_h(px(38.0))
         .justify_center()
         .pointer_events(PointerEvents::None)
+        .when(!in_card, |s| {
+            s.rounded(px(16.0))
+                .bg(rgb(p.tool_surface()))
+                .px(px(14.0))
+                .py(px(7.0))
+                .shadow(ui::document_shadow(p.dark))
+        })
         .child(dynamic(move || {
             state.io.status.get().map(|(message, tone)| {
-                // The root-level notice sits on the shaded workspace. Use
-                // the bright variants so feedback stays legible on that shade.
-                let color = match (in_card, tone) {
-                    (true, Tone::Normal) => palette.muted,
-                    (true, Tone::Warning) => palette.warning,
-                    (true, Tone::Error) => palette.error,
-                    (false, Tone::Normal) => 0xf4f5f6,
-                    (false, Tone::Warning) => 0xffdea0,
-                    (false, Tone::Error) => 0xffbcb3,
+                let (ink, role) = match tone {
+                    Tone::Normal => (p.accent_text, AccessibilityRole::Summary),
+                    Tone::Warning => (p.warning, AccessibilityRole::Summary),
+                    Tone::Error => (p.error, AccessibilityRole::Alert),
                 };
-                label(message, 11.0, 400, color)
-                    .line_height(px(14.0))
-                    .number_of_lines(3)
-                    .role(if tone == Tone::Error {
-                        AccessibilityRole::Alert
-                    } else {
-                        AccessibilityRole::Summary
-                    })
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(9.0))
+                    .child(ui::notice_mark(ink, tone, state.io.busy.get()))
+                    .child(
+                        label(message, 12.0, 540, ink)
+                            .flex_1()
+                            .line_height(px(17.0))
+                            .number_of_lines(3)
+                            .role(role),
+                    )
             })
         }))
 }
 
-fn workflow_surface(palette: Palette) -> Rgba {
-    rgb(if palette.dark {
-        palette.control
-    } else {
-        palette.card
-    })
-}
-
-fn workflow_shadow(palette: Palette) -> [BoxShadow; 3] {
-    let colors = if palette.dark {
-        [0xffffff14, 0x00000059, 0x00000073]
-    } else {
-        [0x141a260f, 0x141a261a, 0x141a2638]
-    };
-    let shadow = |index: usize, y, blur, spread| BoxShadow {
-        offset_y: px(y),
-        blur: px(blur),
-        spread: px(spread),
-        color: rgba(colors[index]).into(),
-        ..Default::default()
-    };
-    [
-        shadow(0, 0.0, 0.0, 1.0),
-        shadow(1, 4.0, 8.0, -2.0),
-        shadow(2, 16.0, 32.0, -10.0),
-    ]
-}
-
 fn workflow_button(
     palette: Palette,
-    title: &'static str,
+    title: impl Into<SharedString>,
     glyph: Option<&'static str>,
     press: impl Fn() + 'static,
 ) -> View {
-    let primary = glyph.is_some();
-    let ink = if primary { 0x062b3a } else { palette.ink };
-    button(title, press)
-        .h(px(40.0))
-        .px(px(16.0))
-        .gap(px(8.0))
-        .focusable(true)
-        .rounded_full()
-        .border_1()
-        .bg(if primary {
-            rgb(palette.accent_text)
-        } else {
-            workflow_surface(palette).alpha(0.78)
-        })
-        .border_color(if primary {
-            rgb(palette.accent).alpha(0.7)
-        } else {
-            rgb(palette.border)
-        })
-        .when(!primary, |button| {
-            button.hover(move |style| {
-                style
-                    .bg(rgb(palette.accent_soft))
-                    .border_color(rgb(workflow_outline(palette, 48)))
-            })
-        })
-        .disabled_style(|style| style.opacity(0.4))
-        .child(glyph.map(|glyph| icon(glyph, ink, 17.0)))
-        .child(label(title, 12.0, 600, ink).number_of_lines(1))
-}
-
-fn workflow_outline(palette: Palette, accent: u32) -> u32 {
-    let c = |shift: u32| -> u32 {
-        (((palette.accent >> shift) & 0xff_u32) * accent
-            + ((palette.border >> shift) & 0xff_u32) * (100 - accent)
-            + 50_u32)
-            / 100_u32
+    let title = title.into();
+    let action = if let Some(glyph) = glyph {
+        studio::action(palette, title, glyph, true, press)
+    } else {
+        button(title.clone(), press)
+            .h(px(40.0))
+            .px(px(18.0))
+            .rounded_full()
+            .focusable(true)
+            .bg(rgb(palette.control))
+            .hover(move |s| s.bg(rgb(palette.control_hover)))
+            .disabled_style(|s| s.opacity(0.4))
+            .child(label(title, 14.0, 600, palette.ink))
     };
-    (c(16) << 16) | (c(8) << 8) | c(0)
+    Edge::Single
+        .shape(action, 40.0)
+        .style_when(|| window().width.0 < 440.0, |s| s.flex_grow(1.0))
 }
 
 fn file_slot(
     state: Workspace,
     slot: Signal<Option<Input>>,
     palette: Palette,
-    title: &'static str,
+    title: impl Into<SharedString>,
     hint: &'static str,
     accept: &'static str,
+    first: bool,
 ) -> View {
+    let title = title.into();
     let loaded = move || slot.with(Option::is_some);
-    button(title, move || state.choose_input(slot, accept))
+    button(title.clone(), move || state.choose_input(slot, accept))
         .min_w(px(0.0))
-        .h(px(86.0))
+        .h(px(92.0))
         .w_full()
         .flex_row()
         .gap(px(12.0))
         .p(px(12.0))
         .justify_start()
         .focusable(true)
-        .rounded(px(15.0))
+        .rounded(px(6.0))
+        .style_when(
+            || window().width.0 >= 610.0,
+            move |s| {
+                if first {
+                    s.rounded_l(px(22.0))
+                } else {
+                    s.rounded_r(px(22.0))
+                }
+            },
+        )
+        .style_when(
+            || window().width.0 < 610.0,
+            move |s| {
+                if first {
+                    s.rounded_t(px(22.0))
+                } else {
+                    s.rounded_b(px(22.0))
+                }
+            },
+        )
         .border_1()
         .border_dashed()
-        .border_color(rgb(workflow_outline(palette, 28)))
-        .bg(workflow_surface(palette).alpha(0.62))
+        .border_color(rgb(mix(palette.border, palette.muted, 42)))
+        .bg(rgb(palette.control))
         .style_when(loaded, move |style| {
             style
                 .border_solid()
-                .border_color(rgb(workflow_outline(palette, 46)))
+                .border_color(rgb(palette.accent_soft))
                 .bg(rgb(palette.accent_soft))
         })
         .hover(move |style| {
             style
                 .border_solid()
-                .border_color(rgb(workflow_outline(palette, 46)))
-                .bg(rgb(palette.accent_soft))
+                .border_color(rgb(palette.accent_text))
+                .bg(rgb(mix(palette.accent_soft, palette.accent, 8)))
         })
+        .transition_colors()
+        .duration(160.0)
+        .style_when(reduce_motion, |s| s.transition_none())
         .disabled(move || state.io.busy.get())
         .child(
             view()
                 .test_id("rsb-patch-workflow-slot-icon")
-                .size(px(36.0))
+                .size(px(40.0))
                 .flex_shrink_0()
-                .rounded(px(11.0))
+                .rounded(move || px(if loaded() { 20.0 } else { 13.0 }))
                 .items_center()
                 .justify_center()
-                .bg(rgb(palette.accent_soft))
+                .bg(move || {
+                    rgb(if loaded() {
+                        palette.accent
+                    } else {
+                        palette.tool_surface()
+                    })
+                })
                 .child(dynamic(move || {
-                    icon(if loaded() { CHECK } else { FOLDER }, palette.muted, 16.0)
+                    if loaded() {
+                        icon(CHECK, Palette::ON_ACCENT, 20.0)
+                    } else {
+                        icon(FOLDER, palette.accent_text, 20.0)
+                    }
                 })),
         )
         .child(
@@ -1448,131 +1491,140 @@ fn file_slot(
                 .min_w(px(0.0))
                 .gap(px(4.0))
                 .child(
-                    label(title, 10.0, 700, palette.ink)
-                        .line_height(px(14.0))
+                    label(title, 15.0, 640, palette.ink)
+                        .line_height(px(17.0))
                         .number_of_lines(1),
                 )
                 .child(dynamic(move || {
                     let (name, size) = slot.with(|input| {
                         input.as_ref().map_or_else(
-                            || (hint.to_owned(), "点击选择文件".to_string()),
+                            || (hint.to_owned(), nsh_core::t!("desk-open").to_string()),
                             |input| (input.name().to_owned(), ui::units(input.size())),
                         )
                     });
                     view()
                         .gap(px(4.0))
                         .child(
-                            label(name, 9.0, 400, palette.muted)
-                                .line_height(px(12.0))
-                                .number_of_lines(1),
+                            label(name.clone(), 13.0, 540, palette.muted)
+                                .tooltip(crate::ui::tooltip(name))
+                                .line_height(px(16.0))
+                                .truncate(),
                         )
                         .child(
-                            label(size, 9.0, 400, palette.muted)
-                                .line_height(px(12.0))
+                            label(size, 12.0, 540, palette.accent_text)
+                                .line_height(px(14.0))
                                 .number_of_lines(1),
                         )
                 })),
         )
 }
 
-fn workflow_modes(state: Workspace, palette: Palette) -> View {
+fn workflow_modes(state: Workspace, p: Palette) -> View {
+    let title = nsh_core::t!("studio-patch-mode");
     view()
         .test_id("rsb-patch-workflow-mode")
-        .border_t_1()
-        .border_color(rgb(palette.border))
-        .pt(px(16.0))
         .gap(px(10.0))
         .child(
             view()
                 .test_id("rsb-patch-workflow-mode-heading")
                 .gap(px(3.0))
-                .child(label("Packet mode", 10.0, 700, palette.ink).line_height(px(14.0)))
+                .child(label(title.clone(), 16.0, 640, p.ink).line_height(px(21.0)))
                 .child(
-                    label("创建和应用时必须使用同一种模式", 9.0, 400, palette.muted)
-                        .line_height(px(11.0)),
+                    label(nsh_core::t!("studio-patch-match"), 13.0, 460, p.muted)
+                        .line_height(px(18.0)),
                 ),
         )
         .child(
-            view()
+            expressive::connected()
                 .test_id("rsb-patch-workflow-options")
                 .role(AccessibilityRole::Group)
-                .label("Packet mode")
-                .flex_row()
-                .gap(px(8.0))
+                .label(title)
+                .items_stretch()
                 .child(
                     mode_option(
                         state,
-                        palette,
+                        p,
                         PatchMode::Stored,
                         "Stored",
-                        "直接比较已压缩 RSG",
+                        nsh_core::t!("studio-patch-stored"),
                     )
                     .test_id("rsb-patch-workflow-stored"),
                 )
                 .child(
-                    mode_option(state, palette, PatchMode::Raw, "Raw", "解压后比较并重压缩")
-                        .test_id("rsb-patch-workflow-raw"),
+                    mode_option(
+                        state,
+                        p,
+                        PatchMode::Raw,
+                        "Raw",
+                        nsh_core::t!("studio-patch-raw"),
+                    )
+                    .test_id("rsb-patch-workflow-raw"),
                 ),
         )
 }
 
 fn mode_option(
     state: Workspace,
-    palette: Palette,
+    p: Palette,
     mode: PatchMode,
     title: &'static str,
-    description: &'static str,
+    description: impl Into<SharedString>,
 ) -> View {
     let selected = move || state.draft.mode.get() == mode;
-    button(title, move || state.draft.mode.set(mode))
+    let action = button(title, move || state.draft.mode.set(mode))
         .min_w(px(0.0))
         .flex_1()
-        .min_h(px(53.0))
+        .min_h(px(72.0))
         .items_start()
-        .justify_center()
+        .justify_start()
         .flex_col()
         .gap(px(4.0))
-        .px(px(12.0))
-        .py(px(11.0))
-        .rounded_full()
-        .border_1()
-        .border_color(move || {
-            rgb(if selected() {
-                workflow_outline(palette, 50)
-            } else {
-                palette.border
-            })
-        })
-        .bg(move || {
-            if selected() {
-                rgb(palette.accent_soft)
-            } else {
-                workflow_surface(palette).alpha(0.62)
-            }
-        })
-        .hover(move |style| {
-            style
-                .bg(rgb(palette.accent_soft))
-                .border_color(rgb(workflow_outline(palette, 50)))
-        })
+        .px(px(14.0))
+        .py(px(10.0))
+        .bg(move || rgb(if selected() { p.accent_soft } else { p.control }))
+        .hover(move |s| s.bg(rgb(mix(p.accent_soft, p.accent, 10))))
         .focusable(true)
         .accessibility_state(move || AccessibilityState {
-            selected: selected(),
+            pressed: Some(crate::ui::checked(selected())),
             ..Default::default()
         })
         .disabled(move || state.io.busy.get())
-        .child(dynamic(move || {
-            label(
-                title,
-                10.0,
-                700,
-                if selected() {
-                    palette.accent_text
-                } else {
-                    palette.muted
-                },
-            )
-            .line_height(px(14.0))
-        }))
-        .child(label(description, 9.0, 400, palette.muted).line_height(px(11.0)))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .gap(px(8.0))
+                .child(
+                    label(title, 15.0, 660, p.ink)
+                        .flex_1()
+                        .line_height(px(20.0))
+                        .text_color(move || rgb(if selected() { p.on_soft } else { p.ink })),
+                )
+                .child(
+                    view()
+                        .size(px(20.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(move || rgb(if selected() { p.accent } else { p.faint }))
+                        .bg(move || if selected() { rgb(p.accent) } else { rgba(0) })
+                        .items_center()
+                        .justify_center()
+                        .child(when(selected, move || {
+                            icon(CHECK, Palette::ON_ACCENT, 14.0)
+                        })),
+                ),
+        )
+        .child(
+            label(description, 12.0, 480, p.muted)
+                .line_height(px(17.0))
+                .text_color(move || rgb(if selected() { p.on_soft } else { p.muted })),
+        );
+    let edge = if mode == PatchMode::Stored {
+        Edge::First
+    } else {
+        Edge::Last
+    };
+    edge.shape(action, 40.0)
+        .style_when(selected, |s| s.rounded_l(px(20.0)).rounded_r(px(20.0)))
 }

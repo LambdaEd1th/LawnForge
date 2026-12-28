@@ -130,6 +130,19 @@ impl StageScene {
         }
     }
 
+    /// Uniform preview scale in logical points, shared with pointer hit testing.
+    /// Keep the usual 36-point margin on each edge. In very small viewports
+    /// preserve 72 points for artwork before reducing the margin to 8 points.
+    pub fn fit_scale(bounds: Rect, size: [f32; 2]) -> f32 {
+        let [width, height] = size.map(|side| {
+            let padding = ((side - 72.0) / 2.0).clamp(8.0, 36.0);
+            (side - 2.0 * padding).max(1.0)
+        });
+        (width / bounds.width.max(1.0))
+            .min(height / bounds.height.max(1.0))
+            .max(0.0001)
+    }
+
     pub fn stage_bounds(&self) -> Option<Rect> {
         self.document
             .as_ref()

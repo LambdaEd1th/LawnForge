@@ -7,7 +7,11 @@ use pam_tool::model::{EditorTab, Locale};
 
 use crate::{
     i18n::pam as tr,
-    ui::{Palette, button, icon, label},
+    ui::{
+        Palette, button,
+        expressive::{self, Edge},
+        icon, label,
+    },
     workspaces::pam::workspace::{PamTab, PamWorkspace},
 };
 
@@ -15,8 +19,6 @@ use super::{Panel, SHAPES, filter_regex, thumbnail::thumbnail};
 
 use super::ROW_HEIGHT;
 const CHECK: &str = "m5 12 4 4L19 6";
-const CHECK_ALL: &str = "m3 12 4 4 8-8m-3 7 2 2 7-8";
-const SQUARE: &str = "M5 5h14v14H5Z";
 const RESET: &str = "M3 11a9 9 0 1 1 2.5 7.5M3 5v6h6";
 const PLAY: &str = "M9 6v12l9-6Z";
 
@@ -78,6 +80,7 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
     });
     let invalid = move || filtered.with(|filter| filter.invalid);
     let accessible_filter = tr(locale, "regex");
+    let composing = signal(false);
     let body = view()
         .flex_1()
         .min_h(px(0.0))
@@ -89,9 +92,10 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
                 .label(accessible_filter.clone())
                 .placeholder(accessible_filter)
                 .value(move || query.get())
+                .on_composition_change(move |event: &Composition| composing.set(event.composing))
                 .on_key_press(move |key: &str| {
-                    if key == "Escape" {
-                        state.close_resource_sheet();
+                    if key == "Escape" && !composing.get_untracked() {
+                        state.close_resource();
                     }
                 })
                 .on_change(move |text: &str| {
@@ -146,77 +150,54 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
             .test_id("pam-sprites-list"),
         );
 
-    let actions = view()
-        .flex_row()
-        .items_center()
-        .gap(px(5.0))
+    let apply = move |update: fn(&mut EditorTab)| {
+        if let Some(tab) = state.active.get_untracked() {
+            tab.model.update(update);
+        }
+    };
+    let actions = expressive::connected()
         .flex_shrink_0()
-        .child(bulk(
-            state,
-            palette,
-            tr(locale, "select_all"),
-            "pam-sprites-all",
-            CHECK_ALL,
-            compact,
-            |tab| {
-                tab.sprite_filter.fill(true);
-            },
-        ))
-        .child(bulk(
-            state,
-            palette,
-            tr(locale, "select_none"),
-            "pam-sprites-none",
-            SQUARE,
-            compact,
-            |tab| {
-                tab.sprite_filter.fill(false);
-            },
-        ))
-        .child(bulk(
-            state,
-            palette,
-            tr(locale, "default"),
-            "pam-sprites-default",
-            RESET,
-            compact,
-            EditorTab::restore_default_sprite_visibility,
-        ));
+        .child(
+            expressive::bulk(
+                palette,
+                tr(locale, "select_all"),
+                super::CHECK_ALL,
+                Edge::First,
+                compact,
+                30.0,
+                move || apply(|tab| tab.sprite_filter.fill(true)),
+            )
+            .test_id("pam-sprites-all"),
+        )
+        .child(
+            expressive::bulk(
+                palette,
+                tr(locale, "select_none"),
+                super::SQUARE,
+                Edge::Middle,
+                compact,
+                30.0,
+                move || apply(|tab| tab.sprite_filter.fill(false)),
+            )
+            .test_id("pam-sprites-none"),
+        )
+        .child(
+            expressive::bulk(
+                palette,
+                tr(locale, "default"),
+                RESET,
+                Edge::Last,
+                compact,
+                30.0,
+                move || apply(EditorTab::restore_default_sprite_visibility),
+            )
+            .test_id("pam-sprites-default"),
+        );
     Panel {
         actions,
         body,
         visible_rows: computed(move || filtered.with(|filter| filter.rows.len())),
     }
-}
-
-fn bulk(
-    state: PamWorkspace,
-    palette: Palette,
-    title: String,
-    id: &'static str,
-    glyph: &'static str,
-    compact: bool,
-    update: fn(&mut EditorTab),
-) -> View {
-    button(title.clone(), move || {
-        if let Some(tab) = state.active.get_untracked() {
-            tab.model.update(update);
-        }
-    })
-    .test_id(id)
-    .focusable(true)
-    .h(px(30.0))
-    .min_w(px(36.0))
-    .flex_shrink_0()
-    .px(px(9.0))
-    .gap(px(7.0))
-    .rounded(px(10.0))
-    .border_1()
-    .border_color(rgb(palette.border))
-    .bg(rgb(palette.control))
-    .hover(move |style| style.bg(rgb(palette.control_hover)))
-    .child(icon(glyph, palette.ink, 16.0))
-    .child((!compact).then(|| label(title, 11.0, 750, palette.ink).number_of_lines(1)))
 }
 
 fn row(
@@ -255,8 +236,12 @@ fn row(
     let active = computed(move || tab.model.with(|model| model.active_sprite == key));
     let image = index.and_then(|_| sprite_thumbnail(&source.document, sprite));
     let activate_name = format!("{} {name}", tr(locale, "activate"));
+    // Clicking a visibility control after typing a filter can blur the input
+    // without focusing the checkbox. Keep keyboard actions in this row.
+    let visibility = element_ref();
     Some(
         view()
+            .tooltip(crate::ui::tooltip(name.clone()))
             .test_id(&format!("pam-sprite-row-{id}"))
             .h(px(ROW_HEIGHT))
             .flex_row()
@@ -264,7 +249,7 @@ fn row(
             .min_w(px(0.0))
             .px(px(6.0))
             .gap(px(8.0))
-            .rounded(px(15.0))
+            .rounded(px(14.0))
             .border_1()
             .border_color(move || {
                 if active.get() {
@@ -277,7 +262,7 @@ fn row(
                 if active.get() {
                     rgb(palette.accent_soft)
                 } else {
-                    rgba((palette.control << 8) | 0x94)
+                    rgb(palette.control)
                 }
             })
             .hover(move |style| {
@@ -307,10 +292,12 @@ fn row(
                         .with(|model| model.sprite_filter.get(index).copied().unwrap_or(true))
                 };
                 checkbox()
+                    .element_ref(&visibility)
                     .test_id(&format!("pam-sprite-visible-{id}"))
                     .accessibility_label(name)
                     .checked(checked)
                     .on_change(move |&visible: &bool| {
+                        visibility.focus();
                         if still_current() {
                             tab.model.update(|model| {
                                 if let Some(value) = model.sprite_filter.get_mut(index) {
@@ -362,14 +349,17 @@ fn row(
     )
 }
 
-fn sprite_name(sprite: &SpriteInfo, index: usize) -> String {
+pub(in crate::workspaces::pam::page) fn sprite_name(sprite: &SpriteInfo, index: usize) -> String {
     sprite
         .name
         .clone()
         .unwrap_or_else(|| format!("sprite_{index}"))
 }
 
-fn sprite_thumbnail(document: &PamDocument, sprite: &SpriteInfo) -> Option<ImageAsset> {
+pub(in crate::workspaces::pam::page) fn sprite_thumbnail(
+    document: &PamDocument,
+    sprite: &SpriteInfo,
+) -> Option<ImageAsset> {
     if sprite.frame.len() != 1 {
         return None;
     }

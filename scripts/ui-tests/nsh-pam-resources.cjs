@@ -142,26 +142,18 @@ async function exercise(page, engine) {
   const tab = name => page.getByRole('tab', { name, exact: true });
   const input = name => id(name).and(page.getByRole('textbox')).or(id(name).getByRole('textbox'));
   const checkbox = name => id(name).and(page.getByRole('checkbox')).or(id(name).getByRole('checkbox'));
-  const rows = kind => id(`pam-${kind}-sheet`).locator(`[data-testid^="pam-${kind === 'images' ? 'image' : 'sprite'}-row-"]`);
-  const sheet = kind => id(`pam-${kind}-sheet`);
-  const trigger = kind => id(`pam-${kind}-open`);
+  const rows = kind => sheet(kind).locator(`[data-testid^="pam-${kind === 'images' ? 'image' : 'sprite'}-row-"]`);
+  const dock = kind => id(`pam-${kind}-dock`);
+  const sheet = kind => dock(kind).or(id(`pam-${kind}-sheet`));
+  const trigger = kind => id(`pam-quick-${kind}`);
   const imagesFilter = input('pam-images-filter');
   const spritesFilter = input('pam-sprites-regex');
   const imageToggle = index => checkbox(`pam-image-visible-${index}`);
   const spriteToggle = index => checkbox(`pam-sprite-visible-${index}`);
   const stage = id('pam-stage');
-  const drawer = id('tool-drawer-panel').and(page.locator(':visible'));
 
   await page.goto(url);
   await id('lawnforge-sidebar').getByRole('button', { name: 'PAM Editor', exact: true }).click();
-  const openDrawer = async () => {
-    if (!await drawer.isVisible()) await id('pam-workspace').getByTestId('tool-drawer-handle').click();
-    await drawer.waitFor();
-  };
-  const closeDrawer = async () => {
-    if (await drawer.isVisible()) await drawer.getByTestId('tool-drawer-close').click();
-    await drawer.waitFor({ state: 'hidden' });
-  };
   const load = async (name, documentBytes) => {
     await id('pam-workspace').evaluate((target, items) => {
       const dataTransfer = new DataTransfer();
@@ -180,15 +172,14 @@ async function exercise(page, engine) {
     return readFile(await result.path());
   };
   const exportFrame = async expected => {
-    await openDrawer();
-    const png = await download(id('pam-export-png'), 'resource-probe_main.png');
-    await closeDrawer();
+    await id('pam-render-menu').click();
+    const png = await download(id('pam-render-png'), 'resource-probe_main.png');
+    await id('pam-render-options').waitFor({ state: 'hidden' });
     const decoded = await imageData(page, png, samples);
     assert.deepEqual(decoded.size, size, 'resource visibility does not change export size');
     decoded.selected.forEach((pixel, index) => expectPixel(pixel, expected[index]));
   };
   const open = async kind => {
-    await openDrawer();
     await trigger(kind).click();
     await sheet(kind).waitFor();
     await sheet(kind === 'images' ? 'sprites' : 'images').waitFor({ state: 'hidden' });
@@ -205,6 +196,7 @@ async function exercise(page, engine) {
   };
   const close = async (kind, escape = false) => {
     if (escape) await page.keyboard.press('Escape');
+    else if (await dock(kind).isVisible()) await id(`pam-${kind}-close`).click();
     else {
       const backdrop = id(`pam-${kind}-close`);
       const { width } = await backdrop.boundingBox();
@@ -216,15 +208,14 @@ async function exercise(page, engine) {
     await page.waitForFunction(id => {
       const target = document.querySelector(`[data-testid="${id}"]`);
       return target === document.activeElement || target?.contains(document.activeElement);
-    }, `pam-${kind}-open`);
-    await closeDrawer();
+    }, `pam-quick-${kind}`);
   };
   const resourceGeometry = async (kind, compact) => {
     const panel = sheet(kind);
-    // The legacy entrance scales the whole sheet. Compare settled boxes,
-    // not fractional pixels partway through that animation.
+    // The sheet slides and scales on entry. Read both ends of the action
+    // group in the same frame so movement cannot change the measured gap.
     await page.waitForFunction(kind => {
-      const p = document.querySelector(`[data-testid="pam-${kind}-sheet"]`);
+      const p = document.querySelector(`[data-testid="pam-${kind}-sheet"], [data-testid="pam-${kind}-dock"]`);
       return p && Math.abs(p.getBoundingClientRect().width - p.offsetWidth) < 0.01;
     }, kind);
     const [frame, track, a, b, lastAction] = await Promise.all([
@@ -237,12 +228,26 @@ async function exercise(page, engine) {
     near(b.y - a.y, 48, 'virtual slot pitch');
     near(track.width - a.width, 3, 'right inset before the scrollbar');
     near(lastAction.height, 30, 'bulk action');
-    assert.ok(Math.abs(frame.x + frame.width - 18 - lastAction.x - lastAction.width) <= 1,
-      'bulk actions anchor at the trailing edge');
-    if (compact) near(lastAction.width, 36, 'compact icon button');
-    const alpha = await panel.evaluate(node => Number(getComputedStyle(node).backgroundColor.match(/,\s*([\d.]+)\)$/)?.[1]));
-    assert.ok(Math.abs(alpha - 0.678) < 0.01, `Dioxus sheet glass opacity: ${alpha}`);
-    assert.equal(await panel.getByTestId(`pam-${kind}-close`).count(), 0);
+    const docked = await dock(kind).isVisible();
+    if (docked) {
+      const close = await id(`pam-${kind}-close`).boundingBox();
+      near(close.x - lastAction.x - lastAction.width, 6, 'close follows the bulk actions');
+      near(frame.x + frame.width - close.x - close.width, 12, 'close stays inside the panel');
+      assert.equal(await id('pam-resource-backdrop').count(), 0, 'the stage stays interactive');
+    } else {
+      assert.ok(Math.abs(frame.x + frame.width - 18 - lastAction.x - lastAction.width) <= 1,
+        'bulk actions anchor at the trailing edge');
+    }
+    if (compact || docked) near(lastAction.width, 36, 'compact icon button');
+    const surface = await panel.evaluate(node => getComputedStyle(node).backgroundColor);
+    assert.ok(['rgb(255, 255, 255)', 'rgb(26, 27, 29)'].includes(surface), `opaque resource sheet: ${surface}`);
+    const gap = await panel.evaluate((node, kind) => {
+      const rect = key => node.querySelector(`[data-testid="pam-${kind}-${key}"]`).getBoundingClientRect();
+      const [first, last] = kind === 'images' ? ['select-all', 'select-none'] : ['none', 'default'];
+      return rect(last).left - rect(first).right;
+    }, kind);
+    near(gap, 2, 'connected selection actions');
+    assert.equal(await panel.getByTestId(`pam-${kind}-close`).count(), Number(docked));
   };
   const checkVisible = async (toggle, checked) => {
     await toggle.and(page.locator(`[aria-checked="${checked}"]`)).waitFor();
@@ -263,12 +268,24 @@ async function exercise(page, engine) {
     }
   };
 
+  await id('pam-new').waitFor();
+  for (const kind of ['images', 'sprites']) {
+    assert.equal(await trigger(kind).count(), 0, 'resource actions appear with a document');
+  }
+  await id('pam-new').click();
+  await page.setViewportSize({ width: 1040, height: 960 });
+  await id('pam-choose-clip').waitFor();
   for (const kind of ['images', 'sprites']) {
     await open(kind);
-    assert.equal(await rows(kind).count(), 0, 'a blank workspace can open an empty resource sheet');
+    assert.equal(await rows(kind).count(), kind === 'images' ? 0 : 1, 'new PAM contains only its main sprite');
     await keyboardStaysIn(kind);
     await close(kind, true);
   }
+  await id('pam-file-menu').click();
+  await id('pam-clear-tabs').click();
+  await id('pam-close-discard').click();
+  await id('pam-start-open').waitFor();
+  await page.setViewportSize({ width: 1440, height: 960 });
   const doc = Buffer.from(JSON.stringify(fixture));
   await load(filename, doc);
   await checkStage(page, stage, [true, true]);
@@ -287,8 +304,14 @@ async function exercise(page, engine) {
   await checkStage(page, stage, [true, true]);
 
   // Image names are shown normalized, but the filter matches the raw wire name.
+  if (await nav.getAttribute('aria-expanded') === 'true') await nav.click();
+  await id('pam-scenes').waitFor();
+  const stageStart = await stage.boundingBox();
   await open('images');
-  await keyboardStaysIn('images');
+  await dock('images').waitFor();
+  assert.equal(await id('pam-scenes').count(), 0, 'images replace the clip list');
+  assert.deepEqual(await stage.boundingBox(), stageStart);
+  await id('pam-stage-zoom-in').click({ trial: true });
   await resourceGeometry('images', false);
   assert.ok((await sheet('images').boundingBox()).x < 1440 / 2);
   await id('pam-image-row-0').getByText('red_tile', { exact: true }).waitFor();
@@ -338,7 +361,8 @@ async function exercise(page, engine) {
   await open('sprites');
   const wideSprite = await sheet('sprites').boundingBox();
   await resourceGeometry('sprites', false);
-  assert.ok(wideSprite.x + wideSprite.width / 2 > 1440 / 2);
+  assert.ok(wideSprite.x + wideSprite.width < stageStart.x, 'sprites use the left panel');
+  assert.deepEqual(await stage.boundingBox(), stageStart);
   await id('pam-sprite-row-main').getByText('MainSprite', { exact: true }).waitFor();
   await id('pam-sprite-row-1').getByText('2f', { exact: true }).waitFor();
   assert.equal(await id('pam-sprite-row-main').getByRole('checkbox').count(), 0);
@@ -378,7 +402,6 @@ async function exercise(page, engine) {
   await id('pam-frame-number').getByText('1/2', { exact: true }).waitFor();
   assert.ok(await sheet('sprites').isVisible());
   await close('sprites');
-  await closeDrawer();
   await id('pam-playback-settings').click();
   assert.equal(await input('pam-playback-fps').inputValue(), '18');
   await id('pam-playback-settings').click();
@@ -418,7 +441,7 @@ async function exercise(page, engine) {
   assert.deepEqual(await download(id('pam-save'), 'resource-probe.pam'), original);
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await id('pam-workspace').getByTestId('tool-drawer-handle').waitFor();
+  await id('pam-choose-clip').waitFor();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const before = await stage.boundingBox();
   await open('images');

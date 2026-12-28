@@ -1,47 +1,76 @@
+use crate::ui::file_menu;
 use nsh_core::prelude::*;
 use pam_tool::model::{EditorTab, Locale};
 
 use crate::{
     i18n::pam as tr,
     tab_order::{self, Insertion, TabOrder},
-    ui::{Palette, document_tabs},
+    ui::{Palette, document_tabs, workspace},
     workspaces::pam::workspace::{PamTab, PamWorkspace},
 };
 
 pub(super) fn strip(state: PamWorkspace, palette: Palette, locale: Locale, width: f32) -> View {
+    let file_open = signal(false);
     let tab_width = document_tabs::width(width);
     let reorder = TabOrder::new(state.tabs, |tab| tab.id, tab_width, document_tabs::GAP);
     let insertion = reorder.insertion();
     document_tabs::strip(palette)
         .test_id("pam-tab-strip")
-        .child(
-            reorder
-                .viewport(document_tabs::scroll(tr(locale, "animations")))
-                .child(
-                    document_tabs::list()
-                        .child(each(
-                            state.tabs,
-                            |tab| tab.id,
-                            move |tab, _| {
-                                header(
-                                    state,
-                                    tab.get_untracked(),
-                                    reorder,
-                                    insertion,
-                                    tab_width,
-                                    palette,
-                                    locale,
-                                )
-                            },
-                        ))
-                        .child(
-                            document_tabs::add_button(palette, tr(locale, "load"), move || {
-                                state.open(true)
-                            })
-                            .test_id("pam-open-tab"),
-                        ),
-                ),
-        )
+        .child(document_tabs::with_actions(
+            reorder.viewport(document_tabs::scroll(tr(locale, "animations"))),
+            document_tabs::list().child(each(
+                state.tabs,
+                |tab| tab.id,
+                move |tab, _| {
+                    header(
+                        state,
+                        tab.get_untracked(),
+                        reorder,
+                        insertion,
+                        tab_width,
+                        palette,
+                        locale,
+                    )
+                },
+            )),
+            file_menu::anchored(
+                palette,
+                file_open,
+                document_tabs::file_trigger(palette, file_open)
+                    .test_id("pam-file-menu")
+                    .element_ref(&state.clear_trigger)
+                    .disabled(move || state.busy.get()),
+            )
+            .child(
+                file_menu::item(
+                    palette,
+                    nsh_core::t!("desk-folder"),
+                    workspace::FOLDER,
+                    move || state.open(true),
+                )
+                .test_id("pam-load-folder"),
+            )
+            .child(
+                file_menu::item(
+                    palette,
+                    nsh_core::t!("desk-open"),
+                    workspace::FILE,
+                    move || state.open(false),
+                )
+                .test_id("pam-load-files"),
+            )
+            .child(file_menu::divider(palette))
+            .child(
+                file_menu::item(
+                    palette,
+                    nsh_core::t!("desk-close-all"),
+                    super::X,
+                    move || state.request_clear(),
+                )
+                .test_id("pam-clear-tabs"),
+            ),
+        ))
+        .child(super::commands::file_actions(state, palette, locale, width))
 }
 
 fn header(
