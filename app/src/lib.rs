@@ -1,43 +1,22 @@
 mod about;
-mod animation_page;
-mod animation_workspace;
 mod app_logs;
-mod bnk_page;
-mod bnk_workspace;
-#[cfg(target_arch = "wasm32")]
-mod browser_files;
-mod compiled_page;
-mod compiled_workspace;
-mod crypt_page;
 mod file_io;
 mod home;
 mod i18n;
 mod library_registry;
 mod navigation;
-mod newton_inspector;
-mod newton_page;
-mod newton_workspace;
 mod open_in_tool;
-mod particle_page;
 mod platform;
 mod preferences;
-mod reanim_page;
-mod reanim_workspace;
-mod rsb_patch_page;
-mod rsb_patch_workspace;
 mod session;
 mod settings;
 mod sheet_motion;
 mod shell;
-mod smf_page;
 mod tab_order;
+#[cfg(test)]
+mod test_support;
 mod tool_registry;
 mod ui;
-#[cfg(target_arch = "wasm32")]
-mod web_modal_focus;
-mod wem_page;
-mod wem_playback;
-mod wem_workspace;
 mod workspaces;
 
 use nsh_core::prelude::*;

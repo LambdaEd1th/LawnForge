@@ -3,13 +3,12 @@ use lawnforge_handoff::ToolKind;
 use nsh_core::prelude::*;
 use rton_editor_core::TextFormat;
 
-use super::Shell;
+use super::{Shell, dispatch::binding};
 use crate::{
     file_io::FileIo,
     i18n::RtonI18n,
     navigation::AppRoute,
     platform::files::SelectedFile,
-    rsb_patch_workspace::Workflow,
     session::{Document, Session},
     tool_registry::{TOOLS, ToolDescriptor},
 };
@@ -87,7 +86,7 @@ const TEMPLATES: [Template; 11] = [
     Template::new("newton", ToolKind::Newton, "NEWTON", |s| s.newton.blank()),
     Template::new("dzip", ToolKind::Dzip, "DZip", |s| s.dzip.blank()),
     Template::new("patch", ToolKind::RsbPatch, "RSB Patch", |s| {
-        s.rsb_patch.workflow(Workflow::Create, None)
+        s.rsb_patch.start_create()
     }),
     Template::new("pam", ToolKind::Pam, "PAM", |s| s.pam.new_document()),
     Template::new("particle", ToolKind::Particle, "Particle", |s| {
@@ -98,13 +97,6 @@ const TEMPLATES: [Template; 11] = [
     }),
     Template::new("reanim", ToolKind::Reanim, "REANIM", |s| s.reanim.blank()),
 ];
-
-fn descriptor(kind: ToolKind) -> ToolDescriptor {
-    TOOLS
-        .into_iter()
-        .find(|tool| tool.route == kind.into())
-        .expect("registered tool")
-}
 
 impl Shell {
     pub(crate) fn show_sheet(self, page: Sheet) {
@@ -146,25 +138,8 @@ impl Shell {
         }
         batch(|| {
             self.desk.dismiss();
-            self.open(kind.into());
-            match kind {
-                ToolKind::Rsb => self.rsb.open(files),
-                ToolKind::RsbPatch => self.rsb_patch.open(files),
-                ToolKind::Dzip => self.dzip.drop_files(files),
-                ToolKind::Pak => self.pak.drop_files(files),
-                ToolKind::Smf => self.smf.load(files),
-                ToolKind::CompiledText => self.compiled.load(files),
-                ToolKind::CryptData => self.crypt.open_selected(files),
-                ToolKind::Pam => self.pam.open_selected(files),
-                ToolKind::Rton => self
-                    .rton
-                    .open_selected(files, RtonI18n::new(self.locale.get_untracked())),
-                ToolKind::Bnk => self.bnk.drop_files(files),
-                ToolKind::Wem => self.wem.drop_files(files),
-                ToolKind::Newton => self.newton.drop_files(files),
-                ToolKind::Particle => self.particle.drop_files(files),
-                ToolKind::Reanim => self.reanim.drop_files(files),
-            }
+            self.open(AppRoute::Tool(kind));
+            (binding(kind).selected)(self, files);
         });
     }
 
@@ -174,23 +149,7 @@ impl Shell {
     }
 
     fn session(&self, route: AppRoute) -> Option<&dyn Session> {
-        Some(match route {
-            AppRoute::Rsb => &self.rsb,
-            AppRoute::RsbPatch => &self.rsb_patch,
-            AppRoute::Pak => &self.pak,
-            AppRoute::Dzip => &self.dzip,
-            AppRoute::Rton => &self.rton,
-            AppRoute::Bnk => &self.bnk,
-            AppRoute::Wem => &self.wem,
-            AppRoute::Smf => &self.smf,
-            AppRoute::CryptData => &self.crypt,
-            AppRoute::CompiledText => &self.compiled,
-            AppRoute::Pam => &self.pam,
-            AppRoute::Newton => &self.newton,
-            AppRoute::Reanim => &self.reanim,
-            AppRoute::Particle => &self.particle,
-            AppRoute::Home | AppRoute::About | AppRoute::Libraries => return None,
-        })
+        Some((binding(route.kind()?).session)(self))
     }
 
     pub(crate) fn tab_count(self, route: AppRoute) -> usize {
@@ -198,7 +157,7 @@ impl Shell {
     }
 
     pub(crate) fn document_count(self) -> usize {
-        TOOLS.iter().map(|t| self.tab_count(t.route)).sum()
+        TOOLS.iter().map(|t| self.tab_count(t.route())).sum()
     }
 
     pub(crate) fn documents(self) -> impl Iterator<Item = (ToolDescriptor, Document)> {
@@ -208,7 +167,7 @@ impl Shell {
         });
         tools.into_iter().flat_map(move |tool| {
             let docs = self
-                .session(tool.route)
+                .session(tool.route())
                 .map_or_else(Vec::new, Session::documents);
             docs.into_iter().map(move |doc| (tool, doc))
         })

@@ -5,6 +5,7 @@ use nsh_core::prelude::*;
 
 use super::Palette;
 use crate::navigation::AppRoute;
+use lawnforge_handoff::ToolKind;
 
 pub(crate) const PLUS: &str = "M4 12h16M12 4v16";
 pub(crate) const STACK: &str = "M3 5h18v12H3zM6 20h12M9 5v12";
@@ -25,6 +26,13 @@ pub(crate) fn route(route: AppRoute) -> &'static str {
         Home => "M3 10l9-7 9 7v9a2 2 0 0 1-2 2h-5v-7h-4v7H5a2 2 0 0 1-2-2z",
         Libraries => "M4 4v16M8 4v16m4-16v16m3-15 3-1 4 15-3 1z",
         About => "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 11v5m0-9v.4",
+        Tool(kind) => tool(kind),
+    }
+}
+
+pub(crate) fn tool(kind: ToolKind) -> &'static str {
+    use ToolKind::*;
+    match kind {
         Rsb => "M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5",
         RsbPatch => "M4 8h15m-4-4 4 4-4 4m5 4H5m4-4-4 4 4 4",
         Pak => {

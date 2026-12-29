@@ -1,15 +1,16 @@
 //! Edit the selected live instance at the current frame, not its whole lifetime.
+use crate::i18n::I18n;
 use nsh_base::{SelectItem, collapsible};
 use nsh_core::prelude::*;
 use pam_editor_core::{
     AddsInfo, FrameInfo, LayerSnapshot, MovesInfo, PamInfo, RemovesInfo, SpriteInfo, SpriteKey,
 };
-use pam_tool::model::{Locale, active_sprite_mut};
+use pam_tool::model::active_sprite_mut;
 
 use super::super::controls::{SelectKind, pam_select};
 use super::{
-    Palette, PamWorkspace, button, command_style::hit_target, field_label, inspector_action,
-    inspector_input, label, properties_section, property_field, tr,
+    Palette, PamWorkspace, Property, button, command_style::hit_target, field_label,
+    inspector_action, label, properties_section, property_field, property_input,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,8 +55,8 @@ struct SelectedInstance {
 pub(super) fn section(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
-    inset: f32,
+    locale: I18n,
+    inset: Memo<f32>,
 ) -> impl IntoElement {
     let layer_index = signal(None::<i32>);
     let layers = computed(move || {
@@ -120,11 +121,11 @@ pub(super) fn section(
                 .map(|instance| SharedString::from(instance.address.index.to_string()))
         })
     });
-    let title = tr(locale, "instances");
+    let title = locale.pam("instances");
     properties_section(
         palette,
         inset,
-        tr(locale, "instance_settings"),
+        locale.pam("instance_settings"),
         view()
             .child(field_label(palette, title.clone()).mb(px(5.0)))
             .child(pam_select(
@@ -161,7 +162,7 @@ fn layer_name(pam: &PamInfo, layer: &LayerSnapshot) -> String {
     name.map_or_else(|| layer.resource.to_string(), str::to_owned)
 }
 
-fn addition(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoElement {
+fn addition(state: PamWorkspace, palette: Palette, locale: I18n) -> impl IntoElement {
     let open = signal(false);
     let resource = signal(None::<SharedString>);
     let resources = computed(move || {
@@ -215,8 +216,8 @@ fn addition(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoE
                 .map(|item| item.value.clone())
         })
     });
-    let add = tr(locale, "add_instance");
-    let resource_name = tr(locale, "resources");
+    let add = locale.pam("add_instance");
+    let resource_name = locale.pam("resources");
     collapsible()
         .open(open)
         .mt(px(10.0))
@@ -316,13 +317,13 @@ impl Component {
 fn edits(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
     selected: Memo<Option<SelectedInstance>>,
 ) -> View {
     let field = |name, component| instance_field(state, palette, selected, name, component);
-    let remove = tr(locale, "remove_instance");
+    let remove = locale.pam("remove_instance");
     view()
-        .child(subheading(palette, tr(locale, "transform")))
+        .child(subheading(palette, locale.pam("transform")))
         .child(
             view().flex_row().gap(px(10.0)).mb(px(10.0)).children(
                 ["A", "B", "C"]
@@ -339,7 +340,7 @@ fn edits(
                     .map(|(i, name)| field(name, Component::Matrix(i + 3))),
             ),
         )
-        .child(subheading(palette, tr(locale, "color_multiplier")))
+        .child(subheading(palette, locale.pam("color_multiplier")))
         .child(
             view().flex_row().gap(px(10.0)).children(
                 ["R", "G", "B", "Alpha"]
@@ -399,7 +400,17 @@ fn instance_field(
     property_field(
         palette,
         name,
-        inspector_input(
+        property_input(
+            state,
+            move || {
+                selected.with(|item| {
+                    item.as_ref().map(|item| Property::Instance {
+                        frame: item.address.frame,
+                        index: item.address.index,
+                        component: component.id(),
+                    })
+                })
+            },
             palette,
             name,
             move || {

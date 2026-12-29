@@ -1,4 +1,4 @@
-use crate::domain::{ArchiveDocument, PacketDocument};
+use crate::archive::domain::{ArchiveDocument, PacketDocument};
 use rsb_preview_worker::{
     AtlasRegion, AtlasSource, PreviewSpec, ResourceImageReplaceRequest, ResourceImageReplacement,
     ResourceImageRequest, ResourcePng,
@@ -6,7 +6,7 @@ use rsb_preview_worker::{
 use std::sync::Arc;
 
 #[cfg(target_arch = "wasm32")]
-use {super::WorkerClient, serde::Serialize};
+use {lawnforge_worker::Connection, serde::Serialize};
 #[cfg(not(target_arch = "wasm32"))]
 use {rsb_preview_worker::ResourceImageCache, std::sync::Mutex};
 
@@ -35,7 +35,7 @@ impl ResourceImageFile {
     fn source(&self) -> Result<AtlasSource<&[u8]>, String> {
         let data = self.packet.files[self.index].data.as_slice();
         #[cfg(target_arch = "wasm32")]
-        crate::web_file::check_read_size(data.len())?;
+        crate::web::file::check_read_size(data.len())?;
         Ok(AtlasSource {
             data,
             ptx: self.ptx.clone(),
@@ -50,7 +50,7 @@ pub(crate) struct ResourceImages {
     #[cfg(not(target_arch = "wasm32"))]
     cache: Arc<Mutex<ResourceImageCache>>,
     #[cfg(target_arch = "wasm32")]
-    worker: Option<WorkerClient>,
+    worker: Option<Connection>,
 }
 
 impl ResourceImages {
@@ -76,13 +76,7 @@ impl ResourceImages {
         {
             let source = source.as_ref().map(ResourceImageFile::source).transpose()?;
             let request = serialize(&ResourceImageRequest { source, region })?;
-            if self.worker.is_none() {
-                self.worker = Some(WorkerClient::new()?);
-            }
-            let worker = self
-                .worker
-                .as_mut()
-                .expect("resource image worker was initialized");
+            let worker = Connection::get_or_open(&mut self.worker, super::preview_worker)?;
             let result = match worker.request("resource_image", request) {
                 Ok(promise) => super::decode_web_response(promise).await,
                 Err(error) => Err(error),
@@ -115,7 +109,7 @@ pub(crate) async fn replace_resource_image(
     }
     #[cfg(target_arch = "wasm32")]
     {
-        crate::web_file::check_read_size(replacement.len())?;
+        crate::web::file::check_read_size(replacement.len())?;
         let request = serialize(&ResourceImageReplaceRequest {
             source: source.source()?,
             replacement,
@@ -123,7 +117,7 @@ pub(crate) async fn replace_resource_image(
         })?;
         // A full atlas replacement can grow the worker heap; releasing this
         // operation's worker also releases those pages after commit/cancel.
-        let mut worker = WorkerClient::new()?;
+        let mut worker = super::preview_worker()?;
         super::decode_web_response(worker.request("replace_resource_image", request)?).await
     }
 }

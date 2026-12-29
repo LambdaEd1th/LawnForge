@@ -1,6 +1,6 @@
 use nsh_core::{keymap::Keystroke, prelude::*};
 
-use super::{Locale, Palette, PamWorkspace, label, tr};
+use super::{I18n, Palette, PamWorkspace, label};
 use crate::ui::dialog::{self, Action};
 use crate::workspaces::pam::workspace::CloseTarget;
 
@@ -8,13 +8,13 @@ pub(super) fn dialog(
     state: PamWorkspace,
     target: CloseTarget,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
 ) -> Dialog {
-    let message = tr(locale, "discard_question");
+    let message = locale.pam("discard_question");
     let cancel = move || state.cancel_close(target);
     #[cfg(target_arch = "wasm32")]
     if target == CloseTarget::All {
-        crate::web_modal_focus::scoped_dismiss("[data-testid='pam-close-dialog']", cancel);
+        crate::ui::dialog::web_focus::scoped_dismiss("[data-testid='pam-close-dialog']", cancel);
     }
     let actions = [element_ref(), element_ref()];
     let focused = signal(0usize);
@@ -68,7 +68,7 @@ pub(super) fn dialog(
                                 .child(
                                     dialog::action(
                                         palette,
-                                        tr(locale, "cancel"),
+                                        locale.pam("cancel"),
                                         Action::Cancel,
                                         cancel,
                                     )
@@ -79,7 +79,7 @@ pub(super) fn dialog(
                                 .child(
                                     dialog::action(
                                         palette,
-                                        tr(locale, "discard"),
+                                        locale.pam("discard"),
                                         Action::Destructive,
                                         move || {
                                             state.confirm_close(target);

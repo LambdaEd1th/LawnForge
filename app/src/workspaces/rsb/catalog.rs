@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]
 use rsb_tool::resources::ManifestData;
 #[cfg(target_arch = "wasm32")]
-use rsb_tool::web_catalog::{ExternalManifest, PreparedScan};
+use rsb_tool::web::catalog::{ExternalManifest, PreparedScan};
 
 use super::session::{ArchiveSnapshot, CatalogView};
 
@@ -29,7 +29,7 @@ pub(super) struct Import {
 pub(super) fn pick_manifest(
     mut imports: Imports,
 ) -> impl Future<Output = Result<Option<Import>, String>> {
-    let pick = crate::browser_files::pick_selection(".rton,.newton,.json", false, false);
+    let pick = crate::platform::files::web::pick_selection(".rton,.newton,.json", false, false);
     async move {
         let Some(file) = pick?.await.into_iter().next() else {
             return Ok(None);
@@ -53,19 +53,22 @@ pub(super) async fn pick_manifest(mut imports: Imports) -> Result<Option<Import>
     use rsb_tool::resources::{MAX_MANIFEST_BYTES, parse_external_manifest};
     use std::io::Read as _;
 
-    let dialog = FileDialog::new().filter(FileFilter::new("资源清单", ["rton", "newton", "json"]));
+    let dialog = FileDialog::new().filter(FileFilter::new(
+        nsh_core::t!("rsb.manifest"),
+        ["rton", "newton", "json"],
+    ));
     let Some(path) = dialog.open_file().await? else {
         return Ok(None);
     };
     blocking(move || {
         let name = path
             .file_name()
-            .ok_or("资源清单没有文件名")?
+            .ok_or(crate::i18n::message!("rsb.unnamed"))?
             .to_string_lossy()
             .into_owned();
         let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
         if file.metadata().map_err(|error| error.to_string())?.len() > MAX_MANIFEST_BYTES as u64 {
-            return Err("资源清单超过 128 MiB 限制".into());
+            return Err(crate::i18n::message!("rsb.manifest-limit"));
         }
         let mut bytes = Vec::new();
         file.take(MAX_MANIFEST_BYTES as u64 + 1)
@@ -83,6 +86,7 @@ pub(super) async fn pick_manifest(mut imports: Imports) -> Result<Option<Import>
     })
     .await
     .map_err(|error| error.to_string())?
+    .map_err(crate::i18n::Message::resolve)
 }
 
 pub(super) async fn scan(
@@ -107,8 +111,9 @@ pub(super) async fn scan(
     #[cfg(not(target_arch = "wasm32"))]
     let (data, file_count) = {
         use rsb_tool::{
-            catalog::{CatalogData, CatalogInputs},
-            resource_sizes, resources,
+            resources,
+            resources::catalog::{CatalogData, CatalogInputs},
+            resources::sizes,
         };
         let _ = prepared;
         let mut manifest =
@@ -119,8 +124,7 @@ pub(super) async fn scan(
             }
             let files = resources::physical_files(&document, &edits, &removed);
             let file_count = files.len();
-            let sizes =
-                pollster::block_on(resource_sizes::load_file_sizes(document, edits, removed));
+            let sizes = pollster::block_on(sizes::load_file_sizes(document, edits, removed));
             (
                 CatalogData::build(manifest, CatalogInputs { files, sizes }),
                 file_count,

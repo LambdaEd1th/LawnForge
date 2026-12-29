@@ -1,17 +1,24 @@
-use rsb_patch_worker::{
+pub use rsb_patch_worker::{
     AppliedArchive, ApplyRequest, CreateRequest, CreatedPatch, InspectRequest, InspectedPatch,
+    PatchMode, PatchRecordSummary, PatchSummary,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::OnceLock;
-
 #[cfg(target_arch = "wasm32")]
-use web_worker_client::WorkerClient;
+use lawnforge_worker::WorkerClient;
+#[cfg(not(target_arch = "wasm32"))]
+use lawnforge_worker::WorkerPool;
+
+#[cfg(not(target_arch = "wasm32"))]
+static POOL: WorkerPool = WorkerPool::new(
+    1,
+    |_| "rsb-patch-worker".to_string(),
+    "RSBP 后台任务意外终止",
+);
 
 pub async fn inspect_patch(request: InspectRequest) -> Result<InspectedPatch, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        run_native(move || rsb_patch_worker::inspect(request)).await
+        POOL.run(move || rsb_patch_worker::inspect(request)).await
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -22,7 +29,7 @@ pub async fn inspect_patch(request: InspectRequest) -> Result<InspectedPatch, St
 pub async fn create_patch(request: CreateRequest) -> Result<CreatedPatch, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        run_native(move || rsb_patch_worker::create(request)).await
+        POOL.run(move || rsb_patch_worker::create(request)).await
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -33,38 +40,12 @@ pub async fn create_patch(request: CreateRequest) -> Result<CreatedPatch, String
 pub async fn apply_patch(request: ApplyRequest) -> Result<AppliedArchive, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        run_native(move || rsb_patch_worker::apply(request)).await
+        POOL.run(move || rsb_patch_worker::apply(request)).await
     }
     #[cfg(target_arch = "wasm32")]
     {
         WorkerClient::request(&WORKER, "apply", request).await
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-async fn run_native<T: Send + 'static>(
-    task: impl FnOnce() -> rsb_patch_worker::Result<T> + Send + 'static,
-) -> Result<T, String> {
-    let (sender, receiver) = futures_channel::oneshot::channel();
-    worker_pool().spawn(move || {
-        let result = task().map_err(|error| error.to_string());
-        let _ = sender.send(result);
-    });
-    receiver
-        .await
-        .map_err(|_| "RSBP 后台任务意外终止".to_string())?
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn worker_pool() -> &'static rayon::ThreadPool {
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
-            .thread_name(|_| "rsb-patch-worker".to_string())
-            .build()
-            .expect("failed to create RSBPatch worker pool")
-    })
 }
 
 #[cfg(target_arch = "wasm32")]

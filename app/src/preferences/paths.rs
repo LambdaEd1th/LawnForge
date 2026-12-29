@@ -12,10 +12,12 @@ pub(crate) struct ConfigPaths {
     pub(crate) legacy: Option<PathBuf>,
 }
 
+fn app_override_dir() -> Option<PathBuf> {
+    std::env::var_os("LAWNFORGE_CONFIG_DIR").map(PathBuf::from)
+}
+
 pub(crate) fn override_dir() -> Option<PathBuf> {
-    std::env::var_os("LAWNFORGE_CONFIG_DIR")
-        .or_else(|| std::env::var_os("PVZ_TOOLKIT_CONFIG_DIR"))
-        .map(PathBuf::from)
+    app_override_dir().or_else(|| std::env::var_os("PVZ_TOOLKIT_CONFIG_DIR").map(PathBuf::from))
 }
 
 pub(crate) fn project_dir(name: &str) -> Option<PathBuf> {
@@ -33,6 +35,15 @@ fn legacy_rton_root(os: &str, env: impl Fn(&str) -> Option<PathBuf>) -> Option<P
 }
 
 impl ConfigPaths {
+    pub(crate) fn current_only() -> Self {
+        Self::resolve(
+            app_override_dir(),
+            || project_dir(env!("CARGO_PKG_NAME")),
+            || None,
+            || None,
+        )
+    }
+
     pub(crate) fn for_rton() -> Self {
         Self::for_host(|| {
             legacy_rton_root(std::env::consts::OS, |key| {

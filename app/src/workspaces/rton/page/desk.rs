@@ -1,17 +1,15 @@
 //! Keep the editor mounted while changing display options, status or the inspector.
+use lawnforge_handoff::ToolKind;
 use nsh_base::EditorCommand;
 use nsh_core::prelude::*;
 use rton_editor_core::WorkerEditorMode;
 
 use super::super::{INLINE_WIDTH, short_window};
 use super::{I18n, Palette, RtonTab, RtonWorkspace, find::TextFind, label, mode_name, studio};
-use crate::{
-    navigation::AppRoute,
-    ui::{
-        commands,
-        expressive::{self, Edge},
-        output, workspace,
-    },
+use crate::ui::{
+    commands,
+    expressive::{self, Edge},
+    output, workspace,
 };
 
 const MODES: [WorkerEditorMode; 4] = [
@@ -161,7 +159,7 @@ pub(super) fn tools(
                         .with(|path| rton_tool::file_paths::leaf_display_name(path));
                     studio::identity(
                         p,
-                        AppRoute::Rton,
+                        ToolKind::Rton,
                         "rton-document-name",
                         name,
                         if text() {
@@ -187,22 +185,24 @@ fn export(state: RtonWorkspace, tab: RtonTab, p: Palette, i18n: I18n) -> impl In
     let blocked = move || state.busy.get() || tab.opening_mode().is_some();
     let trigger = dynamic(move || {
         let title = nsh_core::t!("studio-export-as");
+        let caption = nsh_core::t!("desk-export");
         let short_bytes = short_window() && tab.surface.with(|s| s.mode().text_format().is_none());
-        let button = if window().width.0 < 400.0 || (short_bytes && window().width.0 < 740.0) {
-            studio::icon_action(p, title, commands::DOWNLOAD, || {})
+        let compact = window().width.0 < 400.0 || (short_bytes && window().width.0 < 740.0);
+        let hint = if compact {
+            title.clone()
+        } else {
+            caption.clone()
+        };
+        let trigger = crate::ui::button(title, || {})
+            .tooltip(crate::ui::tooltip(hint).disabled(move || open.get()));
+        let button = if compact {
+            studio::icon_action_style(p, trigger, commands::DOWNLOAD)
                 .size(px(40.0))
                 .bg(rgb(p.accent_soft))
         } else {
-            studio::action(
-                p,
-                nsh_core::t!("desk-export"),
-                commands::DOWNLOAD,
-                false,
-                || {},
-            )
-            .label(title)
-            .px(px(11.0))
-            .child(expressive::arrow(p.ink, move || open.get()))
+            studio::action_style(p, trigger, caption.into(), commands::DOWNLOAD, false)
+                .px(px(11.0))
+                .child(expressive::arrow(p.ink, move || open.get()))
         };
         Edge::Single
             .shape(button, 40.0)
@@ -229,18 +229,26 @@ fn export(state: RtonWorkspace, tab: RtonTab, p: Palette, i18n: I18n) -> impl In
             view()
                 .gap(px(2.0))
                 .child(
-                    expressive::switch_row(p, i18n.t("toolbar-compact"))
-                        .test_id("rton-download-compact")
-                        .checked(move || state.compact.get())
-                        .on_change(move |_: &bool| state.toggle_compact(i18n))
-                        .disabled(blocked),
+                    expressive::switch_row(
+                        p,
+                        i18n.t("toolbar-compact"),
+                        expressive::SwitchSize::Regular,
+                        move || state.compact.get(),
+                    )
+                    .test_id("rton-download-compact")
+                    .on_change(move |_: &bool| state.toggle_compact(i18n))
+                    .disabled(blocked),
                 )
                 .child(
-                    expressive::switch_row(p, i18n.t("toolbar-encrypted"))
-                        .test_id("rton-download-encrypted")
-                        .checked(move || state.encrypted.get())
-                        .on_change(move |value: &bool| state.encrypted.set(*value))
-                        .disabled(blocked),
+                    expressive::switch_row(
+                        p,
+                        i18n.t("toolbar-encrypted"),
+                        expressive::SwitchSize::Regular,
+                        move || state.encrypted.get(),
+                    )
+                    .test_id("rton-download-encrypted")
+                    .on_change(move |value: &bool| state.encrypted.set(*value))
+                    .disabled(blocked),
                 ),
         )
         .child(

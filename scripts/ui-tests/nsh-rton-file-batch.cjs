@@ -207,10 +207,17 @@ async function resizablePanels(page) {
   await files.waitFor();
   assert.equal(await sheet.count(), 0);
   assert.equal(await files.evaluate(el => !!el.closest('[aria-modal="true"]')), false);
+  const select = h.file(file).getByTestId('rton-file-select');
+  await select.hover();
+  const target = await select.boundingBox();
+  assert.deepEqual([target.width, target.height], [18, 18], 'the visible mark stays compact');
+  // Press in the padding outside the painted check, close to the open button.
+  await page.mouse.click(target.x + target.width / 2 + 14, target.y + target.height / 2);
+  await select.and(page.locator('[aria-checked="true"]')).waitFor();
+  assert.equal(await h.editor.count(), 0, 'selection does not open the file');
   await h.file(file).getByTestId('rton-file-open-row').click();
   await h.editing('garden_marker');
   await inspector.waitFor();
-  await h.file(file).getByTestId('rton-file-select').click();
   await query.fill('garden');
   await h.selectCount(1);
   await h.replaceText('{"title":"changed_marker"}');

@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use bnk_archive::SoundBank;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct DecodedBank {
     pub bank: SoundBank,
     pub permissive: bool,
     pub strict_error: Option<String>,
 }
 
-fn decode_owned(bytes: &[u8]) -> Result<DecodedBank, String> {
+pub fn decode_owned(bytes: &[u8]) -> Result<DecodedBank, String> {
     match bnk_archive::from_bytes(bytes) {
         Ok(bank) => Ok(DecodedBank {
             bank,
@@ -53,10 +53,10 @@ pub async fn encode_bank(bank: Arc<SoundBank>) -> Result<Vec<u8>, String> {
 
 #[cfg(target_arch = "wasm32")]
 pub async fn encode_bank(bank: Arc<SoundBank>) -> Result<Vec<u8>, String> {
-    bnk_archive::to_bytes(&bank).map_err(|error| error.to_string())
+    lawnforge_archive::save(lawnforge_archive::SAVE_BNK, bank.as_ref()).await
 }
 
 #[cfg(target_arch = "wasm32")]
 pub async fn decode_bank(bytes: Arc<[u8]>) -> Result<DecodedBank, String> {
-    decode_owned(&bytes)
+    lawnforge_archive::open(lawnforge_archive::OPEN_BNK, bytes).await
 }

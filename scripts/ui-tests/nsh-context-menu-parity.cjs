@@ -43,6 +43,12 @@ async function check(browser) {
     await editor.click({ position: { x: 218, y: 12 } });
     await openAt(218, 12);
     await editorFocus(); // Pointer-opened menus leave the real text input in charge of typing.
+    const entries = await page.getByRole('menuitem').evaluateAll(items => items.map(item => ({
+      id: item.dataset.testid, height: item.getBoundingClientRect().height,
+    })));
+    assert.deepEqual(entries, ['copy', 'cut', 'paste', 'select-all'].map(action => ({
+      id: 'rton-text-' + action, height: 48,
+    })), 'the text menu uses the same desktop rows as Hex');
     await paste.hover(); // After moving into the popup, stock menu arrows still work.
     await menuFocus('rton-text-paste'); // Copy/Cut start disabled with a caret.
     await page.keyboard.press('ArrowDown');
@@ -64,9 +70,13 @@ async function check(browser) {
     await page.keyboard.press(`${mod}+z`);
     await text('item1: alpha');
 
-    await editor.click({ position: { x: 218, y: 12 } });
+    // Rapid clicks at the original point can select the last word as
+    // a double-click. Start the next case with a caret on the first line.
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('End');
     await openAt(218, 12);
     await editorFocus();
+    assert.equal(await page.getByTestId('rton-text-copy').isDisabled(), true);
     await page.keyboard.press('q');
     await closed();
     await text(`${first}q`);

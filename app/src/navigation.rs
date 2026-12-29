@@ -8,25 +8,19 @@ pub(crate) enum AppRoute {
     Home,
     Libraries,
     About,
-    Rsb,
-    RsbPatch,
-    Pak,
-    Dzip,
-    Smf,
-    CompiledText,
-    CryptData,
-    Rton,
-    Pam,
-    Particle,
-    Reanim,
-    Wem,
-    Bnk,
-    Newton,
+    Tool(ToolKind),
 }
 
 impl AppRoute {
+    pub(crate) fn kind(self) -> Option<ToolKind> {
+        match self {
+            Self::Tool(kind) => Some(kind),
+            Self::Home | Self::Libraries | Self::About => None,
+        }
+    }
+
     pub(crate) fn tool(self) -> Option<ToolDescriptor> {
-        TOOLS.iter().find(|tool| tool.route == self).copied()
+        self.kind().map(ToolDescriptor::for_kind)
     }
 
     pub(crate) fn slug(self) -> &'static str {
@@ -34,7 +28,7 @@ impl AppRoute {
             Self::Home => "home",
             Self::Libraries => "libraries",
             Self::About => "about",
-            _ => self.tool().expect("registered tool").slug,
+            Self::Tool(kind) => ToolDescriptor::for_kind(kind).slug,
         }
     }
 
@@ -42,7 +36,7 @@ impl AppRoute {
         match self {
             Self::Home => None,
             Self::Libraries | Self::About => Some(NavGroup::Developer),
-            _ => self.tool().map(|tool| NavGroup::Tools(tool.family)),
+            Self::Tool(kind) => Some(NavGroup::Tools(ToolDescriptor::for_kind(kind).family)),
         }
     }
 }
@@ -74,7 +68,7 @@ impl NavGroup {
         TOOLS
             .iter()
             .filter(move |tool| self == Self::Tools(tool.family))
-            .map(|tool| tool.route)
+            .map(|tool| tool.route())
             .chain(
                 [AppRoute::Libraries, AppRoute::About]
                     .into_iter()
@@ -83,30 +77,30 @@ impl NavGroup {
     }
 }
 
-impl From<ToolKind> for AppRoute {
-    fn from(kind: ToolKind) -> Self {
-        match kind {
-            ToolKind::Rsb => Self::Rsb,
-            ToolKind::RsbPatch => Self::RsbPatch,
-            ToolKind::Smf => Self::Smf,
-            ToolKind::CryptData => Self::CryptData,
-            ToolKind::Wem => Self::Wem,
-            ToolKind::Bnk => Self::Bnk,
-            ToolKind::Newton => Self::Newton,
-            ToolKind::Particle => Self::Particle,
-            ToolKind::Reanim => Self::Reanim,
-            ToolKind::Pak => Self::Pak,
-            ToolKind::Dzip => Self::Dzip,
-            ToolKind::Rton => Self::Rton,
-            ToolKind::Pam => Self::Pam,
-            ToolKind::CompiledText => Self::CompiledText,
-        }
+impl ToolDescriptor {
+    pub(crate) fn route(self) -> AppRoute {
+        AppRoute::Tool(self.kind)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_routes_resolve_the_registered_descriptor() {
+        for kind in ToolKind::ALL {
+            let route = AppRoute::Tool(kind);
+            let tool = ToolDescriptor::for_kind(kind);
+            assert_eq!(route.tool(), Some(tool));
+            assert_eq!(tool.route(), route);
+            assert_eq!(route.slug(), tool.slug);
+            assert_eq!(route.group(), Some(NavGroup::Tools(tool.family)));
+        }
+        for route in [AppRoute::Home, AppRoute::Libraries, AppRoute::About] {
+            assert_eq!(route.tool(), None);
+        }
+    }
 
     #[test]
     fn every_destination_has_one_path_in_the_directory() {

@@ -1,11 +1,13 @@
 use nsh_core::{keymap::Keystroke, prelude::*};
 
 use crate::{
+    file_io::Tone,
     sheet_motion::{Edge, SheetMotion},
+    ui::{self, form, workspace::notice_mark},
     workspaces::pam::workspace::ResourceKind,
 };
 
-use super::{Locale, Palette, PamWorkspace, button, icon, label, tr};
+use super::{I18n, Palette, PamWorkspace, button, icon, label};
 
 mod images;
 pub(super) mod sprites;
@@ -57,10 +59,63 @@ impl ResourceKind {
     }
 }
 
+fn filter_field(
+    state: PamWorkspace,
+    palette: Palette,
+    locale: I18n,
+    kind: ResourceKind,
+    query: Memo<String>,
+    invalid: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    let caption = locale.pam("regex");
+    let composing = signal(false);
+    let field = form::text_input(palette)
+        .test_id(match kind {
+            ResourceKind::Images => "pam-images-filter",
+            ResourceKind::Sprites => "pam-sprites-regex",
+        })
+        .label(caption.clone())
+        .placeholder(caption)
+        .value(move || query.get())
+        .on_composition_change(move |event: &Composition| composing.set(event.composing))
+        .on_key_press(move |key: &str| {
+            if key == "Escape" && !composing.get_untracked() {
+                state.close_resource();
+            }
+        })
+        .on_change(move |text: &str| {
+            if let Some(tab) = state.active.get_untracked() {
+                tab.model.update(|model| match kind {
+                    ResourceKind::Images => model.image_regex = text.to_owned(),
+                    ResourceKind::Sprites => model.sprite_regex = text.to_owned(),
+                });
+            }
+        })
+        .accessibility_state(move || AccessibilityState {
+            invalid: invalid(),
+            ..Default::default()
+        });
+    form::search_box(palette, element_ref(), field)
+        .w_full()
+        .flex_shrink_0()
+        .style_when(invalid, move |s| {
+            s.outline(px(2.0)).outline_color(rgb(palette.error))
+        })
+        .child(when(invalid, move || {
+            let hint = nsh_core::t!("studio-pam-invalid-regex");
+            view()
+                .role(AccessibilityRole::Alert)
+                .label(hint.clone())
+                .tooltip(ui::tooltip(hint))
+                .pr(px(10.0))
+                .child(notice_mark(palette.error, Tone::Error, false))
+        }))
+}
+
 fn content(
     state: PamWorkspace,
     p: Palette,
-    locale: Locale,
+    locale: I18n,
     kind: ResourceKind,
     compact: bool,
 ) -> Panel {
@@ -70,10 +125,10 @@ fn content(
     }
 }
 
-pub(super) fn dock(state: PamWorkspace, p: Palette, locale: Locale, kind: ResourceKind) -> View {
+pub(super) fn dock(state: PamWorkspace, p: Palette, locale: I18n, kind: ResourceKind) -> View {
     use crate::ui::studio;
     let Panel { actions, body, .. } = content(state, p, locale, kind, true);
-    let title = tr(locale, kind.title());
+    let title = locale.pam(kind.title());
     studio::surface(p)
         .test_id(match kind {
             ResourceKind::Images => "pam-images-dock",
@@ -99,7 +154,7 @@ pub(super) fn dock(state: PamWorkspace, p: Palette, locale: Locale, kind: Resour
                 .child(studio::heading(p, kind.glyph(), title).flex_1())
                 .child(actions)
                 .child(
-                    studio::icon_action(p, tr(locale, "close_menu"), super::X, move || {
+                    studio::icon_action(p, locale.t("studio-close"), super::X, move || {
                         state.close_resource()
                     })
                     .size(px(32.0))
@@ -112,11 +167,19 @@ pub(super) fn dock(state: PamWorkspace, p: Palette, locale: Locale, kind: Resour
 pub(super) fn layer(
     state: PamWorkspace,
     palette: Palette,
-    width: f32,
-    locale: Locale,
+    width: Memo<f32>,
+    locale: I18n,
 ) -> impl IntoElement {
+    let breakpoint = computed(move || {
+        (
+            width.get() <= 640.0,
+            width.get() <= 720.0,
+            window().width.0 > 1200.0,
+        )
+    });
     dynamic(move || {
         let kind = state.resource_sheet.get()?;
+        breakpoint.get();
         let motion = SheetMotion::open(if untracked(window).width.0 <= 720.0 {
             Edge::Bottom
         } else if kind == ResourceKind::Images {
@@ -131,13 +194,13 @@ pub(super) fn layer(
 fn sheet(
     state: PamWorkspace,
     palette: Palette,
-    width: f32,
-    locale: Locale,
+    width: Memo<f32>,
+    locale: I18n,
     kind: ResourceKind,
     motion: SheetMotion,
 ) -> Dialog {
     #[cfg(target_arch = "wasm32")]
-    crate::web_modal_focus::scoped_dismiss(
+    crate::ui::dialog::web_focus::scoped_dismiss(
         match kind {
             ResourceKind::Images => "[data-testid='pam-images-sheet']",
             ResourceKind::Sprites => "[data-testid='pam-sprites-sheet']",
@@ -150,14 +213,14 @@ fn sheet(
     );
     let viewport_width = untracked(window).width.0;
     let compact = viewport_width <= 720.0;
-    let [left, top] = crate::shell::workspace_origin(viewport_width, width);
-    let title = tr(locale, kind.title());
+    let [_, top] = crate::shell::workspace_origin(viewport_width, width.get_untracked());
+    let title = locale.pam(kind.title());
     let dismiss = move || state.close_resource();
     let Panel {
         actions,
         body,
         visible_rows,
-    } = content(state, palette, locale, kind, width <= 640.0);
+    } = content(state, palette, locale, kind, width.get_untracked() <= 640.0);
     let pane = crate::ui::expressive::sheet(palette)
         .bind_motion(&motion.panel)
         .absolute()
@@ -178,7 +241,7 @@ fn sheet(
         })
         .when(!compact, |pane| {
             pane.top_0()
-                .w(px((width - 44.0).clamp(1.0, 390.0)))
+                .w(move || px((width.get() - 44.0).clamp(1.0, 390.0)))
                 .when(kind == ResourceKind::Images, |pane| {
                     pane.left_0().rounded_tr(px(28.0)).rounded_br(px(28.0))
                 })
@@ -233,7 +296,7 @@ fn sheet(
         .child(
             view()
                 .absolute()
-                .left(px(left))
+                .left(move || px(crate::shell::workspace_origin(window().width.0, width.get())[0]))
                 // Below the shell's docked-sidebar breakpoint, the legacy
                 // tool slot extends to the right edge even for side sheets.
                 .right(px(if viewport_width > 1200.0 { 12.0 } else { 0.0 }))
@@ -248,7 +311,7 @@ fn sheet(
                         .bg(crate::ui::dialog::scrim())
                         .focusable(false)
                         .child(
-                            button(tr(locale, "close_menu"), dismiss)
+                            button(locale.t("studio-close"), dismiss)
                                 .test_id(kind.close_id())
                                 // Keep NSH's first focus and Tab order inside the sheet.
                                 .focusable(false)

@@ -387,7 +387,9 @@ pub struct WorkerTextSearchResponse {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkerHexSearchRequest {
-    pub source: WorkerSurfaceSearchSource,
+    /// A dedicated search Worker retains one raw byte snapshot. Later queries
+    /// on the same immutable document can omit the source.
+    pub source: Option<WorkerSurfaceSearchSource>,
     #[serde(with = "serde_bytes")]
     pub pattern: Vec<u8>,
     pub ascii_insensitive: bool,

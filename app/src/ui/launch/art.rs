@@ -3,22 +3,22 @@
 //! a light accent remains legible on a dark canvas.
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-use super::{AppRoute, Palette};
+use super::{Palette, ToolKind};
 use crate::ui::{icons, mix};
 
-pub(super) fn source(p: Palette, route: AppRoute) -> String {
-    use AppRoute::*;
+pub(super) fn source(p: Palette, kind: ToolKind) -> String {
+    use ToolKind::*;
     let a = p.accent;
     let deep = mix(Palette::ON_ACCENT, a, 24);
     let paper = mix(0xffffff, a, 8);
     let mid = mix(a, 0xffffff, 46);
-    let contrast = match route {
+    let contrast = match kind {
         Rsb | Pak | Dzip | RsbPatch => 0xffca61,
         Pam | Particle | Reanim => 0xfa94b0,
         Wem | Bnk => 0xffad67,
         _ => 0x9fb6ff,
     };
-    let image = match route {
+    let image = match kind {
         RsbPatch => format!(
             r##"
           <g transform="rotate(-10 80 78)">
@@ -152,7 +152,7 @@ pub(super) fn source(p: Palette, route: AppRoute) -> String {
           <path d="M57 122Q94 99 141 101T191 87L185 120Q183 129 173 129H68Q61 129 57 122Z" fill="#{deep:06x}" opacity=".12"/>
           <path d="{}" transform="translate(100 77) scale(1.67)" stroke="#{deep:06x}" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
         "##,
-            icons::route(route)
+            icons::tool(kind)
         ),
         Pam => format!(
             r##"
@@ -170,7 +170,7 @@ pub(super) fn source(p: Palette, route: AppRoute) -> String {
           <circle cx="80" cy="113" r="22" fill="#{contrast:06x}"/>
           <path fill="#{deep:06x}" d="M74 102Q74 99 77 101L92 111Q95 113 92 115L77 125Q74 126 74 123Z"/>
         "##,
-            icons::route(route)
+            icons::tool(kind)
         ),
         Wem | Bnk => format!(
             r##"
@@ -202,9 +202,8 @@ pub(super) fn source(p: Palette, route: AppRoute) -> String {
             <path d="M58 112h.1m15.9 0h.1m15.9 0h.1" stroke="#{deep:06x}" stroke-width="6" stroke-linecap="round"/>
           </g>
         "##,
-            icons::route(route)
+            icons::tool(kind)
         ),
-        Home | About | Libraries => unreachable!("not a document workspace"),
     };
     let markup = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160">

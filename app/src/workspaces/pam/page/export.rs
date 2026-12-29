@@ -1,23 +1,23 @@
+use crate::i18n::I18n;
 use nsh_base::{SelectItem, SelectValue};
 
 use super::{
     Palette, PamWorkspace,
     controls::{inspector_input, scale_trigger},
-    label, tr,
+    label,
 };
 use crate::ui::select::select_control;
 use nsh_core::prelude::*;
-use pam_tool::model::Locale;
 
 mod progress;
 pub(super) use progress::progress;
 
-pub(super) fn size_controls(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
+pub(super) fn size_controls(state: PamWorkspace, palette: Palette, locale: I18n) -> View {
     let [width_id, height_id, scale_id] =
         ["pam-render-width", "pam-render-height", "pam-render-scale"];
     let choices = computed(move || {
         vec![
-            SelectItem::new("custom", tr(locale, "custom")),
+            SelectItem::new("custom", locale.pam("custom")),
             SelectItem::new("1", "1x"),
             SelectItem::new("2", "2x"),
             SelectItem::new("3", "3x"),
@@ -39,7 +39,7 @@ pub(super) fn size_controls(state: PamWorkspace, palette: Palette, locale: Local
             let tab = state.active.get();
             inspector_input(
                 palette,
-                tr(locale, key),
+                locale.t(key),
                 move || {
                     tab.map_or_else(
                         || "0".into(),
@@ -57,11 +57,6 @@ pub(super) fn size_controls(state: PamWorkspace, palette: Palette, locale: Local
             .when(cfg!(target_os = "macos"), super::controls::focus_panel)
             .test_id(id)
             .w_full()
-            .h(px(40.0))
-            .px(px(8.0))
-            .rounded(px(12.0))
-            .bg(rgb(palette.tool_surface()))
-            .border_color(rgb(palette.border))
             .keyboard_type(KeyboardType::Number)
             .disabled(move || state.busy.get() || tab.is_none())
             .disabled_style(|style| style.cursor(Cursor::Default))
@@ -74,7 +69,7 @@ pub(super) fn size_controls(state: PamWorkspace, palette: Palette, locale: Local
                     .iter()
                     .find(|item| current.as_ref() == Some(&item.value))
                     .map_or_else(
-                        || SharedString::from(tr(locale, "custom")),
+                        || SharedString::from(locale.pam("custom")),
                         |item| item.title.clone(),
                     )
             })
@@ -86,9 +81,9 @@ pub(super) fn size_controls(state: PamWorkspace, palette: Palette, locale: Local
         .items_center()
         .gap(px(5.0))
         .h(px(40.0))
-        .child(dimension(0, "width", width_id))
+        .child(dimension(0, "common.width", width_id))
         .child(label("×", 15.0, 540, palette.muted).flex_shrink_0())
-        .child(dimension(1, "height", height_id))
+        .child(dimension(1, "common.height", height_id))
         .child(
             view()
                 // The number inputs can shrink first. Reserve the natural
@@ -97,10 +92,10 @@ pub(super) fn size_controls(state: PamWorkspace, palette: Palette, locale: Local
                 .flex_shrink_0()
                 .child(
                     select_control(palette)
-                        .accessibility_label(tr(locale, "export_scale"))
+                        .accessibility_label(locale.pam("export_scale"))
                         .items(move || choices.get())
                         .value(move || SelectValue::from(selected.get()))
-                        .placeholder(Some(SharedString::from(tr(locale, "custom"))))
+                        .placeholder(Some(SharedString::from(locale.pam("custom"))))
                         .disabled(move || state.busy.get() || state.active.get().is_none())
                         .popup_style(|style| style.min_w(px(180.0)))
                         .trigger(scale_trigger(palette, scale_id, scale))

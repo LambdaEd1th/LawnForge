@@ -325,9 +325,9 @@ async function check(engine) {
     await layout(page, 'dzip', {'file-row': band(110)});
     await dzip.getByTestId('archive-list-mode').click();
     await dzip.getByTestId('archive-search').locator('input').fill('no matches');
-    await dzip.getByText('没有匹配项', { exact: true }).waitFor();
+    await dzip.getByText('No matches', { exact: true }).waitFor();
     await layout(page, 'dzip', { 'browser-grid': band(narrow['browser-grid'].height) });
-    await dzip.getByRole('button', { name: '关闭 split.dz', exact: true }).click();
+    await dzip.getByRole('button', { name: 'Close split.dz', exact: true }).click();
     await dzip.getByRole('tab', { name: 'split.dz', exact: true }).waitFor({ state: 'hidden' });
     await open(page, dzip, 'split.dz', ['split.dz']);
     const partial = await layout(page, 'dzip', { 'browser-grid': [440, 540], 'volume-warning': [32, 54] });

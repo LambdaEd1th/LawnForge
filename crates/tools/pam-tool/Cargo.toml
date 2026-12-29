@@ -9,7 +9,11 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[features]
+export = ["dep:pam_editor_worker"]
+
 [dependencies]
+pam_editor_worker = { workspace = true, optional = true }
 pam_editor_core.workspace = true
 pam_editor_renderer = { workspace = true, default-features = false }
 regex.workspace = true

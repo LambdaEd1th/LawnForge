@@ -1,15 +1,16 @@
 //! A searchable list of animation clips and their playable label ranges.
 //! The same controls live in a popover when the stage needs the full width.
+use crate::i18n::I18n;
 use std::sync::Arc;
 
-use nsh_base::{PopoverEvent, SelectItem, input, popover};
+use nsh_base::{PopoverEvent, SelectItem, popover};
 use nsh_core::{
     element::{LinkedSignal, linked_signal},
     overlay::{Align, Placement},
     prelude::*,
 };
 use pam_editor_core::{PamDocument, SpecialLayerIndices, SpriteKey};
-use pam_tool::model::{EditorTab, Locale, sprite_for_document};
+use pam_tool::model::{EditorTab, sprite_for_document};
 
 use super::{
     PamTab, PamWorkspace, controls, manual_frame_range,
@@ -17,12 +18,11 @@ use super::{
         sprites::{sprite_name, sprite_thumbnail},
         thumbnail::thumbnail,
     },
-    tr,
 };
 use crate::ui::{
     Palette, button, checked,
     expressive::{self, Edge},
-    icon, icons, label, studio,
+    form, icon, icons, label, studio,
 };
 use crate::workspaces::pam::workspace::ClipPane;
 
@@ -41,9 +41,9 @@ impl PartialEq for Source {
     }
 }
 
-fn title(doc: &PamDocument, key: SpriteKey, locale: Locale) -> String {
+fn title(doc: &PamDocument, key: SpriteKey, locale: I18n) -> String {
     match key {
-        SpriteKey::Main => tr(locale, "main_timeline"),
+        SpriteKey::Main => locale.pam("main_timeline"),
         SpriteKey::Sprite(index) => doc
             .pam
             .sprite
@@ -52,7 +52,7 @@ fn title(doc: &PamDocument, key: SpriteKey, locale: Locale) -> String {
     }
 }
 
-pub(super) fn chooser(state: PamWorkspace, p: Palette, locale: Locale) -> impl IntoElement {
+pub(super) fn chooser(state: PamWorkspace, p: Palette, locale: I18n) -> impl IntoElement {
     let open = linked_signal(move || {
         state.active.get();
         false
@@ -78,7 +78,7 @@ pub(super) fn chooser(state: PamWorkspace, p: Palette, locale: Locale) -> impl I
         .trigger(
             button(hint.clone(), || {})
                 .test_id("pam-choose-clip")
-                .tooltip(crate::ui::tooltip(hint))
+                .tooltip(crate::ui::tooltip(hint).disabled(move || open.get()))
                 .min_w(px(0.0))
                 .h(px(36.0))
                 .focusable(true)
@@ -117,7 +117,7 @@ pub(super) fn chooser(state: PamWorkspace, p: Palette, locale: Locale) -> impl I
 pub(super) fn panel(
     state: PamWorkspace,
     p: Palette,
-    locale: Locale,
+    locale: I18n,
     popup: Option<LinkedSignal<bool>>,
 ) -> View {
     let source = computed(move || {
@@ -214,7 +214,7 @@ pub(super) fn panel(
 fn clips(
     state: PamWorkspace,
     p: Palette,
-    locale: Locale,
+    locale: I18n,
     source: Memo<Option<Source>>,
     popup: Option<LinkedSignal<bool>>,
 ) -> View {
@@ -238,50 +238,39 @@ fn clips(
     });
     let viewport = element_ref();
     let search = nsh_core::t!("studio-pam-search");
+    let focus = element_ref();
     view()
         .flex_1()
         .min_h(px(0.0))
         .gap(px(8.0))
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(7.0))
-                .h(px(40.0))
-                .px(px(11.0))
-                .rounded(px(15.0))
-                .bg(rgb(p.control))
-                .child(icon(icons::SEARCH, p.muted, 17.0))
-                .child(
-                    input()
-                        .label(search.clone())
-                        .placeholder(search)
-                        .test_id("pam-clip-query")
-                        .when(
-                            popup.is_some() && cfg!(target_os = "macos"),
-                            controls::focus_panel,
-                        )
-                        .min_w(px(0.0))
-                        .flex_1()
-                        .h_full()
-                        .text_size(px(13.0))
-                        .text_color(rgb(p.ink))
-                        .value(move || {
-                            state
-                                .active
-                                .get()
-                                .map_or_else(String::new, |tab| tab.clip_query.get())
-                        })
-                        .on_change(move |s: &str| {
-                            if let Some(tab) = state.active.get_untracked() {
-                                tab.clip_query.set(s.to_owned());
-                            }
-                            viewport.scroll_to_offset(px(0.0), false);
-                        }),
-                )
-                .child(dynamic(move || {
-                    label(keys.with(Vec::len).to_string(), 12.0, 600, p.muted)
-                })),
+            form::search_box(
+                p,
+                focus,
+                form::text_input(p)
+                    .label(search.clone())
+                    .placeholder(search)
+                    .test_id("pam-clip-query")
+                    .when(popup.is_some() && cfg!(target_os = "macos"), move |field| {
+                        field.on_press(move || focus.focus())
+                    })
+                    .value(move || {
+                        state
+                            .active
+                            .get()
+                            .map_or_else(String::new, |tab| tab.clip_query.get())
+                    })
+                    .on_change(move |s: &str| {
+                        if let Some(tab) = state.active.get_untracked() {
+                            tab.clip_query.set(s.to_owned());
+                        }
+                        viewport.scroll_to_offset(px(0.0), false);
+                    }),
+            )
+            .pr(px(11.0))
+            .child(dynamic(move || {
+                label(keys.with(Vec::len).to_string(), 12.0, 600, p.muted)
+            })),
         )
         .child(when(
             move || keys.with(Vec::is_empty),
@@ -318,7 +307,7 @@ fn clips(
 fn clip(
     state: PamWorkspace,
     p: Palette,
-    locale: Locale,
+    locale: I18n,
     source: &Source,
     key: SpriteKey,
     popup: Option<LinkedSignal<bool>>,
@@ -381,12 +370,10 @@ fn clip(
                 .child(label(name, 13.0, 610, p.ink).truncate())
                 .child(
                     label(
-                        if locale == Locale::ZhCn {
-                            format!("{frames} 帧")
-                        } else if frames == 1 {
-                            "1 frame".to_string()
+                        if frames == 1 {
+                            locale.pam("one_frame")
                         } else {
-                            format!("{frames} frames")
+                            locale.t_args("pam.frame_count", &[("count", frames.to_string())])
                         },
                         11.0,
                         490,
@@ -405,7 +392,7 @@ fn clip(
 fn ranges(
     state: PamWorkspace,
     p: Palette,
-    locale: Locale,
+    locale: I18n,
     popup: Option<LinkedSignal<bool>>,
 ) -> View {
     let labels = computed(move || {
@@ -431,13 +418,13 @@ fn ranges(
         .min_h(px(0.0))
         .gap(px(8.0))
         .child(
-            studio::segment(p, tr(locale, "all_frames"), full, move || select(None))
+            studio::segment(p, locale.pam("all_frames"), full, move || select(None))
                 .test_id("pam-scene-all"),
         )
         .child(when(
             move || labels.with(Vec::is_empty),
             move || {
-                label(tr(locale, "no_label"), 13.0, 500, p.muted)
+                label(locale.pam("no_label"), 13.0, 500, p.muted)
                     .py(px(12.0))
                     .text_center()
             },
@@ -494,8 +481,8 @@ fn ranges(
         )
 }
 
-fn layers(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoElement {
-    let ground = tr(locale, "ground_swatch");
+fn layers(state: PamWorkspace, palette: Palette, locale: I18n) -> impl IntoElement {
+    let ground = locale.pam("ground_swatch");
     let swatch = computed(move || {
         state.active.get().map_or((false, false), |tab| {
             tab.model.with(|model| {
@@ -532,11 +519,15 @@ fn layers(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoEle
             .child(when(
                 move || swatch.get().0,
                 move || {
-                    expressive::switch_row(palette, ground.clone())
-                        .bg(rgb(palette.control))
-                        .test_id("pam-ground-swatch")
-                        .checked(move || swatch.get().1)
-                        .on_change(move |&checked: &bool| state.set_ground_swatch(checked))
+                    expressive::switch_row(
+                        palette,
+                        ground.clone(),
+                        expressive::SwitchSize::Regular,
+                        move || swatch.get().1,
+                    )
+                    .bg(rgb(palette.control))
+                    .test_id("pam-ground-swatch")
+                    .on_change(move |&checked: &bool| state.set_ground_swatch(checked))
                 },
             )),
     )
@@ -545,13 +536,13 @@ fn layers(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoEle
 fn layer_select(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
     name: &str,
     id: &'static str,
     indices: fn(&SpecialLayerIndices) -> &[usize],
 ) -> View {
     let items = computed(move || {
-        let mut items = vec![SelectItem::new("none", tr(locale, "none"))];
+        let mut items = vec![SelectItem::new("none", locale.pam("none"))];
         if let Some(tab) = state.active.get() {
             tab.model.with(|model| {
                 items.extend(indices(&model.special_layers).iter().filter_map(|&index| {
@@ -582,7 +573,7 @@ fn layer_select(
             })
         })
     });
-    let title = tr(locale, name);
+    let title = locale.pam(name);
     view()
         .gap(px(7.0))
         .p(px(10.0))

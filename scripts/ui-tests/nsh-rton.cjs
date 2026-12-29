@@ -620,11 +620,19 @@ async function run(engine, launchOptions) {
           const marks = Array.from(el.querySelectorAll('div')).flatMap(node => {
             const style = getComputedStyle(node);
             return style.position === 'absolute' && Number(style.opacity) > 0
-              ? [{ color: style.backgroundColor, height: node.getBoundingClientRect().height }] : [];
+              ? [{ color: style.backgroundColor, underline: style.borderBottom,
+                ...node.getBoundingClientRect().toJSON() }] : [];
           });
-          const blue = marks.filter(mark => mark.color === 'rgb(41, 69, 111)');
-          return blue.length === 1 && Math.abs(blue[0].height - 15) < 1
-            && !marks.some(mark => /^rgba?\((?:217, 119, 6|126, 148, 235)[,)]/.test(mark.color));
+          // The three matches keep a light tint. The active one also has the
+          // theme underline below the narrower band of the native selection.
+          const hits = marks.filter(mark => mark.color === 'rgb(25, 44, 44)');
+          const selected = marks.filter(mark => mark.color === 'rgb(27, 60, 58)');
+          const current = marks.filter(mark => mark.underline === '2px solid rgb(51, 204, 187)');
+          return hits.length === 3 && selected.length === 1 && current.length === 1
+            && Math.abs(selected[0].height - 15) < 1
+            && current[0].top < selected[0].top && current[0].bottom > selected[0].bottom
+            && current[0].left === selected[0].left && current[0].width === selected[0].width
+            && !marks.some(mark => /^rgba?\((?:217, 119, 6|126, 148, 235|41, 69, 111)[,)]/.test(mark.color));
         }, frame);
       } finally {
         await frame.dispose();

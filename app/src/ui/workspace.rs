@@ -62,31 +62,31 @@ pub(crate) fn frame() -> View {
         .p(px(12.0))
 }
 
-pub(crate) fn document_frame(viewport: f32) -> View {
-    let edge = viewport <= 1200.0;
-    let inset = if edge { 2.0 } else { 10.0 };
+pub(crate) fn document_frame(viewport: Memo<f32>) -> View {
+    let edge = computed(move || viewport.get() <= 1200.0);
+    let inset = move || px(if edge.get() { 2.0 } else { 10.0 });
     frame()
-        .pt(px(if edge { 0.0 } else { 4.0 }))
-        .pb(px(inset))
-        .px(px(inset))
+        .pt(move || px(if edge.get() { 0.0 } else { 4.0 }))
+        .pb(inset)
+        .px(inset)
 }
 
 pub(crate) fn document_card(
     palette: Palette,
     io: FileIo,
-    prompt: impl Fn() -> &'static str + 'static,
+    prompt_key: impl Fn() -> &'static str + 'static,
 ) -> View {
-    workspace_card_with_hint(palette, io, prompt).rounded(px(18.0))
+    workspace_card_with_hint(palette, io, prompt_key).rounded(px(18.0))
 }
 
-pub fn workspace_card(palette: Palette, io: FileIo, prompt: &'static str) -> View {
-    workspace_card_with_hint(palette, io, move || prompt)
+pub fn workspace_card(palette: Palette, io: FileIo, prompt_key: &'static str) -> View {
+    workspace_card_with_hint(palette, io, move || prompt_key)
 }
 
 fn workspace_card_with_hint(
     palette: Palette,
     io: FileIo,
-    prompt: impl Fn() -> &'static str + 'static,
+    prompt_key: impl Fn() -> &'static str + 'static,
 ) -> View {
     card(palette, 24.0)
         .bg(rgb(palette.tool_surface()))
@@ -95,7 +95,7 @@ fn workspace_card_with_hint(
         .overflow_hidden()
         .child(when(
             move || io.drag_over.get(),
-            move || drop_indicator(palette, prompt()),
+            move || drop_indicator(palette, nsh_core::t!(prompt_key())),
         ))
 }
 
@@ -187,7 +187,7 @@ pub(crate) fn board_status_or(
 pub fn tab_row(palette: Palette, tabs: impl IntoElement, actions: impl IntoElement) -> View {
     use super::document_tabs;
     document_tabs::strip(palette).child(document_tabs::with_actions(
-        document_tabs::scroll("打开的文件"),
+        document_tabs::scroll(nsh_core::t!("desk-documents")),
         document_tabs::list().child(tabs),
         actions,
     ))
@@ -209,7 +209,7 @@ pub fn file_tab(
     activate: impl Fn() + 'static,
     close: impl Fn() + 'static,
 ) -> View {
-    let close_name = format!("关闭 {name}");
+    let close_name = nsh_core::t!("common.close", name = name);
     let name = SharedString::from(name);
     let dirty = change.is_some();
     let tab_label = super::document_tabs::tab_label(
@@ -231,18 +231,19 @@ pub fn file_tab(
 }
 
 pub fn add_tab(palette: Palette, select_file: impl Fn() + 'static) -> View {
-    super::document_tabs::add_button(palette, "打开文件", select_file)
+    super::document_tabs::add_button(palette, nsh_core::t!("desk-open"), select_file)
 }
 
 pub fn action(
     palette: Palette,
-    title: &'static str,
+    title: impl Into<SharedString>,
     glyph: Option<&'static str>,
     strong: bool,
     action: impl Fn() + 'static,
 ) -> View {
     let ink = if strong { palette.on_soft } else { palette.ink };
-    button(title, action)
+    let title = title.into();
+    button(title.clone(), action)
         .h(px(34.0))
         .px(px(10.0))
         .gap(px(6.0))
@@ -271,7 +272,7 @@ pub fn badge(palette: Palette, glyph: &'static str, size: f32) -> View {
         .child(icon(glyph, palette.accent_text, size * 0.46))
 }
 
-pub fn fact(palette: Palette, key: &'static str, value: String) -> View {
+pub fn fact(palette: Palette, key: impl Into<SharedString>, value: String) -> View {
     view()
         .flex_row()
         .justify_between()
@@ -280,9 +281,9 @@ pub fn fact(palette: Palette, key: &'static str, value: String) -> View {
         .py(px(5.0))
         .border_t_1()
         .border_color(rgb(palette.border))
-        .child(label(key, 10.0, 520, palette.muted).flex_shrink_0())
+        .child(label(key, 11.0, 520, palette.muted).flex_shrink_0())
         .child(
-            label(value, 10.0, 560, palette.muted)
+            label(value, 12.0, 560, palette.ink)
                 .min_w(px(0.0))
                 .text_right()
                 .number_of_lines(1),

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{ErrorEvent, MessageEvent, Worker, WorkerOptions, WorkerType};
 
-use crate::browser_files::js_error;
+use crate::platform::js_error;
 
 const COPY_BUDGET: usize = 4 * 1024 * 1024;
 

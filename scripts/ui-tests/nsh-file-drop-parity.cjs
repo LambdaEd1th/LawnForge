@@ -7,18 +7,18 @@ const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const tools = [
   ['PAM Editor', 'pam-empty', 'Drop an animation folder here'],
   ['RTON Editor', 'rton-workspace-card', 'Drop files or folders here'],
-  ['RSB Archive', 'rsb-workspace-card', '释放以打开 RSB 归档'],
-  ['Crypt-Data', 'crypt-card', '松开以打开原始文件或 .cdat'],
-  ['WEM Audio', 'wem-workspace', '松开以打开音频'],
-  ['BNK Archive', 'bnk-workspace', '拖放一个或多个 BNK 以打开'],
-  ['SMF Container', 'smf-card', '松开以打开 SMF 或待压缩文件'],
-  ['Compiled Text', 'compiled-document-card', '松开以打开原始文本或 Compiled Text'],
-  ['NEWTON Manifest', 'newton-workspace', '拖放 NEWTON / JSON / YAML / TOML 以打开'],
-  ['RSB Patch', 'rsb-patch-board', '松开以打开 RSBP 补丁'],
-  ['Particle Editor', 'particle-workspace', '松开以打开 Particle、Trail 或 XML'],
-  ['REANIM Editor', 'reanim-workspace', '松开以打开 REANIM 或结构化文本'],
-  ['PAK Archive', 'pak-workspace', '拖放一个或多个 PAK 以打开'],
-  ['DZip Archive', 'dzip-workspace', '拖放 DZip 主文件及其分卷'],
+  ['RSB Archive', 'rsb-workspace-card', 'Drop an RSB archive to open it'],
+  ['Crypt-Data', 'crypt-card', 'Drop a raw file or .cdat to open it'],
+  ['WEM Audio', 'wem-workspace', 'Drop an audio file to open it'],
+  ['BNK Archive', 'bnk-workspace', 'Drop one or more BNK files to open them'],
+  ['SMF Container', 'smf-card', 'Drop an SMF or a file to compress'],
+  ['Compiled Text', 'compiled-document-card', 'Drop plain text or Compiled Text to open it'],
+  ['NEWTON Manifest', 'newton-workspace', 'Drop NEWTON, JSON, YAML or TOML to open it'],
+  ['RSB Patch', 'rsb-patch-board', 'Drop an RSBP patch to open it'],
+  ['Particle Editor', 'particle-workspace', 'Drop Particle, Trail or XML to open it'],
+  ['REANIM Editor', 'reanim-workspace', 'Drop a REANIM file or structured text'],
+  ['PAK Archive', 'pak-workspace', 'Drop one or more PAK files'],
+  ['DZip Archive', 'dzip-workspace', 'Drop a DZip file and its volumes'],
 ];
 const fileEvent = (node, type, files = true) => node.evaluate((el, [type, files]) => {
   const data = new DataTransfer();
@@ -129,7 +129,7 @@ async function check(engine, width, theme) {
     }, files);
     await page.getByRole('tab', { name: 'split.dz', exact: true }).waitFor();
     await fileEvent(board, 'dragover');
-    await live('workspace-drop-indicator').getByText('拖放 DZip 归档或要添加的文件', { exact: true }).waitFor();
+    await live('workspace-drop-indicator').getByText('Drop DZip archives or files to add', { exact: true }).waitFor();
     await fileEvent(board, 'dragleave');
     await live('workspace-drop-indicator').waitFor({ state: 'hidden' });
     console.log(`${engine.name()} ${width}/${theme}: all 14 tool badges and populated DZip file-drop feedback passed`);

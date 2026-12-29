@@ -1,11 +1,11 @@
+use crate::i18n::I18n;
 use nsh_core::{Checked, keymap::Keystroke, prelude::*};
 use pam_editor_core::FrameInfo;
-use pam_tool::model::{EditorTab, Locale};
+use pam_tool::model::EditorTab;
 
 use super::{PLUS, editor_command, hit_target};
 use crate::{
-    i18n::pam as tr,
-    ui::{Palette, button, label, studio, tooltip_bubble},
+    ui::{Palette, button, icon_with_stroke, label, studio, target_size, tooltip_bubble},
     workspaces::pam::workspace::{PamTab, PamWorkspace},
 };
 
@@ -16,12 +16,7 @@ const RAIL_GUTTER: f32 = 12.0;
 const COPY: &str = "M9 8h11v13H9zM5 16H4V3h11v1";
 const TRASH: &str = "M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2M10 11v6M14 11v6";
 
-pub(super) fn timeline(
-    state: PamWorkspace,
-    palette: Palette,
-    locale: Locale,
-    narrow: bool,
-) -> View {
+pub(super) fn timeline(state: PamWorkspace, palette: Palette, locale: I18n, narrow: bool) -> View {
     let selected_name = computed(move || {
         state.active.get().and_then(|tab| {
             tab.model.with(|model| {
@@ -33,13 +28,15 @@ pub(super) fn timeline(
             })
         })
     });
-    let fallback = SharedString::from(tr(locale, "main_timeline"));
+    let fallback = SharedString::from(locale.pam("main_timeline"));
     let name = computed(move || {
         selected_name
             .get()
             .map_or_else(|| fallback.clone(), SharedString::from)
     });
 
+    let size = target_size(34.0);
+    let remove = locale.pam("delete_frame");
     let commands = view()
         .flex_row()
         .items_center()
@@ -48,14 +45,14 @@ pub(super) fn timeline(
         .child(hit_target(
             editor_command(
                 palette,
-                tr(locale, "add_frame"),
+                locale.pam("add_frame"),
                 PLUS,
                 false,
                 true,
                 move || state.edit(|tab| tab.insert_frame(false)),
             )
-            .size(px(34.0))
-            .min_w(px(34.0))
+            .size(px(size))
+            .min_w(px(size))
             .test_id("pam-insert-frame")
             .disabled(move || state.busy.get()),
         ))
@@ -68,22 +65,21 @@ pub(super) fn timeline(
                 true,
                 move || state.edit(|tab| tab.insert_frame(true)),
             )
-            .size(px(34.0))
-            .min_w(px(34.0))
+            .size(px(size))
+            .min_w(px(size))
             .test_id("pam-duplicate-frame")
             .disabled(move || state.busy.get()),
         ))
         .child(hit_target(
-            editor_command(
+            super::command_style::surface(
+                button(remove.clone(), move || state.edit(EditorTab::delete_frame)),
                 palette,
-                tr(locale, "delete_frame"),
-                TRASH,
                 false,
-                true,
-                move || state.edit(EditorTab::delete_frame),
             )
-            .size(px(34.0))
-            .min_w(px(34.0))
+            .ml(px(8.0))
+            .size(px(size))
+            .tooltip(crate::ui::tooltip(remove))
+            .child(icon_with_stroke(TRASH, palette.error, 17.0, 2.0))
             .test_id("pam-delete-frame")
             .disabled(move || {
                 state.busy.get()
@@ -97,20 +93,19 @@ pub(super) fn timeline(
         .flex_shrink_0()
         .min_w(px(0.0))
         .role(AccessibilityRole::Group)
-        .label(tr(locale, "timeline"))
+        .label(locale.pam("timeline"))
         .child(
             view()
                 .test_id("pam-timeline-heading")
-                .h(px(48.0))
+                .h(px(size + 14.0))
                 .px(px(12.0))
                 .flex_row()
                 .gap(px(10.0))
                 .items_center()
-                .child(studio::heading(
-                    palette,
-                    studio::LINES,
-                    tr(locale, "timeline"),
-                ))
+                .child(
+                    studio::heading(palette, studio::LINES, locale.pam("timeline"))
+                        .flex_shrink(1.0),
+                )
                 .child(
                     text(move || name.get())
                         .test_id("pam-timeline-name")
@@ -128,7 +123,7 @@ pub(super) fn timeline(
                         .flex_shrink_0()
                         .gap(px(5.0))
                         .child(diamond().bg(rgb(palette.muted)))
-                        .child(label(tr(locale, "keyframe"), 12.0, 490, palette.muted))
+                        .child(label(locale.pam("keyframe"), 12.0, 490, palette.muted))
                 }))
                 .child(commands),
         )
@@ -140,7 +135,8 @@ pub(super) fn timeline(
         }))
 }
 
-fn rail(state: PamWorkspace, tab: PamTab, palette: Palette, locale: Locale) -> List {
+fn rail(state: PamWorkspace, tab: PamTab, palette: Palette, locale: I18n) -> List {
+    let frame_width = target_size(FRAME_WIDTH);
     let count = computed(move || tab.model.with(EditorTab::frame_count));
     let scroll = element_ref();
     let width = signal(0.0);
@@ -157,7 +153,7 @@ fn rail(state: PamWorkspace, tab: PamTab, palette: Palette, locale: Locale) -> L
         if viewport > 0.0 && frame < length {
             after_answer(move || {
                 let from = offset.get_untracked();
-                let to = reveal_offset(frame, length, viewport, from);
+                let to = reveal_offset(frame, length, viewport, from, frame_width);
                 if (from - to).abs() >= 0.5 {
                     offset.set(to);
                     scroll.scroll_to_offset(px(to), false);
@@ -178,14 +174,14 @@ fn rail(state: PamWorkspace, tab: PamTab, palette: Palette, locale: Locale) -> L
     // effect's zero-based cache agree; the first layout reveals its playhead.
     .key(format!("pam-timeline-{}", tab.id))
     .horizontal()
-    .estimated_item_size(px(FRAME_WIDTH))
+    .estimated_item_size(px(frame_width))
     .content_padding_x(px(RAIL_GUTTER))
     .content_padding_bottom(px(7.0))
     .h(px(NUMBER_HEIGHT + CELL_HEIGHT + 7.0))
     .min_w(px(0.0))
     .element_ref(&scroll)
     .role(AccessibilityRole::Group)
-    .label(tr(locale, "frames"))
+    .label(locale.pam("frames"))
     .focusable(true)
     .capture_keys(keys())
     .on_key_down(move |event: &KeyEvent| {
@@ -204,10 +200,10 @@ fn rail(state: PamWorkspace, tab: PamTab, palette: Palette, locale: Locale) -> L
     .test_id("pam-timeline")
 }
 
-fn reveal_offset(frame: usize, count: usize, viewport: f32, offset: f32) -> f32 {
-    let max_offset = (2.0 * RAIL_GUTTER + count as f32 * FRAME_WIDTH - viewport).max(0.0);
-    let start = RAIL_GUTTER + frame as f32 * FRAME_WIDTH;
-    let end = start + FRAME_WIDTH;
+fn reveal_offset(frame: usize, count: usize, viewport: f32, offset: f32, frame_width: f32) -> f32 {
+    let max_offset = (2.0 * RAIL_GUTTER + count as f32 * frame_width - viewport).max(0.0);
+    let start = RAIL_GUTTER + frame as f32 * frame_width;
+    let end = start + frame_width;
     let nearest = if start < offset {
         start
     } else if end > offset + viewport {
@@ -280,7 +276,7 @@ fn frame_button(
     index: usize,
     count: Memo<usize>,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
 ) -> View {
     let number = index + 1;
     let selected = computed(move || tab.frame.get() == index);
@@ -294,10 +290,10 @@ fn frame_button(
                 .map_or_else(FrameMarks::default, FrameMarks::new)
         })
     });
-    let frame_name = tr(locale, "frame_settings");
-    let stop_name = tr(locale, "stop_frame");
-    let keyframe_name = tr(locale, "keyframe");
-    let commands_name = tr(locale, "frame_source");
+    let frame_name = locale.pam("frame_settings");
+    let stop_name = locale.pam("stop_frame");
+    let keyframe_name = locale.pam("keyframe");
+    let commands_name = locale.pam("frame_source");
     let description = computed(move || {
         let mut description = format!("{frame_name} {number}");
         marks.with(|marks| {
@@ -335,7 +331,7 @@ fn frame_button(
         ..Default::default()
     })
     .flex_col()
-    .w(px(FRAME_WIDTH))
+    .w(px(target_size(FRAME_WIDTH)))
     .h(px(NUMBER_HEIGHT + CELL_HEIGHT))
     .rounded(px(16.0))
     .flex_shrink_0()
@@ -344,7 +340,7 @@ fn frame_button(
         style
             .outline(px(2.0))
             .outline_offset(px(-2.0))
-            .outline_color(rgb(palette.accent))
+            .outline_color(rgb(palette.focus()))
     })
     .child(
         view()
@@ -462,11 +458,17 @@ mod tests {
 
     #[test]
     fn playhead_follows_nearest_edge_without_fighting_user_scroll() {
-        assert_eq!(reveal_offset(3, 300, 160.0, 40.0), 40.0);
-        assert_eq!(reveal_offset(10, 300, 160.0, 40.0), 204.0);
-        assert_eq!(reveal_offset(1, 300, 160.0, 60.0), 44.0);
-        assert_eq!(reveal_offset(1, 2, 160.0, 0.0), 0.0);
-        assert_eq!(reveal_offset(1, 2, 160.0, 120.0), 0.0);
+        assert_eq!(reveal_offset(3, 300, 160.0, 40.0, FRAME_WIDTH), 40.0);
+        assert_eq!(reveal_offset(10, 300, 160.0, 40.0, FRAME_WIDTH), 204.0);
+        assert_eq!(reveal_offset(1, 300, 160.0, 60.0, FRAME_WIDTH), 44.0);
+        assert_eq!(reveal_offset(1, 2, 160.0, 0.0, FRAME_WIDTH), 0.0);
+        assert_eq!(reveal_offset(1, 2, 160.0, 120.0, FRAME_WIDTH), 0.0);
+    }
+
+    #[test]
+    fn reveals_the_complete_touch_cell_when_scrubbing() {
+        assert_eq!(reveal_offset(4, 15, 200.0, 0.0, 48.0), 52.0);
+        assert_eq!(reveal_offset(1, 15, 200.0, 130.0, 48.0), 60.0);
     }
 
     #[test]

@@ -221,8 +221,10 @@ fn sprout_pam() -> Vec<u8> {
     .unwrap()
 }
 
-pub fn archive() -> std::sync::Arc<crate::domain::ArchiveDocument> {
-    std::sync::Arc::new(crate::loader::open_memory("resource-edit.rsb".into(), bytes()).unwrap())
+pub fn archive() -> std::sync::Arc<crate::archive::domain::ArchiveDocument> {
+    std::sync::Arc::new(
+        crate::archive::loader::open_memory("resource-edit.rsb".into(), bytes()).unwrap(),
+    )
 }
 
 #[test]
@@ -329,7 +331,7 @@ pub fn wide_preview_bytes() -> Vec<u8> {
 }
 
 pub fn replacement_packet_bytes() -> Vec<u8> {
-    crate::editing::pack_files(
+    crate::archive::editing::pack_files(
         &[file("packet/new.txt", b"imported packet content".to_vec())],
         4,
         2,
@@ -411,7 +413,7 @@ fn write_patch_fixtures_when_requested() {
     }
 }
 
-pub fn with_description() -> std::sync::Arc<crate::domain::ArchiveDocument> {
+pub fn with_description() -> std::sync::Arc<crate::archive::domain::ArchiveDocument> {
     use std::io::{Seek, SeekFrom};
     let mut archive = archive().as_ref().clone();
     let mut output = Cursor::new(archive.metadata_bytes().unwrap());

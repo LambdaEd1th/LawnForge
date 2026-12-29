@@ -61,6 +61,15 @@ function helpers(page, label) {
 
 const file = (name, buffer) => ({ name, buffer, mimeType: 'application/octet-stream' });
 
+async function assertCompressionThumb(level) {
+  const paint = await level.evaluate(el => {
+    const { width, height } = el.getBoundingClientRect();
+    return [width, height, getComputedStyle(el).backgroundColor,
+      el.getAttribute('aria-valuemin'), el.getAttribute('aria-valuemax')];
+  });
+  assert.deepEqual(paint, [10, 28, 'rgb(108, 248, 230)', '0', '9']);
+}
+
 async function smf(page, h) {
   await h.route('SMF Container');
   await h.id('smf-open').waitFor();
@@ -80,7 +89,7 @@ async function smf(page, h) {
   await page.getByRole('option', { name: '64-bit · 16-byte header', exact: true }).click();
   await h.button('快速').click();
   const level = page.getByRole('slider', { name: 'zlib 级别', exact: true });
-  assert.ok((await level.boundingBox()).height >= 12);
+  await assertCompressionThumb(level);
   await level.press('ArrowRight');
   assert.equal(await level.getAttribute('aria-valuenow'), '2');
   assert.equal(await h.id('smf-save-container').isDisabled(), true);
@@ -207,6 +216,7 @@ async function compiled(page, h) {
   await seedField().fill(seed);
   await h.button('64-bit').click();
   const level = page.getByRole('slider', { name: 'zlib 压缩级别', exact: true });
+  await assertCompressionThumb(level);
   await level.press('ArrowLeft');
   assert.equal(await level.getAttribute('aria-valuenow'), '8');
   await encodeWhileObservingOverlay(page, h, text);

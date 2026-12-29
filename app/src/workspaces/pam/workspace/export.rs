@@ -147,7 +147,7 @@ impl PamWorkspace {
         });
     }
 
-    pub(in crate::workspaces::pam) fn export_format(self, kind: ExportKind, locale: Locale) {
+    pub(in crate::workspaces::pam) fn export_format(self, kind: ExportKind, locale: I18n) {
         if matches!(kind, ExportKind::Pam | ExportKind::ImagesZip) {
             self.save(kind == ExportKind::ImagesZip, locale);
             return;
@@ -218,12 +218,12 @@ impl PamWorkspace {
                 self.export.set(None);
                 match result {
                     Ok(Outcome::Saved) => self.status.set(Some((
-                        format!("{} · {name}", tr(locale, "export_complete")),
+                        format!("{} · {name}", locale.pam("export_complete")),
                         false,
                     ))),
                     Ok(Outcome::Cancelled) => {
                         self.status
-                            .set(Some((tr(locale, "export_cancelled"), false)));
+                            .set(Some((locale.pam("export_cancelled"), false)));
                     }
                     #[cfg(not(target_arch = "wasm32"))]
                     Ok(Outcome::Dismissed) => {}
@@ -253,7 +253,9 @@ impl PamWorkspace {
         self.set_cancellable(true);
         let flag = cancelled.clone();
         let bytes = blocking(move || {
-            pollster::block_on(pam_editor_worker::export_document(document, request, &flag))
+            pollster::block_on(pam_tool::processing::export_document(
+                document, request, &flag,
+            ))
         })
         .await
         .map_err(|error| error.to_string())?;
@@ -262,10 +264,9 @@ impl PamWorkspace {
         }
         let bytes = bytes?;
         self.set_cancellable(false);
-        blocking(move || std::fs::write(path, bytes))
+        blocking(move || crate::platform::files::write_path(&path, &bytes))
             .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())??;
         Ok(Outcome::Saved)
     }
 
@@ -286,7 +287,7 @@ impl PamWorkspace {
             return Ok(Outcome::Cancelled);
         }
         self.set_cancellable(false);
-        crate::browser_files::download(name, &bytes)?;
+        crate::platform::files::web::download(name, &bytes)?;
         Ok(Outcome::Saved)
     }
 }

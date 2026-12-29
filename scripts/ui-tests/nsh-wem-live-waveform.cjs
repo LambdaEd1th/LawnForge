@@ -126,7 +126,7 @@ function transport(page) {
   const named = (key, label) => id(key).and(workspace.getByRole('button', { name: label, exact: true }));
   const select = name => workspace.getByRole('tab', { name, exact: true });
   const chosen = name => workspace.getByRole('tab', { name, exact: true, selected: true });
-  const close = name => workspace.getByRole('button', { name: `关闭 ${name}`, exact: true });
+  const close = name => workspace.getByRole('button', { name: `Close ${name}`, exact: true });
   return { workspace, id, named, select, chosen, close };
 }
 
@@ -156,13 +156,13 @@ async function seek(page, ui, portion, time) {
 }
 
 async function play(ui) {
-  await ui.named('wem-play', '播放').click();
+  await ui.named('wem-play', 'Play').click();
   await ui.id('wem-playing').waitFor();
 }
 
 async function pause(ui) {
-  await ui.named('wem-play', '暂停').click();
-  await ui.named('wem-play', '播放').waitFor();
+  await ui.named('wem-play', 'Pause').click();
+  await ui.named('wem-play', 'Play').waitFor();
 }
 
 async function exerciseFormat(page, ui, fixture, name) {
@@ -170,8 +170,8 @@ async function exerciseFormat(page, ui, fixture, name) {
   const idle = await waveUntil(page, 'ready', null, label);
   // Silence the output, not the analyser. The soundtrack still has to
   // change the real spectrum when its output volume is zero.
-  await ui.named('wem-mute', '静音').click();
-  await ui.named('wem-mute', '取消静音').waitFor();
+  await ui.named('wem-mute', 'Mute').click();
+  await ui.named('wem-mute', 'Unmute').waitFor();
   await play(ui);
   const low = await waveUntil(page, 'low', idle, label);
   await pause(ui);
@@ -196,19 +196,19 @@ async function exerciseFormat(page, ui, fixture, name) {
 async function checkIndependentTabs(page, ui, [first, second], name) {
   // Leave the two sessions with different time and mute values.
   await seek(page, ui, 0.60, '0:02');
-  await ui.named('wem-mute', '取消静音').click();
-  await ui.named('wem-mute', '静音').waitFor();
+  await ui.named('wem-mute', 'Unmute').click();
+  await ui.named('wem-mute', 'Mute').waitFor();
   await ui.select(first.name).click();
   await ui.chosen(first.name).waitFor();
-  await ui.named('wem-mute', '取消静音').waitFor();
+  await ui.named('wem-mute', 'Unmute').waitFor();
   await seek(page, ui, 0.05, '0:00');
   await play(ui);
   await waveUntil(page, 'low', first.idle, `${name} before switching active playback`);
 
   await ui.select(second.name).click();
   await ui.chosen(second.name).waitFor();
-  await ui.named('wem-play', '播放').waitFor();
-  await ui.named('wem-mute', '静音').waitFor();
+  await ui.named('wem-play', 'Play').waitFor();
+  await ui.named('wem-mute', 'Mute').waitFor();
   await ui.id('wem-position').filter({ hasText: /^0:02$/ }).waitFor();
   await waveUntil(page, 'idle', second.idle, `${name} after switching away from playing tab`);
 
@@ -216,18 +216,18 @@ async function checkIndependentTabs(page, ui, [first, second], name) {
   // wall-clock estimate of how long the click took to complete.
   await ui.select(first.name).click();
   await ui.chosen(first.name).waitFor();
-  await ui.named('wem-play', '播放').waitFor();
+  await ui.named('wem-play', 'Play').waitFor();
   const previous = (await ui.id('wem-position').textContent()).trim();
   await ui.select(second.name).click();
   await ui.chosen(second.name).waitFor();
-  await ui.named('wem-mute', '静音').click();
+  await ui.named('wem-mute', 'Mute').click();
   await play(ui);
   await waveUntil(page, 'high', second.idle, `${name} before closing active playing tab`);
   await ui.close(second.name).click();
   await ui.select(second.name).waitFor({ state: 'detached' });
   await ui.chosen(first.name).waitFor();
-  await ui.named('wem-mute', '取消静音').waitFor();
-  await ui.named('wem-play', '播放').waitFor();
+  await ui.named('wem-mute', 'Unmute').waitFor();
+  await ui.named('wem-play', 'Play').waitFor();
   assert.equal((await ui.id('wem-position').textContent()).trim(), previous, `${name}: closing another tab retains the paused playhead`);
   await waveUntil(page, 'idle', first.idle, `${name} after closing active tab`);
   await ui.close(first.name).click();
@@ -239,12 +239,12 @@ async function checkIndependentTabs(page, ui, [first, second], name) {
 async function checkCompletion(page, ui, fixture, name) {
   assert.ok((await open(page, ui, fixture, true)).ready);
   const idle = await waveUntil(page, 'ready', null, name);
-  await ui.named('wem-mute', '静音').click();
+  await ui.named('wem-mute', 'Mute').click();
   // Leave margin on both sides of the 3–4 s display bucket: the
   // thumb's insets can offset the pointer-to-time mapping slightly.
   await seek(page, ui, 0.80, '0:03');
   await play(ui);
-  await ui.id('wem-ended').filter({ hasText: /^已结束$/ }).waitFor();
+  await ui.id('wem-ended').filter({ hasText: /^Ended$/ }).waitFor();
   await ui.id('wem-position').filter({ hasText: /^0:04$/ }).waitFor();
   await waveUntil(page, 'idle', idle, `${name} after natural completion`);
 

@@ -1,21 +1,18 @@
 use std::sync::Arc;
 
 use dzip::{Compression, RangeSettings};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NamedBytes {
-    pub name: String,
-    pub bytes: Vec<u8>,
-}
+pub use lawnforge_archive::NamedBytes;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SegmentRecipe {
     pub length: usize,
     pub raw_flags: u16,
     pub volume: u16,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct EntrySummary {
     pub id: usize,
     pub path: String,
@@ -27,7 +24,7 @@ pub struct EntrySummary {
     pub segments: Vec<SegmentRecipe>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ArchiveSummary {
     pub session_id: u64,
     pub name: String,
@@ -42,11 +39,12 @@ pub struct ArchiveSummary {
     pub use_common_buffer: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DraftEntry {
     pub id: u64,
     pub source_id: Option<usize>,
     pub path: String,
+    #[serde(with = "replacement_bytes")]
     pub bytes: Option<Arc<[u8]>>,
     pub size: u64,
     pub packed_size: Option<u64>,
@@ -109,7 +107,7 @@ impl DraftEntry {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BuildRequest {
     pub source_session: Option<u64>,
     pub archive_name: String,
@@ -120,14 +118,35 @@ pub struct BuildRequest {
     pub entries: Vec<DraftEntry>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BuiltArchive {
     pub volumes: Vec<NamedBytes>,
     pub summary: ArchiveSummary,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct MaterializeRequest {
     pub source_session: Option<u64>,
     pub entries: Vec<DraftEntry>,
+}
+
+// Draft snapshots share replacements. Send them as binary blobs, not arrays
+// of individually encoded integers.
+mod replacement_bytes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde_bytes::{ByteBuf, Bytes};
+    use std::sync::Arc;
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<Arc<[u8]>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.as_deref().map(Bytes::new).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Arc<[u8]>>, D::Error> {
+        Ok(Option::<ByteBuf>::deserialize(deserializer)?.map(|b| b.into_vec().into()))
+    }
 }

@@ -4,20 +4,21 @@ const repo = resolve(__dirname, '../..');
 
 // Keep the CI order and its complete coverage when no group is selected.
 const all = [
-  'nsh-startup', 'nsh-shell', 'nsh-dashboard', 'nsh-session', 'nsh-navigation', 'nsh-libraries', 'nsh-i18n', 'nsh-workspace-actions', 'nsh-workspace-panels', 'nsh-launch-parity',
+  'nsh-startup', 'nsh-shell', 'nsh-dashboard', 'nsh-session', 'nsh-navigation', 'nsh-libraries', 'nsh-i18n', 'nsh-workspace-actions', 'nsh-workspace-panels', 'nsh-resize-focus', 'nsh-launch-i18n', 'nsh-launch-parity',
   'nsh-motion', 'nsh-theme-motion', 'nsh-document-tabs', 'nsh-crypt-data', 'nsh-crypt-feedback-parity', 'nsh-converters', 'nsh-compiled-layout-parity', 'nsh-smf-layout-parity', 'nsh-rton', 'nsh-rton-syntax', 'nsh-rton-studio', 'nsh-context-menu-parity',
   'nsh-rton-scrollbars', 'nsh-rton-tabs', 'nsh-rton-inspector', 'nsh-rton-properties-parity', 'nsh-rton-inspector-tree', 'nsh-rton-auto-index',
   'nsh-rton-index-panel-parity',
-  'nsh-rton-hex-index', 'nsh-rton-hex-find-parity', 'nsh-rton-hex-grid-parity', 'nsh-rton-hex-inspector-parity',
+  'nsh-rton-hex-index', 'nsh-rton-hex-worker', 'nsh-rton-hex-find-parity', 'nsh-rton-hex-grid-parity', 'nsh-rton-hex-inspector-parity',
   'nsh-rton-file-list-parity', 'nsh-rton-file-batch', 'nsh-rton-unsaved-parity', 'nsh-rton-encrypted', 'nsh-rton-preferences',
   'nsh-pam', 'nsh-pam-studio', 'nsh-pam-actions', 'nsh-pam-properties', 'nsh-pam-export', 'nsh-pam-resources', 'nsh-pam-stage-geometry',
   'nsh-pam-playback', 'nsh-pam-command-parity', 'nsh-pam-timeline-parity',
   'nsh-workspace-motion', 'nsh-rsb', 'nsh-rsb-patch', 'nsh-tool-open',
-  'nsh-audio', 'nsh-bnk-browser-parity', 'nsh-wem-layout-parity', 'nsh-wem-live-waveform', 'nsh-animation', 'nsh-newton', 'nsh-other-archives',
+  'nsh-audio', 'nsh-bnk-browser-parity', 'nsh-wem-layout-parity', 'nsh-wem-live-waveform', 'nsh-animation', 'nsh-newton', 'nsh-other-archives', 'nsh-archive-worker', 'nsh-worker-recovery',
   'nsh-archive-board-parity', 'nsh-archive-dialog-parity', 'nsh-file-drop-parity',
 ];
 const groups = new Map([
   ['all', all],
+  ['archive-bench', ['bench-archive-search']],
   ['smoke', ['nsh-startup', 'nsh-navigation', 'nsh-workspace-actions']],
   ['rsb', ['nsh-rsb', 'nsh-rsb-patch', 'nsh-tool-open']],
   ['rton', all.filter(suite => suite.startsWith('nsh-rton') || suite === 'nsh-context-menu-parity')],

@@ -4,10 +4,11 @@ use std::{future::Future, sync::Arc};
 
 use nsh_core::prelude::*;
 use rsb_tool::{
-    domain::{ArchiveChannelOrderMode, PacketDocument},
+    archive::domain::{ArchiveChannelOrderMode, PacketDocument},
     preview::{self, PreviewAsset, PreviewQuality, PtxPreviewState},
-    processing, resource_actions,
+    processing,
     resources::MappedResource,
+    resources::actions,
 };
 
 use super::super::preview_geometry::Viewport;
@@ -172,7 +173,7 @@ impl RsbTab {
     }
 
     fn export_texture_png(self, packet: Arc<PacketDocument>, index: usize) {
-        if !self.begin("正在导出原尺寸 PNG…") {
+        if !self.begin(nsh_core::t!("rsb.png")) {
             return;
         }
         let archive = self
@@ -198,7 +199,7 @@ impl RsbTab {
     }
 
     pub(in crate::workspaces::rsb) fn copy_preview_image(self, asset: PreviewAsset) {
-        if !self.begin("正在复制图像…") {
+        if !self.begin(nsh_core::t!("rsb.copying")) {
             return;
         }
         #[cfg(target_arch = "wasm32")]
@@ -218,7 +219,7 @@ impl RsbTab {
                         js_sys::Reflect::get(&error, &"message".into())
                             .ok()
                             .and_then(|message| message.as_string())
-                            .unwrap_or_else(|| crate::browser_files::js_error(error))
+                            .unwrap_or_else(|| crate::platform::js_error(error))
                     }),
                     Err(error) => Err(error),
                 };
@@ -274,7 +275,7 @@ impl RsbTab {
                 }
             }
             PreviewSource::Png(bytes) => {
-                if !self.begin("正在导出原尺寸 PNG…") {
+                if !self.begin(nsh_core::t!("rsb.png")) {
                     return;
                 }
                 let name = image.name.rsplit(['/', '\\']).next().unwrap_or(&image.name);
@@ -295,11 +296,11 @@ impl RsbTab {
     }
 
     pub(in crate::workspaces::rsb) fn preview_row(self, row: MappedResource) {
-        if !resource_actions::can_preview(&row) || self.busy() {
+        if !actions::can_preview(&row) || self.busy() {
             return;
         }
         let snapshot = self.data.get_untracked();
-        let name = resource_actions::output_path(&row);
+        let name = actions::output_path(&row);
         self.show_preview(PreviewKind::Resource, name.clone(), None, async move {
             let pixels = snapshot.reader().png_with_size(&row).await?;
             RsbImagePreview::resource(name, pixels)

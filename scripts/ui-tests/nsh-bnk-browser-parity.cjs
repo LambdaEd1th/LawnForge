@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { assertInputContrast } = require('./input-contrast.cjs');
 const { readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
@@ -53,10 +54,11 @@ async function exercise(browser, width) {
     await id('bnk-overview-chunk').filter({ hasText: 'DIDX' }).click();
     assert.equal(await id('bnk-search').locator('input').inputValue(), 'DIDX');
     await id('bnk-row').filter({ hasText: 'DIDX' }).waitFor();
-    await section('数据块').click();
+    await section('Chunks').click();
     const panel = id('bnk-browser'), search = id('bnk-search').locator('input');
     const row = id('bnk-row').first(), shell = id('bnk-search-shell'), sorts = id('bnk-sort-controls');
     await row.waitFor(); await panel.scrollIntoViewIfNeeded();
+    await assertInputContrast(search);
     const [head, field, group, first, ico] = await Promise.all(
       [id('bnk-list-heading'),shell,sorts,row,row.getByTestId('bnk-row-icon')].map(n => n.boundingBox()));
     assert.ok(Math.abs(head.height-(width===390?96:64))<=1, 'only phones wrap the list heading');
@@ -65,11 +67,11 @@ async function exercise(browser, width) {
     assert.ok(Math.abs(first.y-(head.y+head.height+6))<=1 && first.height===56 && ico.width===36 && ico.height===36,
       'virtual list starts below the heading with a 6px inset and 56px rows');
     assert.equal(await row.getByTestId('bnk-row-meta').isVisible(), width>480);
-    const byName = sorts.getByRole('button',{name:'名称',exact:true});
-    const bySize = sorts.getByRole('button',{name:'大小',exact:true});
+    const byName = sorts.getByRole('button',{name:'Name',exact:true});
+    const bySize = sorts.getByRole('button',{name:'Size',exact:true});
     await byName.and(page.locator('[aria-pressed="true"]')).waitFor();
     assert.deepEqual(await Promise.all([shell,sorts,byName,row,row.getByTestId('bnk-row-icon')]
-      .map(n=>n.evaluate(e=>getComputedStyle(e).borderRadius))), ['11px','14px','11px','13px','12px']);
+      .map(n=>n.evaluate(e=>getComputedStyle(e).borderRadius))), ['14px','14px','11px','13px','12px']);
     const firstChunk = await row.getAttribute('aria-label');
     await byName.click();
     await byName.getByText('↓',{exact:true}).waitFor();
@@ -80,7 +82,7 @@ async function exercise(browser, width) {
     await shell.click({position:{x:10,y:16}});
     assert.ok(await search.evaluate(e=>document.activeElement===e),'clicking the search icon focuses its input');
     await search.fill('no-matching-chunk');
-    await id('bnk-no-matches').getByText('没有匹配项').waitFor();
+    await id('bnk-no-matches').getByText('No matches').waitFor();
     assert.equal(await id('bnk-row').count(),0);
     await search.fill('DIDX'); await row.and(page.getByRole('button',{name:'DIDX',exact:true})).click();
     assert.ok(await row.evaluate(e=>e===document.activeElement || e.contains(document.activeElement)),
@@ -95,19 +97,19 @@ async function exercise(browser, width) {
     await row.hover();
     assert.equal(await row.evaluate(e=>getComputedStyle(e).backgroundColor),
       dark?'rgb(32, 66, 64)':'rgb(224, 247, 245)', 'hover does not erase the selected row');
-    await section('HIRC 对象').click();
-    const pager = id('bnk-pagination'), next = pager.getByRole('button',{name:'下一页'}), prev = pager.getByRole('button',{name:'上一页'});
-    await pager.getByText('第 1 / 2 页 · 167 项').waitFor();
+    await section('HIRC objects').click();
+    const pager = id('bnk-pagination'), next = pager.getByRole('button',{name:'Next page'}), prev = pager.getByRole('button',{name:'Previous page'});
+    await pager.getByText('Page 1 / 2 · 167 items').waitFor();
     assert.ok(await prev.isDisabled());
     const firstObject = await row.getAttribute('aria-label');
-    await next.click(); await pager.getByText('第 2 / 2 页 · 167 项').waitFor();
+    await next.click(); await pager.getByText('Page 2 / 2 · 167 items').waitFor();
     assert.ok(await next.isDisabled());
     const secondPageObject = await row.getAttribute('aria-label');
     assert.notEqual(secondPageObject, firstObject);
     await row.click();
     const objectId = secondPageObject.match(/\d+/)?.[0];
     assert.ok(objectId && (await id('bnk-inspector').textContent()).includes(objectId),'recycled row opens its own object');
-    await prev.click(); await pager.getByText('第 1 / 2 页 · 167 项').waitFor();
+    await prev.click(); await pager.getByText('Page 1 / 2 · 167 items').waitFor();
   } finally { await page.close(); }
 }
 (async()=>{

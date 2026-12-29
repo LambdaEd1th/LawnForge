@@ -27,6 +27,15 @@ to run the full suite.
 (cd app && LAWNFORGE_CONFIG_DIR="$(mktemp -d)" nsh test --target macos --headless --filter RTON)
 ```
 
+NSH discovers `app/*.test.ts`. Keep shell checks in `App.test.ts` and
+tool scenarios in `Archives.test.ts`, `Tools.test.ts`, `Pam*.test.ts` and
+`Rton*.test.ts`. Reuse [editor helpers](../app/test-utils/editors.ts)
+for native menu readiness and focus.
+
+The macOS CI job uses `--filter "on resize"` to check native input focus
+in NEWTON and draft continuity, undo and redo in PAM. Run it from `app/`
+with a fresh `LAWNFORGE_CONFIG_DIR` as above.
+
 For a Windows release, run the following command in a PowerShell 7 desktop
 session. It extracts the ZIP and checks for a responsive window.
 
@@ -64,6 +73,11 @@ bash scripts/ui-tests/build-nsh-fixtures.sh
 bash scripts/ui-tests/test-nsh-web.sh all --dist target/nsh-web-pages/LawnForge
 ```
 
+[build-nsh-fixtures.sh](../scripts/ui-tests/build-nsh-fixtures.sh) runs
+the `write_` tests in `rsb-tool` and [the app fixtures](../app/src/test_support/fixtures).
+Set `NSH_FIXTURE_ROOT` for both generation and testing to use a separate
+directory. The default is `target/`.
+
 `--dist` runs a temporary loopback server under the package directory name.
 For an existing server, include the trailing slash in the URL.
 
@@ -75,6 +89,21 @@ UI_TEST_URL=http://127.0.0.1:8097/LawnForge/ bash scripts/ui-tests/test-nsh-web.
   or a suite name such as `nsh-dashboard` or `nsh-rton-hex-grid-parity`.
 - Use `nsh-workspace-panels` to check divider dragging, keyboard resizing
   and panel switches in PAM, RSB, PAK, DZip, NEWTON, BNK and RSB Patch.
+- `nsh-launch-i18n` checks all 14 launch cards, loaded samples and RSB
+  mappings in all six languages. It also checks English NEWTON
+  counts and switches languages during a BNK search.
+  `nsh-libraries` checks that every library card displays its version.
+- `nsh-resize-focus` checks input focus, text selection and the original
+  DOM node across resizes. It also covers PAM draft and undo behavior.
+- `nsh-archive-worker` checks worker loading, transferred buffers, DZip
+  session release and recovery after a worker failure.
+- `nsh-worker-recovery` interrupts Worker entry, JavaScript and Wasm loads
+  and checks that a new user action succeeds without replaying the old one.
+- `nsh-rton-hex-worker` checks snapshot reuse, stale replies, invalid edited
+  bytes, retries and cleanup when switching tabs or closing Hex search.
+- `nsh-i18n` checks language changes, saved preferences and malformed NEWTON,
+  Particle and REANIM inputs in all six languages. Keep filenames and parser
+  locations in the notices.
 - Run `nsh-other-archives` for PAK and DZip selection, filtered deletion,
   split-volume extraction and save/reopen. Use `nsh-archive-board-parity`
   to check the list-only PAK layout and DZip's list and grid.
@@ -84,6 +113,24 @@ UI_TEST_URL=http://127.0.0.1:8097/LawnForge/ bash scripts/ui-tests/test-nsh-web.
   If PAM captures are blank on macOS, try `PLAYWRIGHT_CHROMIUM_CHANNEL=chromium`.
 - `NSH_FIXTURE_ROOT` defaults to `target/`. When changing it, set the same
   value for both fixture generation and the test run.
+
+### Archive search benchmark
+
+Run the benchmark separately on an idle machine. The optional fixture has
+50,000 files in a fixed, shuffled order. Use the same fixture, viewport and
+browser versions to compare packages.
+
+```bash
+NSH_ARCHIVE_BENCH=1 bash scripts/ui-tests/build-nsh-fixtures.sh
+bash scripts/ui-tests/test-nsh-web.sh archive-bench --dist target/nsh-web-pages/LawnForge
+```
+
+The report shows three runs and their median per browser. `openMs` covers
+the drop through search focus. `openGapMs` measures the longest interval
+between animation frames during opening. `firstSearchGapMs` measures the
+first broad search, including index creation. `repeatGapMs` is the median
+of the longest frame intervals for 15 further queries that match every file.
+These measurements have no CI threshold.
 
 ## Visual comparisons
 
@@ -105,11 +152,16 @@ custom fixture root to compare all 14 workspaces with documents open.
 
 ## RSB tests
 
-For targeted checks, serve the site and set `RSB_TEST_SCOPE` when running
+[nsh-rsb.cjs](../scripts/ui-tests/nsh-rsb.cjs) selects the scenarios in
+[scripts/ui-tests/rsb/](../scripts/ui-tests/rsb). Keep a single suite entry
+in the Web test list. For targeted checks, serve the site and set
+`RSB_TEST_SCOPE` when running
 `npm --prefix scripts/ui-tests run test:nsh-rsb`.
 
 | Scope | Coverage |
 | --- | --- |
+| `action-layout` | Archive action controls across viewport sizes |
+| `editor-layout` | Resource editor resizing, input focus and scrolling |
 | `interaction` | Checkbox states, keyboard and range selection, grid sorting, recursive export, cancellation and atlas lookup |
 | `import` | External manifests, invalid files, tab isolation and unchanged saves |
 | `physical` | Physical file edits, PTX validation and reindexing after deletion |

@@ -1,9 +1,9 @@
 //! Search the local tool registry. Only the selected route leaves this dialog.
+use crate::ui::form;
 use lawnforge_handoff::ToolKind;
-use nsh_base::input;
 use nsh_core::{LiveRegion, keymap::When, prelude::*};
 
-use super::{Shell, available};
+use super::Shell;
 use crate::{
     home::tool_badge,
     i18n::I18n,
@@ -21,14 +21,14 @@ fn matches(lang: I18n, query: &str) -> Vec<ToolDescriptor> {
     let query = query.trim().trim_start_matches('.').to_lowercase();
     // Pasted names and compound extensions follow the same rules as
     // archive handoffs. This only inspects the query text, never the file.
-    let inferred = ToolKind::from_path(&format!(".{query}")).map(crate::navigation::AppRoute::from);
+    let inferred = ToolKind::from_path(&format!(".{query}"));
     let mut found = Vec::new();
-    for tool in TOOLS.into_iter().filter(|tool| available(tool.route)) {
+    for tool in TOOLS {
         let name = tool.label.to_lowercase();
         let rank = if query.is_empty()
             || tool.slug == query
             || name == query
-            || inferred == Some(tool.route)
+            || inferred == Some(tool.kind)
         {
             0
         } else if name.starts_with(&query) || tool.slug.starts_with(&query) {
@@ -119,7 +119,7 @@ pub(super) fn panel(shell: Shell, p: Palette, lang: I18n) -> Dialog {
     let list_height = move || (window().height.0 - 194.0).clamp(ROW, ROW * 6.0);
     let open = move |tool: ToolDescriptor| {
         search.visible.set(false);
-        shell.open(tool.route);
+        shell.open(tool.route());
     };
     let focused = signal(false);
     navigate_list(
@@ -153,7 +153,7 @@ pub(super) fn panel(shell: Shell, p: Palette, lang: I18n) -> Dialog {
                     .h(px(50.0))
                     .child(icon(icons::SEARCH, p.accent_text, 23.0))
                     .child(
-                        input()
+                        form::text_input(p)
                             .test_id("lawnforge-search-input")
                             .auto_focus(true)
                             .auto_capitalize(AutoCapitalize::None)

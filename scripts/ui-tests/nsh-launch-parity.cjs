@@ -63,7 +63,7 @@ async function check(engine) {
     await page.keyboard.press('Tab');
     assert.ok(await id('reanim-new').evaluate(node => node === document.activeElement),
       'keyboard focus skips the disabled XFL action');
-    const title = id('reanim-hero-title').getByText('编辑 PopCap REANIM 时间轴', { exact: true });
+    const title = id('reanim-hero-title').getByText('Edit a PopCap REANIM timeline', { exact: true });
     const style = await title.evaluate(el => {
       const s = getComputedStyle(el);
       return [s.fontSize, s.fontWeight, s.webkitFontSmoothing];
@@ -191,6 +191,9 @@ async function check(engine) {
       const second = current('workspace-guide-2');
       await first.waitFor();
       await checkLanding(slug, 320);
+      assert.equal(await current('workspace-guide-heading').textContent(), 'Quick tips');
+      assert.equal(await first.evaluate(node => getComputedStyle(node).backgroundColor),
+        'rgb(26, 27, 29)', slug + ' guide topics use a lower emphasis than file actions');
       const buttons = launch.getByRole('button');
       const primary = await buttons.first().boundingBox();
       assert.ok(primary.x > 0 && primary.width >= 210 && primary.x + primary.width <= 320,
@@ -232,7 +235,7 @@ async function check(engine) {
     await resize(390, 340);
     await go('rsb-patch');
     await id('rsb-patch-hero-mark').waitFor({ state: 'hidden' });
-    const apply = id('rsb-patch-hero-actions').getByRole('button', { name: '应用补丁', exact: true });
+    const apply = id('rsb-patch-hero-actions').getByRole('button', { name: 'Apply patch', exact: true });
     await apply.scrollIntoViewIfNeeded();
     const bounds = await apply.boundingBox();
     assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 340, 'last action is reachable on short windows');

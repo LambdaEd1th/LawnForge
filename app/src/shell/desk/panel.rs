@@ -1,6 +1,7 @@
 //! The same action sheet handles file associations, new documents, and
 //! switching between live tabs. Keyboard focus stays inside the sheet.
-use super::{Sheet, Shell, TEMPLATES, Template, descriptor, intake};
+use super::{Sheet, Shell, TEMPLATES, Template, intake};
+use crate::ui::form;
 use crate::{
     home::tool_badge,
     i18n::I18n,
@@ -11,7 +12,6 @@ use crate::{
     },
 };
 use lawnforge_handoff::ToolKind;
-use nsh_base::input;
 use nsh_core::prelude::*;
 
 fn row(
@@ -55,8 +55,8 @@ enum Choice {
 impl Choice {
     fn tool(&self) -> ToolDescriptor {
         match self {
-            Self::New(template) => descriptor(template.kind),
-            Self::OpenWith(kind, _) => descriptor(*kind),
+            Self::New(template) => ToolDescriptor::for_kind(template.kind),
+            Self::OpenWith(kind, _) => ToolDescriptor::for_kind(*kind),
             Self::Document(tool, _) => *tool,
         }
     }
@@ -85,12 +85,12 @@ impl Choice {
 
     fn activate(&self, shell: Shell) {
         let tool = self.tool();
-        if shell.destination_busy(tool.kind()) {
+        if shell.destination_busy(tool.kind) {
             return;
         }
         let open = || {
             shell.desk.dismiss();
-            shell.open(tool.route);
+            shell.open(tool.route());
         };
         match self {
             Self::OpenWith(kind, _) => {
@@ -110,7 +110,7 @@ impl Choice {
 
     fn button(self, shell: Shell, p: Palette, lang: I18n, home: bool) -> View {
         let tool = self.tool();
-        let kind = tool.kind();
+        let kind = tool.kind;
         let (title, detail, id, glyph) = match &self {
             Self::New(item) => (
                 item.format.to_owned(),
@@ -418,7 +418,7 @@ pub(in crate::shell) fn overlay(shell: Shell, page: Sheet, p: Palette, lang: I18
                         .flex_shrink_0()
                         .child(icon(icons::SEARCH, p.muted, 18.0))
                         .child(
-                            input()
+                            form::text_input(p)
                                 .test_id("lawnforge-sheet-filter")
                                 .auto_focus(window().width.0 > 720.0)
                                 .auto_capitalize(AutoCapitalize::None)

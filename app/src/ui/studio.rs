@@ -2,8 +2,8 @@
 //! which controls remain visible when the window gets narrow.
 use nsh_core::prelude::*;
 
-use super::{Palette, button, checked, icon, icons, label, mix};
-use crate::navigation::AppRoute;
+use super::{Palette, button, checked, expressive::Edge, icon, icons, label, mix};
+use lawnforge_handoff::ToolKind;
 
 pub(crate) const FILTER: &str = "M3 5h18m-15 7h12m-9 7h6";
 pub(crate) const STATS: &str = "M4 4v16h16M8 16v-5m5 5V5m5 11V9";
@@ -60,15 +60,12 @@ pub(crate) fn badge(p: Palette, name: impl Into<SharedString>) -> View {
 
 pub(crate) fn identity(
     p: Palette,
-    route: AppRoute,
+    kind: ToolKind,
     id: &'static str,
     name: String,
     description: impl Into<SharedString>,
 ) -> View {
-    let tool = crate::tool_registry::TOOLS
-        .into_iter()
-        .find(|tool| tool.route == route)
-        .expect("document tool is registered");
+    let tool = crate::tool_registry::ToolDescriptor::for_kind(kind);
     let (color, fill) = crate::home::family_colors(tool.family, p);
     view()
         .min_w(px(0.0))
@@ -83,7 +80,7 @@ pub(crate) fn identity(
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .child(icon(icons::route(route), color, 23.0)),
+                .child(icon(icons::tool(kind), color, 23.0)),
         )
         .child(
             view()
@@ -121,6 +118,16 @@ pub(crate) fn bar(p: Palette) -> View {
         )
 }
 
+const ACTION_INSET: f32 = 15.0;
+const ACTION_GAP: f32 = 7.0;
+const ACTION_ICON: f32 = 17.0;
+
+/// Reserve space for a changing caption before the user selects a file.
+pub(crate) fn action_width(title: &str) -> f32 {
+    let text = measure_text("620 13px system-ui, sans-serif", title);
+    text.0.ceil() + ACTION_ICON + ACTION_GAP + 2.0 * ACTION_INSET
+}
+
 /// Label and icon are kept together so translations with long words can
 /// truncate inside a narrow row without shrinking the pointer target.
 pub(crate) fn action(
@@ -144,27 +151,39 @@ pub(crate) fn action_with_hint(
     run: impl Fn() + 'static,
 ) -> View {
     let title = title.into();
+    let control = button(title.clone(), run).tooltip(crate::ui::tooltip(hint.into()));
+    action_style(p, control, title, glyph, primary)
+}
+
+pub(crate) fn action_style(
+    p: Palette,
+    control: View,
+    title: SharedString,
+    glyph: &str,
+    primary: bool,
+) -> View {
     let (bg, fg) = if primary {
         (p.accent, Palette::ON_ACCENT)
     } else {
         (p.control, p.ink)
     };
-    button(title.clone(), run)
+    let control = control
         .focusable(true)
-        .tooltip(crate::ui::tooltip(hint.into()))
         .h(px(40.0))
         .min_w(px(0.0))
-        .px(px(15.0))
-        .gap(px(7.0))
-        .rounded_full()
+        .px(px(ACTION_INSET))
+        .gap(px(ACTION_GAP))
         .bg(rgb(bg))
         .hover(move |s| s.bg(rgb(mix(bg, fg, 9))))
-        .transition_colors()
-        .duration(155.0)
-        .style_when(reduce_motion, |s| s.transition_none())
         .disabled_style(|s| s.opacity(0.4).cursor(Cursor::Default))
-        .child(icon(glyph, fg, 17.0))
-        .child(label(title, 13.0, 620, fg).truncate())
+        .child(icon(glyph, fg, ACTION_ICON))
+        .child(
+            label(title, 13.0, 620, fg)
+                .flex_shrink_1()
+                .text_center()
+                .number_of_lines(if is_desktop() { 1 } else { 2 }),
+        );
+    Edge::Single.shape(control, 40.0)
 }
 
 pub(crate) fn icon_action(
@@ -174,8 +193,12 @@ pub(crate) fn icon_action(
     run: impl Fn() + 'static,
 ) -> View {
     let title = title.into();
-    button(title.clone(), run)
-        .tooltip(crate::ui::tooltip(title))
+    let control = button(title.clone(), run).tooltip(crate::ui::tooltip(title));
+    icon_action_style(p, control, glyph)
+}
+
+pub(crate) fn icon_action_style(p: Palette, control: View, glyph: &str) -> View {
+    control
         .focusable(true)
         .size(px(36.0))
         .rounded_full()
@@ -194,8 +217,51 @@ pub(crate) fn rail(p: Palette) -> View {
         .items_center()
         .p(px(3.0))
         .gap(px(2.0))
-        .rounded(px(15.0))
+        .rounded_full()
         .bg(rgb(p.control))
+}
+
+/// Both labeled segments and icon-only workspace selectors use the same
+/// selected shape, pressed shape and keyboard semantics.
+pub(super) fn segment_control(
+    p: Palette,
+    title: SharedString,
+    height: f32,
+    primary: bool,
+    active: impl Fn() -> bool + Copy + 'static,
+    run: impl Fn() + 'static,
+) -> View {
+    let height = super::target_size(height);
+    let (selected_fill, state_ink) = if primary {
+        (p.accent, Palette::ON_ACCENT)
+    } else {
+        (p.tool_surface(), p.ink)
+    };
+    let control = button(title.clone(), run)
+        .focusable(true)
+        .tooltip(crate::ui::tooltip(title))
+        .accessibility_state(move || AccessibilityState {
+            pressed: Some(checked(active())),
+            ..Default::default()
+        })
+        .min_w(px(0.0))
+        .h(px(height))
+        .bg(move || rgb(if active() { selected_fill } else { p.control }))
+        .hover(move |s| {
+            s.bg(move || {
+                rgb(if active() {
+                    mix(selected_fill, state_ink, 8)
+                } else {
+                    p.control_hover
+                })
+            })
+        })
+        .disabled_style(|s| s.opacity(0.4).cursor(Cursor::Default));
+    Edge::Middle
+        .shape(control, height)
+        .style_when(active, move |s| {
+            s.rounded_l(px(height / 2.0)).rounded_r(px(height / 2.0))
+        })
 }
 
 pub(crate) fn segment(
@@ -205,23 +271,8 @@ pub(crate) fn segment(
     run: impl Fn() + 'static,
 ) -> View {
     let title = title.into();
-    button(title.clone(), run)
-        .focusable(true)
-        .tooltip(crate::ui::tooltip(title.clone()))
-        .accessibility_state(move || AccessibilityState {
-            pressed: Some(checked(active())),
-            ..Default::default()
-        })
-        .min_w(px(0.0))
-        .h(px(34.0))
+    segment_control(p, title.clone(), 34.0, true, active, run)
         .px(px(12.0))
-        .rounded(px(12.0))
-        .bg(move || rgb(if active() { p.accent } else { p.control }))
-        .hover(move |s| s.bg(move || rgb(if active() { p.accent } else { p.control_hover })))
-        .transition_colors()
-        .duration(140.0)
-        .style_when(reduce_motion, |s| s.transition_none())
-        .disabled_style(|s| s.opacity(0.4).cursor(Cursor::Default))
         .child(
             label(title, 13.0, 600, p.muted)
                 .truncate()
@@ -232,6 +283,27 @@ pub(crate) fn segment(
                         p.muted
                     })
                 }),
+        )
+}
+
+/// A secondary choice inside a pane or a guide. Keep primary fills for
+/// workspace navigation and the action that changes the document.
+pub(crate) fn secondary_segment(
+    p: Palette,
+    title: impl Into<SharedString>,
+    active: impl Fn() -> bool + Copy + 'static,
+    run: impl Fn() + 'static,
+) -> View {
+    let title = title.into();
+    segment_control(p, title.clone(), 34.0, false, active, run)
+        .gap(px(5.0))
+        .child(when(active, move || {
+            icon(icons::CHECK, p.accent_text, 15.0)
+        }))
+        .child(
+            label(title, 13.0, 600, p.muted)
+                .truncate()
+                .text_color(move || rgb(if active() { p.accent_text } else { p.muted })),
         )
 }
 
@@ -301,6 +373,10 @@ pub(crate) fn toggle(
         })
         .size(px(36.0))
         .rounded(px(13.0))
+        .active(|s| s.rounded(px(7.0)))
+        .transition_all()
+        .duration(165.0)
+        .style_when(reduce_motion, |s| s.transition_none())
         .flex_shrink_0()
         .bg(move || rgb(if active() { p.accent_soft } else { p.control }))
         .hover(move |s| {
@@ -333,7 +409,7 @@ pub(crate) fn category(
         .min_w(px(0.0))
         .h(|| {
             px(if window().width.0 <= 560.0 {
-                44.0
+                super::target_size(44.0)
             } else {
                 56.0
             })

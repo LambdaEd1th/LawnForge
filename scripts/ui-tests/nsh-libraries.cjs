@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { mkdir, writeFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { assertInputContrast } = require('./input-contrast.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
@@ -11,7 +12,7 @@ const catalogTitle = 'Independent Rust libraries designed around each format';
 
 async function test(browser) {
   const engine = browser.browserType().name();
-  const pageFor = async (viewport, locale, appearance) => {
+  const pageFor = async (viewport, locale, appearance, { nav = 'Libraries', title = catalogTitle } = {}) => {
     const context = await browser.newContext({ viewport, locale, colorScheme: appearance });
     await context.addInitScript(({ locale, appearance }) => {
       localStorage.setItem('lawnforge-locale', locale);
@@ -29,11 +30,10 @@ async function test(browser) {
     const sidebar = id('lawnforge-sidebar');
     const toggle = id('lawnforge-nav-toggle');
     if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-    const translated = locale === 'zh-CN';
-    await sidebar.getByRole('button', { name: translated ? '格式库' : 'Libraries', exact: true }).click();
+    await sidebar.getByRole('button', { name: nav, exact: true }).click();
     const libraries = id('lawnforge-libraries');
     await libraries.getByRole('heading', {
-      level: 1, exact: true, name: translated ? '为格式本身而设计的独立 Rust 库' : catalogTitle,
+      level: 1, exact: true, name: title,
     }).waitFor();
     return { context, page, id, libraries, errors };
   };
@@ -127,6 +127,9 @@ async function test(browser) {
     assert.equal(await en.libraries.getByRole('link').count(), 15);
     assert.equal(await en.id('lawnforge-libraries-stat').count(), 3);
     await en.libraries.getByText('14 repositories', { exact: true }).waitFor();
+    const versions = await en.id('lawnforge-library-version').allTextContents();
+    assert.equal(versions.length, 14);
+    for (const version of versions) assert.match(version.trim(), /^v\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/);
     await en.libraries.getByText('Read, validate and rebuild RSB/RSG archives with zlib streams and PTX texture codecs.', { exact: true }).waitFor();
     await checkAppearance(en, false, true);
     await screenshot(en, 'desktop-dark');
@@ -146,6 +149,7 @@ async function test(browser) {
     await repository.focus();
     await en.page.keyboard.press('Tab');
     const query = en.id('lawnforge-library-search').locator('input');
+    await assertInputContrast(query);
     assert.ok(await query.evaluate(node => node === document.activeElement), 'filter follows hero in tab order');
     await en.page.keyboard.press('Tab');
     assert.equal(await rsb.evaluate(node => node === document.activeElement), true, 'first link follows the empty filter');
@@ -189,6 +193,7 @@ async function test(browser) {
       await checkAppearance(light, true, false);
       await screenshot(light, 'mobile-light');
       const search = light.id('lawnforge-library-search').locator('input');
+      await assertInputContrast(search);
       await search.fill('hirc');
       await light.id('lawnforge-library-launch-bnk').click();
       await light.id('bnk-workspace').waitFor();
@@ -197,26 +202,33 @@ async function test(browser) {
       await light.context.close();
     }
 
-    const zh = await pageFor({ width: 390, height: 844 }, 'zh-CN', 'light');
-    try {
-      await layout(zh, false, false, false);
-      const kicker = zh.libraries.getByText('开发者格式库', { exact: true });
-      assert.equal(await kicker.evaluate(node => getComputedStyle(node).fontSize), '14px');
-      const first = zh.id('lawnforge-library-card').first();
-      const lastTag = await first.getByTestId('lawnforge-library-tag').last().boundingBox();
-      const box = await first.boundingBox();
-      assert.ok(lastTag.y + lastTag.height <= box.y + box.height - 18, 'the Chinese copy leaves room for tags');
-      assert.equal(await zh.libraries.getByRole('link', { name: '在 GitHub 上打开 rsb-archive', exact: true }).count(), 1);
-      await zh.libraries.getByText('读取、校验和重建 RSB/RSG 归档，并提供 zlib 数据流与 PTX 纹理编解码能力。', { exact: true }).waitFor();
-      await screenshot(zh, 'mobile-light-zh');
-      const search = zh.id('lawnforge-library-search').locator('input');
-      await search.fill('serde-rton');
-      await zh.id('lawnforge-library-count').getByText('1 / 14').waitFor();
-      await search.press('Enter');
-      await zh.id('rton-workspace').waitFor();
-      assert.deepEqual(zh.errors, []);
-    } finally {
-      await zh.context.close();
+    for (const copy of [
+      { locale: 'zh-CN', nav: '格式库', title: '为格式本身而设计的独立 Rust 库', kicker: '开发者格式库',
+        link: '在 GitHub 上打开 rsb-archive', overview: '读取、校验和重建 RSB/RSG 归档，并提供 zlib 数据流与 PTX 纹理编解码能力。' },
+      { locale: 'zh-TW', nav: '格式庫', title: '專為各種檔案格式設計的獨立 Rust 函式庫', kicker: '開發者格式庫',
+        link: '在 GitHub 上開啟 rsb-archive', overview: '讀取、驗證及重建 RSB／RSG 封存檔，支援 zlib 資料流與 PTX 貼圖編解碼。' },
+    ]) {
+      const mobile = await pageFor({ width: 390, height: 844 }, copy.locale, 'light', copy);
+      try {
+        await layout(mobile, false, false, false);
+        const kicker = mobile.libraries.getByText(copy.kicker, { exact: true });
+        assert.equal(await kicker.evaluate(node => getComputedStyle(node).fontSize), '14px');
+        const first = mobile.id('lawnforge-library-card').first();
+        const lastTag = await first.getByTestId('lawnforge-library-tag').last().boundingBox();
+        const box = await first.boundingBox();
+        assert.ok(lastTag.y + lastTag.height <= box.y + box.height - 18, copy.locale + ' leaves room for tags');
+        assert.equal(await mobile.libraries.getByRole('link', { name: copy.link, exact: true }).count(), 1);
+        await mobile.libraries.getByText(copy.overview, { exact: true }).waitFor();
+        await screenshot(mobile, 'mobile-light-' + copy.locale);
+        const search = mobile.id('lawnforge-library-search').locator('input');
+        await search.fill('serde-rton');
+        await mobile.id('lawnforge-library-count').getByText('1 / 14').waitFor();
+        await search.press('Enter');
+        await mobile.id('rton-workspace').waitFor();
+        assert.deepEqual(mobile.errors, []);
+      } finally {
+        await mobile.context.close();
+      }
     }
   } finally {
     await en.context.close();

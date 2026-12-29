@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use dzip::Compression;
 use dzip_tool::processing;
+use lawnforge_browser::BrowserSort;
 use lawnforge_handoff::{ToolFile, ToolKind};
 use nsh_core::{
     element::{SignalEquals, create_root, signal_with},
@@ -9,7 +10,6 @@ use nsh_core::{
 };
 use pak_archive::{EncodeOptions, PakEntryKind};
 use pak_tool::model::normalized_pak_name;
-use rsb_tool::view_model::BrowserSort;
 
 use crate::{
     app_logs::push_application_log,
@@ -110,6 +110,10 @@ pub(crate) struct Workspace {
 }
 
 impl crate::session::Session for Workspace {
+    fn handoff_blocked(&self) -> bool {
+        self.io.busy.get() || self.dialog.with(Option::is_some)
+    }
+
     fn count(&self) -> usize {
         self.tabs.with(Vec::len)
     }
@@ -151,10 +155,6 @@ impl Workspace {
             owner: Owner::current(),
             next_id: signal(1),
         }
-    }
-
-    pub(crate) fn handoff_blocked(self) -> bool {
-        self.io.busy.get() || self.dialog.with(Option::is_some)
     }
 
     fn append(self, document: Document) {
@@ -199,7 +199,10 @@ impl Workspace {
     fn open(self, files: Vec<Input>) {
         if files.is_empty()
             || self.dialog.get_untracked().is_some()
-            || !self.begin("Open", format!("正在读取并索引 {}…", self.kind.label()))
+            || !self.begin(
+                "Open",
+                nsh_core::t!("archive.opening", name = self.kind.label()),
+            )
         {
             return;
         }
@@ -247,14 +250,18 @@ impl Workspace {
                 let status = if errors.is_empty() {
                     let message = if opened == 1 { opened_notice } else { None };
                     (
-                        message.unwrap_or_else(|| format!("已打开 {opened} 个归档。")),
+                        message.unwrap_or_else(|| nsh_core::t!("archive.opened", opened = opened)),
                         Tone::Normal,
                     )
                 } else if opened == 0 {
                     (errors.join("；"), Tone::Error)
                 } else {
                     (
-                        format!("已打开 {opened} 个归档。{}", errors.join("；")),
+                        nsh_core::t!(
+                            "archive.opened-partial",
+                            opened = opened,
+                            errors = errors.join("；")
+                        ),
                         Tone::Warning,
                     )
                 };
@@ -273,7 +280,8 @@ impl Workspace {
         if self.kind == Kind::Dzip && !self.io.busy.get_untracked() {
             self.append(Document::blank_dzip());
             self.log_action("Create", "succeeded", Tone::Normal);
-            self.io.notice("已新建 DZip 归档。", Tone::Normal);
+            self.io
+                .notice(nsh_core::t!("archive.created"), Tone::Normal);
         }
     }
 
@@ -297,26 +305,17 @@ impl Workspace {
 
     pub(super) fn close(self, tab: Tab) {
         batch(|| {
-            let mut next = None;
-            self.tabs.update(|tabs| {
-                if let Some(index) = tabs.iter().position(|other| *other == tab) {
-                    tabs.remove(index);
-                    next = tabs.get(index).or_else(|| tabs.last()).copied();
-                }
-            });
-            if self.active.get_untracked() == Some(tab) {
-                self.active.set(next);
-            }
+            crate::session::close(self.tabs, self.active, tab);
             self.cancel_dialog();
             self.io.status.set(None);
         });
-        after_answer(move || tab.owner.dispose());
+        crate::session::dispose_tab(tab.owner);
     }
 
     pub(super) fn import(self, tab: Tab) {
         let dir = tab.directory.get_untracked();
         self.io.pick("", move |files| {
-            if !self.begin("Import", "正在添加文件…") {
+            if !self.begin("Import", nsh_core::t!("archive.adding")) {
                 return;
             }
             let dir = dir.clone();
@@ -328,7 +327,7 @@ impl Workspace {
                     }
                     let count = cooked.len();
                     self.edit(tab, move |doc| doc.add(&dir, cooked))?;
-                    Ok(Some(format!("已添加或替换 {count} 个文件 · 尚未保存")))
+                    Ok(Some(nsh_core::t!("archive.added", count = count)))
                 }
                 .await;
                 self.finish("Import", result, Tone::Warning);
@@ -338,14 +337,14 @@ impl Workspace {
 
     pub(super) fn replace(self, tab: Tab, id: u64) {
         self.io.pick_one("", move |file| {
-            if !self.begin("Replace", "正在替换文件…") {
+            if !self.begin("Replace", nsh_core::t!("archive.replacing")) {
                 return;
             }
             self.io.task(async move {
                 let result = async {
                     let file = Input::Selected(file).bytes().await?;
                     self.edit(tab, |doc| doc.replace(id, file.bytes))?;
-                    Ok(Some(format!("已使用 {} 替换条目 · 尚未保存", file.name)))
+                    Ok(Some(nsh_core::t!("archive.replaced", name = file.name)))
                 }
                 .await;
                 self.finish("Replace", result, Tone::Warning);
@@ -356,10 +355,10 @@ impl Workspace {
     fn edit<T>(
         self,
         tab: Tab,
-        edit: impl FnOnce(&mut Document) -> Result<T, String>,
+        edit: impl FnOnce(&mut Document) -> Result<T, crate::i18n::Message>,
     ) -> Result<T, String> {
         let mut candidate = tab.doc.get_untracked();
-        let result = edit(&mut candidate)?;
+        let result = edit(&mut candidate).map_err(crate::i18n::Message::resolve)?;
         // Publish only validated edits. In particular, a failed rename or a
         // lossy PAK conversion leaves the old entries and dirty state intact.
         tab.doc.set(candidate);
@@ -368,7 +367,11 @@ impl Workspace {
 
     pub(super) fn save(self, tab: Tab) {
         let doc = tab.doc.get_untracked();
-        if !doc.can_save() || !self.begin("Save", format!("正在校验并重建 {}…", self.kind.label()))
+        if !doc.can_save()
+            || !self.begin(
+                "Save",
+                nsh_core::t!("archive.rebuilding", name = self.kind.label()),
+            )
         {
             return;
         }
@@ -379,7 +382,7 @@ impl Workspace {
                         let name = normalized_pak_name(&doc.name);
                         if io::save_pak(&name, archive).await? {
                             tab.doc.update(|doc| doc.dirty = false);
-                            Ok(Some(format!("{name} 已保存")))
+                            Ok(Some(nsh_core::t!("archive.saved", name = name)))
                         } else {
                             Ok(None)
                         }
@@ -399,21 +402,25 @@ impl Workspace {
                                 tab.doc.set(rebuilt);
                             });
                         }
-                        saved.map(|name| name.map(|name| format!("已保存 {count} 个分卷 · {name}")))
+                        saved.map(|name| {
+                            name.map(|name| {
+                                nsh_core::t!("archive.saved-volumes", count = count, name = name)
+                            })
+                        })
                     }
                 }
             }
             .await;
             self.finish(
                 "Save",
-                result.map_err(|err: String| format!("保存失败：{err}")),
+                result.map_err(|err: String| nsh_core::t!("archive.save-failed", err = err)),
                 Tone::Normal,
             );
         });
     }
 
     pub(super) fn extract(self, tab: Tab) {
-        if !self.begin("Extract", "正在提取归档内容…") {
+        if !self.begin("Extract", nsh_core::t!("archive.extracting")) {
             return;
         }
         let doc = tab.doc.get_untracked();
@@ -435,14 +442,14 @@ impl Workspace {
                     }
                 };
                 if files.is_empty() {
-                    return Err("没有可提取的文件".into());
+                    return Err(nsh_core::t!("archive.nothing-to-extract"));
                 }
                 io::extract(&doc.name, files).await
             }
             .await;
             self.finish(
                 "Extract",
-                result.map_err(|error| format!("提取失败：{error}")),
+                result.map_err(|error| nsh_core::t!("archive.extract-failed", error = error)),
                 Tone::Normal,
             );
         });
@@ -451,11 +458,14 @@ impl Workspace {
     pub(super) fn validate(self, tab: Tab) {
         let doc = tab.doc.get_untracked();
         let result = if doc.catalog.entries.is_empty() && self.kind == Kind::Dzip {
-            ("归档为空，请先添加文件".into(), Tone::Warning)
+            (nsh_core::t!("archive.empty-archive"), Tone::Warning)
         } else {
             match doc.validate() {
-                Ok(message) => (format!("{} {message}", doc.name), Tone::Normal),
-                Err(error) => (format!("校验失败：{error}"), Tone::Error),
+                Ok(key) => (format!("{} {}", doc.name, nsh_core::t!(key)), Tone::Normal),
+                Err(error) => (
+                    nsh_core::t!("archive.validation-failed", error = error.resolve()),
+                    Tone::Error,
+                ),
             }
         };
         let outcome = match result.1 {
@@ -503,12 +513,14 @@ impl Workspace {
                         vec![ToolFile::new(leaf(&path), entry.data().to_vec())],
                     );
                     self.log_action("Open in tool", "queued", Tone::Normal);
-                    self.io
-                        .notice(format!("已发送到 {} 工作区", kind.label()), Tone::Normal);
+                    self.io.notice(
+                        nsh_core::t!("archive.sent", tool = kind.label()),
+                        Tone::Normal,
+                    );
                 } else {
                     self.log_action("Open in tool", "unavailable", Tone::Normal);
                     self.io
-                        .notice("该文件没有内置预览，可使用提取或替换", Tone::Normal);
+                        .notice(nsh_core::t!("archive.no-preview"), Tone::Normal);
                 }
             }
         }
@@ -569,7 +581,7 @@ impl Workspace {
         self.apply_dialog(
             "New folder",
             self.edit(tab, |doc| doc.add_folder(&dir, &name)),
-            "文件夹已创建 · 尚未保存",
+            nsh_core::t!("archive.folder-created"),
         );
     }
 
@@ -591,7 +603,7 @@ impl Workspace {
                     }
                     tab.selection.set(Selection::one(renamed));
                 });
-            self.apply_dialog("Rename", result, "名称已更新 · 尚未保存");
+            self.apply_dialog("Rename", result, nsh_core::t!("archive.renamed"));
         });
     }
 
@@ -609,11 +621,11 @@ impl Workspace {
                 });
                 tab.directory.set(dir);
             }
-            self.apply_dialog("Delete", result, "项目已删除 · 尚未保存");
+            self.apply_dialog("Delete", result, nsh_core::t!("archive.deleted"));
         });
     }
 
-    fn apply_settings(self, tab: Tab, result: Result<(), String>, message: &'static str) {
+    fn apply_settings(self, tab: Tab, result: Result<(), String>, message: String) {
         if !tab.settings.shown.get_untracked() {
             self.apply_dialog("Archive options", result, message);
             return;
@@ -635,7 +647,7 @@ impl Workspace {
         self.apply_settings(
             tab,
             self.edit(tab, |doc| doc.pak_options(options)),
-            "归档输出属性已更新 · 尚未保存",
+            nsh_core::t!("archive.pak-updated"),
         );
     }
 
@@ -648,7 +660,7 @@ impl Workspace {
         self.apply_settings(
             tab,
             options.and_then(|options| self.edit(tab, |doc| doc.dzip_options(&name, options))),
-            "归档设置已更新 · 尚未保存",
+            nsh_core::t!("archive.settings-updated"),
         );
         if let Scope::Volume(volume) = tab.scope.get_untracked()
             && tab.doc.with_untracked(
@@ -676,7 +688,8 @@ impl Workspace {
                         tab.scope.set(Scope::Volume(volume));
                     }
                     self.log_action("Entry options", "succeeded", Tone::Warning);
-                    self.io.notice("文件设置已更新 · 尚未保存", Tone::Warning);
+                    self.io
+                        .notice(nsh_core::t!("archive.file-updated"), Tone::Warning);
                 }
                 Err(err) => {
                     self.log_action("Entry options", "failed", Tone::Error);
@@ -720,7 +733,7 @@ impl Workspace {
         );
     }
 
-    fn apply_dialog(self, action: &'static str, result: Result<(), String>, message: &'static str) {
+    fn apply_dialog(self, action: &'static str, result: Result<(), String>, message: String) {
         batch(|| match result {
             Ok(()) => {
                 self.cancel_dialog();

@@ -1,10 +1,9 @@
+use crate::i18n::I18n;
+use lawnforge_handoff::ToolKind;
 use nsh_core::{LiveRegion, prelude::*};
-use pam_tool::model::{EditorTab, Locale};
+use pam_tool::model::EditorTab;
 
-use crate::{
-    i18n::pam as tr,
-    ui::{Palette, button, icon, label, panels, studio},
-};
+use crate::ui::{Palette, button, icon, label, panels, studio};
 
 use super::workspace::{PamTab, PamWorkspace};
 
@@ -36,36 +35,38 @@ const EDITOR_PROPERTIES: &str = "M21 4h-7m-4 0H3m18 8h-9m-4 0H3m18 8h-5m-4 0H3M1
 pub(crate) fn pam_page(
     state: PamWorkspace,
     palette: Palette,
-    width: f32,
+    width: Memo<f32>,
     height: Memo<f32>,
-    language: &str,
+    locale: I18n,
 ) -> View {
-    let locale = if language.starts_with("zh") {
-        Locale::ZhCn
-    } else {
-        Locale::En
-    };
     let size = signal([0.0, 0.0]);
     let loaded = state.loaded;
-    let narrow = width <= 720.0;
-    let dock_properties = width > 780.0;
-    let roomy_properties = width > 1050.0;
-    let inset = if narrow { 6.0 } else { 10.0 };
-    let usable = width - 2.0 * inset;
-    let compact_transport = width <= 520.0;
+    let narrow = computed(move || width.get() <= 720.0);
+    let dock_properties = computed(move || width.get() > 780.0);
+    let roomy_properties = computed(move || width.get() > 1050.0);
+    let inset = move || if narrow.get() { 6.0 } else { 10.0 };
+    let usable = computed(move || width.get() - 2.0 * inset());
+    let compact_transport = computed(move || width.get() <= 520.0);
     let condensed = state.condensed;
     // Put the frame rail in the transport before it crowds out the stage.
-    let floating_timeline =
-        computed(move || height.get() < if compact_transport { 680.0 } else { 640.0 });
+    let floating_timeline = computed(move || {
+        height.get()
+            < if compact_transport.get() {
+                680.0
+            } else {
+                640.0
+            }
+    });
     // Give short, wide windows an immediately usable stage. The expand
     // control can still restore all tools without leaving the current tab.
     let focus = state.stage_focus;
     // Overlay the stage gutter only where it is deep enough for the controls.
     let overlay_header = computed(move || {
         let minimum = if focus.get() { 320.0 } else { 390.0 };
-        condensed.get() && height.get() >= minimum + if compact_transport { 45.0 } else { 0.0 }
+        condensed.get()
+            && height.get() >= minimum + if compact_transport.get() { 45.0 } else { 0.0 }
     });
-    let scenes = computed(move || usable >= 1140.0 && !condensed.get() && !focus.get());
+    let scenes = computed(move || usable.get() >= 1140.0 && !condensed.get() && !focus.get());
     // Promote an explicitly opened sheet to a panel when the window grows.
     effect(move || {
         if scenes.get()
@@ -78,20 +79,20 @@ pub(crate) fn pam_page(
     let nav = panels::Panel::new("panels/pam-resources-width", 246.0, 500.0);
     let info = panels::Panel::new("panels/pam-details-width", 276.0, 550.0);
     let panes = panels::Layout::new(
-        move || usable,
+        move || usable.get(),
         428.0,
         move || {
             (scenes.get() && (state.show_scenes.get() || state.resource_dock.get().is_some()))
                 .then(|| nav.request(260.0))
         },
         move || {
-            (dock_properties && state.show_details.get() && !focus.get())
-                .then(|| info.request(if roomy_properties { 318.0 } else { 276.0 }))
+            (dock_properties.get() && state.show_details.get() && !focus.get())
+                .then(|| info.request(if roomy_properties.get() { 318.0 } else { 276.0 }))
         },
     );
     let left = panes.left(nav);
     let right = panes.right(info);
-    let transport_width = computed(move || usable - right.space());
+    let transport_width = computed(move || usable.get() - right.space());
     #[cfg(target_arch = "wasm32")]
     watch_drops(state);
 
@@ -100,9 +101,9 @@ pub(crate) fn pam_page(
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .px(px(inset))
-        .pt(px(if narrow { 2.0 } else { 4.0 }))
-        .pb(px(if narrow { 6.0 } else { 10.0 }))
+        .px(move || px(inset()))
+        .pt(move || px(if narrow.get() { 2.0 } else { 4.0 }))
+        .pb(move || px(if narrow.get() { 6.0 } else { 10.0 }))
         .style_when(
             move || loaded.get() && condensed.get(),
             |s| s.pt(px(2.0)).pb(px(6.0)),
@@ -131,7 +132,8 @@ pub(crate) fn pam_page(
             move || loaded.get() && !focus.get(),
             move || {
                 const INLINE_WIDTH: f32 = 300.0;
-                let combined = computed(move || condensed.get() && usable >= INLINE_WIDTH + 300.0);
+                let combined =
+                    computed(move || condensed.get() && usable.get() >= INLINE_WIDTH + 300.0);
                 view()
                     .min_w(px(0.0))
                     .gap(px(8.0))
@@ -140,9 +142,9 @@ pub(crate) fn pam_page(
                     .child(dynamic(move || {
                         let inline = combined.get();
                         let span = if inline {
-                            usable - INLINE_WIDTH - 8.0
+                            usable.get() - INLINE_WIDTH - 8.0
                         } else {
-                            usable
+                            usable.get()
                         };
                         tabs::strip(state, palette, locale, span)
                             .when(inline, |s| s.flex_1().min_w(px(0.0)))
@@ -155,7 +157,7 @@ pub(crate) fn pam_page(
                                 locale,
                                 INLINE_WIDTH,
                                 INLINE_WIDTH,
-                                !dock_properties,
+                                !dock_properties.get(),
                                 scenes,
                             )
                             .w(px(INLINE_WIDTH))
@@ -165,9 +167,9 @@ pub(crate) fn pam_page(
                                 state,
                                 palette,
                                 locale,
-                                width,
-                                usable,
-                                !dock_properties,
+                                width.get(),
+                                usable.get(),
+                                !dock_properties.get(),
                                 scenes,
                             )
                         }
@@ -266,8 +268,15 @@ pub(crate) fn pam_page(
                                     .child(when(
                                         move || !floating_timeline.get(),
                                         move || {
-                                            timeline(state, palette, locale, compact_transport)
+                                            dynamic(move || {
+                                                timeline(
+                                                    state,
+                                                    palette,
+                                                    locale,
+                                                    compact_transport.get(),
+                                                )
                                                 .style_when(move || focus.get(), |s| s.hidden())
+                                            })
                                         },
                                     ))
                                     .child(playback::transport(
@@ -281,28 +290,30 @@ pub(crate) fn pam_page(
                     )
                     .child(right.divider(palette, "pam-inspector-splitter"))
                     .child(when(
-                        move || dock_properties || state.properties.get(),
+                        move || dock_properties.get() || state.properties.get(),
                         move || {
-                            let panel = properties::panel(
-                                state,
-                                palette,
-                                locale,
-                                !dock_properties,
-                                roomy_properties,
-                            );
-                            if dock_properties {
-                                right.dock(panel.flex_1())
-                            } else {
-                                panel
-                                    .absolute()
-                                    .top_0()
-                                    .right_0()
-                                    .bottom_0()
-                                    .w(px(300.0))
-                                    .max_w(percentage(1.0))
-                                    .z_index(30)
-                                    .shadow(crate::ui::workspace::document_shadow(palette.dark))
-                            }
+                            dynamic(move || {
+                                let panel = properties::panel(
+                                    state,
+                                    palette,
+                                    locale,
+                                    !dock_properties.get(),
+                                    roomy_properties,
+                                );
+                                if dock_properties.get() {
+                                    right.dock(panel.flex_1())
+                                } else {
+                                    panel
+                                        .absolute()
+                                        .top_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .w(px(300.0))
+                                        .max_w(percentage(1.0))
+                                        .z_index(30)
+                                        .shadow(crate::ui::workspace::document_shadow(palette.dark))
+                                }
+                            })
                         },
                     ))
             },
@@ -311,7 +322,7 @@ pub(crate) fn pam_page(
             move || loaded.get() && !scenes.get() && !focus.get(),
             move || resources::layer(state, palette, width, locale),
         ))
-        .child(export::progress(state, palette, locale, width <= 640.0))
+        .child(export::progress(state, palette, locale, width))
         .child(dynamic(move || {
             state
                 .pending_close
@@ -327,11 +338,8 @@ pub(crate) fn pam_page(
     page
 }
 
-fn empty(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
-    use crate::ui::{
-        launch::{self, AppRoute},
-        workspace::FILE,
-    };
+fn empty(state: PamWorkspace, palette: Palette, locale: I18n) -> View {
+    use crate::ui::{launch, workspace::FILE};
     let busy = move || state.busy.get();
     let actions = launch::actions()
         .test_id("pam-empty-actions")
@@ -384,7 +392,7 @@ fn empty(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
         .child(dynamic(move || {
             let (message, ink, role) = if busy() {
                 (
-                    tr(locale, "loading"),
+                    locale.pam("loading"),
                     palette.muted,
                     AccessibilityRole::Summary,
                 )
@@ -409,26 +417,26 @@ fn empty(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
         .relative()
         .child(launch::landing(
             palette,
-            AppRoute::Pam,
+            ToolKind::Pam,
             "pam-empty-stage-icon",
             content,
         ))
         .child(drop_overlay(state, palette, locale))
 }
 
-fn drop_overlay(state: PamWorkspace, palette: Palette, locale: Locale) -> impl IntoElement {
+fn drop_overlay(state: PamWorkspace, palette: Palette, locale: I18n) -> impl IntoElement {
     when(
         move || state.drag_over.get(),
-        move || crate::ui::workspace::drop_indicator(palette, tr(locale, "drop_title")),
+        move || crate::ui::workspace::drop_indicator(palette, locale.pam("drop_title")),
     )
 }
 
 #[cfg(target_arch = "wasm32")]
 fn watch_drops(state: PamWorkspace) {
-    use crate::browser_files::{FileDrag, drops};
+    use crate::platform::files::web::{FileDrag, drops};
     use futures_util::StreamExt;
     state.drag_over.set(false);
-    if let Ok(mut incoming) = drops("[data-testid='pam-workspace']", true) {
+    if let Ok(mut incoming) = drops("pam-workspace", true) {
         drop(spawn(async move {
             while let Some(event) = incoming.next().await {
                 match event {

@@ -1,0 +1,19 @@
+[package]
+name = "lawnforge-archive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Shared archive edits and lossless messages for the LawnForge archive Worker"
+
+[dependencies]
+rmp-serde.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tempfile.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+lawnforge-worker.workspace = true

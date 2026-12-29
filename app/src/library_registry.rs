@@ -7,103 +7,55 @@ pub(crate) struct LibraryDescriptor {
     pub(crate) tags: &'static [&'static str],
 }
 
+macro_rules! library {
+    ($repo:literal, $family:literal, $tags:expr) => {
+        LibraryDescriptor {
+            name: $repo,
+            version: env!(concat!("LAWNFORGE_LIB_", $repo)),
+            repository: concat!("https://github.com/LambdaEd1th/", $repo),
+            family: $family,
+            tags: &$tags,
+        }
+    };
+}
+
 pub(crate) const LIBRARIES: [LibraryDescriptor; 14] = [
-    LibraryDescriptor {
-        name: "rsb-archive",
-        version: "0.1.0",
-        repository: "https://github.com/LambdaEd1th/rsb-archive",
-        family: "archive",
-        tags: &["RSB", "RSG", "PTX"],
-    },
-    LibraryDescriptor {
-        name: "rsb-patch",
-        version: "0.1.0",
-        repository: "https://github.com/LambdaEd1th/rsb-patch",
-        family: "patch",
-        tags: &["RSBP", "VCDIFF", "MD5"],
-    },
-    LibraryDescriptor {
-        name: "pak-archive",
-        version: "0.1.0",
-        repository: "https://github.com/LambdaEd1th/pak-archive",
-        family: "archive",
-        tags: &["PAK", "XOR", "ZIP"],
-    },
-    LibraryDescriptor {
-        name: "dzip-archive",
-        version: "0.5.1",
-        repository: "https://github.com/LambdaEd1th/dzip-archive",
-        family: "archive",
-        tags: &["DZip", "Volumes", "LZMA"],
-    },
-    LibraryDescriptor {
-        name: "smf-container",
-        version: "0.1.0",
-        repository: "https://github.com/LambdaEd1th/smf-container",
-        family: "container",
-        tags: &["SMF", "zlib", "MD5"],
-    },
-    LibraryDescriptor {
-        name: "serde-rton",
-        version: "0.4.0",
-        repository: "https://github.com/LambdaEd1th/serde-rton",
-        family: "data",
-        tags: &["Serde", "RTON", "Crypto"],
-    },
-    LibraryDescriptor {
-        name: "pam-codec",
-        version: "0.1.2",
-        repository: "https://github.com/LambdaEd1th/pam-codec",
-        family: "animation",
-        tags: &["PAM", "Animation", "Serde"],
-    },
-    LibraryDescriptor {
-        name: "particle-codec",
-        version: "0.1.0",
-        repository: "https://github.com/LambdaEd1th/particle-codec",
-        family: "animation",
-        tags: &["Particle", "Trail", "XML"],
-    },
-    LibraryDescriptor {
-        name: "reanim-codec",
-        version: "0.1.0",
-        repository: "https://github.com/LambdaEd1th/reanim-codec",
-        family: "animation",
-        tags: &["REANIM", "XFL", "Compiled"],
-    },
-    LibraryDescriptor {
-        name: "wem-audio",
-        version: "0.1.0",
-        repository: "https://github.com/LambdaEd1th/wem-audio",
-        family: "audio",
-        tags: &["WEM", "Vorbis", "WAV"],
-    },
-    LibraryDescriptor {
-        name: "bnk-archive",
-        version: "0.1.0",
-        repository: "https://github.com/LambdaEd1th/bnk-archive",
-        family: "audio",
-        tags: &["BNK", "HIRC", "WEM"],
-    },
-    LibraryDescriptor {
-        name: "compiled-text",
-        version: "0.1.0",
-        repository: "https://github.com/LambdaEd1th/compiled-text",
-        family: "security",
-        tags: &["Rijndael", "Base64", "Text"],
-    },
-    LibraryDescriptor {
-        name: "crypt-data",
-        version: "0.1.0",
-        repository: "https://github.com/LambdaEd1th/crypt-data",
-        family: "security",
-        tags: &["CRYPT_RES", "XOR", "Local"],
-    },
-    LibraryDescriptor {
-        name: "newton-manifest",
-        version: "0.1.0",
-        repository: "https://github.com/LambdaEd1th/newton-manifest",
-        family: "data",
-        tags: &["NEWTON", "Manifest", "Atlas"],
-    },
+    library!("rsb-archive", "archive", ["RSB", "RSG", "PTX"]),
+    library!("rsb-patch", "patch", ["RSBP", "VCDIFF", "MD5"]),
+    library!("pak-archive", "archive", ["PAK", "XOR", "ZIP"]),
+    library!("dzip-archive", "archive", ["DZip", "Volumes", "LZMA"]),
+    library!("smf-container", "container", ["SMF", "zlib", "MD5"]),
+    library!("serde-rton", "data", ["Serde", "RTON", "Crypto"]),
+    library!("pam-codec", "animation", ["PAM", "Animation", "Serde"]),
+    library!("particle-codec", "animation", ["Particle", "Trail", "XML"]),
+    library!("reanim-codec", "animation", ["REANIM", "XFL", "Compiled"]),
+    library!("wem-audio", "audio", ["WEM", "Vorbis", "WAV"]),
+    library!("bnk-archive", "audio", ["BNK", "HIRC", "WEM"]),
+    library!("compiled-text", "security", ["Rijndael", "Base64", "Text"]),
+    library!("crypt-data", "security", ["CRYPT_RES", "XOR", "Local"]),
+    library!("newton-manifest", "data", ["NEWTON", "Manifest", "Atlas"]),
 ];
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_displayed_version_matches_the_locked_repository() {
+        let lock: toml::Table = toml::from_str(include_str!("../../Cargo.lock")).unwrap();
+        let packages = lock["package"].as_array().unwrap();
+        for library in LIBRARIES {
+            let source = format!("git+{}.git?", library.repository);
+            assert!(
+                packages.iter().any(|pkg| {
+                    pkg.get("source")
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|url| url.starts_with(&source))
+                        && pkg["version"].as_str() == Some(library.version)
+                }),
+                "wrong version for {}",
+                library.name
+            );
+        }
+    }
+}

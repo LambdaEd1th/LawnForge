@@ -123,7 +123,11 @@ fn menu(palette: Palette, full_width: bool) -> SelectElement {
         ))
         .item_style(move |style| {
             style
-                .min_h(px(if full_width { 44.0 } else { MENU_ROW_HEIGHT }))
+                .min_h(px(super::target_size(if full_width {
+                    44.0
+                } else {
+                    MENU_ROW_HEIGHT
+                })))
                 .px(px(if full_width { 12.0 } else { 9.0 }))
                 .rounded(px(11.0))
                 .flex_row()

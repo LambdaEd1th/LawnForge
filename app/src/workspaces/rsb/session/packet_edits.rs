@@ -4,15 +4,16 @@ use std::{collections::BTreeSet, future::Future, sync::Arc};
 
 use nsh_core::prelude::*;
 use rsb_tool::{
-    archive_editing::{PacketChange, PacketEdit},
-    domain::{BrowserLocation, PacketDocument, RowSelection, archive_path_components},
-    editing,
-    packet_edit::{FileChange, FileEdit, VirtualDirectories, selected_file_indices},
-    texture_edit::{self, TextureAttributes, TextureImport},
+    archive::domain::{BrowserLocation, PacketDocument, RowSelection, archive_path_components},
+    archive::editing,
+    archive::packet_edit::{FileChange, FileEdit, VirtualDirectories, selected_file_indices},
+    archive::packets::{PacketChange, PacketEdit},
+    preview::texture_edit::{self, TextureAttributes, TextureImport},
 };
 
 use super::super::{
     file_navigation::{Bookmark, FileSelection, SavedTarget, Visit},
+    notices,
     texture_dialog::{
         AttributeForm, AttributesDialog, AttributesTarget, ImportDraft, encoding_key,
         selected_encoding,
@@ -130,7 +131,7 @@ impl RsbTab {
             self.dismiss_physical_deletion();
             return;
         }
-        if !self.begin("正在删除所选项目…") {
+        if !self.begin(nsh_core::t!("rsb.deleting")) {
             return;
         }
         self.file_error.set(None);
@@ -254,7 +255,7 @@ impl RsbTab {
             (RsgEditMode::Remove, Some(index)) => PacketChange::Remove { index },
             _ => return,
         };
-        if self.begin("正在更新 RSG…") {
+        if self.begin(nsh_core::t!("rsb.updating")) {
             self.file_error.set(None);
             self.run_packet_edit(true, async move { Ok(Some(change)) });
         }
@@ -264,7 +265,7 @@ impl RsbTab {
         let Some(index) = self.selected_packet() else {
             return;
         };
-        if self.begin("正在读取替换 RSG…") {
+        if self.begin(nsh_core::t!("rsb.reading-replacement")) {
             let pick = pick_one_file(PHYSICAL_PICK_LIMIT);
             self.run_packet_edit(false, async move {
                 Ok(pick.await?.map(|file| PacketChange::Replace {
@@ -286,7 +287,7 @@ impl RsbTab {
                 let Some(change) = change.await? else {
                     return Ok(None);
                 };
-                self.operation.set(Some("正在更新 RSG…"));
+                self.operation.set(Some(nsh_core::t!("rsb.updating")));
                 let edit = PacketEdit {
                     archive: snapshot.document,
                     edits: snapshot.edits,
@@ -334,7 +335,7 @@ impl RsbTab {
                             self.dismiss_physical_deletion();
                         }
                         archive_log(Tone::Normal, "Edited RSG packet; archive is not saved");
-                        self.status(commit.message, false);
+                        self.status(notices::packet(commit.outcome), false);
                         if !self.scan.with_untracked(|scan| matches!(scan, Scan::Idle)) {
                             self.refresh(selected);
                         }
@@ -345,7 +346,7 @@ impl RsbTab {
                         if in_dialog {
                             self.file_error.set(Some(error));
                         } else {
-                            self.status(format!("修改失败：{error}"), true);
+                            self.status(nsh_core::t!("rsb.edit-error", error = error), true);
                         }
                     }
                 }
@@ -378,7 +379,7 @@ impl RsbTab {
         let Some(packet) = self.packet.get_untracked() else {
             return;
         };
-        if !self.begin("正在读取文件…") {
+        if !self.begin(nsh_core::t!("common.reading")) {
             return;
         }
         let pick = pick_packet_files(true, PHYSICAL_PICK_LIMIT);
@@ -400,7 +401,7 @@ impl RsbTab {
                         }));
                     }
                     Ok(_) => {}
-                    Err(error) => self.status(format!("读取文件失败：{error}"), true),
+                    Err(error) => self.status(nsh_core::t!("rsb.read-error", error = error), true),
                 }
             });
         });
@@ -453,7 +454,7 @@ impl RsbTab {
                     self.import_dialog.set(Some(draft));
                 }),
             }
-        } else if self.begin("正在添加文件…") {
+        } else if self.begin(nsh_core::t!("archive.adding")) {
             self.run_file_edit(draft.packet, false, async move {
                 Ok(Some(FileChange::Add {
                     directory: draft.directory,
@@ -467,7 +468,7 @@ impl RsbTab {
         let Some((packet, index)) = self.focused_packet_file() else {
             return;
         };
-        if !self.begin("正在读取替换文件…") {
+        if !self.begin(nsh_core::t!("rsb.reading-file")) {
             return;
         }
         let pick = pick_one_file(PHYSICAL_PICK_LIMIT);
@@ -563,7 +564,7 @@ impl RsbTab {
                 return;
             }
         };
-        if self.begin("正在处理文件属性…") {
+        if self.begin(nsh_core::t!("rsb.processing")) {
             self.file_error.set(None);
             self.run_file_edit(draft.packet, true, async move { Ok(Some(change)) });
         }
@@ -589,8 +590,8 @@ impl RsbTab {
             let items = packet
                 .directory_index
                 .items_with_virtual(&parent, folders.iter());
-            let name = std::iter::once("新建文件夹".to_string())
-                .chain((2..).map(|suffix| format!("新建文件夹 {suffix}")))
+            let name = std::iter::once(nsh_core::t!("studio-folder-new"))
+                .chain((2..).map(|suffix| nsh_core::t!("rsb.folder-name", suffix = suffix)))
                 .find(|candidate| {
                     !items
                         .iter()
@@ -598,7 +599,7 @@ impl RsbTab {
                 })
                 .expect("an unused folder name");
             let path = if parent.is_empty() {
-                "RSG 根目录".to_string()
+                nsh_core::t!("rsb.root")
             } else {
                 parent.join("/")
             };
@@ -664,7 +665,7 @@ impl RsbTab {
             }
             _ => return,
         };
-        if !self.begin("正在修改包内项目…") {
+        if !self.begin(nsh_core::t!("rsb.editing")) {
             return;
         }
         self.file_error.set(None);
@@ -685,7 +686,7 @@ impl RsbTab {
                 let Some(change) = change.await? else {
                     return Ok(None);
                 };
-                self.operation.set(Some("正在重打包 RSG…"));
+                self.operation.set(Some(nsh_core::t!("rsb.repacking")));
                 let edit = FileEdit {
                     archive: snapshot.document,
                     packet: original.clone(),
@@ -742,7 +743,7 @@ impl RsbTab {
                                 "Updated virtual RSG folders"
                             },
                         );
-                        self.status(commit.message, false);
+                        self.status(notices::file(commit.outcome, commit.packed), false);
                         if commit.packed
                             && !self.scan.with_untracked(|scan| matches!(scan, Scan::Idle))
                         {
@@ -755,7 +756,7 @@ impl RsbTab {
                         if from_dialog {
                             self.file_error.set(Some(error));
                         } else {
-                            self.status(format!("修改失败：{error}"), true);
+                            self.status(nsh_core::t!("rsb.edit-error", error = error), true);
                         }
                     }
                 }
@@ -779,9 +780,9 @@ impl RsbTab {
                             directory: parent,
                         },
                         kind: Some("all".into()),
-                        selection: rsb_tool::view_model::Selection::one(SavedTarget::File(
-                            file.path.clone(),
-                        )),
+                        selection: rsb_tool::archive::view_model::Selection::one(
+                            SavedTarget::File(file.path.clone()),
+                        ),
                         ..Bookmark::default()
                     },
                     Some(packet),

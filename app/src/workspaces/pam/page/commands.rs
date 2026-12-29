@@ -1,22 +1,21 @@
 //! Document actions remain in reach while inspecting or scrubbing a clip.
+use crate::i18n::I18n;
+use lawnforge_handoff::ToolKind;
 use nsh_core::prelude::*;
 use pam_editor_core::ExportKind;
-use pam_tool::model::{EditorTab, Locale};
+use pam_tool::model::EditorTab;
 
-use super::{IMAGES, PLUS, PamWorkspace, REDO, UNDO, editor_command, hit_target, tr};
-use crate::{
-    navigation::AppRoute,
-    ui::{
-        Palette, commands as bar,
-        expressive::{self, Edge},
-        label, output, panels, studio,
-    },
+use super::{IMAGES, PLUS, PamWorkspace, REDO, UNDO, editor_command, hit_target};
+use crate::ui::{
+    Palette, commands as bar,
+    expressive::{self, Edge},
+    label, output, panels, studio,
 };
 
 pub(super) fn bar(
     state: PamWorkspace,
     p: Palette,
-    locale: Locale,
+    locale: I18n,
     width: f32,
     usable: f32,
     overlay: bool,
@@ -55,7 +54,7 @@ pub(super) fn bar(
                     Some(
                         studio::identity(
                             p,
-                            AppRoute::Pam,
+                            ToolKind::Pam,
                             "pam-document-name",
                             name,
                             format!("{} × {} · {fps} FPS", pam[0], pam[1]),
@@ -79,7 +78,7 @@ pub(super) fn bar(
                         (false, true) => 0x5bd29a,
                         (false, false) => 0x16794f,
                     };
-                    let caption = tr(locale, if dirty { "unsaved" } else { "saved" });
+                    let caption = locale.pam(if dirty { "unsaved" } else { "saved" });
                     Some(
                         view()
                             .test_id("pam-save-state")
@@ -140,7 +139,7 @@ pub(super) fn bar(
                         .flex_shrink_0()
                         .child(hit_target(
                             Edge::First.shape(
-                                command(tr(locale, "undo"), UNDO, |s| s.edit(EditorTab::undo))
+                                command(locale.pam("undo"), UNDO, |s| s.edit(EditorTab::undo))
                                     .test_id("pam-undo")
                                     .disabled(move || {
                                         disabled()
@@ -153,7 +152,7 @@ pub(super) fn bar(
                         ))
                         .child(hit_target(
                             Edge::Last.shape(
-                                command(tr(locale, "redo"), REDO, |s| s.edit(EditorTab::redo))
+                                command(locale.pam("redo"), REDO, |s| s.edit(EditorTab::redo))
                                     .test_id("pam-redo")
                                     .disabled(move || {
                                         disabled()
@@ -170,7 +169,7 @@ pub(super) fn bar(
                     panels::toggle(
                         p,
                         "pam-properties-toggle",
-                        tr(locale, "properties"),
+                        locale.pam("properties"),
                         panels::DETAILS,
                         if overlay {
                             state.properties
@@ -186,7 +185,7 @@ pub(super) fn bar(
 fn resources(
     state: PamWorkspace,
     p: Palette,
-    locale: Locale,
+    locale: I18n,
     size: f32,
     scenes: Memo<bool>,
     captions: bool,
@@ -222,7 +221,7 @@ fn resources(
         ))
         .children([ResourceKind::Images, ResourceKind::Sprites].map(|kind| {
             let trigger = element_ref();
-            let title = tr(locale, kind.title());
+            let title = locale.pam(kind.title());
             let active = move || state.resource(scenes.get()).get() == Some(kind);
             dynamic(move || {
                 let docked = scenes.get();
@@ -261,10 +260,11 @@ fn resources(
 pub(super) fn file_actions(
     state: PamWorkspace,
     p: Palette,
-    locale: Locale,
+    locale: I18n,
     width: f32,
 ) -> impl IntoElement {
     bar::group(state.active, move |tab, row| {
+        let save = locale.pam("save_pam");
         row.child(
             bar::command_in(
                 move || width,
@@ -275,8 +275,8 @@ pub(super) fn file_actions(
                 bar::Action::First,
                 move || state.save(true, locale),
             )
-            .label(tr(locale, "export_all_sprites"))
-            .tooltip(crate::ui::tooltip(tr(locale, "export_all_sprites_hint")))
+            .label(locale.pam("export_all_sprites"))
+            .tooltip(crate::ui::tooltip(locale.pam("export_all_sprites_hint")))
             .disabled(move || state.busy.get() || tab.model.with(|m| m.loaded_images == 0)),
         )
         .child(exports(state, p, locale, width))
@@ -285,27 +285,30 @@ pub(super) fn file_actions(
                 move || width,
                 p,
                 "pam-save",
-                tr(locale, "save_pam"),
+                save.clone(),
                 bar::SAVE,
                 bar::Action::Primary,
                 move || state.save(false, locale),
             )
+            .tooltip(crate::ui::tooltip(save))
             .disabled(move || state.busy.get()),
         )
     })
 }
 
-fn exports(state: PamWorkspace, p: Palette, locale: Locale, width: f32) -> impl IntoElement {
+fn exports(state: PamWorkspace, p: Palette, locale: I18n, width: f32) -> impl IntoElement {
     let open = signal(false);
+    let title = nsh_core::t!("desk-export");
     let trigger = bar::command_in(
         move || width,
         p,
         "pam-render-menu",
-        nsh_core::t!("desk-export"),
+        title.clone(),
         bar::DOWNLOAD,
         bar::Action::Middle,
         || {},
     )
+    .tooltip(crate::ui::tooltip(title).disabled(move || open.get()))
     .disabled(move || state.busy.get())
     .child(when(
         || window().width.0 >= 940.0,

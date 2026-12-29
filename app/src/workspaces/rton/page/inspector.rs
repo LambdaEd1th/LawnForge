@@ -51,7 +51,7 @@ pub(super) fn sheet(
     locale: Signal<&'static str>,
 ) -> impl IntoElement {
     #[cfg(target_arch = "wasm32")]
-    shell::keep_web_focus_inside();
+    crate::ui::dialog::web_focus::scoped_tabs("[data-testid='rton-inspector-sheet']");
     let motion = crate::sheet_motion::SheetMotion::open(if width.get_untracked() <= 720.0 {
         crate::sheet_motion::Edge::Bottom
     } else {

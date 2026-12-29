@@ -68,7 +68,7 @@ async function playbackMenu(page, host, legacy, width, dark, settle) {
   const panel = get('.pam-playback-settings .pam-playback-options', 'playback-options');
   const range = await get('.pam-range-control input:first-child', 'frame-range-begin').evaluate(paint);
   assert.deepEqual([range.width, range.height, range.radius[0]], [54, 40, '12px']);
-  assert.equal(range.stroke, legacy ? 'rgb(138, 142, 148)' : dark ? 'rgb(147, 151, 158)' : 'rgb(118, 123, 130)');
+  assert.equal(range.stroke, legacy ? 'rgb(138, 142, 148)' : dark ? 'rgb(48, 50, 53)' : 'rgb(221, 223, 226)');
   await trigger.click();
   await panel.waitFor();
   await page.mouse.move(2, 2);
@@ -81,7 +81,7 @@ async function playbackMenu(page, host, legacy, width, dark, settle) {
   ].map(loc => loc.evaluate(paint)));
   assert.equal(anchor.background, dark ? 'rgb(32, 66, 64)' : legacy ? 'rgb(226, 248, 245)' : 'rgb(224, 247, 245)');
   assert.equal(box.background, dark ? 'rgb(31, 32, 35)' : 'rgb(255, 255, 255)');
-  assert.deepEqual([box.width, box.height, box.radius[0]], legacy ? [254, 258, '12px'] : [276, 258, '21px']);
+  assert.deepEqual([box.width, box.height, box.radius[0]], legacy ? [254, 258, '12px'] : [276, 274, '21px']);
   assert.match(box.shadow, legacy ? /0px 8px 30px/ : /0px 4px 12px -4px/);
   if (!legacy) {
     for (const surface of [box, speed, loop, reverse]) assert.equal(surface.filter, 'none');
@@ -94,10 +94,10 @@ async function playbackMenu(page, host, legacy, width, dark, settle) {
   near(fps.y - box.y, 13, 'playback panel top inset');
   assert.deepEqual([speed.height, speed.radius[0]], [32, '11px']);
   near(loop.y - fps.y - fps.height, 12, 'speed and toggle group gap');
-  near(reverse.y - loop.y - loop.height, 10, 'switch gap');
-  near(loop.height, 28, 'switch height');
+  near(reverse.y - loop.y - loop.height, legacy ? 10 : 4, 'switch gap');
+  near(loop.height, legacy ? 28 : 36, 'switch height');
   near(loop.x + loop.width, box.x + box.width - 13, 'switch end inset');
-  if (width <= 720) near(loop.width, legacy ? 228 : 250, 'compact switches fill the panel');
+  if (!legacy || width <= 720) near(loop.width, legacy ? 228 : 250, 'compact switches fill the panel');
 }
 
 async function check(engine, browser, address, legacy, fixture, width, height, theme) {
@@ -161,7 +161,7 @@ async function check(engine, browser, address, legacy, fixture, width, height, t
       const copy = await ui.heading.getByTestId('pam-duplicate-frame').evaluate(paint);
       const gap = width > 520 ? 6 : 4;
       near(copy.x - plus.x - plus.width, gap, 'insert then duplicate');
-      near(trash.x - copy.x - copy.width, gap, 'duplicate then delete');
+      near(trash.x - copy.x - copy.width, gap + 8, 'delete has extra clearance from duplicate');
       assert.deepEqual([copy.width, copy.height], [34, 34]);
     }
     near(heading.x + heading.width - trash.x - trash.width, legacy ? 10 : 12, 'timeline command end inset');
@@ -201,7 +201,7 @@ async function check(engine, browser, address, legacy, fixture, width, height, t
     near(key.width, Math.sqrt(legacy ? 50 : 98), 'keyframe square is rotated 45 degrees');
     near(key.height, Math.sqrt(legacy ? 50 : 98), 'rotated keyframe height');
     await ink(2, none);
-    await ink(5, legacy ? 'rgb(138, 142, 148)' : dark ? 'rgb(147, 151, 158)' : 'rgb(118, 123, 130)');
+    await ink(5, legacy ? 'rgb(138, 142, 148)' : dark ? 'rgb(147, 151, 158)' : 'rgb(100, 105, 112)');
     assert.equal(await ui.event(2).count(), 0, 'an unmarked keyframe does not get an event dot');
     await capture('start');
 

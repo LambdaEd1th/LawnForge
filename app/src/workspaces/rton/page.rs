@@ -3,6 +3,7 @@ use super::{
     splitter::{DOCK_MIN, Pane, Panels},
 };
 use crate::ui::file_menu;
+use lawnforge_handoff::ToolKind;
 use nsh_base::{
     EditorApi, EditorContextMenuEvent, EditorSearch, EditorSearchResult, EditorSelection, editor,
 };
@@ -456,10 +457,10 @@ pub(crate) fn rton_page(
 
 #[cfg(target_arch = "wasm32")]
 fn watch_drops(state: RtonWorkspace, locale: Signal<&'static str>) {
-    use crate::browser_files::{FileDrag, drops};
+    use crate::platform::files::web::{FileDrag, drops};
     use futures_util::StreamExt;
 
-    if let Ok(mut incoming) = drops("[data-testid='rton-workspace']", true) {
+    if let Ok(mut incoming) = drops("rton-workspace", true) {
         drop(spawn(async move {
             while let Some(event) = incoming.next().await {
                 match event {
@@ -478,11 +479,11 @@ fn empty_stage(
     files: dock::Dock,
     workspace_width: Memo<f32>,
 ) -> View {
-    use crate::ui::launch::{self, AppRoute};
+    use crate::ui::launch;
     let landscape = || window().height.0 < 460.0 && window().width.0 >= 360.0;
     launch::landing_in(
         palette,
-        AppRoute::Rton,
+        ToolKind::Rton,
         "rton-empty-stage-icon",
         move || {
             if files.docked() {
@@ -678,7 +679,6 @@ fn text_editor(
                 .font_family(Some(SharedString::from(super::MONO_FONT_FAMILY)))
                 .font_size(Points(13.0))
                 .line_height(Points(21.0))
-                .classes(text_style::editor_classes())
                 .styles(move || text_style::editor(Palette::current()))
                 .search(move || {
                     (visible.get() && state.search_open.get()).then(|| {
@@ -761,7 +761,11 @@ fn control(
 }
 
 fn new_menu(state: RtonWorkspace, palette: Palette, i18n: I18n, loaded: bool) -> impl IntoElement {
-    let height = if loaded { 32.0 } else { 52.0 };
+    let height = if loaded {
+        crate::ui::target_size(32.0)
+    } else {
+        52.0
+    };
     let trigger = Edge::Last.shape(
         button(
             nsh_core::t!(if loaded { "desk-file" } else { "desk-new" }),
@@ -775,7 +779,11 @@ fn new_menu(state: RtonWorkspace, palette: Palette, i18n: I18n, loaded: bool) ->
                 height
             })
         })
-        .w(px(if loaded { 30.0 } else { 48.0 }))
+        .w(px(if loaded {
+            crate::ui::target_size(30.0)
+        } else {
+            48.0
+        }))
         .flex_shrink_0()
         .bg(rgb(if loaded {
             palette.accent_soft

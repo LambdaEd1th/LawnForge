@@ -5,9 +5,9 @@ use std::sync::Arc;
 use lawnforge_handoff::{ToolFile, ToolKind};
 use nsh_core::prelude::*;
 use rsb_tool::{
-    resource_actions,
-    resource_browser::{BrowserSelection, BrowserTarget, NavigationHistory},
-    resource_edit::{self, ResourceDraft, ResourceEditMode},
+    resources::actions,
+    resources::browser::{BrowserSelection, BrowserTarget, NavigationHistory},
+    resources::edit::{self, ResourceDraft, ResourceEditMode},
     resources::{MappedResource, MappingState, ResourceCatalog, ResourceEntry},
 };
 
@@ -88,7 +88,7 @@ impl RsbTab {
     }
 
     pub(in crate::workspaces::rsb) fn import_manifest(self) {
-        if !self.can_import() || !self.begin("正在导入资源清单…") {
+        if !self.can_import() || !self.begin(nsh_core::t!("rsb.importing")) {
             return;
         }
         let pick = catalog::pick_manifest(self.imports.get_untracked());
@@ -105,10 +105,7 @@ impl RsbTab {
                         self.imports.set(import.imports);
                         archive_log(Tone::Normal, "Imported resource manifest for mapping");
                         self.status(
-                            format!(
-                                "已导入 {} · {} 个资源，仅用于映射",
-                                import.name, import.count
-                            ),
+                            nsh_core::t!("rsb.imported", name = import.name, count = import.count),
                             false,
                         );
                         self.refresh_prepared(selection, import.prepared);
@@ -117,7 +114,7 @@ impl RsbTab {
                     // A failed import never mutates the existing catalog or the archive.
                     Err(error) => {
                         archive_log(Tone::Error, "Could not import resource manifest");
-                        self.status(format!("导入失败：{error}"), true);
+                        self.status(nsh_core::t!("rsb.import-error", error = error), true);
                     }
                 }
             });
@@ -160,15 +157,15 @@ impl RsbTab {
     }
 
     pub(in crate::workspaces::rsb) fn open_resource(self, row: MappedResource) {
-        if self.busy() || !resource_actions::can_extract(&row) {
+        if self.busy() || !actions::can_extract(&row) {
             return;
         }
-        if resource_actions::can_preview(&row) {
+        if actions::can_preview(&row) {
             self.preview_row(row);
             return;
         }
-        let Some(kind) = resource_actions::tool_kind(&row) else {
-            self.status("没有可用的对应工具。请导出原始文件。", true);
+        let Some(kind) = actions::tool_kind(&row) else {
+            self.status(nsh_core::t!("rsb.unavailable"), true);
             archive_log(
                 Tone::Warning,
                 "No compatible tool for the selected resource",
@@ -179,9 +176,9 @@ impl RsbTab {
             return;
         };
         if !self.begin(if kind == ToolKind::Pam {
-            "正在读取 PAM 并收集引用的图集子图…"
+            nsh_core::t!("rsb.pam")
         } else {
-            "正在读取资源…"
+            nsh_core::t!("rsb.reading-resource")
         }) {
             return;
         }
@@ -215,11 +212,11 @@ impl RsbTab {
                         }
                         archive_log(Tone::Normal, "Sent resource to another tool");
                         self.status(
-                            format!(
-                                "发送到 {} · {} 个附带图片 · {} 条提示",
-                                kind.label(),
-                                files.len().saturating_sub(1),
-                                warnings.len(),
+                            nsh_core::t!(
+                                "rsb.sent",
+                                tool = kind.label(),
+                                images = files.len().saturating_sub(1),
+                                notes = warnings.len()
                             ),
                             false,
                         );
@@ -227,7 +224,7 @@ impl RsbTab {
                     }
                     Err(error) => {
                         archive_log(Tone::Error, "Could not read resource for another tool");
-                        self.status(format!("打开失败：{error}"), true);
+                        self.status(nsh_core::t!("rsb.open-error", error = error), true);
                     }
                 }
             });
@@ -283,7 +280,7 @@ impl RsbTab {
     }
 
     pub(in crate::workspaces::rsb) fn choose_replacement(self) {
-        if !self.begin("正在读取内容文件…") {
+        if !self.begin(nsh_core::t!("rsb.reading-content")) {
             return;
         }
         let pick = pick_one_file(MAX_PICKED_BYTES);
@@ -312,7 +309,7 @@ impl RsbTab {
         else {
             return;
         };
-        if !self.begin("正在应用修改…") {
+        if !self.begin(nsh_core::t!("rsb.applying")) {
             return;
         }
         let change = draft.change(
@@ -332,7 +329,7 @@ impl RsbTab {
         let snapshot = self.data.get_untracked();
         self.draft_error.set(None);
         self.task(async move {
-            let apply = resource_edit::apply(
+            let apply = edit::apply(
                 snapshot.document.clone(),
                 snapshot.edits,
                 snapshot.removed,
@@ -365,7 +362,11 @@ impl RsbTab {
                         self.cancel_draft();
                         self.refresh(selection);
                         archive_log(Tone::Normal, "Edited resource; archive is not saved");
-                        self.status(commit.message, false);
+                        let message = match commit.updated_manifests {
+                            Some(count) => nsh_core::t!("rsb-edit.definitions", count = count),
+                            None => nsh_core::t!("rsb-edit.content"),
+                        };
+                        self.status(message, false);
                     }
                     Err(error) => {
                         archive_log(Tone::Error, "Could not edit resource");

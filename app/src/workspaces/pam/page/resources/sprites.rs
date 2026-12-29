@@ -1,12 +1,11 @@
+use crate::i18n::I18n;
 use std::sync::Arc;
 
-use nsh_base::{checkbox, input};
 use nsh_core::{AccessibilityCurrent, prelude::*};
 use pam_editor_core::{ImageAsset, PamDocument, SpriteInfo, SpriteKey};
-use pam_tool::model::{EditorTab, Locale};
+use pam_tool::model::EditorTab;
 
 use crate::{
-    i18n::pam as tr,
     ui::{
         Palette, button,
         expressive::{self, Edge},
@@ -18,7 +17,6 @@ use crate::{
 use super::{Panel, SHAPES, filter_regex, thumbnail::thumbnail};
 
 use super::ROW_HEIGHT;
-const CHECK: &str = "m5 12 4 4L19 6";
 const RESET: &str = "M3 11a9 9 0 1 1 2.5 7.5M3 5v6h6";
 const PLAY: &str = "M9 6v12l9-6Z";
 
@@ -40,7 +38,7 @@ struct Filtered {
     rows: Vec<SpriteKey>,
 }
 
-pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compact: bool) -> Panel {
+pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: I18n, compact: bool) -> Panel {
     // Stage settings update the model without changing the document. Keep
     // the list and its visible thumbnails mounted across those updates.
     let source = computed(move || {
@@ -79,52 +77,19 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
         }
     });
     let invalid = move || filtered.with(|filter| filter.invalid);
-    let accessible_filter = tr(locale, "regex");
-    let composing = signal(false);
     let body = view()
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
         .gap(px(10.0))
-        .child(
-            input()
-                .test_id("pam-sprites-regex")
-                .label(accessible_filter.clone())
-                .placeholder(accessible_filter)
-                .value(move || query.get())
-                .on_composition_change(move |event: &Composition| composing.set(event.composing))
-                .on_key_press(move |key: &str| {
-                    if key == "Escape" && !composing.get_untracked() {
-                        state.close_resource();
-                    }
-                })
-                .on_change(move |text: &str| {
-                    if let Some(tab) = state.active.get_untracked() {
-                        tab.model
-                            .update(|model| model.sprite_regex = text.to_owned());
-                    }
-                })
-                .accessibility_state(move || AccessibilityState {
-                    invalid: invalid(),
-                    ..Default::default()
-                })
-                .w_full()
-                .h(px(40.0))
-                .flex_shrink_0()
-                .px(px(12.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(move || {
-                    rgb(if invalid() {
-                        palette.error
-                    } else {
-                        palette.border
-                    })
-                })
-                .bg(rgb(palette.card))
-                .text_color(rgb(palette.ink))
-                .text_size(px(11.0)),
-        )
+        .child(super::filter_field(
+            state,
+            palette,
+            locale,
+            super::ResourceKind::Sprites,
+            query,
+            invalid,
+        ))
         .child(
             list(
                 move || filtered.with(|filter| filter.rows.len()),
@@ -160,7 +125,7 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
         .child(
             expressive::bulk(
                 palette,
-                tr(locale, "select_all"),
+                locale.pam("select_all"),
                 super::CHECK_ALL,
                 Edge::First,
                 compact,
@@ -172,7 +137,7 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
         .child(
             expressive::bulk(
                 palette,
-                tr(locale, "select_none"),
+                locale.pam("select_none"),
                 super::SQUARE,
                 Edge::Middle,
                 compact,
@@ -184,7 +149,7 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
         .child(
             expressive::bulk(
                 palette,
-                tr(locale, "default"),
+                locale.pam("default"),
                 RESET,
                 Edge::Last,
                 compact,
@@ -203,7 +168,7 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
 fn row(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
     source: &Source,
     key: SpriteKey,
 ) -> Option<View> {
@@ -235,7 +200,7 @@ fn row(
     let activate_current = still_current.clone();
     let active = computed(move || tab.model.with(|model| model.active_sprite == key));
     let image = index.and_then(|_| sprite_thumbnail(&source.document, sprite));
-    let activate_name = format!("{} {name}", tr(locale, "activate"));
+    let activate_name = format!("{} {name}", locale.pam("activate"));
     // Clicking a visibility control after typing a filter can blur the input
     // without focusing the checkbox. Keep keyboard actions in this row.
     let visibility = element_ref();
@@ -282,7 +247,7 @@ fn row(
                     .number_of_lines(1),
             )
             .child(
-                label(format!("{}f", sprite.frame.len()), 9.0, 500, palette.faint)
+                label(format!("{}f", sprite.frame.len()), 11.0, 500, palette.muted)
                     .font_family("monospace")
                     .flex_shrink_0(),
             )
@@ -291,11 +256,10 @@ fn row(
                     tab.model
                         .with(|model| model.sprite_filter.get(index).copied().unwrap_or(true))
                 };
-                checkbox()
+                expressive::selection_box(palette, move || crate::ui::checked(checked()))
                     .element_ref(&visibility)
                     .test_id(&format!("pam-sprite-visible-{id}"))
                     .accessibility_label(name)
-                    .checked(checked)
                     .on_change(move |&visible: &bool| {
                         visibility.focus();
                         if still_current() {
@@ -306,27 +270,8 @@ fn row(
                             });
                         }
                     })
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .indicator_style(move |style| {
-                        style
-                            .w(px(15.0))
-                            .h(px(15.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(rgb(palette.border))
-                            .bg(rgb(palette.control))
-                            .items_center()
-                            .justify_center()
-                    })
-                    .indicator(when(checked, move || {
-                        icon(CHECK, palette.accent_text, 11.0)
-                    }))
             }))
-            .child(index.is_none().then(|| view().w(px(24.0)).flex_shrink_0()))
+            .child(index.is_none().then(|| view().w(px(18.0)).flex_shrink_0()))
             .child(
                 button(activate_name, move || {
                     if activate_current() {

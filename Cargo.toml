@@ -4,6 +4,8 @@ members = [
     "app",
 
     # Private application runtime crates and background workers.
+    "crates/runtime/archive",
+    "crates/runtime/archive/worker",
     "crates/runtime/compiled-text/worker",
     "crates/runtime/pam/core",
     "crates/runtime/pam/formats",
@@ -15,8 +17,9 @@ members = [
     "crates/runtime/rton/core",
     "crates/runtime/rton/worker",
     "crates/runtime/smf/worker",
+    "crates/runtime/lawnforge-browser",
     "crates/runtime/lawnforge-handoff",
-    "crates/runtime/web-worker-client",
+    "crates/runtime/worker",
     "crates/runtime/wem/worker",
 
     # LawnForge tool crates.
@@ -89,8 +92,10 @@ rsb_patch_worker = { path = "crates/runtime/rsb-patch/worker" }
 rsb_preview_worker = { path = "crates/runtime/rsb/worker" }
 rton_editor_core = { path = "crates/runtime/rton/core" }
 smf_worker = { path = "crates/runtime/smf/worker" }
+lawnforge-archive = { path = "crates/runtime/archive" }
+lawnforge-browser = { path = "crates/runtime/lawnforge-browser" }
 lawnforge-handoff = { path = "crates/runtime/lawnforge-handoff" }
-web-worker-client = { path = "crates/runtime/web-worker-client" }
+lawnforge-worker = { path = "crates/runtime/worker" }
 wem_audio_worker = { path = "crates/runtime/wem/worker" }
 
 # Keep all NSH crates on one revision for the CLI in app/nsh.json.
@@ -136,7 +141,7 @@ pollster = "1.0.3"
 postcard = { version = "1.2.0", default-features = false }
 rayon = "1.12.0"
 regex = "1.13.2"
-rfd = "0.18.0"
+rmp-serde = "1.3.1"
 rusqlite = { version = "0.44.0", default-features = false }
 rusty-leveldb = { version = "4.0.2", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }

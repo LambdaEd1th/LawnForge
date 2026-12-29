@@ -27,6 +27,12 @@ pub(crate) struct ArchiveService {
 }
 
 impl ArchiveService {
+    /// The page outlives a restarted Web Worker. Never recycle a previous
+    /// document's handle if the worker has to be re-created.
+    pub(crate) fn reserve_session_ids_through(&mut self, last: u64) {
+        self.next_session_id = self.next_session_id.max(last);
+    }
+
     pub(crate) fn open(
         &mut self,
         main_name: String,

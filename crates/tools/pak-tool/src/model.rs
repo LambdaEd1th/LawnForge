@@ -4,11 +4,8 @@ use pak_archive::{
     PakTimestamp, PathSeparator, ZipCompression,
 };
 
-pub fn source_format_label(archive: &PakArchive) -> &'static str {
-    archive
-        .source_info()
-        .map(|info| format_label(info.format))
-        .unwrap_or("新归档")
+pub fn source_format_label(archive: &PakArchive) -> Option<&'static str> {
+    archive.source_info().map(|info| format_label(info.format))
 }
 pub fn unix_mode_label(mode: Option<u32>) -> String {
     mode.map(|mode| format!("{mode:o}"))
@@ -163,9 +160,9 @@ pub fn parse_separator(value: &str) -> PathSeparator {
 }
 pub fn kind_label(kind: PakEntryKind) -> &'static str {
     match kind {
-        PakEntryKind::File => "文件",
-        PakEntryKind::Directory => "文件夹",
-        PakEntryKind::Symlink => "符号链接",
+        PakEntryKind::File => "File",
+        PakEntryKind::Directory => "Folder",
+        PakEntryKind::Symlink => "Symlink",
     }
 }
 

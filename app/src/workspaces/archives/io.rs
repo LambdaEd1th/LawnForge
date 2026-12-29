@@ -11,6 +11,7 @@ use nsh_core::prelude::*;
 use pak_archive::{PakArchive, PakEntryKind};
 
 use super::model::{Document, dzip_main, dzip_volume};
+use crate::i18n::{Message, message};
 
 impl From<NamedFile> for NamedBytes {
     fn from(NamedFile { name, bytes }: NamedFile) -> Self {
@@ -21,37 +22,49 @@ impl From<NamedFile> for NamedBytes {
 pub(super) async fn open_pak(input: Input) -> Result<Document, String> {
     let name = input.name();
     #[cfg(not(target_arch = "wasm32"))]
-    let archive = blocking(move || match input {
-        Input::Selected(path) => {
-            let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-            pak_archive::from_seekable_reader(std::io::BufReader::new(file))
+    let document = {
+        let filename = name.clone();
+        blocking(move || {
+            let archive = match input {
+                Input::Selected(path) => {
+                    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+                    pak_archive::from_seekable_reader(std::io::BufReader::new(file))
+                }
+                Input::Extracted(file) => pak_archive::from_bytes(&file.bytes),
+            };
+            // Catalog construction is proportional to the entry count. Keep
+            // it on the same background thread as decoding.
+            archive
+                .map(|archive| Document::pak(filename, archive))
                 .map_err(|error| error.to_string())
-        }
-        Input::Extracted(file) => {
-            pak_archive::from_bytes(&file.bytes).map_err(|error| error.to_string())
-        }
-    })
-    .await
-    .map_err(|error| error.to_string())?;
-    #[cfg(target_arch = "wasm32")]
-    let archive = input
-        .bytes()
+        })
         .await
-        .and_then(|file| pak_archive::from_bytes(&file.bytes).map_err(|error| error.to_string()));
-    archive
-        .map(|archive| Document::pak(name.clone(), archive))
-        .map_err(|error| format!("无法打开 {name}：{error}"))
+        .map_err(|error| error.to_string())?
+    };
+    #[cfg(target_arch = "wasm32")]
+    let document = async {
+        let file = input.bytes().await?;
+        let archive: PakArchive =
+            lawnforge_archive::open(lawnforge_archive::OPEN_PAK, file.bytes).await?;
+        if archive.len() > super::model::Kind::Pak.page_size() {
+            // Give the browser a chance to paint between deserializing
+            // a large reply and building the directory tree.
+            nsh_core::prelude::timer(std::time::Duration::from_millis(1)).await;
+        }
+        Ok::<_, String>(Document::pak(name.clone(), archive))
+    }
+    .await;
+    document.map_err(|error| nsh_core::t!("common.open-failed", name = name, error = error))
 }
 
 pub(super) async fn open_dzip(files: Vec<Input>) -> Result<Document, String> {
     let main_count = files.iter().filter(|file| dzip_main(&file.name())).count();
     if main_count != 1 {
         return Err(if main_count == 0 {
-            "请选择一个 .dz 或 .dzip 主文件"
+            nsh_core::t!("archive.select-main")
         } else {
-            "一次只能打开一个 DZip 主文件；请分别打开多个归档"
-        }
-        .into());
+            nsh_core::t!("archive.one-main")
+        });
     }
     let mut main = None::<NamedBytes>;
     let mut auxiliary = Vec::new();
@@ -63,12 +76,12 @@ pub(super) async fn open_dzip(files: Vec<Input>) -> Result<Document, String> {
             auxiliary.push(NamedBytes::from(input.bytes().await?));
         }
     }
-    let main = main.ok_or("请选择 DZip 主文件")?;
+    let main = main.ok_or_else(|| nsh_core::t!("archive.missing-main"))?;
     auxiliary.sort_by_key(|file| file.name.to_ascii_lowercase());
     processing::open_archive(main.name.clone(), main.bytes, auxiliary)
         .await
         .map(|summary| Document::dzip(summary, None))
-        .map_err(|error| format!("无法打开 {}：{error}", main.name))
+        .map_err(|error| nsh_core::t!("common.open-failed", name = main.name, error = error))
 }
 
 pub(super) async fn save_pak(name: &str, archive: Arc<PakArchive>) -> Result<bool, String> {
@@ -90,40 +103,43 @@ pub(super) async fn save_pak(name: &str, archive: Arc<PakArchive>) -> Result<boo
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let bytes = pak_archive::to_bytes(&archive).map_err(|error| error.to_string())?;
-        crate::browser_files::download(name, &bytes).map(|()| true)
+        let bytes = lawnforge_archive::save(lawnforge_archive::SAVE_PAK, archive.as_ref()).await?;
+        crate::platform::files::web::download(name, &bytes).map(|()| true)
     }
 }
 
 pub(super) async fn save_volumes(volumes: Vec<NamedBytes>) -> Result<Option<String>, String> {
-    let main_name = volumes.first().ok_or("归档没有生成任何分卷")?.name.clone();
+    let main_name = volumes
+        .first()
+        .ok_or_else(|| nsh_core::t!("archive.no-volumes"))?
+        .name
+        .clone();
     if volumes.len() == 1 {
-        let volume = volumes.into_iter().next().ok_or("缺少主分卷")?;
-        let saved = files::save_file(
-            &main_name,
-            "DZip Archive",
-            &["dz", "dzip"],
-            volume.bytes.into(),
-        )
-        .await?;
+        let volume = volumes
+            .into_iter()
+            .next()
+            .ok_or_else(|| nsh_core::t!("archive.no-main"))?;
+        let saved =
+            files::save_file(&main_name, "DZip Archive", &["dz", "dzip"], volume.bytes).await?;
         return Ok(saved.then_some(main_name));
     }
     #[cfg(target_arch = "wasm32")]
     {
         let name = format!("{}-volumes.zip", stem(&main_name));
-        let bytes = write_zip(&Files::Dzip(volumes), zip::CompressionMethod::Stored)?;
-        crate::browser_files::download(&name, &bytes)?;
+        let bytes = write_zip(&Files::Dzip(volumes), false).await?;
+        crate::platform::files::web::download(&name, &bytes)?;
         Ok(Some(name))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(root) = choose_directory("选择 DZip 分卷保存目录").await? else {
+        let Some(root) = choose_directory(&nsh_core::t!("archive.save-directory")).await? else {
             return Ok(None);
         };
         let display = root.to_string_lossy().into_owned();
         blocking(move || write_directory(root, &Files::Dzip(volumes)))
             .await
-            .map_err(|error| error.to_string())??;
+            .map_err(|error| error.to_string())?
+            .map_err(Message::resolve)?;
         Ok(Some(display))
     }
 }
@@ -143,16 +159,18 @@ impl Files {
         }
     }
 
-    fn entries(&self) -> Result<Vec<ExportEntry<'_>>, String> {
+    fn entries(&self) -> Result<Vec<ExportEntry<'_>>, Message> {
         use std::collections::BTreeSet;
 
         let entries = match self {
             Self::Pak(archive, ids) => {
                 ids.iter()
                     .map(|id| {
-                        let entry = archive.entry_at(*id).ok_or("条目不存在")?;
+                        let entry = archive
+                            .entry_at(*id)
+                            .ok_or(message!("archive.missing-entry"))?;
                         let path = entry.path().to_safe_relative_path().map_err(|error| {
-                            format!("不安全的归档路径 {}：{error}", entry.path())
+                            message!("archive.invalid-path", path = entry.path(), error = error)
                         })?;
                         // Export legacy ZIP symlinks as target-text files, never links.
                         Ok((
@@ -160,21 +178,22 @@ impl Files {
                             (entry.kind() != PakEntryKind::Directory).then(|| entry.data()),
                         ))
                     })
-                    .collect::<Result<Vec<_>, String>>()?
+                    .collect::<Result<Vec<_>, Message>>()?
             }
             Self::Dzip(files) => files
                 .iter()
                 .map(|entry| {
-                    let path = dzip::path::resolve_relative_path(&entry.name)
-                        .map_err(|error| format!("不安全的归档路径 {}：{error}", entry.name))?;
+                    let path = dzip::path::resolve_relative_path(&entry.name).map_err(|error| {
+                        message!("archive.invalid-path", path = entry.name, error = error)
+                    })?;
                     Ok((path, Some(entry.bytes.as_slice())))
                 })
-                .collect::<Result<Vec<_>, String>>()?,
+                .collect::<Result<Vec<_>, Message>>()?,
         };
         let mut names = BTreeSet::new();
         for (path, _) in &entries {
             if !names.insert(path) {
-                return Err(format!("导出路径重名：{}", path.display()));
+                return Err(message!("archive.duplicate-output", path = path.display()));
             }
         }
         Ok(entries)
@@ -184,30 +203,34 @@ impl Files {
 pub(super) async fn extract(archive_name: &str, files: Files) -> Result<Option<String>, String> {
     #[cfg(target_arch = "wasm32")]
     {
-        let (name, method) = match files {
-            Files::Pak(..) => (
-                format!("{}-extracted.zip", stem(archive_name)),
-                zip::CompressionMethod::Deflated,
-            ),
-            Files::Dzip(_) => (
-                "dzip-extracted.zip".to_string(),
-                zip::CompressionMethod::Stored,
-            ),
+        let (name, deflate) = match files {
+            Files::Pak(..) => (format!("{}-extracted.zip", stem(archive_name)), true),
+            Files::Dzip(_) => ("dzip-extracted.zip".to_string(), false),
         };
-        let bytes = write_zip(&files, method)?;
-        crate::browser_files::download(&name, &bytes)?;
-        Ok(Some(format!("已将所选内容打包为 {name}")))
+        let bytes = write_zip(&files, deflate).await?;
+        crate::platform::files::web::download(&name, &bytes)?;
+        Ok(Some(nsh_core::t!("archive.packed", name = name)))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(root) = choose_directory(&format!("提取 {archive_name}")).await? else {
+        let Some(root) = choose_directory(&nsh_core::t!(
+            "archive.extract-title",
+            archive_name = archive_name
+        ))
+        .await?
+        else {
             return Ok(None);
         };
         let display = root.to_string_lossy().into_owned();
         let count = blocking(move || write_directory(root, &files))
             .await
-            .map_err(|error| error.to_string())??;
-        Ok(Some(format!("已提取 {count} 个文件到 {display}")))
+            .map_err(|error| error.to_string())?
+            .map_err(Message::resolve)?;
+        Ok(Some(nsh_core::t!(
+            "archive.extracted",
+            count = count,
+            display = display
+        )))
     }
 }
 
@@ -217,55 +240,36 @@ fn stem(path: &str) -> &str {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn write_zip(files: &Files, method: zip::CompressionMethod) -> Result<Vec<u8>, String> {
-    use std::io::{Cursor, Write};
+async fn write_zip(files: &Files, deflate: bool) -> Result<Vec<u8>, String> {
+    use lawnforge_archive::{ZIP, ZipRequest, save};
 
-    let entries = files.entries()?;
+    let entries = files.entries().map_err(Message::resolve)?;
     let total = entries
         .iter()
         .filter_map(|(_, bytes)| *bytes)
         .fold(0usize, |acc, bytes| acc.saturating_add(bytes.len()));
-    if total > rsb_tool::resource_actions::MAX_EXPORT_BYTES {
-        return Err("导出超过浏览器的 512 MiB 输入限制".into());
+    if total > lawnforge_archive::export::MAX_EXPORT_BYTES {
+        return Err(nsh_core::t!("archive.browser-limit"));
     }
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default().compression_method(method);
-    for (path, bytes) in entries {
-        let name = path.to_string_lossy().replace('\\', "/");
-        if let Some(bytes) = bytes {
-            zip.start_file(name, options)
-                .map_err(|error| error.to_string())?;
-            zip.write_all(bytes).map_err(|error| error.to_string())?;
-        } else {
-            zip.add_directory(name, options)
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    zip.finish()
-        .map(Cursor::into_inner)
-        .map_err(|error| error.to_string())
+    let entries = entries
+        .into_iter()
+        .map(|(path, bytes)| {
+            let name = path.to_string_lossy().replace('\\', "/");
+            (name, bytes.map(serde_bytes::Bytes::new))
+        })
+        .collect();
+    save(ZIP, &ZipRequest { deflate, entries }).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write_directory(root: PathBuf, files: &Files) -> Result<usize, String> {
-    use std::io::{BufWriter, Write};
-
+fn write_directory(root: PathBuf, files: &Files) -> Result<usize, Message> {
     let entries = files.entries()?;
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let mut written = 0;
     for (path, bytes) in entries {
         let target = safe_target(&root, &path, bytes.is_none())?;
         if let Some(bytes) = bytes {
-            let (file, temporary) = rsb_tool::platform::create_atomic_temp(&target)?;
-            let mut writer = BufWriter::new(file);
-            let result = writer
-                .write_all(bytes)
-                .map_err(|error| error.to_string())
-                .and_then(|()| rsb_tool::platform::finish_atomic_temp(&temporary, &target, writer));
-            if result.is_err() {
-                let _ = std::fs::remove_file(temporary);
-            }
-            result?;
+            lawnforge_archive::export::write_atomic(&target, bytes)?;
             written += 1;
         }
     }
@@ -273,19 +277,19 @@ fn write_directory(root: PathBuf, files: &Files) -> Result<usize, String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn safe_target(root: &Path, relative: &Path, directory: bool) -> Result<PathBuf, String> {
+fn safe_target(root: &Path, relative: &Path, directory: bool) -> Result<PathBuf, Message> {
     use std::{io::ErrorKind, path::Component};
     let mut target = root.to_path_buf();
     let mut components = relative.components().peekable();
     while let Some(part) = components.next() {
         let Component::Normal(part) = part else {
-            return Err(format!("不安全的归档路径 {}", relative.display()));
+            return Err(message!("archive.unsafe-path", path = relative.display()));
         };
         target.push(part);
         let needs_dir = components.peek().is_some() || directory;
         match target.symlink_metadata() {
             Ok(meta) if meta.is_symlink() => {
-                return Err(format!("拒绝写入符号链接：{}", target.display()));
+                return Err(message!("archive.symlink", path = target.display()));
             }
             Ok(meta) if meta.is_dir() == needs_dir => {
                 if needs_dir
@@ -294,17 +298,28 @@ fn safe_target(root: &Path, relative: &Path, directory: bool) -> Result<PathBuf,
                         .map_err(|e| e.to_string())?
                         .starts_with(root)
                 {
-                    return Err(format!("目标目录超出导出范围：{}", target.display()));
+                    return Err(message!("archive.outside", path = target.display()));
                 }
             }
-            Ok(_) => return Err(format!("文件与目录冲突：{}", target.display())),
+            Ok(_) => return Err(message!("archive.conflict", path = target.display())),
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 if needs_dir {
-                    std::fs::create_dir(&target)
-                        .map_err(|error| format!("无法创建 {}：{error}", target.display()))?;
+                    std::fs::create_dir(&target).map_err(|error| {
+                        message!(
+                            "archive.create-error",
+                            path = target.display(),
+                            error = error
+                        )
+                    })?;
                 }
             }
-            Err(error) => return Err(format!("无法访问 {}：{error}", target.display())),
+            Err(error) => {
+                return Err(message!(
+                    "archive.access-error",
+                    path = target.display(),
+                    error = error
+                ));
+            }
         }
     }
     Ok(target)

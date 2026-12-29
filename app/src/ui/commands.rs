@@ -15,12 +15,13 @@ pub(crate) const INSPECT: &str = "M10 3a7 7 0 1 0 0 14 7 7 0 1 0 0-14M15 15l6 6M
 pub(crate) const RUN: &str = "M7 4l12 8-12 8Z";
 pub(crate) use super::workspace::DOWNLOAD;
 
-/// Keep the primary output at the end, even with icon-only actions.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// An output keeps its position and caption as its emphasis changes.
+#[derive(Clone, Copy)]
 pub(crate) enum Action {
     First,
     Middle,
     Primary,
+    PrimaryWhen(Memo<bool>),
 }
 
 pub(crate) fn group<T: Copy + 'static>(
@@ -47,10 +48,13 @@ pub(crate) fn command(
     style: Action,
     run: impl Fn() + 'static,
 ) -> View {
-    command_in(|| window().width.0, p, id, text, glyph, style, run)
+    let text = text.into();
+    command_in(|| window().width.0, p, id, text.clone(), glyph, style, run)
+        .tooltip(crate::ui::tooltip(text))
 }
 
 /// A file strip can share a row with other controls in a short window.
+/// The caller supplies a single, possibly state-dependent tooltip.
 pub(crate) fn command_in(
     width: impl Fn() -> f32 + Copy + 'static,
     p: Palette,
@@ -61,29 +65,50 @@ pub(crate) fn command_in(
     run: impl Fn() + 'static,
 ) -> View {
     let title = text.into();
-    let (bg, fg, edge) = match style {
-        Action::First => (p.accent_soft, p.on_soft, Edge::First),
-        Action::Middle => (p.accent_soft, p.on_soft, Edge::Middle),
-        Action::Primary => (p.accent, Palette::ON_ACCENT, Edge::Last),
+    let edge = match style {
+        Action::First => Edge::First,
+        Action::Middle => Edge::Middle,
+        Action::Primary | Action::PrimaryWhen(_) => Edge::Last,
     };
-    let primary = style == Action::Primary;
-    let expanded = move || width() >= if primary { 660.0 } else { 940.0 };
+    let prominent = move || match style {
+        Action::PrimaryWhen(needed) => needed.get(),
+        Action::Primary => true,
+        _ => false,
+    };
+    let fg = move || {
+        if prominent() {
+            Palette::ON_ACCENT
+        } else {
+            p.on_soft
+        }
+    };
+    let bg = move || if prominent() { p.accent } else { p.accent_soft };
+    let expanded = move || width() >= if edge == Edge::Last { 660.0 } else { 940.0 };
+    let height = super::target_size(32.0);
     let button = button(title.clone(), run)
         .test_id(id)
         .focusable(true)
         .flex_shrink_0()
-        .h(px(32.0))
-        .min_w(move || px(if width() < 370.0 { 36.0 } else { 40.0 }))
+        .h(px(height))
+        .min_w(move || {
+            px(super::target_size(if width() < 370.0 {
+                36.0
+            } else {
+                40.0
+            }))
+        })
         .px(move || px(if expanded() { 13.0 } else { 6.0 }))
         .gap(px(6.0))
-        .bg(rgb(bg))
-        .hover(move |s| s.bg(rgb(mix(bg, fg, 9))))
-        .active(move |s| s.bg(rgb(mix(bg, fg, 15))))
+        .bg(move || rgb(bg()))
+        .focus_visible(move |s| s.outline_color(move || rgb(fg())))
+        .hover(move |s| s.bg(move || rgb(mix(bg(), fg(), 9))))
+        .active(move |s| s.bg(move || rgb(mix(bg(), fg(), 15))))
         .disabled_style(|s| s.opacity(0.38).cursor(Cursor::Default))
-        .tooltip(crate::ui::tooltip(title.clone()))
-        .child(icon(glyph, fg, 18.0))
+        .child(dynamic(move || icon(glyph, fg(), 18.0)))
         .child(when(expanded, move || {
-            label(title.clone(), 13.0, 620, fg).number_of_lines(1)
+            label(title.clone(), 13.0, 620, p.on_soft)
+                .text_color(move || rgb(fg()))
+                .number_of_lines(1)
         }));
-    edge.shape(button, 32.0)
+    edge.shape(button, height)
 }

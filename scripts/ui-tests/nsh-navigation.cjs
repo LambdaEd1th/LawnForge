@@ -128,8 +128,8 @@ async function test(engine) {
       document.activeElement?.getAttribute('data-testid') === name, name);
     const focusRing = control => control.evaluate(el => {
       const s = getComputedStyle(el);
-      return s.outlineStyle === 'solid' && s.outlineWidth === '2px'
-        && s.outlineColor === 'rgb(51, 204, 187)' && s.outlineOffset === '2px';
+      return s.outlineStyle === 'solid' && s.outlineWidth === '2px' && s.outlineOffset === '2px'
+        ? s.outlineColor : null;
     });
     const open = async show => {
       await nav.waitFor({ state: show ? 'visible' : 'hidden' });
@@ -278,8 +278,8 @@ async function test(engine) {
     await page.keyboard.press('Escape');
     await open(false);
     await focus('lawnforge-nav-toggle');
-    assert.ok(await focusRing(trigger), 'Escape restores the visible navigation focus ring');
-    assert.equal(await focusRing(gear), false, 'unfocused header action has no ring');
+    assert.equal(await focusRing(trigger), 'rgb(51, 204, 187)', 'Escape restores the dark theme focus ring');
+    assert.equal(await focusRing(gear), null, 'unfocused header action has no ring');
 
     await trigger.click();
     await open(true);
@@ -330,8 +330,8 @@ async function test(engine) {
       await page.keyboard.press('Tab');
     }
     await focus('lawnforge-settings-open');
-    assert.ok(await focusRing(gear), 'keyboard focus also outlines the settings action');
-    assert.equal(await focusRing(trigger), false, 'navigation ring clears on blur');
+    assert.equal(await focusRing(gear), 'rgb(0, 117, 104)', 'settings uses the deeper light theme focus ring');
+    assert.equal(await focusRing(trigger), null, 'navigation ring clears on blur');
     await breadcrumbs(page);
     await touchDirectory(browser);
     assert.deepEqual(errors, []);

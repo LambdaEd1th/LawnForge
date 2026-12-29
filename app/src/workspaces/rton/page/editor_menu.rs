@@ -1,12 +1,12 @@
 use nsh_base::{
     ContextMenuEvents, EditorApi, EditorCommand, EditorContextMenuEvent, EditorSelection,
-    OpenChangeReason, context_menu, menu_item, menu_separator,
+    OpenChangeReason,
 };
 use nsh_core::{keymap::When, prelude::*};
 
 use crate::{
     i18n::RtonI18n as I18n,
-    ui::{Palette, label},
+    ui::{Palette, file_menu},
     workspaces::rton::workspace::RtonTab,
 };
 
@@ -163,36 +163,26 @@ impl EditMenu {
         dynamic(move || {
             let palette = Palette::current();
             let i18n = I18n::new(locale.get());
-            let item = |id, title, command, needs_selection| {
-                menu_item()
-                    .test_id(id)
-                    .accessibility_label(i18n.t(title))
-                    // Keep the fade, but don't let a delayed stock menu
-                    // focus request retake the keyboard during retirement.
-                    .disabled(move || {
-                        !self.open.get() || (needs_selection && !self.has_selection.get())
-                    })
-                    .h(px(28.0))
-                    .justify_center()
-                    .px(px(8.0))
-                    .rounded(px(6.0))
-                    .hover(move |style| style.bg(rgb(palette.accent_soft)))
-                    .focus(move |style| style.bg(rgb(palette.accent_soft)))
-                    .child(label(i18n.t(title), 12.0, 550, palette.ink))
-                    .on_select(move || {
-                        if let Some(api) = tab.editor.api::<EditorApi>()
-                            && (!needs_selection || has_text_selection(&api.selections()))
-                        {
-                            // Release menu focus before the command: it can
-                            // edit synchronously or return after a clipboard
-                            // request, and stock closing starts after Select.
-                            self.close_and_refocus(tab);
-                            api.focus();
-                            api.run(command);
-                        }
-                    })
+            let item = |id, title, glyph, command, needs_selection| {
+                file_menu::item(palette, i18n.t(title), glyph, move || {
+                    if let Some(api) = tab.editor.api::<EditorApi>()
+                        && (!needs_selection || has_text_selection(&api.selections()))
+                    {
+                        // Release menu focus before the command: it can
+                        // edit synchronously or return after a clipboard
+                        // request, and stock closing starts after Select.
+                        self.close_and_refocus(tab);
+                        api.focus();
+                        api.run(command);
+                    }
+                })
+                .test_id(id)
+                // Don't let delayed menu focus retake the keyboard after closing.
+                .disabled(move || {
+                    !self.open.get() || (needs_selection && !self.has_selection.get())
+                })
             };
-            context_menu()
+            file_menu::context(palette)
                 .open(move || Some(self.open.get() && self.visible.get()))
                 .trigger(view().size(px(1.0)).pointer_events(PointerEvents::None))
                 .on_open(move || self.keep_editor_focus(tab))
@@ -205,47 +195,32 @@ impl EditMenu {
                         }
                     }
                 })
-                .popup_style(move |style| {
-                    style
-                        .min_w(px(142.0))
-                        .p(px(4.0))
-                        .rounded(px(9.0))
-                        .border_1()
-                        .border_color(rgb(palette.border))
-                        .bg(rgb(palette.card))
-                        .shadow_md()
-                        .transition_opacity()
-                        .duration(120.0)
-                        .ease_in()
-                })
-                .popup_ending_style(|style| style.opacity(0.0))
                 .child(item(
                     "rton-text-copy",
                     "editor-context-copy",
+                    file_menu::COPY,
                     EditorCommand::Copy,
                     true,
                 ))
                 .child(item(
                     "rton-text-cut",
                     "editor-context-cut",
+                    file_menu::CUT,
                     EditorCommand::Cut,
                     true,
                 ))
                 .child(item(
                     "rton-text-paste",
                     "editor-context-paste",
+                    file_menu::PASTE,
                     EditorCommand::Paste,
                     false,
                 ))
-                .child(
-                    menu_separator()
-                        .h(px(1.0))
-                        .my(px(3.0))
-                        .bg(rgb(palette.border)),
-                )
+                .child(file_menu::divider(palette))
                 .child(item(
                     "rton-text-select-all",
                     "editor-context-select-all",
+                    file_menu::SELECT_ALL,
                     EditorCommand::SelectAll,
                     false,
                 ))

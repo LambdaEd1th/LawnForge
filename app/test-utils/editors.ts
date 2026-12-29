@@ -45,6 +45,10 @@ export async function openEditorMenu(app, trigger: string, content: string, tool
   if (tooltip) await app.waitFor("id:lawnforge-tooltip", { state: "gone" });
 }
 
+export async function openToolMenu(app, trigger: string, content: string) {
+  await openEditorMenu(app, trigger, content, true);
+}
+
 // Let the editor regain focus before sending keystrokes.
 export async function createRtonDocument(app, format: "json" | "yaml") {
   const option = "id:rton-new-" + format;

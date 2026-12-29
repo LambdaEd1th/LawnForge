@@ -107,7 +107,16 @@ impl Layout {
         left: impl Fn() -> Option<Request> + 'static,
         right: impl Fn() -> Option<Request> + 'static,
     ) -> Self {
-        let spans = computed(move || fit(available(), center, left(), right()));
+        Self::responsive(available, move || center, left, right)
+    }
+
+    pub fn responsive(
+        available: impl Fn() -> f32 + 'static,
+        center: impl Fn() -> f32 + 'static,
+        left: impl Fn() -> Option<Request> + 'static,
+        right: impl Fn() -> Option<Request> + 'static,
+    ) -> Self {
+        let spans = computed(move || fit(available(), center(), left(), right()));
         Self {
             left: computed(move || spans.get().0),
             right: computed(move || spans.get().1),

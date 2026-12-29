@@ -3,7 +3,7 @@
 use nsh_core::{element::StyleRefinement, prelude::*};
 
 use super::{Palette, button, icon, icons, label, mix};
-pub(crate) use crate::navigation::AppRoute;
+use lawnforge_handoff::ToolKind;
 mod art;
 mod guide;
 
@@ -15,24 +15,24 @@ pub(crate) fn frame(style: StyleRefinement) -> StyleRefinement {
 
 /// Present each tool as its own file drop destination with a separate
 /// action area. The composition stacks on phones and in narrow windows.
-pub(crate) fn landing(p: Palette, route: AppRoute, mark: &'static str, content: View) -> View {
-    landing_in(p, route, mark, || window().width.0, content)
+pub(crate) fn landing(p: Palette, kind: ToolKind, mark: &'static str, content: View) -> View {
+    landing_in(p, kind, mark, || window().width.0, content)
 }
 
 /// A workspace with a docked file browser can have much less room than
 /// the window. Keep the file actions mounted while the divider moves.
 pub(crate) fn landing_in(
     p: Palette,
-    route: AppRoute,
+    kind: ToolKind,
     mark: &'static str,
     width: impl Fn() -> f32 + Copy + 'static,
     content: View,
 ) -> View {
     layout(
         p,
-        route,
+        kind,
         mark,
-        svg(art::source(p, route)).w_full().h_full(),
+        svg(art::source(p, kind)).w_full().h_full(),
         content,
         width,
     )
@@ -62,26 +62,23 @@ fn shallow() -> bool {
 
 pub(crate) fn landing_with_art(
     p: Palette,
-    route: AppRoute,
+    kind: ToolKind,
     mark: &'static str,
     art: impl IntoElement,
     content: View,
 ) -> View {
-    layout(p, route, mark, art, content, || window().width.0)
+    layout(p, kind, mark, art, content, || window().width.0)
 }
 
 fn layout(
     p: Palette,
-    route: AppRoute,
+    kind: ToolKind,
     mark: &'static str,
     art: impl IntoElement,
     content: View,
     width: impl Fn() -> f32 + Copy + 'static,
 ) -> View {
-    let tool = crate::tool_registry::TOOLS
-        .into_iter()
-        .find(|tool| tool.route == route)
-        .expect("launch screen is registered");
+    let tool = crate::tool_registry::ToolDescriptor::for_kind(kind);
     let (ink, tint) = crate::home::family_colors(tool.family, p);
     let short = || window().height.0 < 610.0;
     let wide = move || width() >= 980.0;
@@ -97,7 +94,7 @@ fn layout(
                 .items_center()
                 .justify_center()
                 .bg(rgb(tint))
-                .child(icon(icons::route(route), ink, 20.0)),
+                .child(icon(icons::tool(kind), ink, 20.0)),
         )
         .child(label(tool.label, 15.0, 630, ink))
         .style_when(move || compact() || short(), |s| s.hidden());

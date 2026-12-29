@@ -72,6 +72,26 @@ async function exercise(page, compact, reduced) {
 
   await openTool('PAM Editor');
   await id('pam-new').click();
+  if (compact) await id('pam-properties-toggle').click();
+  const segment = id('pam-fields-frame');
+  const shape = (radius, pressed) => page.waitForFunction(({ radius, pressed }) => {
+    const node = document.querySelector('[data-testid="pam-fields-frame"]');
+    if (node?.getAttribute('aria-pressed') !== String(pressed)) return false;
+    const style = getComputedStyle(node);
+    return style.borderTopLeftRadius === radius && style.borderBottomRightRadius === radius;
+  }, { radius, pressed });
+  await segment.hover();
+  await shape('8px', false);
+  const duration = await segment.evaluate(el => parseFloat(getComputedStyle(el).transitionDuration));
+  assert.equal(duration > 0, !reduced, 'reduced motion keeps the shape change instantaneous');
+  await page.mouse.down();
+  try {
+    await shape('4px', false);
+  } finally {
+    await page.mouse.up();
+  }
+  await shape('17px', true);
+  if (compact) await id('pam-close-properties').click();
   if (!compact) {
     // The side sheets take over when the desktop resource panel no longer fits.
     await page.setViewportSize({ width: 960, height: 960 });

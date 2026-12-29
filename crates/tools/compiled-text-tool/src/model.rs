@@ -5,10 +5,10 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
-    pub const fn label(self) -> &'static str {
+    pub const fn label_key(self) -> &'static str {
         match self {
-            Self::Plain => "原始文本",
-            Self::Compiled => "Compiled Text",
+            Self::Plain => "converter.plain",
+            Self::Compiled => "converter.compiled",
         }
     }
 }

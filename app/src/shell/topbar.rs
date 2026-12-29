@@ -1,5 +1,6 @@
 //! The app bar keeps navigation, document actions, search and preferences
 //! independent of a tool's own toolbar and keyboard bindings.
+use lawnforge_handoff::ToolKind;
 use nsh_core::{
     element::{StyleRefinement, modal},
     prelude::*,
@@ -105,9 +106,9 @@ fn mobile_title(route: AppRoute, lang: I18n, files: bool) -> Option<String> {
     }
     let short = match route {
         AppRoute::Home | AppRoute::Libraries | AppRoute::About => return None,
-        AppRoute::RsbPatch => "RSBP",
-        AppRoute::CompiledText => "Text",
-        AppRoute::CryptData => "Crypt",
+        AppRoute::Tool(ToolKind::RsbPatch) => "RSBP",
+        AppRoute::Tool(ToolKind::CompiledText) => "Text",
+        AppRoute::Tool(ToolKind::CryptData) => "Crypt",
         _ => title
             .split_once(' ')
             .map_or(title.as_str(), |(name, _)| name),
@@ -118,7 +119,7 @@ fn mobile_title(route: AppRoute, lang: I18n, files: bool) -> Option<String> {
 fn topbar_focus(style: StyleRefinement) -> StyleRefinement {
     style
         .outline(px(2.0))
-        .outline_color(|| rgb(Palette::current().accent))
+        .outline_color(|| rgb(Palette::current().focus()))
         .outline_offset(px(2.0))
 }
 
@@ -144,7 +145,7 @@ fn recent_tools(shell: Shell, open: Memo<bool>) -> impl IntoElement {
                 .iter()
                 .skip(usize::from(current == AppRoute::Home))
                 .copied()
-                .filter(|tool| tool.route != current && shell.tab_count(tool.route) > 0)
+                .filter(|tool| tool.route() != current && shell.tab_count(tool.route()) > 0)
                 .take(limit)
                 .collect::<Vec<_>>()
         });
@@ -162,7 +163,7 @@ fn recent_tools(shell: Shell, open: Memo<bool>) -> impl IntoElement {
                 .gap(px(4.0))
                 .children(targets.into_iter().map(move |tool| {
                     let caption = lang.with_tool("home-resume", tool.label);
-                    button(caption.clone(), move || shell.open(tool.route))
+                    button(caption.clone(), move || shell.open(tool.route()))
                         .test_id(&format!("lawnforge-recent-{}", tool.slug))
                         .tooltip(bar_tooltip(caption))
                         .focusable(true)
@@ -176,7 +177,7 @@ fn recent_tools(shell: Shell, open: Memo<bool>) -> impl IntoElement {
 }
 
 fn file_commands(shell: Shell, total: Memo<usize>, theme_ready: Memo<bool>) -> impl IntoElement {
-    let tool = move || shell.route.get().tool().is_some();
+    let tool = move || shell.route.get().kind().is_some();
     let lang = move || I18n::new(shell.locale.get());
     when(
         move || tool() || total.get() > 0,
@@ -322,7 +323,7 @@ pub(super) fn bar(
     let icon_search = || window().width.0 < 940.0;
     let tiny = || window().width.0 < 360.0;
     let total = computed(move || shell.document_count());
-    let files = computed(move || shell.route.get().tool().is_some() || total.get() > 0);
+    let files = computed(move || shell.route.get().kind().is_some() || total.get() > 0);
     let lang = move || I18n::new(shell.locale.get());
     let capsule = move || {
         appearance_motion::colors(

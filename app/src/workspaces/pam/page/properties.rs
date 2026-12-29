@@ -1,36 +1,31 @@
-use nsh_base::{checkbox, collapsible};
+use crate::i18n::I18n;
+use nsh_base::collapsible;
 use nsh_core::prelude::*;
-use pam_tool::model::Locale;
 
-use crate::{
-    i18n::pam as tr,
-    ui::{Palette, button, icon, label, studio},
-};
+use crate::ui::{Palette, button, form::field_label, icon, label, studio};
 
-use super::super::workspace::PropertyGroup as Group;
-use super::{
-    PLUS, PamTab, PamWorkspace, X, command_style,
-    controls::{inspector_input, number_field},
-};
+use super::super::workspace::{Property, PropertyGroup as Group};
+use super::{PLUS, PamTab, PamWorkspace, X, command_style, controls::property_input};
 
 mod frame_source;
 mod instance;
 mod sprite;
 
-const CHECK: &str = "m5 12 4 4L19 6";
 pub(super) fn panel(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
     overlay: bool,
-    roomy: bool,
+    roomy: Memo<bool>,
 ) -> View {
-    let inset = if roomy { 14.0 } else { 12.0 };
+    let inset = computed(move || if roomy.get() { 14.0 } else { 12.0 });
     let field = move |title: String, index: usize| {
         property_field(
             palette,
             title.clone(),
-            number_field(
+            property_input(
+                state,
+                move || Some(Property::Size(index)),
                 palette,
                 title,
                 move || {
@@ -54,16 +49,18 @@ pub(super) fn panel(
     let document = properties_section(
         palette,
         inset,
-        tr(locale, "document_settings"),
+        locale.pam("document_settings"),
         view()
             .flex_row()
             .gap(px(10.0))
-            .child(field(tr(locale, "width"), 0))
-            .child(field(tr(locale, "height"), 1))
+            .child(field(locale.t("common.width"), 0))
+            .child(field(locale.t("common.height"), 1))
             .child(property_field(
                 palette,
                 "FPS",
-                number_field(
+                property_input(
+                    state,
+                    || Some(Property::Fps),
                     palette,
                     "FPS",
                     move || {
@@ -107,7 +104,7 @@ pub(super) fn panel(
     let frame_section = properties_section_with_heading(
         palette,
         inset,
-        tr(locale, "frame_settings"),
+        locale.pam("frame_settings"),
         dynamic(move || {
             frame.with(|frame| {
                 frame.as_ref().map(|(index, _, _)| {
@@ -119,10 +116,12 @@ pub(super) fn panel(
             .gap(px(10.0))
             .child(property_field(
                 palette,
-                tr(locale, "label"),
-                inspector_input(
+                locale.pam("label"),
+                property_input(
+                    state,
+                    move || Some(Property::Label(state.active.get()?.frame.get())),
                     palette,
-                    tr(locale, "label"),
+                    locale.pam("label"),
                     move || {
                         frame.with(|frame| {
                             frame
@@ -144,7 +143,7 @@ pub(super) fn panel(
                         }
                     },
                 )
-                .placeholder(tr(locale, "no_label"))
+                .placeholder(locale.pam("no_label"))
                 .on_focus(move || {
                     state.stop();
                     editing_frame.replace(frame_target());
@@ -152,9 +151,8 @@ pub(super) fn panel(
                 .test_id("pam-frame-label"),
             ))
             .child(
-                checkbox()
+                crate::ui::expressive::check_row(palette, locale.pam("stop_frame"), stop)
                     .test_id("pam-frame-stop")
-                    .checked(stop)
                     .on_change(move |&stopped: &bool| {
                         state.edit_pam(move |pam, key, index| {
                             if let Some(frame) = pam_tool::model::active_sprite_mut(pam, key)
@@ -163,24 +161,7 @@ pub(super) fn panel(
                                 frame.stop = stopped;
                             }
                         });
-                    })
-                    .accessibility_label(tr(locale, "stop_frame"))
-                    .indicator_style(|style| {
-                        style
-                            .w(px(13.0))
-                            .h(px(13.0))
-                            .rounded(px(3.0))
-                            .border_1()
-                            .border_color(rgb(palette.border))
-                            .bg(rgb(palette.control))
-                            .items_center()
-                            .justify_center()
-                    })
-                    .indicator(when(stop, move || icon(CHECK, palette.accent_text, 10.0)))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(7.0))
-                    .child(field_label(palette, tr(locale, "stop_frame"))),
+                    }),
             ),
     );
     let group = move || {
@@ -190,46 +171,49 @@ pub(super) fn panel(
             .map_or(Group::All, |tab| tab.property_group.get())
     };
     let content = element_ref();
-    let filters = studio::rail(palette).mx(px(inset)).mb(px(8.0)).children(
-        [
-            (
-                Group::All,
-                nsh_core::t!("studio-pam-all").to_string(),
-                "pam-fields-all",
-            ),
-            (
-                Group::Instance,
-                tr(locale, "instance_settings"),
-                "pam-fields-instance",
-            ),
-            (
-                Group::Frame,
-                tr(locale, "frame_settings"),
-                "pam-fields-frame",
-            ),
-        ]
-        .map(|(section, caption, id)| {
-            studio::segment(
-                palette,
-                caption.clone(),
-                move || group() == section,
-                move || {
-                    if let Some(tab) = state.active.get_untracked() {
-                        tab.property_group.set(section);
-                    }
-                    content.scroll_to_offset(px(0.0), false);
-                },
-            )
-            .test_id(id)
-            .label(format!("{} · {caption}", tr(locale, "properties")))
-            .flex_1()
-            .px(px(4.0))
-        }),
-    );
+    let filters = studio::rail(palette)
+        .mx(move || px(inset.get()))
+        .mb(px(8.0))
+        .children(
+            [
+                (
+                    Group::All,
+                    nsh_core::t!("studio-pam-all").to_string(),
+                    "pam-fields-all",
+                ),
+                (
+                    Group::Instance,
+                    locale.pam("instance_settings"),
+                    "pam-fields-instance",
+                ),
+                (
+                    Group::Frame,
+                    locale.pam("frame_settings"),
+                    "pam-fields-frame",
+                ),
+            ]
+            .map(|(section, caption, id)| {
+                studio::segment(
+                    palette,
+                    caption.clone(),
+                    move || group() == section,
+                    move || {
+                        if let Some(tab) = state.active.get_untracked() {
+                            tab.property_group.set(section);
+                        }
+                        content.scroll_to_offset(px(0.0), false);
+                    },
+                )
+                .test_id(id)
+                .label(format!("{} · {caption}", locale.pam("properties")))
+                .flex_1()
+                .px(px(4.0))
+            }),
+        );
     studio::surface(palette)
         .test_id("pam-properties-panel")
         .role(AccessibilityRole::Region)
-        .label(tr(locale, "properties"))
+        .label(locale.pam("properties"))
         .min_h(px(0.0))
         .overflow_hidden()
         .child(
@@ -241,7 +225,7 @@ pub(super) fn panel(
                 .px(px(14.0))
                 .gap(px(8.0))
                 .child(
-                    studio::heading(palette, super::EDITOR_PROPERTIES, tr(locale, "properties"))
+                    studio::heading(palette, super::EDITOR_PROPERTIES, locale.pam("properties"))
                         .flex_1(),
                 )
                 .child(dynamic(move || {
@@ -253,7 +237,7 @@ pub(super) fn panel(
                 .child(overlay.then(|| {
                     command_style::hit_target(
                         command_style::surface(
-                            button(tr(locale, "close_menu"), move || {
+                            button(locale.t("studio-close"), move || {
                                 state.properties.set(false)
                             }),
                             palette,
@@ -302,10 +286,6 @@ fn badge(palette: Palette, value: String) -> View {
     studio::badge(palette, value)
 }
 
-fn field_label(palette: Palette, name: impl Into<SharedString>) -> Text {
-    label(name, 12.0, 490, palette.muted).line_height(px(16.0))
-}
-
 fn inspector_action(palette: Palette, name: String, action: impl Fn() + 'static) -> View {
     command_style::surface(button(name.clone(), action), palette, false)
         .h(px(36.0))
@@ -326,27 +306,12 @@ fn property_field(palette: Palette, name: impl Into<SharedString>, field: Input)
         .min_w(px(0.0))
         .gap(px(5.0))
         .child(field_label(palette, name))
-        .child(
-            field
-                .min_w(px(0.0))
-                .h(px(40.0))
-                .px(px(8.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.control))
-                .focus_within(move |style| {
-                    style
-                        .outline(px(2.0))
-                        .outline_offset(px(1.0))
-                        .outline_color(rgb(palette.accent))
-                }),
-        )
+        .child(field)
 }
 
 fn properties_section(
     palette: Palette,
-    inset: f32,
+    inset: Memo<f32>,
     name: String,
     content: View,
 ) -> impl IntoElement {
@@ -355,7 +320,7 @@ fn properties_section(
 
 fn properties_section_with_heading<M>(
     palette: Palette,
-    inset: f32,
+    inset: Memo<f32>,
     name: String,
     heading_suffix: impl nsh_core::element::IntoChild<M>,
     content: View,
@@ -363,7 +328,7 @@ fn properties_section_with_heading<M>(
     let open = signal(true);
     collapsible()
         .open(open)
-        .px(px(inset))
+        .px(move || px(inset.get()))
         .border_b_1()
         .border_color(rgb(palette.border))
         .child(section_heading(palette, name, open).child(heading_suffix))

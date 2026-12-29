@@ -5,10 +5,10 @@ use std::sync::Arc;
 use lawnforge_handoff::ToolFile;
 use nsh_core::prelude::*;
 use rsb_tool::{
-    domain::{BrowserLocation, PacketDocument, RowSelection, archive_path_components},
-    editing::packet_record_ref,
+    archive::domain::{BrowserLocation, PacketDocument, RowSelection, archive_path_components},
+    archive::editing::packet_record_ref,
+    archive::view_model::Selection,
     processing,
-    view_model::Selection,
 };
 
 use super::super::file_navigation::{
@@ -124,13 +124,13 @@ impl RsbTab {
             self.visit_file_location(visit, previous, destination, Some(packet));
             return;
         }
-        if !self.begin("正在读取 RSG…") {
+        if !self.begin(nsh_core::t!("rsb.reading-rsg")) {
             return;
         }
         let snapshot = self.data.get_untracked();
         self.task(async move {
             let result = if snapshot.removed.contains(&index) {
-                Err("该 RSG 已从当前归档移除".into())
+                Err(nsh_core::t!("rsb.removed"))
             } else if let Some(edit) = snapshot.edits.get(&index) {
                 Ok(edit.document.clone())
             } else {
@@ -420,7 +420,7 @@ impl RsbTab {
         let Some(file) = packet.files.get(index) else {
             return;
         };
-        if let Some((kind, _)) = packet_file_tool(&file.path) {
+        if let Some(kind) = packet_file_tool(&file.path) {
             let name = file.path.rsplit(['/', '\\']).next().unwrap_or(&file.path);
             self.handoff
                 .enqueue(kind, vec![ToolFile::new(name, file.data.clone())]);

@@ -25,7 +25,7 @@ const tools = {
 // Both archive types use the same header, actions and field spacing.
 const sheets = {
   pak: { properties: [350, 440], folder: [277, 295], rename: 222, delete: [206, 226], dirty: [206, 226] },
-  dzip: { properties: [520, 632], rename: [277, 295], delete: [206, 226], dirty: [206, 226] },
+  dzip: { properties: [520, 636], rename: [277, 295], delete: [206, 226], dirty: [206, 226] },
 };
 function metrics(slug, legacy) {
   const spec = tools[slug];
@@ -238,6 +238,10 @@ async function checkDialog(page, ui, slug, variant, screen, legacy, engine) {
     }
   }
   if (variant === 'properties') {
+    if (!legacy && !pak) {
+      const toggle = ui.dialog.getByTestId('archive-dialog-common-buffer');
+      near((await toggle.boundingBox()).height, 44, 'DZip settings use the regular switch row');
+    }
     const gap = legacy ? (pak ? 10 : 9) : 12;
     const grid = ui.part('form-grid', `.${slug}-form-grid`);
     const [a, b] = await grid.evaluate(node => [...node.children].slice(0, 2).map(child => child.getBoundingClientRect().toJSON()));

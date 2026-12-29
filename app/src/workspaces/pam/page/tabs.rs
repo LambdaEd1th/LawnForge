@@ -1,15 +1,15 @@
+use crate::i18n::I18n;
 use crate::ui::file_menu;
 use nsh_core::prelude::*;
-use pam_tool::model::{EditorTab, Locale};
+use pam_tool::model::EditorTab;
 
 use crate::{
-    i18n::pam as tr,
     tab_order::{self, Insertion, TabOrder},
     ui::{Palette, document_tabs, workspace},
     workspaces::pam::workspace::{PamTab, PamWorkspace},
 };
 
-pub(super) fn strip(state: PamWorkspace, palette: Palette, locale: Locale, width: f32) -> View {
+pub(super) fn strip(state: PamWorkspace, palette: Palette, locale: I18n, width: f32) -> View {
     let file_open = signal(false);
     let tab_width = document_tabs::width(width);
     let reorder = TabOrder::new(state.tabs, |tab| tab.id, tab_width, document_tabs::GAP);
@@ -17,7 +17,7 @@ pub(super) fn strip(state: PamWorkspace, palette: Palette, locale: Locale, width
     document_tabs::strip(palette)
         .test_id("pam-tab-strip")
         .child(document_tabs::with_actions(
-            reorder.viewport(document_tabs::scroll(tr(locale, "animations"))),
+            reorder.viewport(document_tabs::scroll(locale.pam("animations"))),
             document_tabs::list().child(each(
                 state.tabs,
                 |tab| tab.id,
@@ -80,7 +80,7 @@ fn header(
     insertion: Memo<Option<Insertion>>,
     width: f32,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
 ) -> View {
     let active = move || state.active.get() == Some(tab);
     let name = computed(move || tab.model.with(EditorTab::display_name));
@@ -108,7 +108,7 @@ fn header(
     .label(move || SharedString::from(name.get()));
     let close = document_tabs::close_button(
         palette,
-        move || SharedString::from(format!("{} {}", tr(locale, "close_tab"), name.get())),
+        move || SharedString::from(format!("{} {}", locale.pam("close_tab"), name.get())),
         active,
         move || state.request_close(tab),
     );

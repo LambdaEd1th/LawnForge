@@ -2,19 +2,19 @@
 
 use std::sync::Arc;
 
-use nsh_base::{SelectItem, input};
+use nsh_base::SelectItem;
 use nsh_core::prelude::*;
 use rsb_tool::{
-    domain::PacketDocument,
-    editing::AddedFile,
-    texture_edit::{TextureAttributes, TextureEncoding, TextureImport, import_kind},
+    archive::domain::PacketDocument,
+    archive::editing::AddedFile,
+    preview::texture_edit::{TextureAttributes, TextureEncoding, TextureImport, import_kind},
 };
 
 use super::{page::FILE, resources::resource_select, session::RsbTab};
 use crate::ui::{
     Palette, button,
     dialog::{self, Action},
-    icon, label,
+    form, icon, label,
 };
 
 #[derive(Clone)]
@@ -96,13 +96,13 @@ impl AttributeForm {
                 .parse()
                 .ok()
                 .filter(|&value| value > 0)
-                .ok_or_else(|| format!("{title}必须是正整数"))
+                .ok_or_else(|| nsh_core::t!("texture.positive", title = title))
         }
         fn number(value: &str, title: &str) -> Result<i32, String> {
             value
                 .trim()
                 .parse()
-                .map_err(|_| format!("{title}必须是整数"))
+                .map_err(|_| nsh_core::t!("texture.integer", title = title))
         }
         fn optional(value: &str, title: &str) -> Result<Option<i32>, String> {
             (!value.trim().is_empty())
@@ -110,48 +110,49 @@ impl AttributeForm {
                 .transpose()
         }
         Ok(TextureAttributes {
-            width: dimension(&self.width, "宽度")?,
-            height: dimension(&self.height, "高度")?,
-            format: number(&self.format, "格式代码")?,
+            width: dimension(&self.width, &nsh_core::t!("common.width"))?,
+            height: dimension(&self.height, &nsh_core::t!("common.height"))?,
+            format: number(&self.format, &nsh_core::t!("rsb.format-code"))?,
             pitch: number(&self.pitch, "Pitch")?,
-            alpha_size: optional(&self.alpha_size, "附加字节")?,
-            alpha_format: optional(&self.alpha_format, "缩放")?,
+            alpha_size: optional(&self.alpha_size, &nsh_core::t!("texture.extra"))?,
+            alpha_format: optional(&self.alpha_format, &nsh_core::t!("rsb-preview-zoom"))?,
         })
     }
 }
 
-const ENCODINGS: [(TextureEncoding, &str, &str); 5] = [
-    (
-        TextureEncoding::Metadata,
-        "metadata",
-        "根据格式代码与 Alpha 属性",
-    ),
-    (TextureEncoding::Etc1, "etc1", "ETC1"),
-    (TextureEncoding::Etc1A8, "etc1-a8", "ETC1 + A8"),
+const ENCODINGS: [(TextureEncoding, &str); 5] = [
+    (TextureEncoding::Metadata, "metadata"),
+    (TextureEncoding::Etc1, "etc1"),
+    (TextureEncoding::Etc1A8, "etc1-a8"),
     (
         TextureEncoding::Etc1CompressedAlpha,
         "etc1-compressed-alpha",
-        "ETC1 + 压缩 Alpha",
     ),
-    (
-        TextureEncoding::Etc1Palette,
-        "etc1-palette",
-        "ETC1 + Alpha Palette",
-    ),
+    (TextureEncoding::Etc1Palette, "etc1-palette"),
 ];
+
+fn encoding_label(encoding: TextureEncoding) -> String {
+    match encoding {
+        TextureEncoding::Metadata => nsh_core::t!("texture.automatic"),
+        TextureEncoding::Etc1 => "ETC1".into(),
+        TextureEncoding::Etc1A8 => "ETC1 + A8".into(),
+        TextureEncoding::Etc1CompressedAlpha => nsh_core::t!("texture.etc1"),
+        TextureEncoding::Etc1Palette => "ETC1 + Alpha Palette".into(),
+    }
+}
 
 pub(super) fn encoding_key(value: TextureEncoding) -> &'static str {
     ENCODINGS
         .iter()
-        .find(|(encoding, _, _)| *encoding == value)
-        .map_or("metadata", |(_, key, _)| *key)
+        .find(|(encoding, _)| *encoding == value)
+        .map_or("metadata", |(_, key)| *key)
 }
 
 pub(super) fn selected_encoding(key: &str) -> TextureEncoding {
     ENCODINGS
         .iter()
-        .find(|(_, value, _)| *value == key)
-        .map_or(TextureEncoding::Metadata, |(encoding, _, _)| *encoding)
+        .find(|(_, value)| *value == key)
+        .map_or(TextureEncoding::Metadata, |(encoding, _)| *encoding)
 }
 
 pub(super) fn import_dialog(tab: RsbTab, palette: Palette, draft: &ImportDraft) -> Dialog {
@@ -159,17 +160,17 @@ pub(super) fn import_dialog(tab: RsbTab, palette: Palette, draft: &ImportDraft) 
     let title = if let [file] = draft.files.as_slice() {
         file.name.clone()
     } else {
-        format!("{count} 个文件")
+        nsh_core::t!("texture.files", count = count)
     };
     let directory = if draft.directory.is_empty() {
-        "RSG 根目录".to_string()
+        nsh_core::t!("rsb.root")
     } else {
         draft.directory.join("/")
     };
     let texture = draft.texture();
-    let option = |title: &'static str, note: &'static str, texture: bool| {
-        button(title, move || tab.import_as_texture.set(texture))
-            .label(title)
+    let option = |title: String, note: String, texture: bool| {
+        button(title.clone(), move || tab.import_as_texture.set(texture))
+            .label(title.clone())
             .focusable(true)
             .h(px(55.0))
             .px(px(10.0))
@@ -202,46 +203,48 @@ pub(super) fn import_dialog(tab: RsbTab, palette: Palette, draft: &ImportDraft) 
                     .child(label(note, 11.0, 530, palette.muted)),
             )
     };
-    dialog::dialog_layer("导入文件", move || tab.dismiss_import_dialog()).child(
+    dialog::dialog_layer(nsh_core::t!("texture.import"), move || {
+        tab.dismiss_import_dialog()
+    })
+    .child(
         dialog::panel(palette)
             .w_full()
             .max_w(px(520.0))
             .p(px(20.0))
             .gap(px(9.0))
             .test_id("rsb-packet-import-dialog")
-            .child(label("导入文件", 20.0, 600, palette.ink).role(AccessibilityRole::Header))
+            .child(
+                label(nsh_core::t!("texture.import"), 20.0, 600, palette.ink)
+                    .role(AccessibilityRole::Header),
+            )
             .child(label(title, 12.0, 640, palette.ink))
             .child(label(
-                format!("目标：{directory}"),
+                nsh_core::t!("texture.destination", directory = directory),
                 11.0,
                 530,
                 palette.muted,
             ))
             .child(option(
-                "作为普通文件添加",
-                "保留原始名称和字节内容，写入 RSG Part 0",
+                nsh_core::t!("texture.raw"),
+                nsh_core::t!("texture.raw-info"),
                 false,
             ))
             .child(texture.map(|texture| match texture {
                 TextureImport::Raw => option(
-                    "作为 PTX 纹理添加",
-                    "确认尺寸和格式后写入 RSG Part 1 与全局 PTX 表",
+                    nsh_core::t!("texture.add-ptx"),
+                    nsh_core::t!("texture.ptx-info"),
                     true,
                 ),
                 TextureImport::Raster => option(
-                    "编码为 PTX 纹理",
-                    "下一步选择编码布局与属性，再写入 RSG Part 1",
+                    nsh_core::t!("texture.encode"),
+                    nsh_core::t!("texture.encode-info"),
                     true,
                 ),
             }))
-            .child((count > 1).then(|| {
-                label(
-                    "多选文件统一按普通文件添加；纹理请单独选择。",
-                    11.0,
-                    530,
-                    palette.muted,
-                )
-            }))
+            .child(
+                (count > 1)
+                    .then(|| label(nsh_core::t!("texture.multiple"), 11.0, 530, palette.muted)),
+            )
             .child(error(tab, palette))
             .child(
                 view()
@@ -250,7 +253,7 @@ pub(super) fn import_dialog(tab: RsbTab, palette: Palette, draft: &ImportDraft) 
                     .gap(px(8.0))
                     .child(dialog::action(
                         palette,
-                        "取消",
+                        nsh_core::t!("studio-cancel"),
                         Action::Cancel,
                         move || tab.dismiss_import_dialog(),
                     ))
@@ -258,9 +261,9 @@ pub(super) fn import_dialog(tab: RsbTab, palette: Palette, draft: &ImportDraft) 
                         dialog::action(
                             palette,
                             if tab.import_as_texture.get() {
-                                "继续"
+                                nsh_core::t!("texture.continue")
                             } else {
-                                "添加"
+                                nsh_core::t!("texture.add")
                             },
                             Action::Confirm,
                             move || tab.confirm_import_dialog(),
@@ -298,65 +301,159 @@ pub(super) fn attributes_dialog(tab: RsbTab, palette: Palette, draft: Attributes
             }
         );
     let (title, confirm) = if adding {
-        ("添加纹理", "添加")
+        (
+            nsh_core::t!("texture.add-texture"),
+            nsh_core::t!("texture.add"),
+        )
     } else {
-        ("文件属性", "应用")
+        (
+            nsh_core::t!("texture.properties"),
+            nsh_core::t!("common.apply"),
+        )
     };
     let stride = tab
         .data
         .with_untracked(|data| data.document.header.ptx_info_each_length);
-    dialog::dialog_layer(title, move || tab.dismiss_attributes_dialog()).child(
-        dialog::panel(palette).w_full().max_w(px(520.0)).max_h(percentage(0.92)).min_h(px(0.0)).p(px(20.0)).gap(px(9.0))
-            .test_id("rsb-packet-attributes-dialog")
-            .child(label(title, 20.0, 600, palette.ink).role(AccessibilityRole::Header))
-            .child(scroll().min_h(px(0.0)).flex_shrink(1.0).child(view().gap(px(8.0))
-                .child(field(tab, palette, "归档路径", |f| &f.path, |f| &mut f.path))
-                .child(encoding.then(|| resource_select(palette, "编码布局", tab.texture_encoding,
-                    ENCODINGS.into_iter().map(|(_, key, label)| SelectItem::new(key, label)).collect(), || {}).searchable(false)))
-                .child(texture.then(|| {
-                    view().flex_row().flex_wrap().gap(px(8.0))
-                        .child(field(tab, palette, "宽度", |f| &f.width, |f| &mut f.width).flex_1().min_w(px(125.0)))
-                        .child(field(tab, palette, "高度", |f| &f.height, |f| &mut f.height).flex_1().min_w(px(125.0)))
-                        .child(field(tab, palette, "格式代码", |f| &f.format, |f| &mut f.format).flex_1().min_w(px(125.0)))
-                        .child(field(tab, palette, "Pitch", |f| &f.pitch, |f| &mut f.pitch).flex_1().min_w(px(125.0)))
-                        .child((stride >= 20).then(|| field(tab, palette, "附加字节", |f| &f.alpha_size, |f| &mut f.alpha_size).flex_1().min_w(px(125.0))))
-                        .child((stride >= 24).then(|| field(tab, palette, "缩放", |f| &f.alpha_format, |f| &mut f.alpha_format).flex_1().min_w(px(125.0))))
+    let body = view()
+        .gap(px(12.0))
+        .child(field(
+            tab,
+            palette,
+            nsh_core::t!("rsb.location"),
+            |f| &f.path,
+            |f| &mut f.path,
+        ))
+        .child(encoding.then(|| {
+            let items = ENCODINGS
+                .into_iter()
+                .map(|(encoding, key)| SelectItem::new(key, encoding_label(encoding)))
+                .collect();
+            resource_select(
+                palette,
+                nsh_core::t!("texture.layout"),
+                tab.texture_encoding,
+                items,
+                || {},
+            )
+            .searchable(false)
+        }))
+        .child(texture.then(|| {
+            form::paired_fields()
+                .child(field(
+                    tab,
+                    palette,
+                    nsh_core::t!("common.width"),
+                    |f| &f.width,
+                    |f| &mut f.width,
+                ))
+                .child(field(
+                    tab,
+                    palette,
+                    nsh_core::t!("common.height"),
+                    |f| &f.height,
+                    |f| &mut f.height,
+                ))
+                .child(field(
+                    tab,
+                    palette,
+                    nsh_core::t!("rsb.format-code"),
+                    |f| &f.format,
+                    |f| &mut f.format,
+                ))
+                .child(field(
+                    tab,
+                    palette,
+                    "Pitch".into(),
+                    |f| &f.pitch,
+                    |f| &mut f.pitch,
+                ))
+                .child((stride >= 20).then(|| {
+                    field(
+                        tab,
+                        palette,
+                        nsh_core::t!("texture.extra"),
+                        |f| &f.alpha_size,
+                        |f| &mut f.alpha_size,
+                    )
                 }))
-                .child(texture.then(|| label(if encoding { "图片在后台编码，修改宽高会缩放源图片。常用格式：0 RGBA8888、30 PVRTC、147 ETC1、148 PVRTC+A8、160–163 ASTC。" } else { "PTX 不包含文件头；将校验数据与尺寸、格式是否一致。" }, 11.0, 530, palette.muted)))
-                .child(error(tab, palette))))
-            .child(view().flex_row().justify_end().gap(px(8.0))
-                .child(dialog::action(palette, "取消", Action::Cancel, move || tab.dismiss_attributes_dialog()).disabled(move || tab.busy()))
-                .child(dialog::action(palette, confirm, Action::Confirm, move || tab.apply_attributes_dialog()).disabled(move || tab.busy()))),
+                .child((stride >= 24).then(|| {
+                    field(
+                        tab,
+                        palette,
+                        nsh_core::t!("rsb-preview-zoom"),
+                        |f| &f.alpha_format,
+                        |f| &mut f.alpha_format,
+                    )
+                }))
+        }))
+        .child(texture.then(|| {
+            let hint = if encoding {
+                nsh_core::t!("texture.encode-help")
+            } else {
+                nsh_core::t!("texture.validate")
+            };
+            label(hint, 12.0, 500, palette.muted).line_height(px(18.0))
+        }))
+        .child(error(tab, palette));
+    let footer = view()
+        .flex_row()
+        .flex_shrink_0()
+        .justify_end()
+        .gap(px(8.0))
+        .child(
+            dialog::action(
+                palette,
+                nsh_core::t!("studio-cancel"),
+                Action::Cancel,
+                move || tab.dismiss_attributes_dialog(),
+            )
+            .disabled(move || tab.busy()),
+        )
+        .child(
+            dialog::action(palette, confirm, Action::Confirm, move || {
+                tab.apply_attributes_dialog()
+            })
+            .disabled(move || tab.busy()),
+        );
+    dialog::dialog_layer(title.clone(), move || tab.dismiss_attributes_dialog()).child(
+        dialog::panel(palette)
+            .w_full()
+            .max_w(px(520.0))
+            .max_h(percentage(0.92))
+            .min_h(px(0.0))
+            .p(px(20.0))
+            .gap(px(14.0))
+            .test_id("rsb-packet-attributes-dialog")
+            .child(
+                label(title, 18.0, 640, palette.ink)
+                    .role(AccessibilityRole::Header)
+                    .flex_shrink_0(),
+            )
+            .child(scroll().min_h(px(0.0)).flex_shrink(1.0).child(body))
+            .child(footer),
     )
 }
 
 fn field(
     tab: RsbTab,
     palette: Palette,
-    caption: &'static str,
+    caption: String,
     read: fn(&AttributeForm) -> &String,
     write: fn(&mut AttributeForm) -> &mut String,
 ) -> View {
     view()
-        .gap(px(4.0))
-        .child(label(caption, 11.0, 610, palette.muted))
+        .min_w(px(0.0))
+        .gap(px(5.0))
+        .child(form::field_label(palette, caption.clone()))
         .child(
-            input()
+            form::property_input(palette)
+                .w_full()
                 .label(caption)
                 .value(move || tab.attributes_form.with(|form| read(form).clone()))
                 .on_change(move |value: &str| {
                     tab.attributes_form
                         .update(|form| *write(form) = value.to_string())
                 })
-                .disabled(move || tab.busy())
-                .h(px(32.0))
-                .min_w(px(0.0))
-                .px(px(9.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.surface))
-                .text_color(rgb(palette.ink))
-                .text_size(px(12.0)),
+                .disabled(move || tab.busy()),
         )
 }

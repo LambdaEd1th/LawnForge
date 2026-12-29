@@ -3,23 +3,24 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use nsh_core::prelude::*;
 #[cfg(any(target_arch = "wasm32", test))]
-use rsb_tool::resource_actions::MAX_EXPORT_BYTES;
+use lawnforge_archive::export::MAX_EXPORT_BYTES;
+use nsh_core::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]
-use rsb_tool::resource_actions::ResourceZip;
+use rsb_tool::resources::actions::ResourceZip;
 #[cfg(target_arch = "wasm32")]
-use rsb_tool::web_zip::{ZipClient, ZipDownload};
+use rsb_tool::web::zip::{ZipClient, ZipDownload};
 use rsb_tool::{
-    domain::{ArchiveDocument, PacketDocument, RowSelection},
-    editing::{self, PacketEdits},
-    packet_edit::selected_file_indices,
+    archive::domain::{ArchiveDocument, PacketDocument, RowSelection},
+    archive::editing::{self, PacketEdits},
+    archive::packet_edit::selected_file_indices,
     processing,
-    resource_actions::{ResourceExport, ResourceReader, output_path},
     resources::ResourceCatalog,
+    resources::actions::{ResourceExport, ResourceReader, output_path},
 };
 
 use super::session::{ArchiveSnapshot, save_small_file};
+use crate::i18n::{Message, message};
 use std::collections::BTreeSet;
 
 pub(super) async fn physical_directory(
@@ -28,7 +29,7 @@ pub(super) async fn physical_directory(
 ) -> Result<Option<usize>, String> {
     let (count, _) = packet.directory_index.directory_summary(&path);
     if count == 0 {
-        return Err("当前位置没有可提取的文件".into());
+        return Err(nsh_core::t!("rsb.nothing"));
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -42,13 +43,15 @@ pub(super) async fn physical_directory(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(root) = crate::platform::files::choose_directory("选择提取目录").await?
+        let Some(root) =
+            crate::platform::files::choose_directory(&nsh_core::t!("rsb.extract-location")).await?
         else {
             return Ok(None);
         };
         blocking(move || extract_physical_to(&root, &packet, &path))
             .await
-            .map_err(|error| error.to_string())??;
+            .map_err(|error| error.to_string())?
+            .map_err(Message::resolve)?;
         Ok(Some(count))
     }
 }
@@ -58,11 +61,11 @@ fn extract_physical_to(
     root: &std::path::Path,
     packet: &PacketDocument,
     path: &[String],
-) -> Result<(), String> {
+) -> Result<(), Message> {
     use std::{fs, io::Write};
     let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
     for (_, file) in packet.directory_index.files_below(&packet.files, path) {
-        let safe = rsb_tool::resource_actions::safe_path(&file.path, "entry.bin");
+        let safe = rsb_tool::resources::actions::safe_path(&file.path, "entry.bin");
         let mut parts = safe.split('/').peekable();
         let mut parent = root.clone();
         while let Some(part) = parts.next() {
@@ -72,18 +75,23 @@ fn extract_physical_to(
                     tempfile::NamedTempFile::new_in(&parent).map_err(|error| error.to_string())?;
                 temp.write_all(&file.data)
                     .map_err(|error| error.to_string())?;
-                temp.persist_noclobber(&target)
-                    .map_err(|error| format!("无法保存 {}：{}", target.display(), error.error))?;
+                temp.persist_noclobber(&target).map_err(|error| {
+                    message!(
+                        "rsb.save-error",
+                        path = target.display(),
+                        error = error.error
+                    )
+                })?;
                 break;
             }
             match fs::create_dir(&target) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(error.to_string().into()),
             }
             parent = fs::canonicalize(&target).map_err(|error| error.to_string())?;
             if !parent.starts_with(&root) || !parent.is_dir() {
-                return Err(format!("提取目录超出所选位置：{}", target.display()));
+                return Err(message!("rsb.outside", path = target.display()));
             }
         }
     }
@@ -93,7 +101,7 @@ fn extract_physical_to(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod physical_tests {
     use super::*;
-    use rsb_tool::editing::{create_empty_packet, repack_packet};
+    use rsb_tool::archive::editing::{create_empty_packet, repack_packet};
 
     fn packet() -> PacketDocument {
         let empty = create_empty_packet(0, "Review".into(), 4, 0).unwrap();
@@ -114,7 +122,7 @@ mod physical_tests {
     #[test]
     fn physical_zip_reads_unsaved_packet_bytes_and_preserves_original_files() {
         use std::io::Read;
-        let archive = rsb_tool::loader::open_memory(
+        let archive = rsb_tool::archive::loader::open_memory(
             "sample.rsb".into(),
             include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -202,21 +210,21 @@ impl Outcome {
                 parts,
             } => {
                 let mut message = if physical {
-                    format!("已提取 {resources} 个文件")
+                    nsh_core::t!("rsb.extracted", resources = resources)
                 } else {
-                    format!("已导出 {resources} 个资源")
+                    nsh_core::t!("rsb.exported", resources = resources)
                 };
                 if !physical || *skipped > 0 {
-                    message.push_str(&format!(" · 跳过 {skipped} 项"));
+                    message.push_str(&nsh_core::t!("rsb.skipped", skipped = skipped));
                 }
                 if *parts > 1 {
-                    message.push_str(&format!(" · 共 {parts} 个 ZIP"));
+                    message.push_str(&nsh_core::t!("rsb.zip-count", parts = parts));
                 }
                 message
             }
-            Self::Cancelled { parts: 0 } => "已取消导出，未保存文件".into(),
-            Self::Cancelled { parts } => format!("已取消导出，已保存前 {parts} 个分卷"),
-            Self::Dismissed => "已取消保存".into(),
+            Self::Cancelled { parts: 0 } => nsh_core::t!("rsb.cancelled"),
+            Self::Cancelled { parts } => nsh_core::t!("rsb.cancelled-parts", parts = parts),
+            Self::Dismissed => nsh_core::t!("rsb.save-cancelled"),
         }
     }
 }
@@ -241,12 +249,12 @@ impl Source {
                 })
             }
             Self::Packets(archive, edits) => {
-                let record =
-                    editing::packet_record(archive, edits, index).ok_or("RSG 包索引已失效")?;
+                let record = editing::packet_record(archive, edits, index)
+                    .ok_or_else(|| format!("Missing RSG packet #{index}"))?;
                 let name = record.info.name;
                 #[cfg(target_arch = "wasm32")]
                 if record.info.rsg_length as usize > MAX_EXPORT_BYTES {
-                    return Err(format!("{name}.rsg：单个文件超过 512 MiB，已跳过"));
+                    return Err(nsh_core::t!("rsb.skip-rsg", name = name));
                 }
                 let raw = match edits.get(&index) {
                     Some(edit) => edit.document.raw.clone(),
@@ -311,7 +319,7 @@ impl Batch {
         if let Some(packet) = packet {
             let files = selected_file_indices(&packet, targets)?;
             if files.is_empty() {
-                return Err("所选文件夹中没有可提取的文件".into());
+                return Err(nsh_core::t!("rsb.empty-folder"));
             }
             let name = format!("{}-files.zip", packet.record.info.name);
             return Ok(Self::new(
@@ -323,8 +331,14 @@ impl Batch {
         let indices = targets
             .iter()
             .map(|key| match key {
-                RowSelection::Packet(index) if !snapshot.removed.contains(index) => Ok(*index),
-                _ => Err("所选 RSG 包已失效"),
+                RowSelection::Packet(index)
+                    if !snapshot.removed.contains(index)
+                        && editing::packet_record(&snapshot.document, &snapshot.edits, *index)
+                            .is_some() =>
+                {
+                    Ok(*index)
+                }
+                _ => Err(nsh_core::t!("rsb.stale-packet")),
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self::new(
@@ -371,6 +385,7 @@ impl Batch {
             blocking(move || pollster::block_on(native_zip(self, &path, &stop)))
                 .await
                 .map_err(|error| error.to_string())?
+                .map_err(Message::resolve)
         }
     }
 
@@ -423,18 +438,16 @@ impl Batch {
         Ok(())
     }
 
-    fn empty_error(&self) -> String {
+    fn empty_error(&self) -> Message {
         if self.is_physical() {
             return self
                 .issues
                 .first()
                 .cloned()
-                .unwrap_or_else(|| "没有可提取的文件".to_string());
+                .map(Message::from)
+                .unwrap_or_else(|| message!("archive.nothing-to-extract"));
         }
-        format!(
-            "没有可导出的资源（{} 项未映射或读取失败）",
-            self.issues.len()
-        )
+        message!("rsb.nothing-exported", count = self.issues.len())
     }
 }
 
@@ -443,7 +456,7 @@ async fn native_zip(
     mut batch: Batch,
     path: &std::path::Path,
     stop: &AtomicBool,
-) -> Result<Outcome, String> {
+) -> Result<Outcome, Message> {
     let directory = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -482,13 +495,13 @@ fn commit_temp(
     temp: tempfile::NamedTempFile,
     path: &std::path::Path,
     stop: &AtomicBool,
-) -> Result<bool, String> {
+) -> Result<bool, Message> {
     if stopped(stop) {
         return Ok(false);
     }
     temp.persist(path)
         .map(|_| true)
-        .map_err(|error| format!("无法保存 {}：{}", path.display(), error.error))
+        .map_err(|error| message!("rsb.save-error", path = path.display(), error = error.error))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -502,7 +515,7 @@ async fn web_zip(mut batch: Batch, name: &str, stop: &AtomicBool) -> Result<Outc
         if bytes.len() > MAX_EXPORT_BYTES {
             batch
                 .issues
-                .push(format!("{}：单个文件超过 512 MiB，已跳过", file.name));
+                .push(nsh_core::t!("rsb.skip-file", name = file.name));
             continue;
         }
         if starts_new_part(zip.count, zip.bytes, bytes.len()) {
@@ -522,7 +535,7 @@ async fn web_zip(mut batch: Batch, name: &str, stop: &AtomicBool) -> Result<Outc
         return Ok(Outcome::Cancelled { parts });
     }
     if zip.count == 0 {
-        return Err(batch.empty_error());
+        return Err(batch.empty_error().resolve());
     }
     resources += zip.count;
     if !batch.issues.is_empty()
@@ -584,7 +597,7 @@ impl WebPart {
 
 #[cfg(target_arch = "wasm32")]
 fn download_zip(name: &str, zip: ZipDownload) -> Result<(), String> {
-    let url = crate::browser_files::start_blob_download(name, &zip.blob)?;
+    let url = crate::platform::files::web::start_blob_download(name, &zip.blob)?;
     zip.release_after_download(url);
     Ok(())
 }
@@ -652,9 +665,10 @@ mod tests {
     #[test]
     fn desktop_zip_streams_extracted_resources_and_reports_skipped_entries() {
         use rsb_tool::{
-            catalog::{CatalogData, CatalogInputs},
-            editing::{PacketEdits, RemovedPackets},
-            processing, resource_actions,
+            archive::editing::{PacketEdits, RemovedPackets},
+            processing,
+            resources::actions,
+            resources::catalog::{CatalogData, CatalogInputs},
             resources::{self, MappedResource, MappingState, ResourceEntry},
         };
         pollster::block_on(async {
@@ -687,7 +701,7 @@ mod tests {
                 .rows
                 .iter()
                 .enumerate()
-                .filter(|(_, row)| resource_actions::can_extract(row))
+                .filter(|(_, row)| actions::can_extract(row))
                 .take(2)
                 .map(|(index, _)| index)
                 .collect();
@@ -707,7 +721,7 @@ mod tests {
                 locations: Vec::new(),
                 state: MappingState::Missing,
                 size: None,
-                explanation: "test fixture lacks this file".into(),
+                parent_issue: None,
                 search: String::new(),
             });
             let batch = Batch::new(

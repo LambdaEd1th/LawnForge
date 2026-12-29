@@ -67,6 +67,14 @@ async function settingsLook(workspace, { phone, limit, dirty }) {
   assert.ok(panel.y > header.y && key.y > panel.y && range.y > key.y + key.height);
   near(key.height, 40, 'key height');
   near(range.height, 40, 'range height');
+  for (const control of [keyField, id('range-field')]) {
+    const style = await control.evaluate(el => {
+      const css = getComputedStyle(el);
+      return [css.borderRadius, css.backgroundColor];
+    });
+    assert.deepEqual(style, ['12px', light ? 'rgb(239, 240, 241)' : 'rgb(31, 32, 35)'],
+      'conversion settings use the shared property surface');
+  }
   near(range.width, key.width, 'field widths');
   near(presets.width, key.width, 'preset group width');
   assert.ok(meter.y > presets.y + presets.height && process.y > meter.y + meter.height);
@@ -116,7 +124,7 @@ async function previewLanes(ui, data) {
   const colors = await Promise.all([offset, hex, ascii].map(lane => lane.evaluate(node =>
     getComputedStyle(node.querySelector('span') || node).color)));
   assert.deepEqual(colors, [light ? 'rgb(0, 117, 104)' : 'rgb(108, 248, 230)',
-    light ? 'rgb(90, 94, 100)' : 'rgb(165, 168, 173)', light ? 'rgb(118, 123, 130)' : 'rgb(147, 151, 158)']);
+    light ? 'rgb(90, 94, 100)' : 'rgb(165, 168, 173)', light ? 'rgb(100, 105, 112)' : 'rgb(147, 151, 158)']);
   const [scrollX, scrollY] = await Promise.all([
     ui.region.evaluate(node => node.scrollLeft), ui.vertical.evaluate(node => node.scrollTop),
   ]);

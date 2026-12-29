@@ -41,22 +41,81 @@ in the Web build command.
 | --- | --- |
 | [app/src](../app/src) | Navigation, file routing, preferences, session state and logs |
 | [app/src/ui](../app/src/ui) | NSH controls shared by desktop and Web |
-| [app/src/workspaces](../app/src/workspaces) | Archive, PAM, RSB and RTON views |
+| [app/src/workspaces](../app/src/workspaces) | NSH pages, tab state and actions for all 14 tools |
+| [app/src/platform](../app/src/platform) | Native file dialogs, Web pickers, drag-and-drop and downloads |
+| [app/src/test_support](../app/src/test_support) | Test-only fixture builders |
 | [crates/formats](../crates/formats) | Source checkouts for format library development and [test fixtures](testing.md#rust-and-native-ui) |
 | [crates/runtime](../crates/runtime) | Editor cores, rendering, file handoff, Web Workers and their clients |
 | [crates/tools](../crates/tools) | Document models and processing services for each tool |
 | [scripts/ui-tests](../scripts/ui-tests) | Browser tests, package launch checks and fixture generation |
 
-Desktop and Web share a MoeSekai-inspired NSH interface. Each workspace owns
-its documents. The shell uses `Session` to list and activate tabs and read
-their modification flags. `lawnforge-handoff` passes files between tools
-using the Rust standard library. Keep the format crates independent of
-the app, runtime and tool crates.
+### Workspace lifetime
+
+Keep each tool's shell entry points in `workspaces/<name>.rs`, with its
+page, panels and workspace state under `workspaces/<name>/`. PAK and DZip
+share `archives/`. Particle and REANIM reuse `animation/`.
+
+Register the tool's label, slug, family and order in
+[tool_registry.rs](../app/src/tool_registry.rs). Navigation uses
+`AppRoute::Tool(ToolKind)`. Bind the workspace's session, file selection
+and archive handoff in [shell/dispatch.rs](../app/src/shell/dispatch.rs).
+The workspace decides when `Session::handoff_blocked` should reject a handoff.
+
+RTON, Compiled Text, SMF, WEM, Particle and REANIM stay mounted when the
+user switches tools. Preserve the NSH owner, focus and undo stack across
+resizes. Use reactive styles and local layout breakpoints. Keep unfinished
+form input separate from committed document values. Close tabs by identity
+and use `session::dispose_tab` to release owners after pending UI work.
+
+### Browsing and processing
+
+Keep format libraries independent of the app, runtime and tool crates.
+Place file operations in the corresponding tool crate. Keep selection,
+localized feedback and NSH task scheduling in the workspace. Return typed
+document errors with their parser diagnostics. Map them to `i18n::Message`
+in the app and keep translation placeholders aligned across all locales.
+
+Use [platform files](../app/src/platform/files.rs) for NSH save dialogs
+and Web downloads. Native single-file saves stage data beside the target
+and replace it after flushing and syncing. Use
+[`write_verified`](../crates/runtime/archive/src/export/native.rs) to verify
+a streamed archive before replacement. Resolve a user-selected file link
+with `document_target`. Reject links during archive extraction. DZip commits
+each volume separately.
+
+- `lawnforge-browser` provides sorting and selection by stable row identity.
+  PAK and DZip share a catalog of immutable rows. Replace the catalog on
+  edits that change paths, metadata or membership. Use
+  [pak-tool](../crates/tools/pak-tool/src/editing.rs) for lossless PAK edits
+  and [dzip-tool](../crates/tools/dzip-tool/src/draft.rs) for volume drafts.
+- The [archive runtime](../crates/runtime/archive) shares path handling and
+  atomic saves. Its Web Worker serves PAK, DZip, BNK and ZIP exports.
+  MessagePack preserves raw paths and 64-bit timestamps. Flat PAK catalogs
+  use positional fields. ZIP timestamps require named fields. The last
+  DZip draft snapshot releases the source volumes.
+- [rsb-tool](../crates/tools/rsb-tool/src) groups packets under `archive/`,
+  manifests and logical edits under `resources/`, texture edits under
+  `preview/` and browser adapters under `web/`. The catalog Worker has
+  separate build and import paths. Rebuild the directory index when the
+  catalog changes. Large queries reuse its name order and one additional
+  sort order. Small results are sorted directly.
+- Use the tool's `processing` API for converters. The
+  [worker runtime](../crates/runtime/worker) provides separate native pools
+  and Web connections. [Shared Worker initialization](../crates/runtime/worker/worker-runtime.js)
+  retries failed loads on the next request. Never replay a failed command
+  automatically. RSB cancels obsolete previews. PAM owns GPU export cancellation.
+- RTON starts a Worker per ordinary request and holds one for each
+  [ZIP batch](../crates/tools/rton-tool/src/batch.rs). The active
+  [Hex search](../crates/tools/rton-tool/src/web/hex_search.rs) transfers
+  the raw document once per snapshot. Release it on edit, tab change or close.
+
+### Format dependencies
 
 Cargo fetches the 14 format libraries from GitHub at the revisions in
 `[workspace.dependencies]`. Local submodule edits do not change the app build.
 When upgrading a library, push its commit first, then update its `rev`,
-version, submodule pointer and `Cargo.lock` together. Keep the `smf-container`
+submodule pointer and `Cargo.lock` together. [app/build.rs](../app/build.rs)
+reads the locked versions for the Libraries page. Keep the `smf-container`
 and `rsb-archive` revisions aligned with `compiled-text` and `rsb-patch`
 respectively so Cargo uses one copy of each library.
 
@@ -88,21 +147,32 @@ wem-audio = { git = "https://github.com/LambdaEd1th/wem-audio.git" }
 
 ## Localization and preferences
 
-Edit [app/locales](../app/locales) directly. NSH bundles the English,
-Spanish, French, Russian and Simplified Chinese TOML files at build time.
-Keep shared strings at the top level and editor strings under `[rton]` and
-`[pam]`. Preserve placeholders such as `%{tool}`. Missing translations
-fall back to English. PAM has English and Simplified Chinese strings.
+Edit [app/locales](../app/locales) directly. NSH bundles English, Spanish,
+French, Russian, Simplified Chinese (`zh-CN.toml`) and Traditional Chinese
+(`zh-TW.toml`) at build time.
+Put launch prompts in `[launch]`, shared labels in `[common]` and tool
+strings under their corresponding tables. Keep keys and placeholders such
+as `%{tool}` identical across all catalogs. Use `nsh_core::t!` on the UI
+thread. App models and blocking tasks can return `i18n::Message` for the
+UI to resolve. Return structured outcomes from tool crates so they stay
+independent of NSH. Check the catalogs with
+`cargo test --locked -p lawnforge i18n::tests`.
 
-The app detects the system language on first launch and saves the language
-chosen in Settings. If no LawnForge preference exists, it can import the old
-PvZ Toolkit profile, including legacy desktop appearance and PAM/RTON
-preferences. Browser settings are limited to the same origin. Changes go to
-LawnForge's own storage.
+Settings stores the selected language code in LawnForge's `locale` file
+or the browser's `lawnforge-locale` key. Only codes listed in `LANGUAGES`
+are valid. With no valid selection, LawnForge checks the system languages
+in order, then defaults to English. For Chinese, `Hans` and `Hant` take
+precedence over the region. `CN`, `SG` and `MY` select Simplified Chinese.
+`TW`, `HK` and `MO` select Traditional Chinese.
 
-Use an absolute `LAWNFORGE_CONFIG_DIR` for isolated desktop profiles. The
-older `PVZ_TOOLKIT_CONFIG_DIR` is accepted when the new variable is unset.
-Both disable imports from the host profile.
+Appearance and PAM/RTON settings can still come from a previous PvZ
+Toolkit profile. Browser settings are limited to the same origin.
+Changes go to LawnForge's own storage.
+
+Use an absolute `LAWNFORGE_CONFIG_DIR` to isolate all desktop preferences.
+The language setting reads only from this directory or the default
+LawnForge profile. Other preferences also support `PVZ_TOOLKIT_CONFIG_DIR`
+when `LAWNFORGE_CONFIG_DIR` is unset.
 
 ## Releases
 

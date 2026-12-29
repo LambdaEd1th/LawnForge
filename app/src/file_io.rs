@@ -103,7 +103,7 @@ impl FileIo {
     pub fn export(
         self,
         name: String,
-        filter: &'static str,
+        filter: impl Into<String>,
         extensions: &'static [&'static str],
         data: Arc<[u8]>,
         saved: impl FnOnce() + 'static,
@@ -118,22 +118,23 @@ impl FileIo {
     pub(crate) fn export_observed(
         self,
         name: String,
-        filter: &'static str,
+        filter: impl Into<String>,
         extensions: &'static [&'static str],
         data: Arc<[u8]>,
         finished: impl FnOnce(ExportOutcome) + 'static,
     ) {
-        if !self.begin("正在导出…") {
+        if !self.begin(nsh_core::t!("common.exporting")) {
             return;
         }
+        let filter = filter.into();
         self.task(async move {
-            let result = save_file(&name, filter, extensions, data).await;
+            let result = save_file(&name, &filter, extensions, data).await;
             batch(|| {
                 self.busy.set(false);
                 match result {
                     Ok(true) => {
                         finished(ExportOutcome::Saved);
-                        self.notice(format!("已导出 {name}。"), Tone::Normal);
+                        self.notice(nsh_core::t!("common.exported", name = name), Tone::Normal);
                     }
                     Ok(false) => self.status.set(None),
                     Err(error) => {
@@ -154,23 +155,9 @@ pub fn with_drop(
 ) -> View {
     #[cfg(target_arch = "wasm32")]
     {
-        use crate::browser_files::{FileDrag, drops};
+        use crate::platform::files::web::{FileDrag, drops};
         use futures_util::StreamExt;
-        let selector = match test_id {
-            "lawnforge-dashboard" => "[data-testid='lawnforge-dashboard']",
-            "smf-workspace" => "[data-testid='smf-workspace']",
-            "compiled-workspace" => "[data-testid='compiled-workspace']",
-            "rsb-patch-workspace" => "[data-testid='rsb-patch-workspace']",
-            "pak-workspace" => "[data-testid='pak-workspace']",
-            "dzip-workspace" => "[data-testid='dzip-workspace']",
-            "wem-workspace" => "[data-testid='wem-workspace']",
-            "bnk-workspace" => "[data-testid='bnk-workspace']",
-            "newton-workspace" => "[data-testid='newton-workspace']",
-            "particle-workspace" => "[data-testid='particle-workspace']",
-            "reanim-workspace" => "[data-testid='reanim-workspace']",
-            _ => unreachable!("unregistered converter workspace"),
-        };
-        if let Ok(mut events) = drops(selector, false) {
+        if let Ok(mut events) = drops(test_id, false) {
             drop(spawn(async move {
                 while let Some(event) = events.next().await {
                     match event {

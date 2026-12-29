@@ -1,57 +1,11 @@
-use nsh_base::{SelectItem, SelectValue, SwitchElement, input, switch};
+use nsh_base::{SelectItem, SelectValue};
 use nsh_core::prelude::*;
 
+use super::super::workspace::{PamWorkspace, Property};
 use crate::ui::{
-    Palette, label, mix,
+    Palette,
     select::{SelectAppearance, select_control, select_trigger},
 };
-
-pub(super) fn styled_switch(palette: Palette, title: String) -> SwitchElement {
-    let off = mix(palette.control, palette.muted, 64);
-    switch()
-        .accessibility_label(title.clone())
-        // Switch places the track before its content; the PAM controls show
-        // the label first without moving the thumb's direction inside it.
-        .flex_row_reverse()
-        .items_center()
-        .justify_center()
-        .cursor(Cursor::Pointer)
-        .h(px(28.0))
-        .pl(px(8.0))
-        .pr(px(5.0))
-        .gap(px(6.0))
-        .rounded_full()
-        .bg(rgb(palette.control))
-        .hover(move |s| s.bg(rgb(palette.control_hover)))
-        .track_class(format!(
-            "bg-[#{off:06x}] checked:bg-[#{:06x}]",
-            palette.accent
-        ))
-        .track_style(|s| {
-            s.w(px(30.0))
-                .h(px(18.0))
-                .rounded_full()
-                .p(px(3.0))
-                .transition_colors()
-                .duration(160.0)
-                .style_when(reduce_motion, |s| s.transition_none())
-        })
-        .thumb_class("checked:translate-x-[12px]")
-        .thumb_style(|s| {
-            s.size(px(12.0))
-                .rounded_full()
-                .bg(rgb(0xffffff))
-                .transition_transform()
-                .duration(180.0)
-                .ease_bezier(0.38, 1.21, 0.22, 1.0)
-                .style_when(reduce_motion, |s| s.transition_none())
-        })
-        .child(
-            label(title, 11.0, 700, palette.ink)
-                .line_height(px(13.0))
-                .number_of_lines(1),
-        )
-}
 
 /// AppKit gives a popover its own panel. After a switch or a picker closes,
 /// clicking an input must give the panel keyboard focus as well as start editing.
@@ -66,12 +20,7 @@ pub(super) fn number_field(
     value: impl Fn() -> String + 'static,
     commit: impl Fn(&str) + 'static,
 ) -> Input {
-    inspector_input(palette, title, value, commit)
-        .w(px(54.0))
-        .h(px(40.0))
-        .rounded(px(12.0))
-        .border_color(rgb(palette.faint))
-        .px(px(8.0))
+    inspector_input(palette, title, value, commit).w(px(54.0))
 }
 
 pub(super) enum SelectKind {
@@ -151,19 +100,56 @@ pub(super) fn inspector_input(
             });
         }
     };
-    input()
+    crate::ui::form::property_input(palette)
+        .px(px(8.0))
         .label(title.into())
         .value(move || draft.get().unwrap_or_else(&value))
         .on_change(move |text: &str| draft.set(Some(text.to_owned())))
         .on_submit(move |_: &str| finish())
         .on_blur(finish)
-        .min_w(px(0.0))
-        .h(px(30.0))
-        .px(px(6.0))
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.card))
-        .text_color(rgb(palette.ink))
-        .text_size(px(11.0))
+}
+
+/// The inspector can switch between a dock and a sheet during an edit.
+/// Store its pending value with the document, keyed by the exact property.
+/// A document revision or sprite switch invalidates the draft at the source.
+pub(super) fn property_input(
+    state: PamWorkspace,
+    field: impl Fn() -> Option<Property> + 'static,
+    palette: Palette,
+    title: impl Into<SharedString>,
+    value: impl Fn() -> String + 'static,
+    commit: impl Fn(&str) + 'static,
+) -> Input {
+    let target = computed(move || Some((state.active.get()?, field()?)));
+    let draft = computed(move || {
+        let (tab, key) = target.get()?;
+        tab.property_draft.with(|draft| {
+            draft
+                .as_ref()
+                .filter(|(field, _)| *field == key)
+                .map(|(_, value)| value.clone())
+        })
+    });
+    let commit = stored(commit);
+    let finish = move || {
+        if let Some((tab, _)) = target.get_untracked()
+            && let Some(text) = draft.get_untracked()
+        {
+            batch(|| {
+                tab.property_draft.set(None);
+                commit.with(|commit| commit(&text));
+            });
+        }
+    };
+    crate::ui::form::property_input(palette)
+        .px(px(8.0))
+        .label(title.into())
+        .value(move || draft.get().unwrap_or_else(&value))
+        .on_change(move |text: &str| {
+            if let Some((tab, field)) = target.get_untracked() {
+                tab.property_draft.set(Some((field, text.to_owned())));
+            }
+        })
+        .on_submit(move |_: &str| finish())
+        .on_blur(finish)
 }

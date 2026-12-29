@@ -1,20 +1,18 @@
+use crate::i18n::I18n;
 use nsh_base::{PopoverEvent, SelectItem, SliderValue, popover, slider};
 use nsh_core::{
     Checked,
     overlay::{Align, Placement},
     prelude::*,
 };
-use pam_tool::model::{EditorTab, Locale};
+use pam_tool::model::EditorTab;
 
-use crate::{
-    i18n::pam as tr,
-    ui::{Palette, button, card, icon_with_stroke, label, studio},
-};
+use crate::ui::{Palette, button, card, expressive, icon_with_stroke, label, studio};
 
 use super::{
     EDITOR_PROPERTIES, PamWorkspace,
     command_style::{glyph, hit_target, surface},
-    controls::{SelectKind, number_field, pam_select, styled_switch},
+    controls::{SelectKind, number_field, pam_select},
 };
 
 const PLAY: &str = "M6 3 20 12 6 21Z";
@@ -34,7 +32,7 @@ const PLAYBACK_FACTORS: [(&str, &str, f64); 7] = [
 pub(super) fn transport(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
     width: Memo<f32>,
     floating_timeline: Memo<bool>,
 ) -> View {
@@ -63,7 +61,7 @@ pub(super) fn transport(
         .flex_shrink_0()
         .child(hit_target(
             transport_button(
-                button(tr(locale, "previous_frame"), move || {
+                button(locale.pam("previous_frame"), move || {
                     state.advance(-1, true)
                 }),
                 false,
@@ -73,7 +71,7 @@ pub(super) fn transport(
         ))
         .child(hit_target(
             transport_button(
-                button(tr(locale, "play_pause"), move || state.toggle_play()),
+                button(locale.pam("play_pause"), move || state.toggle_play()),
                 true,
             )
             .accessibility_state(move || AccessibilityState {
@@ -97,7 +95,7 @@ pub(super) fn transport(
         ))
         .child(hit_target(
             transport_button(
-                button(tr(locale, "next_frame"), move || state.advance(1, true)),
+                button(locale.pam("next_frame"), move || state.advance(1, true)),
                 false,
             )
             .test_id("pam-next-frame")
@@ -129,7 +127,7 @@ pub(super) fn transport(
                     .offset(px(8.0))
                     .margin(px(8.0))
                     .trigger(
-                        studio::icon_action(palette, tr(locale, "timeline"), studio::LINES, || {})
+                        studio::icon_action(palette, locale.pam("timeline"), studio::LINES, || {})
                             .test_id("pam-show-timeline"),
                     )
                     .child(
@@ -155,7 +153,7 @@ pub(super) fn transport(
                     .max(move || range().map_or(0.0, |range| range.end as f64))
                     .disabled(no_tab)
                     .test_id("pam-frame-scrubber")
-                    .accessibility_label(Some(SharedString::from(tr(locale, "timeline"))))
+                    .accessibility_label(Some(SharedString::from(locale.pam("timeline"))))
                     .track_style(|style| style.h(px(32.0)).px(px(8.0)).justify_center())
                     .indicator_style(|style| {
                         style
@@ -177,11 +175,7 @@ pub(super) fn transport(
         .child(
             number_field(
                 palette,
-                if locale == Locale::ZhCn {
-                    "起始帧"
-                } else {
-                    "First frame"
-                },
+                locale.pam("first_frame"),
                 move || range().map_or(0, |r| r.begin).to_string(),
                 move |value| {
                     if let Ok(value) = value.parse() {
@@ -197,11 +191,7 @@ pub(super) fn transport(
         .child(
             number_field(
                 palette,
-                if locale == Locale::ZhCn {
-                    "结束帧"
-                } else {
-                    "Last frame"
-                },
+                locale.pam("last_frame"),
                 move || range().map_or(0, |r| r.end).to_string(),
                 move |value| {
                     if let Ok(value) = value.parse() {
@@ -220,7 +210,7 @@ pub(super) fn transport(
         .child(transport)
         .child(scrubber);
 
-    let title = tr(locale, "playback_settings");
+    let title = locale.pam("playback_settings");
     let opened = signal(false);
     view()
         .test_id("pam-playback-dock")
@@ -255,7 +245,8 @@ pub(super) fn transport(
                         .px(move || px(if narrow() { 10.0 } else { 12.0 }))
                         .gap(px(5.0))
                         .rounded_full()
-                        .tooltip(crate::ui::tooltip(title.clone()))
+                        // Re-entering the trigger must not cover the open panel.
+                        .tooltip(crate::ui::tooltip(title.clone()).disabled(move || opened.get()))
                         .active(|s| s.opacity(1.0))
                         .bg(move || {
                             if opened.get() {
@@ -294,22 +285,22 @@ pub(super) fn transport(
                         .bg(rgb(palette.strong_surface()))
                         .shadow(crate::ui::workspace::document_shadow(palette.dark))
                         .test_id("pam-playback-options")
-                        .child(playback_options(state, palette, locale, width))
+                        .child(playback_options(state, palette, locale))
                 })),
         )
 }
 
-fn playback_options(
-    state: PamWorkspace,
-    palette: Palette,
-    locale: Locale,
-    width: Memo<f32>,
-) -> View {
+fn playback_options(state: PamWorkspace, palette: Palette, locale: I18n) -> View {
     let speed = view()
         .flex_row()
-        .gap(px(5.0))
+        .px(px(8.0))
+        .gap(px(6.0))
         .items_center()
-        .child(label(tr(locale, "speed"), 11.0, 700, palette.muted))
+        .child(
+            label(locale.pam("speed"), 13.0, 560, palette.ink)
+                .flex_1()
+                .truncate(),
+        )
         .child(
             number_field(
                 palette,
@@ -332,7 +323,7 @@ fn playback_options(
             .disabled(move || state.active.get().is_none())
             .test_id("pam-playback-fps"),
         )
-        .child(label("FPS", 10.0, 700, palette.faint))
+        .child(label("FPS", 11.0, 600, palette.muted))
         .child(playback_speed_select(state, palette, locale));
     type Setter = fn(PamWorkspace, bool);
     let controls: [(&str, &str, Signal<bool>, Setter); 5] = [
@@ -368,26 +359,25 @@ fn playback_options(
         ),
     ];
     view()
+        .w_full()
         .gap(px(12.0))
-        .style_when(move || width.get() > 1050.0, |v| v.self_end())
-        .style_when(
-            move || (720.0..=1050.0).contains(&width.get()),
-            |v| v.self_start(),
-        )
         .child(speed)
-        .child(view().gap(px(10.0)).children(controls.into_iter().map(
+        .child(view().gap(px(4.0)).children(controls.into_iter().map(
             |(key, id, checked, setter)| {
-                styled_switch(palette, tr(locale, key))
-                    .checked(checked)
-                    .on_change(move |&checked: &bool| setter(state, checked))
-                    .test_id(id)
-                    .w_full()
-                    .justify_between()
+                expressive::switch_row(
+                    palette,
+                    locale.pam(key),
+                    expressive::SwitchSize::Compact,
+                    move || checked.get(),
+                )
+                .on_change(move |&checked: &bool| setter(state, checked))
+                .test_id(id)
+                .w_full()
             },
         )))
 }
 
-fn playback_speed_select(state: PamWorkspace, palette: Palette, locale: Locale) -> View {
+fn playback_speed_select(state: PamWorkspace, palette: Palette, locale: I18n) -> View {
     let speed = computed(move || {
         state.active.get().map(|tab| {
             tab.model.with(|model| {
@@ -401,7 +391,7 @@ fn playback_speed_select(state: PamWorkspace, palette: Palette, locale: Locale) 
     });
     let items = computed(move || {
         // Custom describes a manually entered FPS; it is not a preset.
-        std::iter::once(SelectItem::new("custom", tr(locale, "custom")).disabled(true))
+        std::iter::once(SelectItem::new("custom", locale.pam("custom")).disabled(true))
             .chain(PLAYBACK_FACTORS.map(|(key, title, _)| SelectItem::new(key, title)))
             .collect::<Vec<_>>()
     });
@@ -420,7 +410,7 @@ fn playback_speed_select(state: PamWorkspace, palette: Palette, locale: Locale) 
     });
     view().flex_shrink_0().child(pam_select(
         palette,
-        tr(locale, "speed"),
+        locale.pam("speed"),
         SelectKind::Speed,
         items,
         selected,

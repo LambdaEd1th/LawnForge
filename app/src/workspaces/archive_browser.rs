@@ -5,13 +5,14 @@ pub(super) mod tree;
 
 pub(super) use selection::{SelectionList, SelectionStore};
 
+use lawnforge_browser::{BrowserSort, BrowserSortKey};
 use nsh_base::CheckboxElement;
-use nsh_core::{element::IntoChild, prelude::*};
-use rsb_tool::view_model::{BrowserSort, BrowserSortKey};
+use nsh_core::{LiveRegion, element::IntoChild, prelude::*};
 
+use crate::file_io::Tone;
 use crate::ui::{
-    Palette, button, expressive, form::input_field, icon, icons, label, list::live_rows, panels,
-    studio, workspace as ui,
+    Palette, button, expressive, form, icon, icons, label, list::live_rows, panels, studio,
+    workspace as ui,
 };
 
 pub(super) const ROW_HEIGHT: f32 = 56.0;
@@ -136,6 +137,44 @@ pub(super) fn panel_title(
         .child(studio::heading(p, glyph, caption).flex_1())
 }
 
+pub(super) fn status_surface(p: Palette) -> View {
+    view()
+        .flex_shrink_0()
+        .min_w(px(0.0))
+        .px(px(12.0))
+        .rounded(px(14.0))
+        .bg(rgb(p.status_surface()))
+}
+
+/// Status and action rows need separate hit targets. Keep routine messages
+/// quiet and distinguish processing, warnings and failures with an icon.
+pub(super) fn notice(p: Palette, message: String, tone: Tone, busy: bool) -> View {
+    let (mark, ink) = match tone {
+        Tone::Normal => (p.accent_text, p.muted),
+        Tone::Warning => (p.warning, p.warning),
+        Tone::Error => (p.error, p.error),
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .min_w(px(0.0))
+        .gap(px(8.0))
+        .tooltip(crate::ui::tooltip(message.clone()))
+        .role(if tone == Tone::Error {
+            AccessibilityRole::Alert
+        } else {
+            AccessibilityRole::Summary
+        })
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .child(ui::notice_mark(mark, tone, busy))
+        .child(
+            label(message, 12.0, 510, ink)
+                .flex_1()
+                .line_height(px(16.0))
+                .number_of_lines(2),
+        )
+}
+
 pub(super) fn table(p: Palette, id: &'static str) -> View {
     studio::surface(p).test_id(id).flex_1().overflow_hidden()
 }
@@ -148,30 +187,9 @@ pub(super) fn search(
     focus: ElementRef,
     configure: impl FnOnce(Input) -> Input,
 ) -> View {
-    let field = input_field(p, title, query, changed)
-        .role(AccessibilityRole::Search)
-        .element_ref(&focus)
-        .h_full()
-        .border(px(0.0))
-        .p_0()
-        .text_size(px(13.0))
-        .bg(rgba(0))
-        .min_w(px(0.0))
-        .flex_1();
-    view()
-        .min_w(px(0.0))
-        .h(px(40.0))
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .bg(rgb(p.control))
-        .px(px(11.0))
-        .rounded(px(14.0))
-        .border_1()
-        .border_color(rgba(0))
-        .focus_within(move |s| s.border_color(rgb(p.accent_text)))
-        .child(icon(icons::SEARCH, p.muted, 17.0).flex_shrink_0())
-        .child(configure(field))
+    let field = form::bound_input(p, title, query, changed).role(AccessibilityRole::Search);
+    form::search_box(p, focus, configure(field))
+        .pr(px(8.0))
         .child(when(
             move || query.with(|text| !text.is_empty()),
             move || {
@@ -204,6 +222,11 @@ pub(super) fn file_badge(glyph: &'static str, ink: u32, tint: Rgba) -> View {
         .child(icon(glyph, ink, 19.0))
 }
 
+pub(super) fn tile_check(checkbox: CheckboxElement) -> CheckboxElement {
+    let inset = px(if is_desktop() { 9.0 } else { 0.0 });
+    checkbox.absolute().top(inset).left(inset)
+}
+
 pub(super) fn name_cell(
     checkbox: Option<CheckboxElement>,
     badge: View,
@@ -217,7 +240,10 @@ pub(super) fn name_cell(
         .items_center()
         .gap(px(if narrow { 6.0 } else { 10.0 }))
         .child(checkbox)
-        .child((!narrow || untracked(window).width.0 > 380.0).then_some(badge))
+        .child(badge.style_when(
+            move || narrow && window().width.0 <= if is_desktop() { 380.0 } else { 450.0 },
+            |s| s.hidden(),
+        ))
         .child(
             view()
                 .min_w(px(0.0))
@@ -240,7 +266,7 @@ pub(super) fn columns(tracks: &'static str) -> View {
 
 pub(super) fn table_header(row: View, p: Palette, id: &'static str) -> View {
     row.test_id(id)
-        .h(px(38.0))
+        .h(px(crate::ui::target_size(37.0) + 1.0))
         .flex_shrink_0()
         .bg(rgb(p.control))
         .border_b_1()
@@ -272,9 +298,14 @@ pub(super) fn sort_button(
         view()
             .flex_row()
             .min_w(px(0.0))
+            .flex_shrink_1()
             .items_center()
             .gap(px(4.0))
-            .child(label(title.clone(), 11.0, 600, ink).truncate())
+            .child(
+                label(title.clone(), 11.0, 600, ink)
+                    .flex_shrink_1()
+                    .truncate(),
+            )
             .child(
                 label(sort.indicator(key), 11.0, 600, ink)
                     .w(px(10.0))
@@ -302,11 +333,12 @@ pub(super) fn view_switch(
             },
         )
         .test_id(id)
+        .size(px(crate::ui::target_size(36.0)))
     };
     expressive::pair(
         toggle(false, nsh_core::t!("studio-list"), studio::LIST, ids[0]),
         toggle(true, nsh_core::t!("studio-grid"), studio::GRID, ids[1]),
-        36.0,
+        crate::ui::target_size(36.0),
     )
 }
 

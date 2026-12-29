@@ -1,4 +1,6 @@
-use crate::domain::{ArchiveChannelOrderMode, ArchiveDocument, PacketDocument};
+pub mod texture_edit;
+
+use crate::archive::domain::{ArchiveChannelOrderMode, ArchiveDocument, PacketDocument};
 use crate::{platform, processing};
 use rsb_archive::{
     ChannelOrder, PtxDescriptor, PtxFormat, PtxFormatCode, PtxRsbMetadata, RsbPtxInfo,
@@ -500,7 +502,7 @@ mod tests {
         PreviewCache, PreviewCacheKey, PreviewQuality, PtxPreview, detect_archive_channel_order,
         effective_channel_order,
     };
-    use crate::domain::ArchiveChannelOrderMode;
+    use crate::archive::domain::ArchiveChannelOrderMode;
     use rsb_archive::{ChannelOrder, RsbPtxInfo};
 
     fn preview(index: usize, dimension: u32) -> PtxPreview {

@@ -278,7 +278,7 @@ async function checkBoundedPreview(page, ui, spec, name, legacy) {
     await (await chooser).setFiles(longPreview);
   }
   await ui.strip.getByRole('tab', { name: longPreview.name, selected: true, exact: true }).waitFor();
-  await ui.preview.getByText('前 256 / 300 字节', { exact: true }).waitFor();
+  await ui.preview.getByText(legacy ? '前 256 / 300 字节' : 'First 256 / 300 bytes', { exact: true }).waitFor();
   const vertical = legacy ? ui.hex : ui.hex.getByTestId('smf-hex-scroll-y');
   const last = ui.offset(ui.rows.last());
   assert.equal(await ui.rows.count(), 16, `${name}: preview is capped at sixteen rows`);
@@ -368,15 +368,15 @@ async function run(browser, rawUrl, legacy, spec) {
       preview: cell('.smf-preview-card', 'smf-preview'), hex: cell('.smf-hex', 'smf-hex-preview'),
       rows: cell('.smf-hex-line', 'smf-hex-line'), offset: row => inner(row, 'offset'),
       bytes: row => inner(row, 'bytes'), ascii: row => inner(row, 'ascii'),
-      layout: legacy ? settings.locator('.ui-select-trigger') : settings.getByRole('combobox', { name: '头部布局', exact: true }),
-      level: legacy ? settings.locator('input[type="range"]') : settings.getByRole('slider', { name: 'zlib 级别', exact: true }),
+      layout: legacy ? settings.locator('.ui-select-trigger') : settings.getByRole('combobox', { name: 'Header layout', exact: true }),
+      level: legacy ? settings.locator('input[type="range"]') : settings.getByRole('slider', { name: 'zlib level', exact: true }),
       presets: cell('.smf-presets', 'smf-presets'), rebuild: cell('.smf-rebuild', 'smf-rebuild'),
     };
     await strip.getByRole('tab', { name: filename, selected: true, exact: true }).waitFor();
     assert.equal(clean(await ui.title.textContent()), filename, `${name}: opened the real SMF container`);
     if (legacy) assert.equal(await ui.open.getAttribute('aria-label'), '添加文件');
-    else assert.ok(await ui.open.and(strip.getByRole('button', { name: '打开文件', exact: true })).isVisible(), `${name}: icon tab action remains named`);
-    for (const [control, label] of [[ui.data, '原始文件'], [ui.smf, 'SMF'], [ui.tag, '导出 Tag']]) {
+    else assert.ok(await ui.open.and(strip.getByRole('button', { name: 'Open files', exact: true })).isVisible(), `${name}: icon tab action remains named`);
+    for (const [control, label] of [[ui.data, legacy ? '原始文件' : 'Raw file'], [ui.smf, 'SMF'], [ui.tag, legacy ? '导出 Tag' : 'Export tag']]) {
       assert.ok(await control.and(header.getByRole('button', { name: label, exact: true })).isVisible(), `${name}: export ${label} remains named`);
       assert.ok(await control.isEnabled(), `${name}: uploaded SMF permits ${label} export`);
     }

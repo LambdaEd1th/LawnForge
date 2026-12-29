@@ -11,15 +11,15 @@ use rton_editor_core::{
     BATCH_SOURCE_LIMIT, BatchZipBuilder, DecodedDocument, WorkerBatchItemResponse,
     WorkerBatchRequest, WorkerBatchResponse, WorkerBatchSource, WorkerBatchZipEntry,
     WorkerBatchZipEntryResponse, WorkerBatchZipResponse, WorkerBatchZipStart, WorkerDocumentSource,
-    WorkerHexSearchRequest, WorkerInspectRequest, WorkerLocateTextRequest, WorkerModeSwitchRequest,
-    WorkerOpenTextRequest, WorkerParseRequest, WorkerReleaseDocumentRequest,
-    WorkerReleaseDocumentResponse, WorkerRtonSizeRequest, WorkerSurface, WorkerSurfaceSearchSource,
-    WorkerTextSearchRequest, WorkerTextSurfaceRequest, WorkerTreeRequest, WorkerTreeResponse,
-    WorkerValueSearchRequest, WorkerValueSearchResponse, encode_batch_export_bytes,
-    encode_batch_export_document, flatten_expanded_value_tree, perform_worker_hex_search,
-    perform_worker_inspect, perform_worker_locate_text, perform_worker_mode_switch,
-    perform_worker_mode_switch_for_document, perform_worker_open_text, perform_worker_parse,
-    perform_worker_parse_for_document, perform_worker_rton_size,
+    WorkerHexSearchRequest, WorkerHexSearchResponse, WorkerInspectRequest, WorkerLocateTextRequest,
+    WorkerModeSwitchRequest, WorkerOpenTextRequest, WorkerParseRequest,
+    WorkerReleaseDocumentRequest, WorkerReleaseDocumentResponse, WorkerRtonSizeRequest,
+    WorkerSurface, WorkerSurfaceSearchSource, WorkerTextSearchRequest, WorkerTextSurfaceRequest,
+    WorkerTreeRequest, WorkerTreeResponse, WorkerValueSearchRequest, WorkerValueSearchResponse,
+    encode_batch_export_bytes, encode_batch_export_document, flatten_expanded_value_tree,
+    perform_worker_hex_search, perform_worker_inspect, perform_worker_locate_text,
+    perform_worker_mode_switch, perform_worker_mode_switch_for_document, perform_worker_open_text,
+    perform_worker_parse, perform_worker_parse_for_document, perform_worker_rton_size,
     perform_worker_rton_size_for_document, perform_worker_text_search, perform_worker_text_surface,
     search_value_tree,
 };
@@ -79,6 +79,9 @@ thread_local! {
         order: VecDeque::new(),
         estimated_bytes: 0,
     });
+    // This Worker is scoped to one mounted Hex search. Its bytes need not
+    // decode as RTON and must not enter the parsed document cache.
+    static HEX_BYTES: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
     // The NSH batch owns a dedicated, cancelable Worker, so one writer per
     // Worker keeps all successfully encoded entries off the UI thread.
     static BATCH_ZIP: RefCell<Option<BatchZipBuilder>> = const { RefCell::new(None) };
@@ -461,16 +464,70 @@ pub fn rton_worker_text_search(request: JsValue) -> Result<JsValue, JsValue> {
 pub fn rton_worker_hex_search(request: JsValue) -> Result<JsValue, JsValue> {
     console_error_panic_hook::set_once();
 
-    let request = serde_wasm_bindgen::from_value::<WorkerHexSearchRequest>(request)
+    let mut request = serde_wasm_bindgen::from_value::<WorkerHexSearchRequest>(request)
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
-    let source = request.source.clone();
-    let response = with_surface(source, |surface| match surface {
-        WorkerStoredSurface::Bytes(bytes) => Ok(perform_worker_hex_search(&bytes, &request)),
-        WorkerStoredSurface::Text(_) => {
-            Err(JsValue::from_str("Hex search requires a byte surface"))
+    let response = match request.source.take() {
+        Some(WorkerSurfaceSearchSource::Bytes(bytes)) => {
+            hex_search(Some(bytes), &request).map_err(JsValue::from_str)?
         }
-    })?;
+        None => hex_search(None, &request).map_err(JsValue::from_str)?,
+        Some(source) => with_surface(source, |surface| match surface {
+            WorkerStoredSurface::Bytes(bytes) => Ok(perform_worker_hex_search(&bytes, &request)),
+            WorkerStoredSurface::Text(_) => {
+                Err(JsValue::from_str("Hex search requires a byte surface"))
+            }
+        })?,
+    };
     to_js_value(&response)
+}
+
+fn hex_search(
+    bytes: Option<Vec<u8>>,
+    request: &WorkerHexSearchRequest,
+) -> Result<WorkerHexSearchResponse, &'static str> {
+    HEX_BYTES.with_borrow_mut(|snapshot| {
+        if let Some(bytes) = bytes {
+            *snapshot = Some(bytes);
+        }
+        let bytes = snapshot
+            .as_deref()
+            .ok_or("Hex search has no byte snapshot")?;
+        Ok(perform_worker_hex_search(bytes, request))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn hex_search_reuses_raw_edits_and_replaces_snapshots_without_parsing() {
+    let mut request = WorkerHexSearchRequest {
+        source: None,
+        pattern: b"ab".to_vec(),
+        ascii_insensitive: false,
+    };
+    assert!(hex_search(None, &request).is_err());
+    let first = hex_search(Some(b"Ab\xffab".to_vec()), &request).unwrap();
+    assert_eq!(first.result.matches[0].offset, 3);
+    request.ascii_insensitive = true;
+    assert_eq!(hex_search(None, &request).unwrap().result.matches.len(), 2);
+    request.pattern = vec![0xff];
+    assert_eq!(
+        hex_search(None, &request).unwrap().result.matches[0].offset,
+        2
+    );
+    assert!(
+        hex_search(Some(vec![]), &request)
+            .unwrap()
+            .result
+            .matches
+            .is_empty()
+    );
+    assert!(
+        hex_search(None, &request)
+            .unwrap()
+            .result
+            .matches
+            .is_empty()
+    );
 }
 
 #[wasm_bindgen]

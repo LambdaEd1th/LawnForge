@@ -14,6 +14,12 @@ pub(crate) const EDIT: &str = "m4 16 11-11 4 4L8 20H4v-4Zm9-9 4 4";
 pub(crate) const COPY: &str = "M9 8h12v13H9zM5 16H3V3h12v2";
 pub(crate) const DELETE: &str = "M4 6h16m-13 0 1 14h8l1-14m-8 0V3h6v3m-4 3v7m4-7v7";
 
+pub(crate) const CUT: &str =
+    "M8 8 21 21M8 16l13-13M9 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z";
+pub(crate) const PASTE: &str = "M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6m-6 4h4";
+pub(crate) const SELECT_ALL: &str =
+    "M3 7V3h4M17 3h4v4m0 10v4h-4M7 21H3v-4M3 11v2M21 11v2M11 3h2M11 21h2M8 8h8v8H8z";
+
 pub(crate) fn anchored(p: Palette, open: Signal<bool>, trigger: View) -> MenuElement {
     menu()
         .backdrop_style(|s| s.bg(crate::ui::dialog::scrim()))

@@ -1,6 +1,6 @@
 use nsh_base::{ContextMenuElement, ContextMenuEvents};
 use nsh_core::prelude::*;
-use rsb_tool::{domain::RowSelection, preview::PreviewAsset};
+use rsb_tool::{archive::domain::RowSelection, preview::PreviewAsset};
 
 use super::session::{FileDialogMode, RsbTab, RsgEditMode, packet_file_tool};
 use crate::ui::{
@@ -23,7 +23,7 @@ fn create_or_import(
     menu.child(
         item(
             palette,
-            "新建文件夹",
+            nsh_core::t!("studio-folder-new"),
             file_menu::FOLDER_ADD,
             move || {
                 tab.create_file_directory_at(parent.clone());
@@ -34,7 +34,7 @@ fn create_or_import(
     .child(
         item(
             palette,
-            "添加文件或纹理到此处",
+            nsh_core::t!("rsb.add-here"),
             file_menu::ADD,
             move || {
                 tab.add_packet_files_at(directory.clone());
@@ -50,7 +50,11 @@ fn file_actions(path: &str, is_part1: bool) -> (Option<&'static str>, bool) {
         && path
             .rsplit_once('.')
             .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("ptx"));
-    (packet_file_tool(path).map(|(_, title)| title), texture)
+    (
+        packet_file_tool(path)
+            .map(|kind| crate::tool_registry::ToolDescriptor::for_kind(kind).label),
+        texture,
+    )
 }
 
 pub(super) fn row(tab: RsbTab, palette: Palette, target: RowSelection, trigger: View) -> View {
@@ -66,8 +70,10 @@ pub(super) fn row(tab: RsbTab, palette: Palette, target: RowSelection, trigger: 
         _ => (None, false),
     };
     let open = match &target {
-        RowSelection::Packet(_) | RowSelection::Directory(_) => Some("打开"),
-        RowSelection::File(_) => tool.or_else(|| texture.then_some("预览")),
+        RowSelection::Packet(_) | RowSelection::Directory(_) => Some(nsh_core::t!("archive-open")),
+        RowSelection::File(_) => tool
+            .map(|tool| nsh_core::t!("common.open-in", tool = tool))
+            .or_else(|| texture.then(|| nsh_core::t!("desk-preview"))),
     };
     let focused = target.clone();
     let multiple = move || tab.multiple_file_targets();
@@ -116,67 +122,103 @@ pub(super) fn row(tab: RsbTab, palette: Palette, target: RowSelection, trigger: 
     let menu = match target {
         RowSelection::Packet(_) => menu
             .child(
-                item(palette, "替换 RSG", file_menu::REPLACE, move || {
-                    tab.replace_selected_packet()
-                })
+                item(
+                    palette,
+                    nsh_core::t!("rsb.replace-packet"),
+                    file_menu::REPLACE,
+                    move || tab.replace_selected_packet(),
+                )
                 .disabled(multiple),
             )
             .child(separator(palette))
             .child(
-                item(palette, "重命名", file_menu::EDIT, move || {
-                    tab.open_rsg_dialog(RsgEditMode::Rename)
-                })
+                item(
+                    palette,
+                    nsh_core::t!("archive-rename"),
+                    file_menu::EDIT,
+                    move || tab.open_rsg_dialog(RsgEditMode::Rename),
+                )
                 .disabled(multiple),
             )
-            .child(file_menu::remove(palette, "删除", delete).disabled(delete_disabled))
             .child(
-                item(palette, "属性", workspace::SETTINGS, move || {
-                    tab.open_rsg_dialog(RsgEditMode::Properties)
-                })
+                file_menu::remove(palette, nsh_core::t!("archive-delete"), delete)
+                    .disabled(delete_disabled),
+            )
+            .child(
+                item(
+                    palette,
+                    nsh_core::t!("desk-properties"),
+                    workspace::SETTINGS,
+                    move || tab.open_rsg_dialog(RsgEditMode::Properties),
+                )
                 .disabled(multiple),
             ),
         RowSelection::Directory(path) => create_or_import(menu, tab, palette, path)
             .child(separator(palette))
             .child(
-                item(palette, "重命名", file_menu::EDIT, move || {
-                    tab.open_file_dialog(FileDialogMode::Rename)
-                })
+                item(
+                    palette,
+                    nsh_core::t!("archive-rename"),
+                    file_menu::EDIT,
+                    move || tab.open_file_dialog(FileDialogMode::Rename),
+                )
                 .disabled(move || !tab.can_edit_file_item()),
             )
-            .child(file_menu::remove(palette, "删除", delete).disabled(delete_disabled)),
+            .child(
+                file_menu::remove(palette, nsh_core::t!("archive-delete"), delete)
+                    .disabled(delete_disabled),
+            ),
         RowSelection::File(_) => menu
             .child(
-                item(palette, "替换文件", file_menu::REPLACE, move || {
-                    tab.replace_packet_file()
-                })
+                item(
+                    palette,
+                    nsh_core::t!("rsb.replace-file"),
+                    file_menu::REPLACE,
+                    move || tab.replace_packet_file(),
+                )
                 .disabled(move || !tab.can_edit_packet_file()),
             )
             .child(separator(palette))
             .child(
-                item(palette, "重命名", file_menu::EDIT, move || {
-                    tab.open_file_dialog(FileDialogMode::Rename)
-                })
+                item(
+                    palette,
+                    nsh_core::t!("archive-rename"),
+                    file_menu::EDIT,
+                    move || tab.open_file_dialog(FileDialogMode::Rename),
+                )
                 .disabled(move || !tab.can_edit_file_item()),
             )
-            .child(file_menu::remove(palette, "删除", delete).disabled(delete_disabled))
             .child(
-                item(palette, "属性", workspace::SETTINGS, move || {
-                    tab.open_file_attributes()
-                })
+                file_menu::remove(palette, nsh_core::t!("archive-delete"), delete)
+                    .disabled(delete_disabled),
+            )
+            .child(
+                item(
+                    palette,
+                    nsh_core::t!("desk-properties"),
+                    workspace::SETTINGS,
+                    move || tab.open_file_attributes(),
+                )
                 .disabled(multiple),
             ),
     };
     view().child(
         menu.child(separator(palette))
             .child(texture.then(|| {
-                item(palette, "导出为 PNG", workspace::DOWNLOAD, move || {
-                    tab.export_file_png()
-                })
+                item(
+                    palette,
+                    nsh_core::t!("rsb.export-png"),
+                    workspace::DOWNLOAD,
+                    move || tab.export_file_png(),
+                )
                 .disabled(multiple)
             }))
-            .child(item(palette, "提取", workspace::DOWNLOAD, move || {
-                tab.extract_physical_selection()
-            })),
+            .child(item(
+                palette,
+                nsh_core::t!("archive-extract"),
+                workspace::DOWNLOAD,
+                move || tab.extract_physical_selection(),
+            )),
     )
 }
 

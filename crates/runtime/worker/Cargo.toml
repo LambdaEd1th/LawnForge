@@ -1,0 +1,20 @@
+[package]
+name = "lawnforge-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Native task pools and Web Worker transport for LawnForge"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+serde.workspace = true
+serde-wasm-bindgen.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["MessageEvent", "Worker", "WorkerOptions", "WorkerType"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+futures-channel.workspace = true
+rayon.workspace = true

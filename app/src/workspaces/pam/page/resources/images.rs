@@ -1,16 +1,14 @@
+use crate::i18n::I18n;
 use std::sync::Arc;
 
-use nsh_base::{checkbox, input};
 use nsh_core::prelude::*;
 use pam_editor_core::{PamDocument, parse_image_file_name};
-use pam_tool::model::Locale;
 
 use crate::{
-    i18n::pam as tr,
     ui::{
         Palette,
         expressive::{self, Edge},
-        icon, label,
+        label,
     },
     workspaces::pam::workspace::{PamTab, PamWorkspace},
 };
@@ -19,7 +17,6 @@ use super::{Panel, filter_regex, thumbnail::thumbnail};
 
 use super::ROW_HEIGHT;
 const IMAGE: &str = "M4 4h16v16H4ZM4 16l5-5 4 4 3-3 4 4M15 8h.01";
-const CHECK: &str = "m5 12 4 4L19 6";
 
 #[derive(Clone)]
 struct Source {
@@ -39,7 +36,7 @@ struct Filtered {
     rows: Vec<usize>,
 }
 
-pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compact: bool) -> Panel {
+pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: I18n, compact: bool) -> Panel {
     // The tab signal also changes for visibility and other playback settings.
     // Do not compile the query or recreate the row/thumbnail on those writes.
     let source = computed(move || {
@@ -72,52 +69,19 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
         }
     });
     let invalid = move || filtered.with(|filter| filter.invalid);
-    let accessible_filter = tr(locale, "regex");
-    let composing = signal(false);
     let body = view()
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
         .gap(px(10.0))
-        .child(
-            input()
-                .test_id("pam-images-filter")
-                .label(accessible_filter.clone())
-                .placeholder(accessible_filter)
-                .value(move || query.get())
-                .on_composition_change(move |event: &Composition| composing.set(event.composing))
-                .on_key_press(move |key: &str| {
-                    if key == "Escape" && !composing.get_untracked() {
-                        state.close_resource();
-                    }
-                })
-                .on_change(move |text: &str| {
-                    if let Some(tab) = state.active.get_untracked() {
-                        tab.model
-                            .update(|model| model.image_regex = text.to_owned());
-                    }
-                })
-                .accessibility_state(move || AccessibilityState {
-                    invalid: invalid(),
-                    ..Default::default()
-                })
-                .w_full()
-                .h(px(40.0))
-                .flex_shrink_0()
-                .px(px(12.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(move || {
-                    rgb(if invalid() {
-                        palette.error
-                    } else {
-                        palette.border
-                    })
-                })
-                .bg(rgb(palette.card))
-                .text_color(rgb(palette.ink))
-                .text_size(px(11.0)),
-        )
+        .child(super::filter_field(
+            state,
+            palette,
+            locale,
+            super::ResourceKind::Images,
+            query,
+            invalid,
+        ))
         .child(
             list(
                 move || filtered.with(|filter| filter.rows.len()),
@@ -153,7 +117,7 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
         .child(
             expressive::bulk(
                 palette,
-                tr(locale, "select_all"),
+                locale.pam("select_all"),
                 super::CHECK_ALL,
                 Edge::First,
                 compact,
@@ -165,7 +129,7 @@ pub(super) fn panel(state: PamWorkspace, palette: Palette, locale: Locale, compa
         .child(
             expressive::bulk(
                 palette,
-                tr(locale, "select_none"),
+                locale.pam("select_none"),
                 super::SQUARE,
                 Edge::Last,
                 compact,
@@ -234,11 +198,10 @@ fn row(state: PamWorkspace, palette: Palette, source: &Source, index: usize) -> 
                     .flex_shrink_0(),
             )
             .child(
-                checkbox()
+                expressive::selection_box(palette, move || crate::ui::checked(checked.get()))
                     .element_ref(&visibility)
                     .test_id(&format!("pam-image-visible-{index}"))
                     .accessibility_label(definition.name.clone())
-                    .checked(move || checked.get())
                     .on_change(move |&visible: &bool| {
                         visibility.focus();
                         if state.active.get_untracked() == Some(tab) {
@@ -248,36 +211,7 @@ fn row(state: PamWorkspace, palette: Palette, source: &Source, index: usize) -> 
                                 }
                             });
                         }
-                    })
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .indicator_style(move |style| {
-                        style
-                            .w(px(15.0))
-                            .h(px(15.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(rgb(palette.border))
-                            .bg(rgb(palette.control))
-                            .items_center()
-                            .justify_center()
-                    })
-                    .indicator(when(
-                        move || checked.get(),
-                        move || {
-                            view()
-                                .h_full()
-                                .w_full()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(3.0))
-                                .bg(rgb(palette.accent_soft))
-                                .child(icon(CHECK, palette.accent_text, 11.0))
-                        },
-                    )),
+                    }),
             ),
     )
 }

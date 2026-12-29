@@ -11,7 +11,14 @@ description = "Internal DZip archive workspace for LawnForge"
 path = "src/lib.rs"
 
 [dependencies]
-dzip.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+dzip = { workspace = true, features = ["serde"] }
 futures-channel.workspace = true
+lawnforge-archive.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true

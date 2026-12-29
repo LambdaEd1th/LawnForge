@@ -1,3 +1,6 @@
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod web_focus;
+
 use nsh_core::prelude::*;
 
 use super::{Palette, button, card, expressive::Edge, label, mix, workspace::document_shadow};
@@ -53,13 +56,14 @@ pub(crate) fn action(
 pub(crate) fn discard(
     p: Palette,
     id: &'static str,
-    title: &'static str,
+    title: impl Into<SharedString>,
     message: String,
-    confirm: &'static str,
+    confirm: impl Into<SharedString>,
     cancel: impl Fn() + Copy + 'static,
     accept: impl Fn() + 'static,
 ) -> Dialog {
-    dialog_layer(title, cancel).child(
+    let title = title.into();
+    dialog_layer(title.clone(), cancel).child(
         panel(p)
             .test_id(id)
             .w_full()
@@ -81,7 +85,12 @@ pub(crate) fn discard(
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .child(action(p, "取消", Action::Cancel, cancel))
+                    .child(action(
+                        p,
+                        nsh_core::t!("studio-cancel"),
+                        Action::Cancel,
+                        cancel,
+                    ))
                     .child(action(p, confirm, Action::Destructive, accept)),
             ),
     )

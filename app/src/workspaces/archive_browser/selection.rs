@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use nsh_base::{CheckboxElement, checkbox};
+use lawnforge_browser::{BrowserSort, BrowserSortKey, SelectableRow, Selection};
+use nsh_base::CheckboxElement;
 use nsh_core::{Checked, keymap::Keystroke, prelude::*, t};
-use rsb_tool::view_model::{BrowserSort, BrowserSortKey, SelectableRow, Selection};
 
-use crate::ui::{Palette, button, checked, icon, icons, label, tooltip};
+use crate::ui::{Palette, button, checked, expressive, icon, icons, label, tooltip};
 
 /// Most browsers only need a signal. Physical RSB entries also coordinate
 /// the preview and pointer sequence, and lock selection during an edit.
@@ -113,7 +113,8 @@ impl<R: SelectableRow, S: SelectionStore<R::Key>> SelectionList<R, S> {
         super::table_header(view(), palette, id)
             .flex_row()
             .items_center()
-            .px(px(17.0))
+            .pr(px(17.0))
+            .pl(px(if is_desktop() { 17.0 } else { 8.0 }))
             .gap(px(8.0))
             .child(self.master(palette))
             .child(label(t!("studio-sort"), 12.0, 500, palette.muted).truncate())
@@ -159,7 +160,8 @@ impl<R: SelectableRow, S: SelectionStore<R::Key>> SelectionList<R, S> {
                     .tooltip(tooltip(clear))
                     .focusable(true)
                     .rounded_full()
-                    .h(px(34.0))
+                    .h(px(crate::ui::target_size(34.0)))
+                    .min_w(px(crate::ui::target_size(0.0)))
                     .flex_shrink_0()
                     .gap(px(5.0))
                     .px(px(10.0))
@@ -284,49 +286,20 @@ fn check(
     state: impl Fn() -> Checked + 'static,
     change: impl Fn(bool) + 'static,
 ) -> CheckboxElement {
-    let state = computed(state);
     // AppKit does not move keyboard focus to a button on a pointer press.
     // Keep list shortcuts local without scrolling a partially visible row.
     let control = element_ref();
-    checkbox()
+    expressive::selection_box(p, state)
+        // Reserve a real cell on touch. Slop would compete with the row's
+        // own activation target and the sort buttons in the header.
+        .when(!is_desktop(), |v| {
+            v.size(px(crate::ui::TOUCH_TARGET))
+                .hit_slop(Edges::all(px(0.0)))
+        })
         .element_ref(&control)
         .accessibility_label(SharedString::from(name))
-        .checked(move || state.get() == Checked::True)
-        .indeterminate(move || state.get() == Checked::Mixed)
         .on_change(move |value: &bool| {
             control.focus_in_place();
             change(*value);
         })
-        .hit_slop(Edges::all(px(7.0)))
-        .w(px(18.0))
-        .h(px(18.0))
-        .flex_shrink_0()
-        .cursor(Cursor::Pointer)
-        .items_center()
-        .justify_center()
-        .rounded(px(5.0))
-        .border(px(1.5))
-        .border_color(move || {
-            rgb(if state.get() == Checked::False {
-                p.faint
-            } else {
-                p.accent
-            })
-        })
-        .bg(move || {
-            if state.get() == Checked::False {
-                rgba(0)
-            } else {
-                rgb(p.accent)
-            }
-        })
-        .disabled_style(|s| s.opacity(0.4))
-        .indicator(dynamic(move || {
-            let glyph = match state.get() {
-                Checked::False => return None,
-                Checked::True => icons::CHECK,
-                Checked::Mixed => "M5 12h14",
-            };
-            Some(icon(glyph, Palette::ON_ACCENT, 14.0))
-        }))
 }

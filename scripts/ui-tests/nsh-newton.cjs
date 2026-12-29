@@ -310,10 +310,10 @@ async function inspectorAppearance(h, scheme) {
   });
   const light = scheme === 'light';
   assert.deepEqual(style, {
-    fieldHeight: 40, fieldRadius: '12px', fieldFill: light ? 'rgb(255, 255, 255)' : 'rgb(21, 22, 24)',
-    fieldStroke: light ? 'rgb(118, 123, 130)' : 'rgb(147, 151, 158)', fieldFont: '13px', textInset: 10,
-    cardRadius: '16px', cardFill: light ? 'rgb(239, 240, 241)' : 'rgb(31, 32, 35)', cardInset: 12,
-  }, 'NEWTON uses the section cards and visible, 40px outlined text fields');
+    fieldHeight: 40, fieldRadius: '12px', fieldFill: light ? 'rgb(239, 240, 241)' : 'rgb(31, 32, 35)',
+    fieldStroke: light ? 'rgb(221, 223, 226)' : 'rgb(48, 50, 53)', fieldFont: '13px', textInset: 10,
+    cardRadius: '16px', cardFill: light ? 'rgb(255, 255, 255)' : 'rgb(26, 27, 29)', cardInset: 12,
+  }, 'NEWTON uses shared filled property fields on the inspector surface');
   assert.ok(cardHeight >= 125 && cardHeight < 170, `manifest card height was ${cardHeight}`);
 
   const type = await h.inspector.getByRole('combobox', { name: '类型', exact: true }).boundingBox();
@@ -614,6 +614,7 @@ async function edit(page, h) {
   await h.field('Rows').fill('1');
   await h.field('X').fill('-');
   await h.id('newton-validation').filter({ hasText: '1 个数值字段需要修正' }).waitFor();
+  assert.equal(await h.field('X').getAttribute('aria-invalid'), 'true');
   await h.route('PAK Archive');
   await h.route('NEWTON Manifest');
   assert.equal(await search.inputValue(), 'sprout');
@@ -623,6 +624,7 @@ async function edit(page, h) {
   await h.dirty('已修改');
   await h.field('X').fill('-6');
   await h.field('Slot').fill('0');
+  assert.notEqual(await h.field('X').getAttribute('aria-invalid'), 'true');
   await h.validate('个错误');
   await h.id('newton-validation').getByText(/slot 0|slot_count/i).first().waitFor();
   await validationAppearance(h, process.env.NSH_TEST_COLOR_SCHEME || 'dark', true);

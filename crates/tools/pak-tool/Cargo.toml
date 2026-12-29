@@ -11,4 +11,5 @@ description = "Internal PAK archive workspace for LawnForge"
 path = "src/lib.rs"
 
 [dependencies]
+lawnforge-archive.workspace = true
 pak-archive.workspace = true

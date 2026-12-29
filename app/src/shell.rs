@@ -1,42 +1,33 @@
-use lawnforge_handoff::{ToolFile, ToolKind};
+use lawnforge_handoff::ToolKind;
 use nsh_core::{
     element::{LinkedSignal, linked_signal},
     prelude::*,
 };
 
 use crate::{
-    bnk_page,
-    bnk_workspace::Workspace as BnkWorkspace,
-    compiled_page, compiled_workspace,
-    crypt_page::{CryptWorkspace, crypt_page},
     home::{Dashboard, dashboard, libraries},
     i18n::{self, I18n},
     navigation::AppRoute,
-    newton_page,
-    newton_workspace::Workspace as NewtonWorkspace,
     open_in_tool::OpenInTool,
-    particle_page::{self, ParticleWorkspace},
-    preferences, reanim_page,
-    reanim_workspace::ReanimWorkspace,
-    rsb_patch_page, rsb_patch_workspace,
+    preferences,
     settings::{self, Settings},
-    smf_page::{self, SmfWorkspace},
+    tool_registry::ToolDescriptor,
     ui::{
         Palette, appearance_motion,
         dialog::{FILES_SHORTCUT, OPEN_SHORTCUT},
         theme::Accent,
     },
-    wem_page,
-    wem_workspace::Workspace as WemWorkspace,
     workspaces::archives::{
         Kind as ArchiveKind, Workspace as ArchiveWorkspace, page as archive_page,
     },
     workspaces::pam::{PamWorkspace, pam_page},
     workspaces::rsb::{RsbWorkspace, preview_overlay, rsb_page},
     workspaces::rton::{RtonWorkspace, rton_page},
+    workspaces::{bnk, compiled_text, crypt_data, newton, particle, reanim, rsb_patch, smf, wem},
 };
 
 pub(crate) mod desk;
+mod dispatch;
 mod search;
 mod shortcuts;
 mod sidebar;
@@ -54,19 +45,19 @@ pub(crate) struct Shell {
     pub(crate) desk: desk::Desk,
     appearance: Signal<Appearance>,
     locale: Signal<&'static str>,
-    crypt: CryptWorkspace,
+    crypt: crypt_data::Workspace,
     rton: RtonWorkspace,
     rsb: RsbWorkspace,
-    rsb_patch: rsb_patch_workspace::Workspace,
+    rsb_patch: rsb_patch::Workspace,
     pak: ArchiveWorkspace,
     dzip: ArchiveWorkspace,
-    wem: WemWorkspace,
-    bnk: BnkWorkspace,
-    newton: NewtonWorkspace,
-    particle: ParticleWorkspace,
-    reanim: ReanimWorkspace,
-    smf: SmfWorkspace,
-    compiled: compiled_workspace::Workspace,
+    wem: wem::Workspace,
+    bnk: bnk::Workspace,
+    newton: newton::Workspace,
+    particle: particle::Workspace,
+    reanim: reanim::Workspace,
+    smf: smf::Workspace,
+    compiled: compiled_text::Workspace,
     pam: PamWorkspace,
 }
 
@@ -83,97 +74,25 @@ impl Shell {
     }
 
     pub(crate) fn open(self, route: AppRoute) {
-        if route != AppRoute::Wem {
+        if route != AppRoute::Tool(ToolKind::Wem) {
             self.wem.pause();
         }
-        if route != AppRoute::Newton {
-            self.newton.export_menu.set(false);
+        if route != AppRoute::Tool(ToolKind::Newton) {
+            self.newton.dismiss_export();
         }
-        if route != AppRoute::Pam {
+        if route != AppRoute::Tool(ToolKind::Pam) {
             self.pam.stop();
             #[cfg(target_arch = "wasm32")]
-            if self.route.get_untracked() == AppRoute::Pam {
+            if self.route.get_untracked() == AppRoute::Tool(ToolKind::Pam) {
                 self.pam.park_stage();
             }
         }
         self.dashboard.visit(route);
         self.route.set(route);
-        if window().width.0 <= 1200.0 || route.tool().is_some() {
+        if window().width.0 <= 1200.0 || route.kind().is_some() {
             self.sidebar.set(false);
         }
     }
-
-    fn destination_busy(self, kind: ToolKind) -> bool {
-        match kind {
-            ToolKind::Rsb => self.rsb.handoff_blocked(),
-            ToolKind::RsbPatch => self.rsb_patch.handoff_blocked(),
-            ToolKind::Smf => self.smf.handoff_blocked(),
-            ToolKind::CryptData => self.crypt.handoff_blocked(),
-            ToolKind::Wem => self.wem.io.busy.get(),
-            ToolKind::Bnk => self.bnk.io.busy.get() || self.bnk.discard.with(Option::is_some),
-            ToolKind::Newton => {
-                self.newton.io.busy.get() || self.newton.discard.with(Option::is_some)
-            }
-            ToolKind::Particle => {
-                self.particle.io.busy.get() || self.particle.discard.with(Option::is_some)
-            }
-            ToolKind::Reanim => {
-                self.reanim.io.busy.get() || self.reanim.discard.with(Option::is_some)
-            }
-            ToolKind::Pak => self.pak.handoff_blocked(),
-            ToolKind::Dzip => self.dzip.handoff_blocked(),
-            ToolKind::Rton => self.rton.busy.get(),
-            ToolKind::Pam => self.pam.is_busy(),
-            ToolKind::CompiledText => self.compiled.io.busy.get(),
-        }
-    }
-
-    fn open_extracted(self, kind: ToolKind, files: Vec<ToolFile>) {
-        batch(|| {
-            self.open(kind.into());
-            match kind {
-                ToolKind::Rsb => self.rsb.open_extracted(files),
-                ToolKind::RsbPatch => self.rsb_patch.open_extracted(files),
-                ToolKind::Smf => self.smf.open_extracted(files),
-                ToolKind::CryptData => self.crypt.open_extracted(files),
-                ToolKind::Wem => self.wem.open_extracted(files),
-                ToolKind::Bnk => self.bnk.open_extracted(files),
-                ToolKind::Newton => self.newton.open_extracted(files),
-                ToolKind::Particle => self.particle.open_extracted(files),
-                ToolKind::Reanim => self.reanim.open_extracted(files),
-                ToolKind::Pak => self.pak.open_extracted(files),
-                ToolKind::Dzip => self.dzip.open_extracted(files),
-                ToolKind::Rton => self
-                    .rton
-                    .open_extracted(files, i18n::RtonI18n::new(self.locale.get_untracked())),
-                ToolKind::Pam => self.pam.open_extracted(files),
-                ToolKind::CompiledText => self.compiled.open_extracted(files),
-            }
-        });
-    }
-}
-
-pub(crate) fn available(route: AppRoute) -> bool {
-    matches!(
-        route,
-        AppRoute::Home
-            | AppRoute::Libraries
-            | AppRoute::About
-            | AppRoute::CryptData
-            | AppRoute::Rton
-            | AppRoute::Rsb
-            | AppRoute::RsbPatch
-            | AppRoute::Pak
-            | AppRoute::Dzip
-            | AppRoute::Wem
-            | AppRoute::Bnk
-            | AppRoute::Newton
-            | AppRoute::Particle
-            | AppRoute::Reanim
-            | AppRoute::Pam
-            | AppRoute::Smf
-            | AppRoute::CompiledText
-    )
 }
 
 pub(crate) fn shell() -> impl IntoElement {
@@ -222,19 +141,19 @@ pub(crate) fn shell() -> impl IntoElement {
         desk: desk::Desk::new(),
         appearance: signal(appearance),
         locale: signal(language),
-        crypt: CryptWorkspace::new(),
+        crypt: crypt_data::Workspace::new(),
         rton: RtonWorkspace::new(),
         rsb: RsbWorkspace::new(open_in_tool),
-        rsb_patch: rsb_patch_workspace::Workspace::new(),
+        rsb_patch: rsb_patch::Workspace::new(),
         pak: ArchiveWorkspace::new(ArchiveKind::Pak, open_in_tool),
         dzip: ArchiveWorkspace::new(ArchiveKind::Dzip, open_in_tool),
-        wem: WemWorkspace::new(),
-        bnk: BnkWorkspace::new(open_in_tool),
-        newton: NewtonWorkspace::new(),
-        particle: ParticleWorkspace::new(),
-        reanim: ReanimWorkspace::new(),
-        smf: SmfWorkspace::new(),
-        compiled: compiled_workspace::Workspace::new(),
+        wem: wem::Workspace::new(),
+        bnk: bnk::Workspace::new(open_in_tool),
+        newton: newton::Workspace::new(),
+        particle: particle::Workspace::new(),
+        reanim: reanim::Workspace::new(),
+        smf: smf::Workspace::new(),
+        compiled: compiled_text::Workspace::new(),
         pam: PamWorkspace::new(height),
     };
     search::bind_shortcut(shell);
@@ -288,15 +207,16 @@ pub(crate) fn shell() -> impl IntoElement {
             width.get() - if docked.get() { 292.0 } else { 24.0 }
         }
     });
-    let rton_active = computed(move || shell.route.get() == AppRoute::Rton);
+    let rton_active = computed(move || shell.route.get() == AppRoute::Tool(ToolKind::Rton));
     let rton_shortcuts = computed(move || {
         rton_active.get() && !shell.overlay_open() && !(open.get() && compact.get())
     });
-    let compiled_active = computed(move || shell.route.get() == AppRoute::CompiledText);
-    let smf_active = computed(move || shell.route.get() == AppRoute::Smf);
-    let wem_active = computed(move || shell.route.get() == AppRoute::Wem);
-    let particle_active = computed(move || shell.route.get() == AppRoute::Particle);
-    let reanim_active = computed(move || shell.route.get() == AppRoute::Reanim);
+    let compiled_active =
+        computed(move || shell.route.get() == AppRoute::Tool(ToolKind::CompiledText));
+    let smf_active = computed(move || shell.route.get() == AppRoute::Tool(ToolKind::Smf));
+    let wem_active = computed(move || shell.route.get() == AppRoute::Tool(ToolKind::Wem));
+    let particle_active = computed(move || shell.route.get() == AppRoute::Tool(ToolKind::Particle));
+    let reanim_active = computed(move || shell.route.get() == AppRoute::Tool(ToolKind::Reanim));
     let root = appearance_motion::colors(
         view()
             .test_id("lawnforge-shell")
@@ -364,92 +284,98 @@ pub(crate) fn shell() -> impl IntoElement {
                             height,
                             shell.locale,
                         ))
-                        .child(compiled_page::page(
+                        .child(compiled_text::page(
                             shell.compiled,
                             compiled_active,
                             width,
                             height,
                         ))
-                        .child(smf_page::page(shell.smf, smf_active, width, height))
-                        .child(wem_page::page(
+                        .child(smf::page(shell.smf, smf_active, width, height))
+                        .child(wem::page(
                             shell.wem,
                             wem_active,
                             width,
                             height,
                             content_width,
                         ))
-                        .child(particle_page::page(
+                        .child(particle::page(
                             shell.particle,
                             particle_active,
                             content_width,
                         ))
-                        .child(reanim_page::page(
-                            shell.reanim,
-                            reanim_active,
-                            content_width,
-                        ))
+                        .child(reanim::page(shell.reanim, reanim_active, content_width))
                         .child(dynamic(move || {
                             let palette = Palette::current();
                             let i18n = I18n::new(shell.locale.get());
-                            // A docked desktop and a tablet can have the same
-                            // content width but different viewport breakpoints.
-                            let viewport_width = width.get();
-                            let content_width = content_width.get();
-                            match shell.route.get() {
-                                AppRoute::Home => {
-                                    dashboard(shell, palette, &i18n, content_width, viewport_width)
+                            let route = shell.route.get();
+                            // Editors own their inputs. Subscribe to size only in their
+                            // layout bindings, never in the route-level dynamic.
+                            match route {
+                                AppRoute::Tool(ToolKind::Rsb) => {
+                                    rsb_page(shell.rsb, palette, content_width, narrow, height)
                                         .into_element()
                                 }
-                                AppRoute::Libraries => {
-                                    libraries(shell, palette, i18n, content_width, viewport_width)
-                                        .into_element()
-                                }
+                                AppRoute::Home => dashboard(
+                                    shell,
+                                    palette,
+                                    &i18n,
+                                    content_width.get(),
+                                    width.get(),
+                                )
+                                .into_element(),
+                                AppRoute::Libraries => libraries(
+                                    shell,
+                                    palette,
+                                    i18n,
+                                    content_width.get(),
+                                    width.get(),
+                                )
+                                .into_element(),
                                 AppRoute::About => {
-                                    crate::about::page(shell, palette, i18n, content_width)
+                                    crate::about::page(shell, palette, i18n, content_width.get())
                                         .into_element()
                                 }
-                                AppRoute::CryptData => {
-                                    crypt_page(shell.crypt, palette, content_width).into_element()
-                                }
-                                AppRoute::Rsb => {
-                                    rsb_page(shell.rsb, palette, content_width, height)
+                                AppRoute::Tool(ToolKind::CryptData) => {
+                                    crypt_data::page(shell.crypt, palette, content_width)
                                         .into_element()
                                 }
-                                AppRoute::RsbPatch => rsb_patch_page::page(
+                                AppRoute::Tool(ToolKind::RsbPatch) => rsb_patch::page(
                                     shell.rsb_patch,
                                     palette,
                                     content_width,
-                                    viewport_width,
+                                    width,
                                     height,
                                 )
                                 .into_element(),
-                                AppRoute::Pak => {
-                                    archive_page(shell.pak, palette, content_width).into_element()
-                                }
-                                AppRoute::Dzip => {
-                                    archive_page(shell.dzip, palette, content_width).into_element()
-                                }
-                                AppRoute::Bnk => bnk_page::page(
-                                    shell.bnk,
-                                    palette,
-                                    content_width,
-                                    viewport_width,
-                                    height,
-                                )
-                                .into_element(),
-                                AppRoute::Newton => {
-                                    newton_page::page(shell.newton, palette, content_width)
+                                AppRoute::Tool(ToolKind::Pak) => {
+                                    archive_page(shell.pak, palette, content_width, width)
                                         .into_element()
                                 }
-                                AppRoute::Pam => pam_page(
-                                    shell.pam,
-                                    palette,
-                                    content_width,
-                                    height,
-                                    shell.locale.get(),
-                                )
-                                .into_element(),
-                                _ => view().hidden().into_element(),
+                                AppRoute::Tool(ToolKind::Dzip) => {
+                                    archive_page(shell.dzip, palette, content_width, width)
+                                        .into_element()
+                                }
+                                AppRoute::Tool(ToolKind::Bnk) => {
+                                    bnk::page(shell.bnk, palette, content_width, width, height)
+                                        .into_element()
+                                }
+                                AppRoute::Tool(ToolKind::Newton) => {
+                                    newton::page(shell.newton, palette, content_width)
+                                        .into_element()
+                                }
+                                AppRoute::Tool(ToolKind::Pam) => {
+                                    pam_page(shell.pam, palette, content_width, height, i18n)
+                                        .into_element()
+                                }
+                                // These editors stay mounted above to preserve focus and undo history.
+                                AppRoute::Tool(
+                                    ToolKind::Rton
+                                    | ToolKind::CompiledText
+                                    | ToolKind::Smf
+                                    | ToolKind::Wem
+                                    | ToolKind::Particle
+                                    | ToolKind::Reanim,
+                                ) => view().hidden().into_element(),
                             }
                         })),
                 ),
@@ -467,7 +393,7 @@ pub(crate) fn shell() -> impl IntoElement {
         // The RSB table remounts when its columns change. Keep the viewer and
         // its modal focus scope mounted across that responsive layout change.
         .child(dynamic(move || {
-            if shell.route.get() != AppRoute::Rsb {
+            if shell.route.get() != AppRoute::Tool(ToolKind::Rsb) {
                 return None;
             }
             let tab = shell.rsb.active.get()?;
@@ -540,8 +466,6 @@ fn route_label(route: AppRoute, i18n: &I18n) -> String {
         AppRoute::Home => i18n.t("nav-home"),
         AppRoute::Libraries => i18n.t("nav-libraries"),
         AppRoute::About => i18n.t("nav-about"),
-        _ => route
-            .tool()
-            .map_or_else(String::new, |tool| tool.label.to_owned()),
+        AppRoute::Tool(kind) => ToolDescriptor::for_kind(kind).label.to_owned(),
     }
 }

@@ -136,9 +136,9 @@ async function inspectorGeometry(ui) {
   for (const name of names) {
     const field = ui.text(name);
     await field.waitFor();
-    assert.deepEqual(await inputShell(field), { height: 40, radius: '12px' }, `${name} uses legacy text-field geometry`);
+    assert.deepEqual(await inputShell(field), { height: 40, radius: '12px' }, `${name} uses the shared property field`);
   }
-  // Measured from the same expanded v6 sections in the Dioxus inspector.
+  assert.equal((await ui.id('pam-frame-stop').boundingBox()).height, 36, 'the frame checkbox has a full label hit area');
   // Check cumulative offsets: a small label or grid gap error repeats in every row.
   // Opening PAM closes the docked navigation, animating the whole content
   // frame. Do not compare a moving panel with a child from a later frame.
@@ -164,7 +164,7 @@ async function inspectorGeometry(ui) {
     assert.deepEqual([close.width, close.height], [36, 36]);
   } else assert.equal(surface[1], 'none');
   for (const [name, y] of [['Document', 100], ['Sprite', 218], ['Instance', 383], ['Frame', 855],
-    ['Frame events / advanced editing', 999]]) {
+    ['Frame events / advanced editing', 1019]]) {
     const box = await ui.properties.getByRole('button', { name, exact: true }).boundingBox();
     assert.ok(Math.abs(box.y - panel.y - y) <= 1, name + ' header offset: expected ' + y + ', got ' + (box.y - panel.y));
     assert.equal(box.x - panel.x, inset, name + ' section inset');
@@ -179,7 +179,7 @@ async function inspectorGeometry(ui) {
     const [a, b] = await Promise.all([first, second].map(name => ui.id(name).boundingBox()));
     assert.equal(b.x - a.x - a.width, 10, first + ' column gap');
   }
-  assert.deepEqual(await inputShell(ui.text('pam-frame-range-begin')), { height: 40, radius: '12px' }, 'range uses the same field shell as the reference');
+  assert.deepEqual(await inputShell(ui.text('pam-frame-range-begin')), { height: 40, radius: '12px' }, 'range uses the shared property field');
 }
 
 const stageCanvas = ui => ui.id('pam-stage').locator('canvas[data-renderer="pam-wgpu"]');
@@ -269,10 +269,14 @@ async function stageSettings(page, ui, engine) {
   const en = 'properties.pam.json: 0/2 images, 1 sprites';
   await ui.status.getByText(en, { exact: true }).waitFor();
 
-  await choose('中文');
+  await choose('简体中文');
   await ui.status.getByText('properties.pam.json：已加载 0/2 个图像，1 个 Sprite', { exact: true }).waitFor();
-  await sameStageCanvas(ui, initial, 'switching to Chinese');
-  if (screenshots) await page.screenshot({ path: join(screenshots, `pam-properties-${engine}-locale-zh.png`) });
+  await sameStageCanvas(ui, initial, 'switching to Simplified Chinese');
+  if (screenshots) await page.screenshot({ path: join(screenshots, `pam-properties-${engine}-locale-zh-CN.png`) });
+  await choose('繁體中文');
+  await ui.status.getByText('properties.pam.json：已載入 0/2 個影像，1 個 Sprite', { exact: true }).waitFor();
+  await sameStageCanvas(ui, initial, 'switching to Traditional Chinese');
+  if (screenshots) await page.screenshot({ path: join(screenshots, `pam-properties-${engine}-locale-zh-TW.png`) });
   await choose('English');
   await ui.status.getByText(en, { exact: true }).waitFor();
   await sameStageCanvas(ui, initial, 'restoring English');

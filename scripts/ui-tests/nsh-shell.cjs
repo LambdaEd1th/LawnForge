@@ -428,9 +428,9 @@ async function check(engine) {
       assert.equal(await id('lawnforge-settings-general').getAttribute('aria-selected'), 'true');
     }
     const languages = id('lawnforge-settings-language').getByRole('combobox');
-    const chinese = page.getByRole('option', { name: '中文', exact: true });
+    const simplifiedChinese = page.getByRole('option', { name: '简体中文', exact: true });
     await languages.click();
-    await chinese.waitFor();
+    await simplifiedChinese.waitFor();
     const languagePopup = page.getByRole('listbox');
     const languageLayout = await page.waitForFunction(() => {
       const trigger = document.querySelector('[data-testid="lawnforge-settings-language"] [role="combobox"]')?.getBoundingClientRect();
@@ -441,13 +441,13 @@ async function check(engine) {
     const languageNames = (await languagePopup.getByRole('option').allTextContents())
       .map(item => item.replace('✓', '').trim());
     assert.deepEqual(languageNames,
-      ['English', 'Español', 'Français', 'Русский', '中文']);
+      ['English', 'Español', 'Français', 'Русский', '简体中文', '繁體中文']);
     await capture('settings-language-menu');
     await page.keyboard.press('Escape');
-    await chinese.waitFor({ state: 'hidden' });
+    await simplifiedChinese.waitFor({ state: 'hidden' });
     assert.equal(await settings.isVisible(), true, 'Escape first closes the open language list');
     await languages.click();
-    await chinese.click();
+    await simplifiedChinese.click();
     await settings.getByText('设置', { exact: true }).waitFor();
     await id('lawnforge-appearance-light').click();
     await page.keyboard.press('Escape');

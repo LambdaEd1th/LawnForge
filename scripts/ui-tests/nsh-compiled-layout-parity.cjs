@@ -376,13 +376,13 @@ async function run(browser, rawUrl, legacy, spec) {
     await strip.getByRole('tab', { name: filename, selected: true, exact: true }).waitFor();
     if (legacy) await header.getByText('COMPILED TEXT', { exact: true }).waitFor();
     else await ui.heading.waitFor();
-    assert.ok(await ui.blank.and(strip.getByRole('button', { name: '新建文本', exact: true })).isVisible(), `${name}: New has an accessible label`);
+    assert.ok(await ui.blank.and(strip.getByRole('button', { name: legacy ? '新建文本' : 'New text', exact: true })).isVisible(), `${name}: New has an accessible label`);
     if (legacy) {
       assert.equal(await ui.open.getAttribute('aria-label'), '打开文件', `${name}: Open labels the file picker`);
       assert.equal(await ui.open.locator('input[type="file"]').count(), 1, `${name}: Open contains a file picker`);
       assert.equal(await editor.inputValue(), contents);
     } else {
-      assert.ok(await ui.open.and(strip.getByRole('button', { name: '打开文件', exact: true })).isVisible(), `${name}: Open has an accessible label`);
+      assert.ok(await ui.open.and(strip.getByRole('button', { name: 'Open files', exact: true })).isVisible(), `${name}: Open has an accessible label`);
       await editor.getByText('Example compiled text', { exact: true }).waitFor();
     }
     for (const control of [ui.blank, ui.open]) assert.equal(clean(await control.textContent()), '', `${name}: tab actions are icon-only`);

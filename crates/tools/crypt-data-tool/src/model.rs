@@ -12,10 +12,17 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
-    pub const fn label(self) -> &'static str {
+    pub const fn label_key(self) -> &'static str {
         match self {
-            Self::Raw => "原始文件",
-            Self::Wrapped => "CRYPT_RES",
+            Self::Raw => "converter.raw",
+            Self::Wrapped => "converter.wrapped",
+        }
+    }
+
+    pub const fn operation_key(self) -> &'static str {
+        match self {
+            Self::Raw => "converter.encrypt",
+            Self::Wrapped => "converter.decrypt",
         }
     }
 
@@ -159,9 +166,9 @@ fn declared_raw_size(bytes: &[u8]) -> Option<usize> {
     usize::try_from(value).ok()
 }
 
-pub fn output_kind(tab: &CryptTab) -> &'static str {
+pub fn output_kind_key(tab: &CryptTab) -> &'static str {
     match tab.document.source_kind {
-        SourceKind::Wrapped => "原始文件",
+        SourceKind::Wrapped => "converter.raw",
         SourceKind::Raw
             if tab.document.source.len() >= tab.limit
                 || tab
@@ -169,16 +176,9 @@ pub fn output_kind(tab: &CryptTab) -> &'static str {
                     .as_deref()
                     .is_some_and(|bytes| bytes.starts_with(&MAGIC)) =>
         {
-            "CRYPT_RES"
+            "converter.wrapped"
         }
-        SourceKind::Raw => "透传文件",
-    }
-}
-
-pub const fn operation_label(kind: SourceKind) -> &'static str {
-    match kind {
-        SourceKind::Raw => "加密",
-        SourceKind::Wrapped => "解密",
+        SourceKind::Raw => "converter.passthrough",
     }
 }
 
@@ -278,7 +278,7 @@ mod tests {
     fn output_kind_forecasts_wrapping_before_processing() {
         let large = CryptTab::new(1, "large.bin".to_string(), vec![0; DEFAULT_LIMIT]);
         let small = CryptTab::new(2, "small.bin".to_string(), vec![0; DEFAULT_LIMIT - 1]);
-        assert_eq!(output_kind(&large), "CRYPT_RES");
-        assert_eq!(output_kind(&small), "透传文件");
+        assert_eq!(output_kind_key(&large), "converter.wrapped");
+        assert_eq!(output_kind_key(&small), "converter.passthrough");
     }
 }

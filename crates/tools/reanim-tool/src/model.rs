@@ -15,24 +15,30 @@ pub fn blank_animation() -> Reanim {
     }
 }
 
-pub fn decode_document(name: &str, bytes: &[u8]) -> Result<(Reanim, ReanimVersion), String> {
+#[derive(Debug)]
+pub enum DocumentError {
+    Decode(&'static str, String),
+    InvalidTomlEncoding(std::str::Utf8Error),
+    EncodeJson(String),
+}
+
+pub fn decode_document(name: &str, bytes: &[u8]) -> Result<(Reanim, ReanimVersion), DocumentError> {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".json") {
         return serde_json::from_slice(bytes)
             .map(|reanim| (reanim, ReanimVersion::PC))
-            .map_err(|error| format!("JSON 无法解析：{error}"));
+            .map_err(|error| DocumentError::Decode("JSON", error.to_string()));
     }
     if lower.ends_with(".yaml") || lower.ends_with(".yml") {
         return yaml_serde::from_slice(bytes)
             .map(|reanim| (reanim, ReanimVersion::PC))
-            .map_err(|error| format!("YAML 无法解析：{error}"));
+            .map_err(|error| DocumentError::Decode("YAML", error.to_string()));
     }
     if lower.ends_with(".toml") {
-        let text =
-            std::str::from_utf8(bytes).map_err(|error| format!("TOML 不是 UTF-8：{error}"))?;
+        let text = std::str::from_utf8(bytes).map_err(DocumentError::InvalidTomlEncoding)?;
         return toml::from_str(text)
             .map(|reanim| (reanim, ReanimVersion::PC))
-            .map_err(|error| format!("TOML 无法解析：{error}"));
+            .map_err(|error| DocumentError::Decode("TOML", error.to_string()));
     }
     if let Ok(text) = std::str::from_utf8(bytes)
         && text
@@ -42,13 +48,27 @@ pub fn decode_document(name: &str, bytes: &[u8]) -> Result<(Reanim, ReanimVersio
     {
         return serde_json::from_str(text)
             .map(|reanim| (reanim, ReanimVersion::PC))
-            .map_err(|error| format!("JSON 无法解析：{error}"));
+            .map_err(|error| DocumentError::Decode("JSON", error.to_string()));
     }
-    decode_with_version(bytes).map_err(|error| error.to_string())
+    decode_with_version(bytes).map_err(|error| DocumentError::Decode("REANIM", error.to_string()))
 }
 
-pub fn format_json(reanim: &Reanim) -> Result<String, String> {
-    serde_json::to_string_pretty(reanim).map_err(|error| format!("无法生成 JSON：{error}"))
+pub fn format_json(reanim: &Reanim) -> Result<String, DocumentError> {
+    serde_json::to_string_pretty(reanim)
+        .map_err(|error| DocumentError::EncodeJson(error.to_string()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub enum XflError {
+    InvalidDirectory,
+    InvalidImage(String),
+    Create(std::io::Error),
+    Export {
+        path: std::path::PathBuf,
+        detail: String,
+    },
+    NamesExhausted,
 }
 
 /// Reserve a new XFL directory, even if somebody already has one with this
@@ -59,7 +79,7 @@ pub fn export_xfl_folder(
     parent: &std::path::Path,
     name: &str,
     animation: &Reanim,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<std::path::PathBuf, XflError> {
     use std::{fs, io::ErrorKind};
     fn component(name: &str) -> bool {
         if name.is_empty()
@@ -84,7 +104,7 @@ pub fn export_xfl_folder(
                 })
     }
     if !component(name) {
-        return Err("XFL 输出目录名称无效。".into());
+        return Err(XflError::InvalidDirectory);
     }
     for id in animation
         .tracks
@@ -94,7 +114,7 @@ pub fn export_xfl_folder(
     {
         let symbol = id.strip_prefix("IMAGE_REANIM_").unwrap_or(id);
         if !component(symbol) {
-            return Err(format!("XFL 图像标识不能用作文件名：{id}"));
+            return Err(XflError::InvalidImage(id.into()));
         }
     }
     for index in 1..10_000 {
@@ -107,13 +127,16 @@ pub fn export_xfl_folder(
             Ok(()) => {
                 return reanim_codec::encode_xfl(animation, &folder)
                     .map(|()| folder.clone())
-                    .map_err(|error| format!("无法导出 XFL（{}）：{error}", folder.display()));
+                    .map_err(|error| XflError::Export {
+                        path: folder,
+                        detail: error.to_string(),
+                    });
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(format!("无法创建 XFL 目录：{error}")),
+            Err(error) => return Err(XflError::Create(error)),
         }
     }
-    Err("找不到可用的 XFL 输出目录名称。".into())
+    Err(XflError::NamesExhausted)
 }
 
 pub fn document_stem(name: &str) -> String {
@@ -164,7 +187,7 @@ pub fn frame_title(transform: &ReanimTransform) -> String {
         .unwrap_or_else(|| "Transform".to_string())
 }
 
-pub fn frame_detail(transform: &ReanimTransform) -> String {
+pub fn frame_detail(transform: &ReanimTransform, hidden: &str) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(x) = transform.x {
         parts.push(format!("x {}", format_float(x)));
@@ -176,13 +199,9 @@ pub fn frame_detail(transform: &ReanimTransform) -> String {
         parts.push(format!("α {}", format_float(a)));
     }
     if transform.f == Some(-1.0) {
-        parts.push("hidden".to_string());
+        parts.push(hidden.to_string());
     }
-    if parts.is_empty() {
-        "继承上一帧".to_string()
-    } else {
-        parts.join(" · ")
-    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 pub const fn version_code(version: ReanimVersion) -> &'static str {
@@ -275,6 +294,9 @@ mod tests {
             a: Some(0.5),
             ..Default::default()
         };
-        assert_eq!(frame_detail(&transform), "x 1 · α 0.5");
+        assert_eq!(
+            frame_detail(&transform, "hidden").as_deref(),
+            Some("x 1 · α 0.5")
+        );
     }
 }

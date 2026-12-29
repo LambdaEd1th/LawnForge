@@ -1,6 +1,6 @@
 //! Each library has its own release history and repository. Derive the
 //! catalog and links from the same registry used by the workspace.
-use nsh_base::input;
+use crate::ui::form;
 use nsh_core::{LiveRegion, prelude::*};
 
 use crate::{
@@ -191,7 +191,7 @@ fn catalog(shell: Shell, p: Palette, lang: I18n, narrow: bool) -> View {
                 .gap(px(10.0))
                 .child(icon(icons::SEARCH, p.muted, 19.0))
                 .child(
-                    input()
+                    form::text_input(p)
                         .element_ref(&field)
                         .auto_capitalize(AutoCapitalize::None)
                         .auto_correct(false)
@@ -202,7 +202,7 @@ fn catalog(shell: Shell, p: Palette, lang: I18n, narrow: bool) -> View {
                         .on_change(move |value: &str| query.set(value.to_owned()))
                         .on_submit(move |_: &str| {
                             if let [(_, Some(tool))] = results.get_untracked().as_slice() {
-                                shell.open(tool.route);
+                                shell.open(tool.route());
                             }
                         })
                         .flex_1()
@@ -295,6 +295,7 @@ fn library_card(
                         .child(label(library.name, 17.0, 650, p.ink).truncate())
                         .child(
                             label(format!("v{}", library.version), 12.0, 500, p.muted)
+                                .test_id("lawnforge-library-version")
                                 .font_family("monospace"),
                         ),
                 )
@@ -311,7 +312,7 @@ fn library_card(
         )
         .child(tool.map(|tool| {
             let title = tool.open_label(lang);
-            button(title.clone(), move || shell.open(tool.route))
+            button(title.clone(), move || shell.open(tool.route()))
                 .test_id(&format!("lawnforge-library-launch-{}", tool.slug))
                 .focusable(true)
                 .min_h(px(40.0))

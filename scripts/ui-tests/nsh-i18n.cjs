@@ -1,8 +1,46 @@
 // Run against an NSH Web bundle served at UI_TEST_URL.
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
+const { dropFiles } = require('./parity-loaded-fixtures.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
+
+async function documentErrors(browser) {
+  for (const [locale, parse, xml] of [
+    ['en-US', 'Could not parse', 'Unrecognized XML'],
+    ['fr-FR', 'Analyse de', 'XML non reconnu'],
+    ['es-ES', 'No se pudo analizar', 'XML no reconocido'],
+    ['ru-RU', 'Ошибка чтения', 'Формат XML не распознан'],
+    ['zh-CN', '无法解析', '无法识别此 XML'],
+    ['zh-TW', '無法解析', '無法辨識此 XML'],
+  ]) {
+    const page = await browser.newPage({ locale, viewport: { width: 1440, height: 960 }, reducedMotion: 'reduce' });
+    const id = name => page.getByTestId(name);
+    try {
+      await page.goto(url);
+      await id('lawnforge-welcome').waitFor();
+      for (const slug of ['newton', 'particle', 'reanim']) {
+        const nav = id('lawnforge-nav-toggle');
+        if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
+        await id('lawnforge-nav-' + slug).click();
+        await id('lawnforge-sidebar').waitFor({ state: 'hidden' });
+        const workspace = id(slug + '-workspace');
+        await workspace.getByTestId('workspace-launch').filter({ visible: true }).waitFor();
+        const particle = slug === 'particle';
+        const name = particle ? 'sample.particle.xml' : 'sample.json';
+        const buffer = Buffer.from(particle ? '<Sample />' : '{"groups":');
+        await dropFiles(page, workspace, [{ name, buffer, mimeType: 'application/octet-stream' }]);
+        const notice = id(slug + '-status').filter({ hasText: name, visible: true });
+        await notice.filter({ hasText: particle ? xml : parse }).waitFor();
+        const message = await notice.innerText();
+        assert.match(message, particle ? /Emitter.*Trail/ : /JSON.*line 1 column 10/s, locale);
+        if (!locale.startsWith('zh-')) assert.doesNotMatch(message, /\p{Script=Han}/u, locale);
+      }
+    } finally {
+      await page.close();
+    }
+  }
+}
 
 async function check(engine) {
   const browser = await engine.launch({
@@ -58,12 +96,17 @@ async function check(engine) {
     await checkFooter('Bibliothèques', 'À propos');
     assert.equal(await page.title(), 'LawnForge');
     await page.getByRole('button', { name: 'LawnForge', exact: true }).waitFor();
-    // Preserve the original Web app's localStorage values on upgrade.
+    // Only canonical codes saved by LawnForge override the device language.
     await page.evaluate(() => {
       localStorage.setItem('ed1ths-pvz-toolkit-locale', 'es-ES');
       localStorage.setItem('ed1ths-pvz-toolkit-appearance', 'light');
     });
     await page.reload();
+    await checkFooter('Bibliothèques', 'À propos');
+    await page.evaluate(() => localStorage.setItem('lawnforge-locale', 'zh'));
+    await page.reload();
+    await checkFooter('Bibliothèques', 'À propos');
+    await choose('Español', 'Ajustes');
     await checkFooter('Bibliotecas', 'Acerca de');
     const hero = id('lawnforge-brand-bar');
     await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-testid="lawnforge-brand-bar"]')).backgroundColor.startsWith('rgba(255, 255, 255'));
@@ -97,7 +140,15 @@ async function check(engine) {
     await id('lawnforge-settings-close').click();
     await settings.waitFor({ state: 'hidden' });
 
-    await choose('中文', '设置');
+    await choose('繁體中文', '設定');
+    await checkFooter('格式庫', '關於');
+    assert.equal(await page.locator('html').getAttribute('lang'), 'zh-TW');
+    assert.equal(await page.evaluate(() => localStorage.getItem('lawnforge-locale')), 'zh-TW');
+    await page.reload();
+    await checkFooter('格式庫', '關於');
+    assert.equal(await page.locator('html').getAttribute('lang'), 'zh-TW');
+    await choose('简体中文', '设置');
+    assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
     await checkFooter('格式库', '关于');
     const help = id('lawnforge-shortcuts-open');
     assert.equal(await help.getAttribute('aria-label'), '快捷键帮助');
@@ -113,6 +164,7 @@ async function check(engine) {
     await editor.evaluate(el => { el.localeTestInstance = true; });
 
     for (const [language, title, editorLabel] of [
+      ['繁體中文', '設定', 'RTON 程式碼編輯器'],
       ['Русский', 'Настройки', 'Редактор кода RTON'],
       ['English', 'Settings', 'RTON code editor'],
       ['Français', 'Paramètres', 'Éditeur de code RTON'],
@@ -154,7 +206,8 @@ async function check(engine) {
       return getComputedStyle(node).backgroundColor !== light;
     }, lightBackground);
     assert.deepEqual(errors, []);
-    console.log(engine.name(), 'NSH locale catalog + legacy preferences + stable RTON editor: OK');
+    await documentErrors(browser);
+    console.log(engine.name(), 'NSH locale catalog, document errors, language preferences and stable RTON editor OK');
   } finally {
     await browser.close();
   }

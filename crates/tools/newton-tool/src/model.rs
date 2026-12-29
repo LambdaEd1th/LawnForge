@@ -32,12 +32,12 @@ impl ManifestFormat {
         }
     }
 
-    pub const fn description(self) -> &'static str {
+    pub const fn description_key(self) -> &'static str {
         match self {
-            Self::Newton => "官方二进制清单",
-            Self::Json => "格式化 JSON 文本",
-            Self::Yaml => "易读 YAML 文本",
-            Self::Toml => "TOML 配置文本",
+            Self::Newton => "newton-format-binary",
+            Self::Json => "newton-format-json",
+            Self::Yaml => "newton-format-yaml",
+            Self::Toml => "newton-format-toml",
         }
     }
 
@@ -97,42 +97,49 @@ pub enum ManifestSelection {
     Record(usize),
 }
 
-pub fn decode_manifest(format: ManifestFormat, bytes: &[u8]) -> Result<ResourceManifest, String> {
+#[derive(Debug)]
+pub enum ManifestError {
+    Decode(ManifestFormat, String),
+    InvalidTomlEncoding(std::str::Utf8Error),
+    Encode(ManifestFormat, String),
+}
+
+pub fn decode_manifest(
+    format: ManifestFormat,
+    bytes: &[u8],
+) -> Result<ResourceManifest, ManifestError> {
     match format {
         ManifestFormat::Newton => from_bytes(bytes).map_err(|error| error.to_string()),
-        ManifestFormat::Json => {
-            serde_json::from_slice(bytes).map_err(|error| format!("JSON 解析失败：{error}"))
-        }
-        ManifestFormat::Yaml => {
-            yaml_serde::from_slice(bytes).map_err(|error| format!("YAML 解析失败：{error}"))
-        }
+        ManifestFormat::Json => serde_json::from_slice(bytes).map_err(|error| error.to_string()),
+        ManifestFormat::Yaml => yaml_serde::from_slice(bytes).map_err(|error| error.to_string()),
         ManifestFormat::Toml => {
-            let text =
-                std::str::from_utf8(bytes).map_err(|error| format!("TOML 不是 UTF-8：{error}"))?;
-            toml::from_str(text).map_err(|error| format!("TOML 解析失败：{error}"))
+            let text = std::str::from_utf8(bytes).map_err(ManifestError::InvalidTomlEncoding)?;
+            toml::from_str(text).map_err(|error| error.to_string())
         }
     }
+    .map_err(|detail| ManifestError::Decode(format, detail))
 }
 
 pub fn encode_manifest(
     format: ManifestFormat,
     manifest: &ResourceManifest,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, ManifestError> {
     match format {
         ManifestFormat::Newton => to_bytes(manifest).map_err(|error| error.to_string()),
-        ManifestFormat::Json => {
-            let mut bytes = serde_json::to_vec_pretty(manifest)
-                .map_err(|error| format!("JSON 序列化失败：{error}"))?;
-            bytes.push(b'\n');
-            Ok(bytes)
-        }
+        ManifestFormat::Json => serde_json::to_vec_pretty(manifest)
+            .map(|mut bytes| {
+                bytes.push(b'\n');
+                bytes
+            })
+            .map_err(|error| error.to_string()),
         ManifestFormat::Yaml => yaml_serde::to_string(manifest)
             .map(String::into_bytes)
-            .map_err(|error| format!("YAML 序列化失败：{error}")),
+            .map_err(|error| error.to_string()),
         ManifestFormat::Toml => toml::to_string_pretty(manifest)
             .map(String::into_bytes)
-            .map_err(|error| format!("TOML 序列化失败：{error}")),
+            .map_err(|error| error.to_string()),
     }
+    .map_err(|detail| ManifestError::Encode(format, detail))
 }
 
 pub fn manifest_export_name(source_name: &str, format: ManifestFormat) -> String {
@@ -342,11 +349,25 @@ mod tests {
         let expected = sample_manifest();
         for format in ManifestFormat::TEXT {
             let encoded = encode_manifest(format, &expected)
-                .unwrap_or_else(|error| panic!("{} encode failed: {error}", format.label()));
+                .unwrap_or_else(|error| panic!("{} encode failed: {error:?}", format.label()));
             let decoded = decode_manifest(format, &encoded)
-                .unwrap_or_else(|error| panic!("{} decode failed: {error}", format.label()));
+                .unwrap_or_else(|error| panic!("{} decode failed: {error:?}", format.label()));
             assert_eq!(decoded, expected, "{} round trip", format.label());
         }
+    }
+
+    #[test]
+    fn parse_errors_preserve_the_input_format_and_location() {
+        let Err(ManifestError::Decode(ManifestFormat::Json, detail)) =
+            decode_manifest(ManifestFormat::Json, br#"{"groups":"#)
+        else {
+            panic!("expected an incomplete JSON value");
+        };
+        assert!(detail.contains("line 1 column 10"));
+        assert!(matches!(
+            decode_manifest(ManifestFormat::Toml, &[0xff]),
+            Err(ManifestError::InvalidTomlEncoding(_))
+        ));
     }
 
     #[test]

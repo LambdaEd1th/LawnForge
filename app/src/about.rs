@@ -284,7 +284,7 @@ fn workspaces(shell: Shell, p: Palette, lang: I18n, columns: u16) -> View {
 }
 
 fn workspace(shell: Shell, p: Palette, lang: I18n, tool: ToolDescriptor) -> View {
-    button(tool.open_label(lang), move || shell.open(tool.route))
+    button(tool.open_label(lang), move || shell.open(tool.route()))
         .test_id("lawnforge-about-format")
         .focusable(true)
         .flex_col()

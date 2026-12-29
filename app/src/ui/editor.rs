@@ -167,7 +167,7 @@ pub(crate) fn editor_styles(palette: Palette) -> EditorStyles {
     styles.active_line =
         Some(Style::from(StyleRefinement::default().bg(rgb(palette.surface))).into());
     styles.selection =
-        Some(Style::from(StyleRefinement::default().bg(rgba((palette.accent << 8) | 0x42))).into());
+        Some(Style::from(StyleRefinement::default().bg(rgb(palette.text_selection()))).into());
     styles.caret =
         Some(Style::from(StyleRefinement::default().bg(rgb(palette.accent_text))).into());
     styles

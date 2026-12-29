@@ -67,10 +67,14 @@ impl Find {
     pub(super) fn bind(self, tab: RtonTab, active: Memo<bool>) {
         // A generation guards asynchronous results; it isn't UI state.
         let generation = stored(0_u64);
+        #[cfg(target_arch = "wasm32")]
+        let search = stored(processing::HexSearch::default());
         effect(move || {
             let query = (self.open.get() && active.get())
                 .then(|| self.query(tab))
                 .flatten();
+            #[cfg(target_arch = "wasm32")]
+            search.with(|worker| worker.retain(query.as_ref().map(|query| &query.document)));
             let serial = generation.get().wrapping_add(1);
             generation.replace(serial);
             if self.answer.with_untracked(Option::is_some) {
@@ -91,8 +95,13 @@ impl Find {
                 if !still_current() {
                     return;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 let result =
                     processing::find_bytes(query.document.clone(), pattern, query.folded).await;
+                #[cfg(target_arch = "wasm32")]
+                let result = search
+                    .with(|worker| worker.find(&query.document, &pattern, query.folded))
+                    .await;
                 if still_current() {
                     self.answer.set(Some(Arc::new(Answer { query, result })));
                 }
@@ -212,7 +221,7 @@ impl Find {
         };
         match &answer.result {
             Err(message) => (
-                i18n.t_args("inspector-scan-error", &[("message", message.clone())]),
+                i18n.t_args("hex-inspector-scan-error", &[("message", message.clone())]),
                 true,
             ),
             Ok(result) if result.capped => (

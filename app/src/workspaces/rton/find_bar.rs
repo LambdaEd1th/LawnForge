@@ -1,7 +1,7 @@
 //! One responsive Find and Replace panel for the text and byte editors.
 //! Each surface supplies its own NSH inputs, search results and commands.
 
-use nsh_base::{checkbox, input};
+use nsh_base::checkbox;
 use nsh_core::prelude::*;
 
 use crate::{
@@ -87,13 +87,12 @@ impl FindBar {
         invalid: impl Fn() -> bool + Copy + 'static,
     ) -> Input {
         let p = self.palette;
-        input()
+        ui::form::text_input(p)
             .label(move || SharedString::from(hint()))
             .placeholder(hint)
             .submit_behavior(SubmitBehavior::Submit)
             .value(move || value.get())
             .on_change(move |text: &str| value.set(text.to_owned()))
-            .text_color(rgb(p.ink))
             .text_size(px(13.0))
             .line_height(px(26.0))
             .h(px(40.0))
@@ -107,7 +106,6 @@ impl FindBar {
             .border_1()
             .border_color(rgba(0))
             .bg(rgb(p.control))
-            .placeholder_color(rgb(p.muted))
             .focus(move |s| {
                 s.border_color(move || rgb(if invalid() { p.error } else { p.accent_text }))
                     .bg(rgb(p.tool_surface()))

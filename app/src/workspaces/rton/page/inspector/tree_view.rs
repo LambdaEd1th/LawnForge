@@ -164,7 +164,7 @@ fn tree_row(target: Target, row: ValueRow) -> View {
                 style
                     .outline(px(1.0))
                     .outline_offset(px(-1.0))
-                    .outline_color(rgb(palette.accent).alpha(0.40))
+                    .outline_color(rgb(palette.focus()))
             })
             .child(disclosure_icon(palette.muted, expanded))
         } else {

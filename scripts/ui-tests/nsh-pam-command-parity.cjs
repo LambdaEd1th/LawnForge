@@ -128,7 +128,8 @@ async function exercise(browser, url, legacy, theme, width, fixture) {
       // Release outside: exercising the visual state must not trigger a download.
       await page.mouse.move(10, 50); await page.mouse.up();
       await page.keyboard.press('Tab'); await control.focus();
-      const focus = legacy ? [51,204,187,255] : dark ? [108,248,230,255] : [0,117,104,255];
+      // The inset focus ring needs to contrast with the button's own fill.
+      const focus = legacy ? [51,204,187,255] : ink;
       assert.deepEqual((await paint(control)).outline, ['2px','solid',legacy ? '2px' : '-2px', ...focus]);
     }
     assert.deepEqual(errors, []);

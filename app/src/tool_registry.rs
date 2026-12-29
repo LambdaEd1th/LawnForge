@@ -1,9 +1,8 @@
-use crate::navigation::AppRoute;
 use lawnforge_handoff::ToolKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ToolDescriptor {
-    pub route: AppRoute,
+    pub kind: ToolKind,
     pub slug: &'static str,
     pub label: &'static str,
     pub library: &'static str,
@@ -13,6 +12,13 @@ pub(crate) struct ToolDescriptor {
 }
 
 impl ToolDescriptor {
+    pub(crate) fn for_kind(kind: ToolKind) -> Self {
+        TOOLS
+            .into_iter()
+            .find(|tool| tool.kind == kind)
+            .expect("registered tool")
+    }
+
     pub(crate) fn open_label(self, lang: crate::i18n::I18n) -> String {
         let key = if self.experimental {
             "home-open-experimental-tool"
@@ -20,13 +26,6 @@ impl ToolDescriptor {
             "home-open-tool"
         };
         lang.with_tool(key, self.label)
-    }
-
-    pub(crate) fn kind(self) -> ToolKind {
-        ToolKind::ALL
-            .into_iter()
-            .find(|kind| AppRoute::from(*kind) == self.route)
-            .expect("every registered tool has a handoff route")
     }
 }
 
@@ -53,7 +52,7 @@ impl Family {
 
 pub(crate) const TOOLS: [ToolDescriptor; 14] = [
     ToolDescriptor {
-        route: AppRoute::Rsb,
+        kind: ToolKind::Rsb,
         slug: "rsb",
         label: "RSB Archive",
         library: "rsb-archive",
@@ -62,7 +61,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::RsbPatch,
+        kind: ToolKind::RsbPatch,
         slug: "rsb-patch",
         label: "RSB Patch",
         library: "rsb-patch",
@@ -71,7 +70,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::Pak,
+        kind: ToolKind::Pak,
         slug: "pak",
         label: "PAK Archive",
         library: "pak-archive",
@@ -80,7 +79,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::Dzip,
+        kind: ToolKind::Dzip,
         slug: "dzip",
         label: "DZip Archive",
         library: "dzip-archive",
@@ -89,7 +88,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::Smf,
+        kind: ToolKind::Smf,
         slug: "smf",
         label: "SMF Container",
         library: "smf-container",
@@ -98,7 +97,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::CompiledText,
+        kind: ToolKind::CompiledText,
         slug: "compiled-text",
         label: "Compiled Text",
         library: "compiled-text",
@@ -107,7 +106,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::CryptData,
+        kind: ToolKind::CryptData,
         slug: "crypt-data",
         label: "Crypt-Data",
         library: "crypt-data",
@@ -116,7 +115,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::Rton,
+        kind: ToolKind::Rton,
         slug: "rton",
         label: "RTON Editor",
         library: "serde-rton",
@@ -125,7 +124,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::Pam,
+        kind: ToolKind::Pam,
         slug: "pam",
         label: "PAM Editor",
         library: "pam-codec",
@@ -143,7 +142,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::Particle,
+        kind: ToolKind::Particle,
         slug: "particle",
         label: "Particle Editor",
         library: "particle-codec",
@@ -152,7 +151,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::Reanim,
+        kind: ToolKind::Reanim,
         slug: "reanim",
         label: "REANIM Editor",
         library: "reanim-codec",
@@ -169,7 +168,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::Wem,
+        kind: ToolKind::Wem,
         slug: "wem",
         label: "WEM Audio",
         library: "wem-audio",
@@ -180,7 +179,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: false,
     },
     ToolDescriptor {
-        route: AppRoute::Bnk,
+        kind: ToolKind::Bnk,
         slug: "bnk",
         label: "BNK Archive",
         library: "bnk-archive",
@@ -189,7 +188,7 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
         experimental: true,
     },
     ToolDescriptor {
-        route: AppRoute::Newton,
+        kind: ToolKind::Newton,
         slug: "newton",
         label: "NEWTON Manifest",
         library: "newton-manifest",
@@ -202,41 +201,22 @@ pub(crate) const TOOLS: [ToolDescriptor; 14] = [
 #[cfg(test)]
 mod tests {
     use super::TOOLS;
-    use crate::navigation::AppRoute;
     use lawnforge_handoff::ToolKind;
 
     #[test]
-    fn tools_place_newton_after_audio() {
-        assert_eq!(
-            TOOLS.map(|tool| tool.route),
-            [
-                AppRoute::Rsb,
-                AppRoute::RsbPatch,
-                AppRoute::Pak,
-                AppRoute::Dzip,
-                AppRoute::Smf,
-                AppRoute::CompiledText,
-                AppRoute::CryptData,
-                AppRoute::Rton,
-                AppRoute::Pam,
-                AppRoute::Particle,
-                AppRoute::Reanim,
-                AppRoute::Wem,
-                AppRoute::Bnk,
-                AppRoute::Newton,
-            ]
-        );
+    fn tools_follow_the_handoff_order() {
+        assert_eq!(TOOLS.map(|tool| tool.kind), ToolKind::ALL);
     }
 
     #[test]
     fn tool_ids_are_unique_and_cover_every_group() {
         assert_eq!(TOOLS.len(), ToolKind::ALL.len());
         for (index, tool) in TOOLS.iter().enumerate() {
-            assert_eq!(AppRoute::from(tool.kind()), tool.route);
+            assert_eq!(super::ToolDescriptor::for_kind(tool.kind), *tool);
             assert!(
                 TOOLS[..index]
                     .iter()
-                    .all(|other| other.slug != tool.slug && other.route != tool.route)
+                    .all(|other| other.slug != tool.slug && other.kind != tool.kind)
             );
         }
         for family in super::Family::ALL {

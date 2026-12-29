@@ -1,6 +1,8 @@
 //! Framework-independent SoundBank indexes and browser presentation data.
 
-use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
+use lawnforge_browser::compare_text;
+pub use lawnforge_browser::{BrowserSort, BrowserSortDirection, BrowserSortKey};
+use std::{collections::BTreeMap, sync::Arc};
 
 use bnk_archive::{BankChunk, ChunkId, HierarchyBody, HierarchyKind, HierarchyObject, SoundBank};
 
@@ -14,10 +16,10 @@ pub enum ParseMode {
 }
 
 impl ParseMode {
-    pub const fn label(self) -> &'static str {
+    pub const fn label_key(self) -> &'static str {
         match self {
-            Self::Strict => "严格模式",
-            Self::LosslessFallback => "保留模式",
+            Self::Strict => "bnk.strict",
+            Self::LosslessFallback => "bnk.lossless",
         }
     }
 }
@@ -32,12 +34,12 @@ pub enum BrowserSection {
 }
 
 impl BrowserSection {
-    pub const fn label(self) -> &'static str {
+    pub const fn label_key(self) -> &'static str {
         match self {
-            Self::Overview => "概览",
-            Self::Chunks => "数据块",
-            Self::Hierarchy => "HIRC 对象",
-            Self::Media => "内嵌媒体",
+            Self::Overview => "bnk.overview",
+            Self::Chunks => "common.chunks",
+            Self::Hierarchy => "bnk.objects",
+            Self::Media => "bnk.media",
         }
     }
 
@@ -66,17 +68,17 @@ pub enum BankSelection {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChunkSummary {
     pub index: usize,
     pub title: String,
     pub detail: String,
     pub search: String,
-    pub type_label: &'static str,
+    pub type_label: String,
     pub size: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HierarchySummary {
     pub chunk_index: usize,
     pub object_index: usize,
@@ -88,7 +90,7 @@ pub struct HierarchySummary {
     pub size: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MediaSummary {
     pub index_chunk: usize,
     pub entry_index: usize,
@@ -107,6 +109,12 @@ pub struct BankDocument {
     pub bank: Arc<SoundBank>,
     pub parse_mode: ParseMode,
     pub strict_error: Option<String>,
+    sizes: SerializedSizeIndex,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct BankIndex {
+    media_label: String,
     pub chunks: Vec<ChunkSummary>,
     pub hierarchy: Vec<HierarchySummary>,
     pub media: Vec<MediaSummary>,
@@ -130,19 +138,28 @@ impl BankDocument {
         parse_mode: ParseMode,
         strict_error: Option<String>,
     ) -> Self {
-        let serialized_sizes = SerializedSizeIndex::from_source(&source_bytes, &bank);
-        let chunks = summarize_chunks(&bank, &serialized_sizes);
-        let hierarchy = summarize_hierarchy(&bank, &serialized_sizes);
-        let media = summarize_media(&bank);
         Self {
+            sizes: SerializedSizeIndex::from_source(&source_bytes, &bank),
             name,
             source_bytes,
             bank: Arc::new(bank),
             parse_mode,
             strict_error,
-            chunks,
-            hierarchy,
-            media,
+        }
+    }
+
+    /// Index the same text the browser displays, without depending on a UI framework.
+    pub fn index(
+        &self,
+        describe_chunk: fn(&BankChunk) -> (String, String),
+        describe_object: fn(&HierarchyObject, bnk_archive::BankVersion) -> String,
+        media_label: String,
+    ) -> BankIndex {
+        BankIndex {
+            chunks: summarize_chunks(&self.bank, &self.sizes, describe_chunk),
+            hierarchy: summarize_hierarchy(&self.bank, &self.sizes, describe_object),
+            media: summarize_media(&self.bank),
+            media_label,
         }
     }
 
@@ -157,13 +174,14 @@ impl BankDocument {
     }
 
     pub fn with_saved_bytes(&self, bytes: Arc<[u8]>) -> Self {
-        Self::new(
-            self.name.clone(),
-            bytes,
-            (*self.bank).clone(),
-            self.parse_mode,
-            self.strict_error.clone(),
-        )
+        Self {
+            sizes: SerializedSizeIndex::from_source(&bytes, &self.bank),
+            name: self.name.clone(),
+            source_bytes: bytes,
+            bank: self.bank.clone(),
+            parse_mode: self.parse_mode,
+            strict_error: self.strict_error.clone(),
+        }
     }
 }
 
@@ -199,73 +217,6 @@ impl SerializedSizeIndex {
         Self {
             chunk_sizes,
             hierarchy_sizes,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BrowserSortKey {
-    #[default]
-    Name,
-    Type,
-    Size,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BrowserSortDirection {
-    #[default]
-    Ascending,
-    Descending,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BrowserSort {
-    pub key: BrowserSortKey,
-    pub direction: BrowserSortDirection,
-}
-
-impl BrowserSort {
-    pub fn toggled(self, key: BrowserSortKey) -> Self {
-        if self.key == key {
-            Self {
-                key,
-                direction: match self.direction {
-                    BrowserSortDirection::Ascending => BrowserSortDirection::Descending,
-                    BrowserSortDirection::Descending => BrowserSortDirection::Ascending,
-                },
-            }
-        } else {
-            Self {
-                key,
-                direction: BrowserSortDirection::Ascending,
-            }
-        }
-    }
-
-    pub fn aria_value(self, key: BrowserSortKey) -> &'static str {
-        if self.key != key {
-            return "none";
-        }
-        match self.direction {
-            BrowserSortDirection::Ascending => "ascending",
-            BrowserSortDirection::Descending => "descending",
-        }
-    }
-
-    pub fn indicator(self, key: BrowserSortKey) -> &'static str {
-        if self.key != key {
-            return "↕";
-        }
-        match self.direction {
-            BrowserSortDirection::Ascending => "↑",
-            BrowserSortDirection::Descending => "↓",
-        }
-    }
-
-    fn apply(self, ordering: Ordering) -> Ordering {
-        match self.direction {
-            BrowserSortDirection::Ascending => ordering,
-            BrowserSortDirection::Descending => ordering.reverse(),
         }
     }
 }
@@ -364,19 +315,23 @@ fn hierarchy_object_size_hint(object: &HierarchyObject) -> u64 {
     }
 }
 
-fn summarize_chunks(bank: &SoundBank, sizes: &SerializedSizeIndex) -> Vec<ChunkSummary> {
+fn summarize_chunks(
+    bank: &SoundBank,
+    sizes: &SerializedSizeIndex,
+    describe: fn(&BankChunk) -> (String, String),
+) -> Vec<ChunkSummary> {
     bank.chunks
         .iter()
         .enumerate()
         .map(|(index, chunk)| {
             let title = chunk_id_label(chunk.id());
-            let detail = chunk_detail(chunk);
+            let (type_label, detail) = describe(chunk);
             ChunkSummary {
                 index,
-                search: format!("{} {}", title.to_lowercase(), detail.to_lowercase()),
+                search: format!("{title} {type_label} {detail}").to_lowercase(),
                 title,
                 detail,
-                type_label: chunk_kind_label(chunk),
+                type_label,
                 size: sizes
                     .chunk_sizes
                     .get(index)
@@ -387,7 +342,11 @@ fn summarize_chunks(bank: &SoundBank, sizes: &SerializedSizeIndex) -> Vec<ChunkS
         .collect()
 }
 
-fn summarize_hierarchy(bank: &SoundBank, sizes: &SerializedSizeIndex) -> Vec<HierarchySummary> {
+fn summarize_hierarchy(
+    bank: &SoundBank,
+    sizes: &SerializedSizeIndex,
+    describe: fn(&HierarchyObject, bnk_archive::BankVersion) -> String,
+) -> Vec<HierarchySummary> {
     let mut summaries = Vec::new();
     for (chunk_index, chunk) in bank.chunks.iter().enumerate() {
         let BankChunk::Hierarchy(objects) = chunk else {
@@ -396,7 +355,7 @@ fn summarize_hierarchy(bank: &SoundBank, sizes: &SerializedSizeIndex) -> Vec<Hie
         for (object_index, object) in objects.iter().enumerate() {
             let kind = hierarchy_kind_label(object.kind);
             let title = format!("{kind} #{}", object.id);
-            let detail = hierarchy_object_detail(object, bank.version());
+            let detail = describe(object, bank.version());
             summaries.push(HierarchySummary {
                 chunk_index,
                 object_index,
@@ -450,41 +409,6 @@ fn summarize_media(bank: &SoundBank) -> Vec<MediaSummary> {
     summaries
 }
 
-fn chunk_detail(chunk: &BankChunk) -> String {
-    match chunk {
-        BankChunk::MediaIndex(entries) => format!("{} 个媒体索引", entries.len()),
-        BankChunk::MediaData(data) => format!("{} 媒体数据", format_bytes(data.len())),
-        BankChunk::Plugins(plugins) => format!("{} 个插件引用", plugins.len()),
-        BankChunk::GameSynchronization(settings) => format!(
-            "{} state · {} switch · {} parameter",
-            settings.state_groups.len(),
-            settings.switch_groups.len(),
-            settings.game_parameters.len()
-        ),
-        BankChunk::Hierarchy(objects) => format!("{} 个层级对象", objects.len()),
-        BankChunk::References(references) => {
-            format!("{} 个 SoundBank 引用", references.entries.len())
-        }
-        BankChunk::Environments(_) => "环境曲线设置".to_string(),
-        BankChunk::Platform(platform) => format!("平台 {}", platform.name),
-        BankChunk::Unknown(raw) => format!("{} 未知数据", format_bytes(raw.data.len())),
-    }
-}
-
-fn chunk_kind_label(chunk: &BankChunk) -> &'static str {
-    match chunk {
-        BankChunk::MediaIndex(_) => "媒体索引",
-        BankChunk::MediaData(_) => "媒体数据",
-        BankChunk::Plugins(_) => "插件引用",
-        BankChunk::GameSynchronization(_) => "游戏同步",
-        BankChunk::Hierarchy(_) => "层级对象",
-        BankChunk::References(_) => "Bank 引用",
-        BankChunk::Environments(_) => "环境设置",
-        BankChunk::Platform(_) => "平台设置",
-        BankChunk::Unknown(_) => "未知数据块",
-    }
-}
-
 pub fn hierarchy_kind_label(kind: HierarchyKind) -> &'static str {
     match kind {
         HierarchyKind::Unknown => "Unknown",
@@ -513,59 +437,6 @@ pub fn hierarchy_kind_label(kind: HierarchyKind) -> &'static str {
     }
 }
 
-pub fn hierarchy_object_detail(
-    object: &HierarchyObject,
-    version: bnk_archive::BankVersion,
-) -> String {
-    match &object.body {
-        HierarchyBody::StatefulPropertySetting(value) => format!("{} 个状态值", value.values.len()),
-        HierarchyBody::EventAction(value) => format!(
-            "{} → target {}",
-            value.action_type_name(version).unwrap_or("Action"),
-            value.target
-        ),
-        HierarchyBody::Event(value) => format!("{} 个 action 引用", value.actions.len()),
-        HierarchyBody::DialogueEvent(value) => {
-            format!("{} 个关联字段", value.association.fields.len())
-        }
-        HierarchyBody::Sound(value) => format!(
-            "{:?} · resource {} · plugin {}",
-            value.source.source_type, value.source.resource, value.source.plugin
-        ),
-        HierarchyBody::Effect(value)
-        | HierarchyBody::Source(value)
-        | HierarchyBody::AudioDevice(value) => {
-            format!(
-                "plugin {} · {} 个字段",
-                value.plugin,
-                value.settings.fields.len()
-            )
-        }
-        HierarchyBody::AudioBus(value) | HierarchyBody::AuxiliaryAudioBus(value) => {
-            format!(
-                "parent {} · {} 个字段",
-                value.parent,
-                value.settings.fields.len()
-            )
-        }
-        HierarchyBody::Attenuation(fields)
-        | HierarchyBody::LowFrequencyOscillatorModulator(fields)
-        | HierarchyBody::EnvelopeModulator(fields)
-        | HierarchyBody::TimeModulator(fields)
-        | HierarchyBody::SoundPlaylistContainer(fields)
-        | HierarchyBody::SoundSwitchContainer(fields)
-        | HierarchyBody::SoundBlendContainer(fields)
-        | HierarchyBody::ActorMixer(fields)
-        | HierarchyBody::MusicTrack(fields)
-        | HierarchyBody::MusicSegment(fields)
-        | HierarchyBody::MusicPlaylistContainer(fields)
-        | HierarchyBody::MusicSwitchContainer(fields) => {
-            format!("{} 个结构化字段", fields.fields.len())
-        }
-        HierarchyBody::Raw(bytes) => format!("{} 原始载荷", format_bytes(bytes.len())),
-    }
-}
-
 #[derive(Clone, Copy)]
 enum RowCandidate<'a> {
     Chunk(&'a ChunkSummary),
@@ -584,9 +455,9 @@ impl RowCandidate<'_> {
 
     fn type_label(&self) -> &str {
         match self {
-            Self::Chunk(summary) => summary.type_label,
+            Self::Chunk(summary) => &summary.type_label,
             Self::Hierarchy(summary) => hierarchy_kind_label(summary.kind),
-            Self::Media(_) => "WEM 音频",
+            Self::Media(_) => "WEM",
         }
     }
 
@@ -598,7 +469,7 @@ impl RowCandidate<'_> {
         }
     }
 
-    fn into_model(self) -> RowModel {
+    fn into_model(self, media_label: &str) -> RowModel {
         match self {
             Self::Chunk(summary) => RowModel {
                 key: format!("chunk-{}", summary.index),
@@ -606,7 +477,7 @@ impl RowCandidate<'_> {
                 glyph: "chunks",
                 title: summary.title.clone(),
                 detail: format!("#{} · {}", summary.index + 1, summary.detail),
-                type_label: summary.type_label.to_string(),
+                type_label: summary.type_label.clone(),
                 meta: format_bytes(summary.size as usize),
             },
             Self::Hierarchy(summary) => RowModel {
@@ -630,7 +501,7 @@ impl RowCandidate<'_> {
                 glyph: "audio",
                 title: summary.title.clone(),
                 detail: format!("DATA + {}", summary.offset),
-                type_label: "WEM 音频".to_string(),
+                type_label: media_label.to_owned(),
                 meta: format_bytes(summary.size as usize),
             },
         }
@@ -638,7 +509,7 @@ impl RowCandidate<'_> {
 }
 
 pub fn visible_rows(
-    document: &BankDocument,
+    index: &BankIndex,
     section: BrowserSection,
     query: &str,
     sort: BrowserSort,
@@ -647,19 +518,19 @@ pub fn visible_rows(
     let query = query.trim().to_lowercase();
     let mut candidates = match section {
         BrowserSection::Overview => Vec::new(),
-        BrowserSection::Chunks => document
+        BrowserSection::Chunks => index
             .chunks
             .iter()
             .filter(|summary| query.is_empty() || summary.search.contains(&query))
             .map(RowCandidate::Chunk)
             .collect::<Vec<_>>(),
-        BrowserSection::Hierarchy => document
+        BrowserSection::Hierarchy => index
             .hierarchy
             .iter()
             .filter(|summary| query.is_empty() || summary.search.contains(&query))
             .map(RowCandidate::Hierarchy)
             .collect::<Vec<_>>(),
-        BrowserSection::Media => document
+        BrowserSection::Media => index
             .media
             .iter()
             .filter(|summary| query.is_empty() || summary.search.contains(&query))
@@ -682,16 +553,9 @@ pub fn visible_rows(
         .into_iter()
         .skip(start)
         .take(ROW_PAGE_SIZE)
-        .map(RowCandidate::into_model)
+        .map(|row| row.into_model(&index.media_label))
         .collect();
     (rows, total)
-}
-
-fn compare_text(left: &str, right: &str) -> Ordering {
-    left.bytes()
-        .map(|byte| byte.to_ascii_lowercase())
-        .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
-        .then_with(|| left.cmp(right))
 }
 
 pub fn hierarchy_object(

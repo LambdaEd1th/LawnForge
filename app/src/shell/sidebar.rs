@@ -4,7 +4,7 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{Shell, available, route_label};
+use super::{Shell, route_label};
 use crate::{
     i18n::I18n,
     navigation::{AppRoute, NavGroup},
@@ -18,13 +18,6 @@ const SLIDE_CURVE: [f32; 4] = [0.38, 1.21, 0.22, 1.0];
 const FADE_MS: f32 = 240.0;
 const BACKDROP_MS: f32 = 220.0;
 const ENTRIES: usize = TOOLS.len() + 3;
-
-fn route_at(index: usize) -> AppRoute {
-    std::iter::once(AppRoute::Home)
-        .chain(NavGroup::all().flat_map(NavGroup::routes))
-        .nth(index)
-        .expect("navigation row")
-}
 
 #[derive(Clone, Copy)]
 pub(super) struct Focus {
@@ -114,12 +107,7 @@ impl Focus {
                 } else {
                     ENTRIES - 1
                 });
-                if let Some(next) = (1..=ENTRIES)
-                    .map(|distance| (start + distance * increment) % ENTRIES)
-                    .find(|&next| available(route_at(next)))
-                {
-                    self.rows[next].focus();
-                }
+                self.rows[(start + increment) % ENTRIES].focus();
             }
             _ => {}
         }
@@ -379,7 +367,6 @@ fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize, route:
             ..Default::default()
         })
         .focusable(move || open.get())
-        .disabled(!available(route))
         .on_press(move || {
             if !open.get_untracked() {
                 return;
@@ -417,13 +404,13 @@ fn row(shell: Shell, open: Memo<bool>, compact: Memo<bool>, index: usize, route:
         .focus_visible(|style| {
             style
                 .outline(px(2.0))
-                .outline_color(|| rgb(Palette::current().accent))
+                .outline_color(|| rgb(Palette::current().focus()))
                 .outline_offset(px(-2.0))
         })
         .active(|style| style.opacity(0.82))
         .child(dynamic(move || {
             let p = Palette::current();
-            if let Some(tool) = TOOLS.iter().find(|tool| tool.route == route) {
+            if let Some(tool) = TOOLS.iter().find(|tool| tool.route() == route) {
                 crate::home::tool_badge(p, *tool, 28.0).accessibility_elements_hidden(true)
             } else {
                 view()

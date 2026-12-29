@@ -306,7 +306,17 @@ async function exercise(page) {
   await cardHeight(167);
   await text(id('pam-timeline-name'), fixture.main_sprite.name).waitFor();
   assert.equal(await options.isVisible(), false, 'playback options do not take up stage space');
+  const hint = id('lawnforge-tooltip');
+  await opener.hover();
+  await hint.waitFor();
   await openOptions();
+  await hint.waitFor({ state: 'hidden' });
+  await fps.hover();
+  await opener.hover();
+  // Re-entering the trigger used to draw its hint over the open settings.
+  // Observe beyond the 500 ms hover delay, including under reduced motion.
+  await page.waitForTimeout(750);
+  assert.equal(await hint.count(), 0, 'playback settings suppress their own tooltip while open');
   await checked('pam-loop-toggle', false);
   await checked('pam-reverse-toggle', true);
   await checked('pam-autoplay-toggle', false);

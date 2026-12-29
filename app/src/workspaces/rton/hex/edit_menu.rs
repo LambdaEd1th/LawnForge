@@ -8,12 +8,6 @@ use crate::{
 
 use super::{Grid, Lane};
 
-const CUT: &str =
-    "M8 8 21 21M8 16l13-13M9 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z";
-const PASTE: &str = "M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6m-6 4h4";
-const SELECT_ALL: &str =
-    "M3 7V3h4M17 3h4v4m0 10v4h-4M7 21H3v-4M3 11v2M21 11v2M11 3h2M11 21h2M8 8h8v8H8z";
-
 #[derive(Clone, Copy)]
 pub(super) struct EditMenu {
     active: Memo<bool>,
@@ -131,20 +125,23 @@ impl EditMenu {
                     file_menu::COPY,
                     |grid| grid.copy(false),
                 ))
-                .child(choice("rton-hex-cut", "editor-context-cut", CUT, |grid| {
-                    grid.copy(true)
-                }))
+                .child(choice(
+                    "rton-hex-cut",
+                    "editor-context-cut",
+                    file_menu::CUT,
+                    |grid| grid.copy(true),
+                ))
                 .child(choice(
                     "rton-hex-paste",
                     "editor-context-paste",
-                    PASTE,
+                    file_menu::PASTE,
                     Grid::paste,
                 ))
                 .child(file_menu::divider(palette))
                 .child(choice(
                     "rton-hex-select-all",
                     "editor-context-select-all",
-                    SELECT_ALL,
+                    file_menu::SELECT_ALL,
                     Grid::select_all,
                 ))
                 // A single portal serves all virtualized cells. The inert

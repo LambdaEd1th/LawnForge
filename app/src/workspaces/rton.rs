@@ -3,7 +3,10 @@ mod find_bar;
 mod hex;
 mod hex_state;
 mod page;
+#[cfg(not(target_arch = "wasm32"))]
 mod processing;
+#[cfg(target_arch = "wasm32")]
+use rton_tool::web as processing;
 mod splitter;
 mod workspace;
 

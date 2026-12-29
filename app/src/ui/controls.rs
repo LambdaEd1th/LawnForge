@@ -4,7 +4,7 @@ use super::{Palette, button, icon};
 
 pub(crate) fn icon_action(
     palette: Palette,
-    title: &'static str,
+    title: impl Into<SharedString>,
     glyph: &'static str,
     run: impl Fn() + 'static,
 ) -> View {

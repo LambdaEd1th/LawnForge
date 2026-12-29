@@ -10,6 +10,9 @@ if [[ $# -gt 1 ]]; then
 fi
 mkdir -p "$repo_root/target"
 work="$(mktemp -d "$repo_root/target/nsh-web-package.XXXXXX")"
+# Workers are staged separately from the final site. Dispose of the
+# private staging area on success, early argument errors and failed builds.
+trap 'rm -rf -- "$work"' EXIT
 out="$app/.nsh/out"
 if [[ $# == 1 ]]; then
   mkdir -p "$(dirname -- "$1")"
@@ -29,7 +32,7 @@ build_worker() {
   local tool="$1" entry="$2" module="$3"
   local crate="${4:-$tool/worker}"
   local output="$work/assets/$tool/worker"
-  local source="$repo_root/crates/tools/$tool-tool/assets/$tool/worker"
+  local source="${5:-$repo_root/crates/tools/$tool-tool/assets/$tool/worker}"
   "${WASM_PACK:-wasm-pack}" build "$repo_root/crates/runtime/$crate" \
     --target web --release --out-dir "$work/$module" --out-name "$module" --locked
   install -d "$output/pkg"
@@ -37,6 +40,8 @@ build_worker() {
   install -m 644 "$work/$module/$module.js" "$work/$module/${module}_bg.wasm" "$output/pkg/"
 }
 
+install -d "$work/assets"
+install -m 644 "$repo_root/crates/runtime/worker/worker-runtime.js" "$work/assets/"
 build_worker rton rton-worker-runtime rton_editor_worker
 build_worker pam pam-worker pam_editor_worker
 build_worker rsb rsb-worker rsb_preview_worker
@@ -46,6 +51,7 @@ build_worker rsb-patch rsb-patch-worker rsb_patch_worker
 build_worker smf smf-worker smf_worker
 build_worker compiled-text compiled-text-worker compiled_text_worker
 build_worker wem wem-worker wem_audio_worker
+build_worker archive archive-worker archive_worker archive/worker "$repo_root/crates/runtime/archive/worker"
 
 args=(--target web --out "$out")
 if [[ -n ${NSH_WEB_VERSION:-} ]]; then args+=(--app-version "$NSH_WEB_VERSION"); fi

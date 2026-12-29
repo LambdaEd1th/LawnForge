@@ -1,6 +1,7 @@
 // Exercise the real packaged dashboard, including Web storage and keyboard focus.
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
+const { assertInputContrast } = require('./input-contrast.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const defaults = ['rsb', 'rton', 'pam', 'pak', 'wem', 'newton'];
@@ -127,6 +128,7 @@ async function check(engine) {
     };
     await page.keyboard.press(shortcut);
     await selected('rsb');
+    await assertInputContrast(input);
     await page.keyboard.press('ArrowUp');
     await selected('newton');
     await page.waitForFunction(() => {

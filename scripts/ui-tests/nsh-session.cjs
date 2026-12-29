@@ -4,6 +4,7 @@ const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
 const { dropFiles, loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
 const { closeRtonFiles } = require('./rton-mode.cjs');
+const { assertInputContrast } = require('./input-contrast.cjs');
 
 const file = (name, text) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(text) });
 
@@ -28,6 +29,7 @@ async function session(page) {
   assert.ok(cancelled.isMultiple());
   await cancelled.setFiles([]);
   await shell('new-file').click();
+  await assertInputContrast(query);
   await query.fill('rton');
   await key('ArrowDown');
   await shell('create-yaml').and(page.locator('[aria-selected=true]')).waitFor();
@@ -43,6 +45,7 @@ async function session(page) {
   await key(mod + '+Shift+p');
   const sheet = shell('documents-sheet');
   await sheet.waitFor();
+  await assertInputContrast(query);
   const first = shell('document-rton-1');
   await first.getByText(/Modified/).waitFor();
   await key('Escape');

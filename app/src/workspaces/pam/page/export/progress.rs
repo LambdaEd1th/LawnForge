@@ -1,6 +1,6 @@
 use nsh_core::{keymap::Keystroke, prelude::*};
 
-use super::super::{Locale, Palette, PamWorkspace, label, tr};
+use super::super::{I18n, Palette, PamWorkspace, label};
 use crate::{
     sheet_motion::LEGACY_SPRING,
     ui::dialog::{self, Action},
@@ -9,28 +9,29 @@ use crate::{
 pub(in crate::workspaces::pam::page) fn progress(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
-    compact: bool,
+    locale: I18n,
+    width: Memo<f32>,
 ) -> impl IntoElement {
+    let compact = computed(move || width.get() <= 640.0);
     // Only mounting/unmounting a job should restart the entrance, sweep and
     // focus. The same modal remains while a cancellation is acknowledged.
     let title = computed(move || state.export_progress());
     dynamic(move || {
         title
             .get()
-            .map(|title| dialog(state, palette, locale, compact, title))
+            .map(|title| dialog(state, palette, locale, compact.get(), title))
     })
 }
 
 fn dialog(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
     compact: bool,
     title: &'static str,
 ) -> Dialog {
-    let exporting = tr(locale, "exporting");
-    let cancel = tr(locale, "cancel");
+    let exporting = locale.pam("exporting");
+    let cancel = locale.pam("cancel");
     let cancel_button = element_ref();
     let entrance = motion().entering(
         MotionSpec::new(KeyframeTiming::new(220.0).easing(LEGACY_SPRING))
@@ -101,7 +102,7 @@ fn dialog(
                             .mt(px(5.0))
                             .test_id("pam-export-progress-detail"),
                         )
-                        .child(track(palette, tr(locale, "exporting")))
+                        .child(track(palette, locale.pam("exporting")))
                         .child(
                             dialog::action(palette, cancel, Action::Cancel, move || {
                                 state.cancel_export()

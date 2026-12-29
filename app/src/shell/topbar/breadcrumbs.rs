@@ -1,5 +1,6 @@
 //! One path through the shell. NSH cascades the groups on desktop and
 //! replaces one level at a time in a phone sheet.
+use lawnforge_handoff::ToolKind;
 use nsh_base::{MenuElement, MenuEvent, menu, menu_item, submenu};
 use nsh_core::{element::linked_signal, prelude::*};
 
@@ -232,10 +233,10 @@ impl Path {
                 .into_element();
         }
         let symbol = match group {
-            NavGroup::Tools(Family::Archives) => AppRoute::Pak,
-            NavGroup::Tools(Family::Data) => AppRoute::Rton,
-            NavGroup::Tools(Family::Motion) => AppRoute::Pam,
-            NavGroup::Tools(Family::Audio) => AppRoute::Wem,
+            NavGroup::Tools(Family::Archives) => AppRoute::Tool(ToolKind::Pak),
+            NavGroup::Tools(Family::Data) => AppRoute::Tool(ToolKind::Rton),
+            NavGroup::Tools(Family::Motion) => AppRoute::Tool(ToolKind::Pam),
+            NavGroup::Tools(Family::Audio) => AppRoute::Tool(ToolKind::Wem),
             NavGroup::Developer => AppRoute::Libraries,
         };
         let row = view()
@@ -301,7 +302,6 @@ impl Path {
             .accessibility_label(title.clone())
             .role(AccessibilityRole::MenuItemRadio)
             .checked(Some(active))
-            .disabled(!crate::shell::available(route))
             .on_select(move || {
                 if !active {
                     shell.open(route);

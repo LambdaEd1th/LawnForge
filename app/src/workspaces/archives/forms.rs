@@ -1,10 +1,10 @@
 use dzip::Compression;
-use nsh_base::{SelectItem, SelectValue, input};
+use lawnforge_handoff::ToolKind;
+use nsh_base::{SelectItem, SelectValue};
 use nsh_core::{keymap::Keystroke, prelude::*};
 use pak_archive::EncodeOptions;
 use pak_tool::model as pak;
 
-use crate::navigation::AppRoute;
 use crate::ui::{
     Palette, button,
     dialog::{self, Action},
@@ -59,7 +59,7 @@ pub(super) fn dialog(
     state: Workspace,
     dialog: Dialog,
     palette: Palette,
-    viewport_width: f32,
+    viewport_width: Memo<f32>,
 ) -> nsh_core::element::Dialog {
     let kind = state.kind;
     match dialog {
@@ -69,17 +69,21 @@ pub(super) fn dialog(
             sheet(
                 state,
                 palette,
-                DialogChrome::new("新建文件夹", "创建").autofocus(focus),
+                DialogChrome::new(
+                    nsh_core::t!("studio-folder-new"),
+                    nsh_core::t!("archive.create"),
+                )
+                .autofocus(focus),
                 view()
                     .gap(px(13.0))
-                    .child(text_field(palette, "文件夹名称", value, |field| {
-                        field.placeholder("New Folder").element_ref(&focus)
-                    }))
+                    .child(text_field(
+                        palette,
+                        nsh_core::t!("archive.folder-name"),
+                        value,
+                        |field| field.placeholder("New Folder").element_ref(&focus),
+                    ))
                     .when(kind == Kind::Pak, |v| {
-                        v.child(hint(
-                            palette,
-                            "TV ZIP 可保存空目录。Flat PAK 只记录文件路径，无法保存空目录。",
-                        ))
+                        v.child(hint(palette, nsh_core::t!("archive.empty-folders")))
                     }),
                 move || state.folder(tab, value.get_untracked()),
             )
@@ -90,17 +94,18 @@ pub(super) fn dialog(
             sheet(
                 state,
                 palette,
-                DialogChrome::new("重命名", "应用").autofocus(focus),
+                DialogChrome::new(nsh_core::t!("archive-rename"), nsh_core::t!("common.apply"))
+                    .autofocus(focus),
                 view()
                     .gap(px(13.0))
-                    .child(text_field(palette, "新名称", value, |field| {
-                        field.element_ref(&focus)
-                    }))
+                    .child(text_field(
+                        palette,
+                        nsh_core::t!("archive.new-name"),
+                        value,
+                        |field| field.element_ref(&focus),
+                    ))
                     .when(kind == Kind::Dzip, |v| {
-                        v.child(hint(
-                            palette,
-                            "名称不能包含路径分隔符。重命名目录会更新其中全部文件的路径。",
-                        ))
+                        v.child(hint(palette, nsh_core::t!("archive.rename-info")))
                     }),
                 move || state.rename(tab, &target, value.get_untracked()),
             )
@@ -120,14 +125,17 @@ pub(super) fn dialog(
             sheet(
                 state,
                 palette,
-                DialogChrome::warning("尚未保存", "放弃更改"),
+                DialogChrome::warning(
+                    nsh_core::t!("archive.unsaved"),
+                    nsh_core::t!("archive.discard"),
+                ),
                 warning(
                     palette,
                     WARNING,
                     if kind == Kind::Pak {
-                        format!("{name} 包含尚未保存的更改。关闭后这些更改将丢失。")
+                        nsh_core::t!("archive.discard-confirm", name = name)
                     } else {
-                        format!("{name} 包含尚未保存的更改，关闭后无法恢复。")
+                        nsh_core::t!("archive.discard-warning", name = name)
                     },
                 ),
                 move || state.close(tab),
@@ -136,8 +144,13 @@ pub(super) fn dialog(
         Dialog::Properties(tab) => sheet(
             state,
             palette,
-            DialogChrome::new(tab.settings.title(), "应用"),
-            tab.settings.body(state, palette, Some(viewport_width)),
+            DialogChrome::new(tab.settings.title(), nsh_core::t!("common.apply")),
+            {
+                let split = computed(move || {
+                    viewport_width.get() > if kind == Kind::Pak { 680.0 } else { 560.0 }
+                });
+                tab.settings.body(state, palette, Some(split))
+            },
             move || tab.settings.apply(state, tab),
         ),
     }
@@ -223,10 +236,10 @@ fn sheet(
                                         .items_center()
                                         .justify_center()
                                         .child(icon(
-                                            icons::route(if pak {
-                                                AppRoute::Pak
+                                            icons::tool(if pak {
+                                                ToolKind::Pak
                                             } else {
-                                                AppRoute::Dzip
+                                                ToolKind::Dzip
                                             }),
                                             palette.on_soft,
                                             23.0,
@@ -386,7 +399,7 @@ fn warning(p: Palette, glyph: &str, message: String) -> View {
         )
 }
 
-fn hint(p: Palette, caption: &'static str) -> View {
+fn hint(p: Palette, caption: String) -> View {
     view()
         .flex_row()
         .items_start()
@@ -409,7 +422,7 @@ fn hint(p: Palette, caption: &'static str) -> View {
         )
 }
 
-fn field_label(p: Palette, title: &'static str) -> View {
+fn field_label(p: Palette, title: String) -> View {
     view()
         .min_w(px(0.0))
         .gap(px(6.0))
@@ -418,12 +431,12 @@ fn field_label(p: Palette, title: &'static str) -> View {
 
 fn text_field(
     palette: Palette,
-    title: &'static str,
+    title: String,
     value: Signal<String>,
     customize: impl FnOnce(Input) -> Input,
 ) -> View {
-    field_label(palette, title).child(customize(
-        input()
+    field_label(palette, title.clone()).child(customize(
+        crate::ui::form::text_input(palette)
             .test_id("archive-dialog-input")
             .label(title)
             .value(move || value.get())
@@ -450,7 +463,7 @@ fn text_field(
 
 fn select_field(
     palette: Palette,
-    title: &'static str,
+    title: String,
     value: Signal<String>,
     items: Vec<SelectItem>,
 ) -> View {
@@ -458,7 +471,7 @@ fn select_field(
         .iter()
         .map(|item| (item.value.clone(), item.title.clone()))
         .collect::<Vec<_>>();
-    field_label(palette, title).child(
+    field_label(palette, title.clone()).child(
         field_select(palette, 40.0, move || {
             let selected = value.get();
             titles
@@ -480,11 +493,12 @@ fn select_field(
 
 fn options_row(
     p: Palette,
-    title: &'static str,
+    title: String,
     value: Signal<String>,
-    values: [(&'static str, &'static str); 3],
+    values: [(&'static str, String); 3],
 ) -> View {
-    field_label(p, title).child(
+    let count = values.len();
+    field_label(p, title.clone()).child(
         expressive::connected()
             .role(AccessibilityRole::Group)
             .label(title)
@@ -496,7 +510,7 @@ fn options_row(
                         expressive::choice(
                             p,
                             name,
-                            Edge::at(index, values.len()),
+                            Edge::at(index, count),
                             move || value.with(|v| v == code),
                             move || value.set(code.to_owned()),
                         )
@@ -558,10 +572,10 @@ impl Settings {
         }
     }
 
-    fn title(self) -> &'static str {
+    fn title(self) -> String {
         match self.fields {
-            Fields::Pak { .. } => "归档属性",
-            Fields::Dzip { .. } => "归档设置",
+            Fields::Pak { .. } => nsh_core::t!("archive.properties"),
+            Fields::Dzip { .. } => nsh_core::t!("studio-archive-settings"),
         }
     }
 
@@ -626,15 +640,14 @@ impl Settings {
         });
     }
 
-    fn body(self, state: Workspace, palette: Palette, modal_width: Option<f32>) -> View {
-        let width = modal_width.unwrap_or_default();
+    fn body(self, state: Workspace, palette: Palette, modal_split: Option<Memo<bool>>) -> View {
+        let split = move || modal_split.is_some_and(|split| split.get());
         match self.fields {
             Fields::Pak {
                 format,
                 level,
                 separator,
             } => {
-                let split = width > 680.0;
                 let formats = [
                     "pc-raw",
                     "pc-zlib",
@@ -653,35 +666,45 @@ impl Settings {
                 .collect();
                 view()
                     .gap(px(13.0))
-                    .child(select_field(palette, "输出格式", format, formats))
+                    .child(select_field(
+                        palette,
+                        nsh_core::t!("common.output-format"),
+                        format,
+                        formats,
+                    ))
                     .child(
                         view()
                             .test_id("archive-dialog-form-grid")
-                            .when(split, |v| v.flex_row())
+                            .style_when(split, |v| v.flex_row())
                             .gap(px(12.0))
                             .child(
                                 options_row(
                                     palette,
-                                    "压缩级别",
+                                    nsh_core::t!("archive.level"),
                                     level,
-                                    [("fast", "快速"), ("default", "默认"), ("best", "最佳")],
+                                    [
+                                        ("fast", nsh_core::t!("common.fast")),
+                                        ("default", nsh_core::t!("common.default")),
+                                        ("best", nsh_core::t!("archive.best")),
+                                    ],
                                 )
-                                .when(split, |v| v.flex_1()),
+                                .style_when(split, |v| v.flex_1()),
                             )
                             .child(
                                 options_row(
                                     palette,
-                                    "路径分隔符",
+                                    nsh_core::t!("archive.separator"),
                                     separator,
-                                    [("preserve", "保留"), ("forward", "/"), ("backward", "\\")],
+                                    [
+                                        ("preserve", nsh_core::t!("archive.keep")),
+                                        ("forward", "/".into()),
+                                        ("backward", "\\".into()),
+                                    ],
                                 )
-                                .when(split, |v| v.flex_1()),
+                                .style_when(split, |v| v.flex_1()),
                             ),
                     )
-                    .child(hint(
-                        palette,
-                        "转换容器前会检查兼容性，避免丢失时间戳、目录或 ZIP 元数据。",
-                    ))
+                    .child(hint(palette, nsh_core::t!("archive.compatibility")))
             }
             Fields::Dzip {
                 name,
@@ -690,10 +713,9 @@ impl Settings {
                 compression,
                 common,
             } => {
-                let split = width > 560.0;
                 // Text fields receive Escape before the enclosing panel.
                 let field = move |input: Input| {
-                    if modal_width.is_some() {
+                    if modal_split.is_some() {
                         return input;
                     }
                     let composing = signal(false);
@@ -712,38 +734,44 @@ impl Settings {
                 };
                 view()
                     .gap(px(13.0))
-                    .child(text_field(palette, "归档文件名", name, |v| {
-                        field(v).placeholder("archive.dz")
-                    }))
+                    .child(text_field(
+                        palette,
+                        nsh_core::t!("archive.filename"),
+                        name,
+                        |v| field(v).placeholder("archive.dz"),
+                    ))
                     .child(
                         view()
                             .test_id("archive-dialog-form-grid")
-                            .when(split, |v| v.flex_row().items_end())
+                            .style_when(split, |v| v.flex_row().items_end())
                             .gap(px(12.0))
                             .child(
                                 select_field(
                                     palette,
-                                    "数据对齐",
+                                    nsh_core::t!("archive.alignment"),
                                     alignment,
                                     options([
-                                        ("0", "无"),
-                                        ("512", "512 B"),
-                                        ("2048", "2048 B"),
-                                        ("4096", "4096 B"),
+                                        ("0", nsh_core::t!("common.none")),
+                                        ("512", "512 B".into()),
+                                        ("2048", "2048 B".into()),
+                                        ("4096", "4096 B".into()),
                                     ]),
                                 )
-                                .when(split, |v| v.flex_1()),
+                                .style_when(split, |v| v.flex_1()),
                             )
                             .child(
-                                text_field(palette, "分卷数量", volumes, |v| {
-                                    field(v).keyboard_type(KeyboardType::Number)
-                                })
-                                .when(split, |v| v.flex_1()),
+                                text_field(
+                                    palette,
+                                    nsh_core::t!("archive.volumes"),
+                                    volumes,
+                                    |v| field(v).keyboard_type(KeyboardType::Number),
+                                )
+                                .style_when(split, |v| v.flex_1()),
                             ),
                     )
                     .child(select_field(
                         palette,
-                        "新增文件默认算法",
+                        nsh_core::t!("archive.default-compression"),
                         compression,
                         compression_options(),
                     ))
@@ -753,27 +781,23 @@ impl Settings {
                             .rounded(px(16.0))
                             .p(px(6.0))
                             .child(
-                                expressive::switch_row(palette, "DZ Common Buffer")
-                                    .test_id("archive-dialog-common-buffer")
-                                    .checked(move || common.get())
-                                    .on_change(move |&checked: &bool| common.set(checked)),
+                                expressive::switch_row(
+                                    palette,
+                                    "DZ Common Buffer",
+                                    expressive::SwitchSize::Regular,
+                                    move || common.get(),
+                                )
+                                .test_id("archive-dialog-common-buffer")
+                                .on_change(move |&checked: &bool| common.set(checked)),
                             )
                             .child(
-                                label(
-                                    "多个 DZ 文件共享参考数据，压缩耗时更长，整体压缩率可能提高。",
-                                    12.0,
-                                    480,
-                                    palette.muted,
-                                )
-                                .line_height(px(18.0))
-                                .px(px(8.0))
-                                .pb(px(6.0)),
+                                label(nsh_core::t!("archive.dz-info"), 12.0, 480, palette.muted)
+                                    .line_height(px(18.0))
+                                    .px(px(8.0))
+                                    .pb(px(6.0)),
                             ),
                     )
-                    .child(hint(
-                        palette,
-                        "调整文件压缩算法或分卷后，该文件原有的多数据块布局会在重建时合并。",
-                    ))
+                    .child(hint(palette, nsh_core::t!("archive.merge-blocks")))
             }
         }
     }
@@ -813,13 +837,13 @@ impl Settings {
                     Ok(DzipOptions {
                         alignment: alignment
                             .with_untracked(|value| value.parse())
-                            .map_err(|_| "无效的数据对齐值")?,
+                            .map_err(|_| nsh_core::t!("archive.invalid-alignment"))?,
                         volumes: volumes
                             .with_untracked(|value| value.trim().parse())
-                            .map_err(|_| "无效的分卷数量")?,
+                            .map_err(|_| nsh_core::t!("archive.invalid-volumes"))?,
                         compression: compression
                             .with_untracked(|value| parse_compression(value))
-                            .ok_or("无效的压缩算法")?,
+                            .ok_or_else(|| nsh_core::t!("archive.invalid-compression"))?,
                         common_buffer: common.get_untracked(),
                     })
                 })();
@@ -871,14 +895,24 @@ impl Settings {
                     .p(px(12.0))
                     .flex_shrink_0()
                     .child(
-                        action_button(state, p, "取消", Action::Cancel, move || self.reset())
-                            .flex_1()
-                            .test_id("archive-settings-cancel"),
+                        action_button(
+                            state,
+                            p,
+                            nsh_core::t!("studio-cancel"),
+                            Action::Cancel,
+                            move || self.reset(),
+                        )
+                        .flex_1()
+                        .test_id("archive-settings-cancel"),
                     )
                     .child(
-                        action_button(state, p, "应用", Action::Confirm, move || {
-                            self.apply(state, tab)
-                        })
+                        action_button(
+                            state,
+                            p,
+                            nsh_core::t!("common.apply"),
+                            Action::Confirm,
+                            move || self.apply(state, tab),
+                        )
                         .flex_1()
                         .test_id("archive-settings-apply"),
                     ),
@@ -893,7 +927,7 @@ pub(super) fn compression_options() -> Vec<SelectItem> {
         .collect()
 }
 
-fn options<const N: usize>(values: [(&'static str, &'static str); N]) -> Vec<SelectItem> {
+fn options<const N: usize>(values: [(&'static str, String); N]) -> Vec<SelectItem> {
     values
         .into_iter()
         .map(|(value, title)| SelectItem::new(value, title))

@@ -7,8 +7,10 @@ use std::sync::{
 
 use nsh_core::prelude::*;
 use rsb_tool::{
-    domain::{PacketDocument, RowSelection},
-    editing, processing, resource_actions,
+    archive::domain::{PacketDocument, RowSelection},
+    archive::editing,
+    processing,
+    resources::actions,
 };
 
 use super::super::export;
@@ -25,7 +27,7 @@ impl RsbTab {
             || !self.scan.with_untracked(
                 |scan| matches!(scan, Scan::Ready(current) if Arc::ptr_eq(ready, current)),
             )
-            || !self.begin("正在导出所选资源…")
+            || !self.begin(nsh_core::t!("rsb.exporting"))
         {
             return;
         }
@@ -77,7 +79,7 @@ impl RsbTab {
                                 "Could not export selected resources",
                                 "Could not extract selected archive entries",
                             );
-                            self.status(format!("导出失败：{error}"), true);
+                            self.status(nsh_core::t!("rsb.export-error", error = error), true);
                         }
                     }
                 });
@@ -87,7 +89,7 @@ impl RsbTab {
 
     pub(in crate::workspaces::rsb) fn cancel_export(self) {
         if self.stop_export() {
-            self.operation.set(Some("正在取消，等待当前解码结束…"));
+            self.operation.set(Some(nsh_core::t!("rsb.cancelling")));
         }
     }
 
@@ -101,11 +103,11 @@ impl RsbTab {
     }
 
     pub(in crate::workspaces::rsb) fn export_packet(self, index: usize, name: String) {
-        if !self.begin("正在提取 RSG…") {
+        if !self.begin(nsh_core::t!("rsb.extracting-rsg")) {
             return;
         }
         let snapshot = self.data.get_untracked();
-        let name = format!("{}.rsg", resource_actions::safe_path(&name, "packet"));
+        let name = format!("{}.rsg", actions::safe_path(&name, "packet"));
         self.task(async move {
             let result = async {
                 if let Some(edit) = snapshot.edits.get(&index) {
@@ -118,12 +120,12 @@ impl RsbTab {
                     let start = u64::from(record.info.rsg_offset);
                     let end = start + u64::from(record.info.rsg_length);
                     if end > snapshot.document.byte_len {
-                        return Err("RSG 包超出文件范围".into());
+                        return Err(nsh_core::t!("rsb.outside-file"));
                     }
                     let part = file
                         .slice_with_f64_and_f64(start as f64, end as f64)
-                        .map_err(crate::browser_files::js_error)?;
-                    return rsb_tool::platform::save_blob(&name, &part);
+                        .map_err(crate::platform::js_error)?;
+                    return crate::platform::files::web::download_blob(&name, &part).map(|()| true);
                 }
                 let bytes = processing::packet_raw(snapshot.document, index).await?;
                 save_small_file(&name, Arc::new(bytes)).await
@@ -145,7 +147,7 @@ impl RsbTab {
         packet: Arc<PacketDocument>,
         index: usize,
     ) {
-        if !self.begin("正在提取文件…") {
+        if !self.begin(nsh_core::t!("rsb.extracting-file")) {
             return;
         }
         self.task(async move {
@@ -176,7 +178,7 @@ impl RsbTab {
                     })
                 });
                 match request {
-                    Ok(request) if self.begin("正在提取所选项目…") => {
+                    Ok(request) if self.begin(nsh_core::t!("rsb.extracting-items")) => {
                         self.run_export(request)
                     }
                     Ok(_) => {}
@@ -208,7 +210,7 @@ impl RsbTab {
             }
             RowSelection::Directory(path) => {
                 if let Some(packet) = self.packet.get_untracked()
-                    && self.begin("正在提取文件夹…")
+                    && self.begin(nsh_core::t!("rsb.extracting-folder"))
                 {
                     self.task(async move {
                         let result = export::physical_directory(packet, path).await;
@@ -217,7 +219,10 @@ impl RsbTab {
                             match result {
                                 Ok(Some(count)) => {
                                     archive_log(Tone::Normal, "Extracted directory from RSG");
-                                    self.status(format!("已提取 {count} 个文件"), false)
+                                    self.status(
+                                        nsh_core::t!("rsb.extracted-files", count = count),
+                                        false,
+                                    )
                                 }
                                 Ok(None) => {}
                                 Err(error) => {
@@ -225,7 +230,10 @@ impl RsbTab {
                                         Tone::Error,
                                         "Could not extract directory from RSG",
                                     );
-                                    self.status(format!("提取失败：{error}"), true);
+                                    self.status(
+                                        nsh_core::t!("archive.extract-failed", error = error),
+                                        true,
+                                    );
                                 }
                             }
                         }

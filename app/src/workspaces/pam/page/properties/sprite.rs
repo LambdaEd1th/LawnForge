@@ -1,17 +1,17 @@
+use crate::i18n::I18n;
 use nsh_core::prelude::*;
 use pam_editor_core::SpriteKey;
-use pam_tool::model::Locale;
 
 use super::{
-    PLUS, Palette, PamTab, PamWorkspace, button, icon, inspector_input, label, properties_section,
-    property_field, tr,
+    PLUS, Palette, PamTab, PamWorkspace, Property, button, icon, label, properties_section,
+    property_field, property_input,
 };
 
 pub(super) fn section(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
-    inset: f32,
+    locale: I18n,
+    inset: Memo<f32>,
 ) -> impl IntoElement {
     let target = computed(move || {
         state.active.get().and_then(|tab| {
@@ -25,11 +25,11 @@ pub(super) fn section(
     when(
         move || target.with(Option::is_some),
         move || {
-            let add = tr(locale, "add_sprite");
+            let add = locale.pam("add_sprite");
             properties_section(
                 palette,
                 inset,
-                tr(locale, "sprite_settings"),
+                locale.pam("sprite_settings"),
                 view()
                     .child(dynamic(move || {
                         target.get().and_then(|(tab, key, named)| {
@@ -67,7 +67,7 @@ pub(super) fn section(
 fn named_fields(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
     tab: PamTab,
     key: SpriteKey,
 ) -> View {
@@ -75,15 +75,17 @@ fn named_fields(
         state.active.get_untracked() == Some(tab)
             && tab.model.with_untracked(|model| model.active_sprite == key)
     };
-    let name = tr(locale, "sprite_name");
-    let fps = tr(locale, "sprite_fps");
+    let name = locale.pam("sprite_name");
+    let fps = locale.pam("sprite_fps");
     view()
         .flex_row()
         .gap(px(10.0))
         .child(property_field(
             palette,
             name.clone(),
-            inspector_input(
+            property_input(
+                state,
+                || Some(Property::SpriteName),
                 palette,
                 name,
                 move || {
@@ -111,7 +113,9 @@ fn named_fields(
             property_field(
                 palette,
                 "FPS",
-                inspector_input(
+                property_input(
+                    state,
+                    || Some(Property::SpriteFps),
                     palette,
                     fps,
                     move || {

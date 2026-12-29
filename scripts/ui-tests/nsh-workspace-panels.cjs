@@ -2,11 +2,17 @@
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
 const { chromiumGpuOptions } = require('./web-test-config.cjs');
+const { assertInputContrast } = require('./input-contrast.cjs');
 const { loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
 
 const archives = ['archive-file-table',
   ['archive-toggle-folders', 'archive-folders-splitter', 'archive-directories'],
   ['archive-toggle-details', 'archive-inspector-splitter', 'archive-inspector']];
+const searches = {
+  pam: ['pam-clip-query'], rsb: ['rsb-file-search'],
+  pak: ['archive-search'], dzip: ['archive-search'],
+  newton: ['newton-group-search', 'newton-record-search'],
+};
 const workspaces = {
   pam: ['pam-stage-card',
     ['pam-toggle-scenes', 'pam-resources-splitter', 'pam-scenes'],
@@ -88,6 +94,7 @@ async function check(engine, fixtures) {
       await id('lawnforge-nav-' + slug).click();
       await id('lawnforge-sidebar').waitFor({ state: 'hidden' });
       await openLoadedFixture(page, false, slug, fixtures.get(slug));
+      for (const key of searches[slug] || []) await assertInputContrast(id(key).locator('input'));
       const canvas = id('pam-stage').locator('canvas[data-renderer="pam-wgpu"]');
       const renderer = slug === 'pam' && await canvas.elementHandle();
       if (left) await exercise(center, left, 1);
@@ -95,8 +102,10 @@ async function check(engine, fixtures) {
       if (slug === 'pam') {
         await id('pam-quick-images').click();
         await id('pam-images-dock').waitFor();
+        await assertInputContrast(id('pam-images-filter').locator('input'));
         await id('pam-quick-sprites').click();
         await id('pam-sprites-dock').waitFor();
+        await assertInputContrast(id('pam-sprites-regex').locator('input'));
         await id('pam-images-dock').waitFor({ state: 'hidden' });
         await id('pam-toggle-scenes').click();
         await id('pam-scenes').waitFor();

@@ -21,7 +21,7 @@ pub(crate) enum Preference {
 impl Preference {
     fn paths(self) -> paths::ConfigPaths {
         let name = match self {
-            Self::Locale => "locale",
+            Self::Locale => return paths::ConfigPaths::current_only().at("locale", "locale"),
             Self::Accent => "accent",
             Self::Shortcuts => "shortcuts",
             Self::PanelWidth(path) if path.starts_with("rton-editor/") => {
@@ -39,7 +39,7 @@ impl Preference {
 impl Preference {
     fn keys(self) -> (std::borrow::Cow<'static, str>, Option<&'static str>) {
         let (key, previous) = match self {
-            Self::Locale => ("lawnforge-locale", Some("ed1ths-pvz-toolkit-locale")),
+            Self::Locale => ("lawnforge-locale", None),
             Self::Appearance => (
                 "lawnforge-appearance",
                 Some("ed1ths-pvz-toolkit-appearance"),

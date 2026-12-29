@@ -57,7 +57,7 @@ impl Dashboard {
 
     pub(crate) fn visit(self, route: AppRoute) {
         self.editing.set(false);
-        if let Some(tool) = TOOLS.iter().find(|t| t.route == route) {
+        if let Some(tool) = TOOLS.iter().find(|t| t.route() == route) {
             self.recent.update(|items| {
                 items.retain(|t| t != tool);
                 items.insert(0, *tool);
@@ -313,7 +313,7 @@ fn sessions(shell: Shell, p: Palette, lang: I18n, width: f32) -> Option<View> {
     };
     let resume = last.map(|tool| {
         let name = lang.with_tool("home-resume", tool.label);
-        button(name.clone(), move || shell.open(tool.route))
+        button(name.clone(), move || shell.open(tool.route()))
             .test_id("lawnforge-resume")
             .focusable(true)
             .h(px(38.0))
@@ -644,7 +644,7 @@ fn shortcut(shell: Shell, p: Palette, lang: I18n, tool: ToolDescriptor, editing:
         if editing {
             state.toggle(tool)
         } else {
-            shell.open(tool.route)
+            shell.open(tool.route())
         }
     })
     .test_id(&format!("lawnforge-shortcut-{}", tool.slug))
@@ -748,7 +748,7 @@ pub(crate) fn tool_badge(p: Palette, tool: ToolDescriptor, size: f32) -> View {
         .justify_center()
         .rounded(px(size * 0.34))
         .bg(rgb(fill))
-        .child(icon(icons::route(tool.route), ink, size * 0.55))
+        .child(icon(icons::tool(tool.kind), ink, size * 0.55))
 }
 
 fn workspace_card(
@@ -759,7 +759,7 @@ fn workspace_card(
     standalone: bool,
 ) -> View {
     let title = tool.open_label(lang);
-    button(title, move || shell.open(tool.route))
+    button(title, move || shell.open(tool.route()))
         .test_id(&format!("lawnforge-home-workspace-card-{}", tool.slug))
         .focusable(true)
         .when(standalone, |s| s.flex_1())

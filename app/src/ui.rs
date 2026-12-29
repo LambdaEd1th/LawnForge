@@ -26,6 +26,18 @@ pub(crate) mod theme;
 pub(crate) mod tree;
 pub(crate) mod workspace;
 
+pub(crate) const TOUCH_TARGET: f32 = 48.0;
+
+/// Keep mouse layouts compact. NSH reports phones and tablets independently
+/// of the window width, so a narrow desktop window stays compact too.
+pub(crate) fn target_size(desktop: f32) -> f32 {
+    if is_desktop() {
+        desktop
+    } else {
+        desktop.max(TOUCH_TARGET)
+    }
+}
+
 /// Keep an open surface painted through its exit. Only a real open-to-closed
 /// transition can start an exit; mounting closed or changing the motion
 /// preference must not bring a hidden surface back.

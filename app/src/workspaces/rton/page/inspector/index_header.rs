@@ -1,10 +1,10 @@
 //! Persistent structural search field for the active document.
 
-use nsh_base::input;
 use nsh_core::prelude::*;
 use rton_editor_core::INSPECTOR_QUERY_LIMIT;
 
 use super::{CLOSE, I18n, Palette, RtonTab, button, icon};
+use crate::ui::form;
 
 const SEARCH: &str = "M21 21l-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z";
 
@@ -40,10 +40,9 @@ pub(super) fn header(tab: RtonTab, palette: Palette, i18n: I18n) -> View {
         .child(icon(SEARCH, palette.muted, 18.0))
         // Keep this input mounted across worker replies and branch updates.
         .child(
-            input()
+            form::text_input(palette)
                 .test_id("rton-index-search")
                 .placeholder(hint.clone())
-                .placeholder_color(rgb(palette.muted))
                 .label(hint)
                 .value(move || tab.inspector.query.get())
                 .on_change(move |value: &str| {
@@ -58,7 +57,6 @@ pub(super) fn header(tab: RtonTab, palette: Palette, i18n: I18n) -> View {
                 .max_length(INSPECTOR_QUERY_LIMIT as u32)
                 .disabled(move || tab.index.with(Option::is_none))
                 .flex_1()
-                .min_w(px(0.0))
                 .h(px(32.0))
                 .pl(px(2.0))
                 .pr(move || {
@@ -69,7 +67,6 @@ pub(super) fn header(tab: RtonTab, palette: Palette, i18n: I18n) -> View {
                     })
                 })
                 .bg(rgba(0))
-                .text_color(rgb(palette.ink))
                 .text_size(px(13.0)),
         )
         .child(when(

@@ -1,8 +1,10 @@
-const ready = (async () => {
+async function initialize() {
   const runtime = await import("./pkg/rton_editor_worker.js");
   await runtime.default();
   return runtime;
-})();
+}
+
+let ready;
 
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
@@ -26,7 +28,7 @@ function collectTransferables(value, transfer = [], seen = new Set()) {
 }
 
 async function dispatch(message) {
-  const runtime = await ready;
+  const runtime = await (ready ??= initialize());
 
   if (message.kind === "parse") {
     return runtime.rton_worker_parse(message.request);

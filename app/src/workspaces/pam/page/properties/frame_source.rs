@@ -1,12 +1,12 @@
-use nsh_base::{collapsible, input};
+use crate::i18n::I18n;
+use nsh_base::collapsible;
 use nsh_core::{element::LinkedSignal, prelude::*};
 use pam_editor_core::{FrameInfo, SpriteKey};
-use pam_tool::model::{EditorTab, Locale, active_sprite_mut};
+use pam_tool::model::{EditorTab, active_sprite_mut};
 
 use super::{command_style::hit_target, inspector_action, section_heading};
 use crate::{
-    i18n::pam as tr,
-    ui::{Palette, label},
+    ui::{Palette, form, label},
     workspaces::pam::workspace::PamWorkspace,
 };
 
@@ -33,8 +33,8 @@ impl FrameTarget {
 pub(super) fn section(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
-    inset: f32,
+    locale: I18n,
+    inset: Memo<f32>,
 ) -> impl IntoElement {
     let target = computed(move || {
         let tab = state.active.get()?;
@@ -50,10 +50,10 @@ pub(super) fn section(
                     .get_untracked()
                     .is_some_and(|tab| tab.frame_draft.get_untracked().is_some()),
             );
-            let title = tr(locale, "frame_source");
+            let title = locale.pam("frame_source");
             collapsible()
                 .open(open)
-                .px(px(inset))
+                .px(move || px(inset.get()))
                 .child(section_heading(palette, title, open).test_id("pam-frame-source-toggle"))
                 .content(each(
                     move || target.get().into_iter().collect::<Vec<_>>(),
@@ -88,38 +88,35 @@ pub(super) fn section(
 fn editor(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
     target: Memo<Option<FrameTarget>>,
     selection: FrameTarget,
     initial: String,
     draft: LinkedSignal<Option<String>>,
 ) -> View {
     let error = signal(None::<String>);
-    let apply = tr(locale, "apply_frame");
+    let apply = locale.pam("apply_frame");
     view()
         .min_w(px(0.0))
         .gap(px(8.0))
         .pb(px(12.0))
         .child(
-            label(tr(locale, "frame_source_hint"), 12.0, 440, palette.muted).line_height(px(18.0)),
+            label(locale.pam("frame_source_hint"), 12.0, 440, palette.muted).line_height(px(18.0)),
         )
         .child(
-            input()
-                .label(tr(locale, "frame_source"))
+            form::text_input(palette)
+                .label(locale.pam("frame_source"))
                 .test_id("pam-frame-source-input")
                 .multiline(true)
                 .auto_capitalize(AutoCapitalize::None)
                 .auto_correct(false)
                 .default_value(draft.get_untracked().unwrap_or_else(|| initial.clone()))
                 .h(px(210.0))
-                .min_w(px(0.0))
                 .p(px(8.0))
                 .rounded(px(12.0))
                 .border_1()
                 .border_color(rgb(palette.border))
                 .bg(rgb(palette.control))
-                .text_color(rgb(palette.ink))
-                .caret_color(rgb(palette.accent_text))
                 .font_family("ui-monospace, SFMono-Regular, monospace")
                 .line_height(px(18.0))
                 .text_size(px(12.0))

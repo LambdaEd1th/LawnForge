@@ -2,15 +2,15 @@
 //! while a workspace is busy. Only the adjacent file actions start an import.
 use nsh_core::{LiveRegion, prelude::*};
 
-use super::{AppRoute, Palette};
-use crate::ui::{icon, studio};
+use super::{Palette, ToolKind};
+use crate::tool_registry::ToolDescriptor;
+use crate::ui::{icon, label, studio};
 
 const TIP: &str = "M9 18v-1a7 7 0 1 1 6 0v1H9zm1 4h4M9 9a3 3 0 0 1 3-3";
-use crate::tool_registry::ToolDescriptor;
 
-fn topics(route: AppRoute) -> [&'static str; 2] {
-    use AppRoute::*;
-    match route {
+fn topics(kind: ToolKind) -> [&'static str; 2] {
+    use ToolKind::*;
+    match kind {
         Rsb => ["RSG", "PTX"],
         RsbPatch => ["RSBP", "RSG"],
         Pak => ["PAK", "TV ZIP"],
@@ -25,7 +25,6 @@ fn topics(route: AppRoute) -> [&'static str; 2] {
         Wem => ["WEM", "WAV / Ogg"],
         Bnk => ["HIRC", "WEM"],
         Newton => ["NEWTON", "RSB"],
-        Home | Libraries | About => unreachable!("not a document workspace"),
     }
 }
 
@@ -34,8 +33,8 @@ pub(super) fn panel(p: Palette, tool: ToolDescriptor) -> View {
     let tips = [1, 2].map(|n| nsh_core::t!(&format!("studio-guide-{}-{n}", tool.slug)));
     let heading = nsh_core::t!("studio-guide");
     let tabs = studio::rail(p).test_id("workspace-guide-topics").children(
-        topics(tool.route).into_iter().enumerate().map(|(i, name)| {
-            studio::segment(p, name, move || active.get() == i, move || active.set(i))
+        topics(tool.kind).into_iter().enumerate().map(|(i, name)| {
+            studio::secondary_segment(p, name, move || active.get() == i, move || active.set(i))
                 .test_id(&format!("workspace-guide-{}", i + 1))
                 .label(format!("{heading} · {name}"))
                 .flex_1()
@@ -53,23 +52,24 @@ pub(super) fn panel(p: Palette, tool: ToolDescriptor) -> View {
                 20.0
             })
         })
-        .gap(px(10.0))
-        .child(tabs)
+        .gap(px(8.0))
         .child(
             view()
                 .flex_row()
-                .items_start()
-                .gap(px(8.0))
-                .child(icon(TIP, ink, 18.0).mt(px(1.0)))
-                .child(
-                    text(move || SharedString::from(tips[active.get()].clone()))
-                        .flex_1()
-                        .test_id("workspace-guide-text")
-                        .accessibility_live_region(|| LiveRegion::Polite)
-                        .min_h(px(60.0))
-                        .text_size(px(13.0))
-                        .line_height(px(20.0))
-                        .text_color(rgb(p.ink)),
-                ),
+                .items_center()
+                .gap(px(6.0))
+                .child(icon(TIP, ink, 17.0))
+                .child(label(heading, 13.0, 650, ink).test_id("workspace-guide-heading")),
+        )
+        .child(tabs)
+        .child(
+            text(move || SharedString::from(tips[active.get()].clone()))
+                .px(px(3.0))
+                .test_id("workspace-guide-text")
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .min_h(px(60.0))
+                .text_size(px(13.0))
+                .line_height(px(20.0))
+                .text_color(rgb(p.ink)),
         )
 }

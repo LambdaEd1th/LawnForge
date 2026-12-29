@@ -26,6 +26,8 @@ test('the default full run includes every NSH browser suite exactly once', () =>
     assert.ok(selected.every(suite => all.includes(suite)));
   }
   assert.deepEqual(suitesFor('nsh-rton'), ['nsh-rton']);
+  assert.deepEqual(suitesFor('archive-bench'), ['bench-archive-search']);
+  assert.ok(!all.includes('bench-archive-search'));
   assert.ok(groups.get('rton').includes('nsh-context-menu-parity'));
   assert.throws(() => suitesFor('../unknown'), /Unknown Web test group or suite/);
 });

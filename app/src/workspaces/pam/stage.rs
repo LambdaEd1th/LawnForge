@@ -51,7 +51,7 @@ mod platform {
     use web_sys::{HtmlCanvasElement, HtmlElement};
 
     use super::*;
-    use crate::browser_files::js_error;
+    use crate::platform::js_error;
 
     pub(super) type CanvasCache = Stored<Option<CanvasSurface>>;
 

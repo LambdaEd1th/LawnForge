@@ -1,9 +1,9 @@
+use lawnforge_handoff::ToolKind;
 use nsh_base::{SelectItem, SelectValue};
 use nsh_core::prelude::*;
 
 use super::{DOWNLOAD, Row, Selection, SelectionList, breadcrumb, browser, pak, ui};
 use crate::{
-    navigation::AppRoute,
     ui::{
         Palette,
         expressive::{self, Edge},
@@ -26,6 +26,11 @@ pub(super) fn summary(
     settings_focus: ElementRef,
 ) -> View {
     let pak = state.kind == Kind::Pak;
+    let size = crate::ui::target_size(40.0);
+    let emphasize_extract = computed(move || !super::emphasize_save(tab));
+    let all = SharedString::from(nsh_core::t!("studio-extract-all"));
+    let selected = SharedString::from(nsh_core::t!("studio-extract-selection"));
+    let extract_width = studio::action_width(&all).max(studio::action_width(&selected));
     let blocked = move || state.io.busy.get();
     // Reserve the full extraction caption when long translations can't fit
     // beside the folder and import controls in a single row.
@@ -38,7 +43,7 @@ pub(super) fn summary(
                     tab.doc.with(|doc| {
                         let (route, info) = match &doc.data {
                             Data::Pak(data) => (
-                                AppRoute::Pak,
+                                ToolKind::Pak,
                                 format!(
                                     "{} · {} · {} · {}",
                                     doc.format(),
@@ -54,7 +59,7 @@ pub(super) fn summary(
                                 ),
                             ),
                             Data::Dzip(draft) => (
-                                AppRoute::Dzip,
+                                ToolKind::Dzip,
                                 format!(
                                     "{} · {} / {} {} · {}",
                                     nsh_core::t!("archive-file-count", count = draft.entries.len()),
@@ -87,7 +92,7 @@ pub(super) fn summary(
                                 .child(
                                     label(
                                         packed.map_or_else(
-                                            || "待重建".into(),
+                                            || nsh_core::t!("archive.pending"),
                                             |amount| {
                                                 format!(
                                                     "{} → {}",
@@ -132,7 +137,7 @@ pub(super) fn summary(
             .test_id("archive-quick-properties")
             .disabled(blocked);
             if narrow {
-                return settings.size(px(40.0));
+                return settings.size(px(size));
             }
             let tree = crate::ui::panels::toggle(
                 p,
@@ -156,25 +161,27 @@ pub(super) fn summary(
                 },
             )
             .test_id("archive-toggle-details");
+            let side = crate::ui::target_size(36.0);
             expressive::connected()
-                .child(Edge::First.shape(tree, 36.0))
-                .child(Edge::Middle.shape(details, 36.0))
-                .child(Edge::Last.shape(settings, 36.0))
+                .child(Edge::First.shape(tree.size(px(side)), side))
+                .child(Edge::Middle.shape(details.size(px(side)), side))
+                .child(Edge::Last.shape(settings.size(px(side)), side))
         }))
         .child(dynamic(move || {
             let small = icon_only.get();
             let title = nsh_core::t!("studio-import-files");
             let import = move || state.import(tab);
             let add = if small {
-                studio::icon_action(p, title, file_menu::ADD, import).size(px(40.0))
+                studio::icon_action(p, title, file_menu::ADD, import).size(px(size))
             } else {
                 studio::action(p, title, file_menu::ADD, false, import)
                     .style_when(move || compact.get(), |s| s.flex_1().px(px(5.0)))
             }
             .test_id("archive-add-files")
+            .h(px(size))
             .disabled(blocked);
             if !pak {
-                return Edge::Single.shape(add, 40.0);
+                return Edge::Single.shape(add, size);
             }
             let folder = studio::icon_action(
                 p,
@@ -182,22 +189,27 @@ pub(super) fn summary(
                 file_menu::FOLDER_ADD,
                 move || state.show(Dialog::Folder(tab)),
             )
-            .size(px(40.0))
+            .size(px(size))
             .test_id("archive-create-folder")
             .disabled(blocked);
-            expressive::pair(folder, add, 40.0)
+            expressive::pair(folder, add, size)
                 .style_when(move || compact.get() && !small, |s| s.flex_1())
         }))
         .child(dynamic(move || {
             let label = if tab.selection.with(|s| !s.targets.is_empty()) {
-                nsh_core::t!("studio-extract-selection")
+                selected.clone()
             } else {
-                nsh_core::t!("studio-extract-all")
+                all.clone()
             };
-            studio::action(p, label, DOWNLOAD, true, move || state.extract(tab))
-                .test_id("archive-extract")
-                .disabled(blocked)
-                .style_when(move || compact.get(), |s| s.flex_1().px(px(5.0)))
+            studio::action(p, label, DOWNLOAD, emphasize_extract.get(), move || {
+                state.extract(tab)
+            })
+            .test_id("archive-extract")
+            .h(px(size))
+            .rounded_full()
+            .disabled(blocked)
+            .style_when(move || !compact.get(), move |s| s.w(px(extract_width)))
+            .style_when(move || compact.get(), |s| s.flex_1().px(px(5.0)))
         }))
 }
 
@@ -228,6 +240,8 @@ pub(super) fn list_header(
                         move || tab.up(state.kind),
                     )
                     .test_id("archive-up")
+                    // Keep the row height stable when the selection counter appears.
+                    .size(px(crate::ui::target_size(36.0)))
                     .disabled(move || tab.directory.with(String::is_empty)),
                 )
                 .child(breadcrumb(state, tab, p))

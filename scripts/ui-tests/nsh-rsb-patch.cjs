@@ -1,6 +1,7 @@
 // Generate fixtures with:
 // RSB_PATCH_FIXTURE_DIR="$PWD/target/rsb-patch-fixtures" cargo test -p rsb-tool --no-default-features write_patch_fixtures_when_requested
 const assert = require('node:assert/strict');
+const { assertInputContrast } = require('./input-contrast.cjs');
 const { readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
@@ -80,6 +81,7 @@ async function recordSearchStyle(page, { inline, dark }) {
   const outlineColor = dark ? 'rgb(51, 204, 187)' : 'rgb(0, 117, 104)';
   const boxes = await Promise.all([shell, control, edit].map(locator => locator.boundingBox()));
   const [outer, field, content] = boxes;
+  await assertInputContrast(edit);
   assert.equal(await shell.getAttribute('role'), 'group');
   assert.notEqual(await shell.getAttribute('tabindex'), '0', 'the icon shell is not a separate Tab stop');
   assert.equal(outer.height, 40);
@@ -131,7 +133,7 @@ async function recordSearchStyle(page, { inline, dark }) {
   await page.keyboard.press('Shift+Tab');
   await waitForEditFocus();
   await page.waitForFunction(color => {
-    const surface = getComputedStyle(document.querySelector('[data-testid="rsb-patch-search"]'));
+    const surface = getComputedStyle(document.querySelector('[data-testid="rsb-patch-search-box"]'));
     return surface.outlineStyle === 'solid' && surface.outlineWidth === '2px'
       && surface.outlineOffset === '1px' && surface.outlineColor === color;
   }, outlineColor);
@@ -233,7 +235,7 @@ async function workspaceNotice(browser, engine, width, height, colorScheme) {
         'a pointer-selected record does not consume Tab on an unrelated control');
     }
     await page.keyboard.press('Tab');
-    await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-testid="rsb-patch-search"]')).outlineStyle === 'none');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-testid="rsb-patch-search-box"]')).outlineStyle === 'none');
 
     await host.getByRole('tab', { name: 'after.rsbpatch', exact: true }).click();
     await status.waitFor({ state: 'hidden' });
@@ -462,8 +464,8 @@ async function check(engine) {
     assert.equal(await table.getAttribute('role'), 'grid');
     const deltaHeader = table.getByRole('columnheader', { name: 'Delta', exact: true });
     await deltaHeader.waitFor();
-    await recordBadge(record, 'Changed');
-    await recordBadge(textures, 'Reused');
+    await recordBadge(record, '已更改');
+    await recordBadge(textures, '复用');
     const emptyLayout = await emptyRecordDetail(page, { dark: true });
     if (screenshots) {
       await page.screenshot({ path: resolve(screenshots, `rsb-patch-${engine.name()}-detail-empty.png`) });

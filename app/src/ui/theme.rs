@@ -72,9 +72,14 @@ impl Accent {
             Self::Leaf => (0x38681c, 0xb3ec89, 0x28520f),
         };
         if dark {
+            // The two brightest seeds need less tint under secondary row text.
+            let tint = match self {
+                Self::Mango | Self::Leaf => 19,
+                _ => 22,
+            };
             (
                 on_dark,
-                mix(0x1a1b1d, self.fill(), 22),
+                mix(0x1a1b1d, self.fill(), tint),
                 mix(self.fill(), 0xffffff, 50),
             )
         } else {
@@ -100,7 +105,7 @@ impl Palette {
             control_hover: tone(0xe9eaec, 0x27292b),
             ink: tone(0x17181a, 0xeceef0),
             muted: tone(0x5a5e64, 0xa5a8ad),
-            faint: tone(0x767b82, 0x93979e),
+            faint: tone(0x646970, 0x93979e),
             border: tone(0xdddfe2, 0x303235),
             accent: seed.fill(),
             accent_text,
@@ -121,9 +126,29 @@ impl Palette {
         if self.dark { self.control } else { self.card }
     }
 
+    /// The seed is bright enough against dark surfaces. Light surfaces need
+    /// the deeper tone of the same hue for a visible keyboard focus ring.
+    pub(crate) fn focus(self) -> u32 {
+        if self.dark {
+            self.accent
+        } else {
+            self.accent_text
+        }
+    }
+
+    pub(crate) fn status_surface(self) -> u32 {
+        mix(self.tool_surface(), self.accent_text, 6)
+    }
+
     /// Intermediate emphasis between the soft selection and the active hit.
     pub(crate) fn search_match(self) -> u32 {
         mix(self.tool_surface(), self.accent, 32)
+    }
+
+    /// Keep syntax ink legible. Hex can recolor its foreground, but the
+    /// text editor draws syntax tokens above the selection background.
+    pub(crate) fn text_selection(self) -> u32 {
+        mix(self.card, self.accent, if self.dark { 21 } else { 26 })
     }
 
     pub(crate) fn marker(self) -> u32 {
@@ -162,7 +187,19 @@ mod tests {
                     (p.accent_text, p.tool_surface()),
                     (p.ink, p.marker()),
                     (p.ink, p.search_match()),
+                    (p.ink, p.text_selection()),
+                    (p.faint, p.tool_surface()),
+                    (p.faint, p.card),
+                    (p.faint, p.control_hover),
+                    (p.focus(), p.background),
+                    (p.focus(), p.tool_surface()),
                     (p.muted, p.control),
+                    (p.muted, p.control_hover),
+                    (p.muted, p.tool_surface()),
+                    (p.muted, p.accent_soft),
+                    (p.muted, p.status_surface()),
+                    (p.warning, p.status_surface()),
+                    (p.error, p.status_surface()),
                     (p.background, p.error), // Destructive dialog action.
                     (p.background, p.ink),   // Inverse tooltip surface.
                 ] {

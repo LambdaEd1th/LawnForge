@@ -5,6 +5,15 @@ use particle_codec::{
     decode_phone64, encode, trail, trail::Trail, xml,
 };
 
+#[derive(Debug)]
+pub enum DocumentError {
+    MissingEmitter,
+    MissingTrailProperties,
+    UnknownXml,
+    Codec(String),
+    InvalidBinary { particle: String, trail: String },
+}
+
 #[derive(Clone)]
 pub enum ParticleDocument {
     Particle {
@@ -40,26 +49,26 @@ impl ParticleDocument {
         })
     }
 
-    pub fn parse_edit(&self, source: &str) -> Result<Self, String> {
+    pub fn parse_edit(&self, source: &str) -> Result<Self, DocumentError> {
         match self {
             Self::Particle { version, .. } => {
                 if !source.trim().is_empty() && !source.contains("<Emitter") {
-                    return Err("Particle XML 缺少 Emitter 元素".into());
+                    return Err(DocumentError::MissingEmitter);
                 }
                 xml::parse_particles_xml(source)
                     .map(|particles| Self::Particle {
                         particles,
                         version: *version,
                     })
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| DocumentError::Codec(error.to_string()))
             }
             Self::Trail(_) => {
                 if !looks_like_trail_xml(source) {
-                    return Err("Trail XML 缺少 MaxPoints、曲线或距离属性".into());
+                    return Err(DocumentError::MissingTrailProperties);
                 }
                 xml::parse_trail_xml(source)
                     .map(Self::Trail)
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| DocumentError::Codec(error.to_string()))
             }
         }
     }
@@ -103,9 +112,8 @@ impl ParticleDocument {
 
 #[derive(Clone)]
 pub struct DocumentSummary {
-    pub subtitle: String,
-    pub primary_label: &'static str,
-    pub primary_value: String,
+    pub subtitle_key: &'static str,
+    pub count: usize,
     pub track_nodes: usize,
     pub images: usize,
     pub format_label: String,
@@ -114,9 +122,8 @@ pub struct DocumentSummary {
 pub fn document_summary(document: &ParticleDocument) -> DocumentSummary {
     match document {
         ParticleDocument::Particle { particles, version } => DocumentSummary {
-            subtitle: format!("{} 个发射器", particles.emitters.len()),
-            primary_label: "发射器",
-            primary_value: particles.emitters.len().to_string(),
+            subtitle_key: "animation.emitter-count",
+            count: particles.emitters.len(),
             track_nodes: particles
                 .emitters
                 .iter()
@@ -130,9 +137,8 @@ pub fn document_summary(document: &ParticleDocument) -> DocumentSummary {
             format_label: version_label(*version).to_string(),
         },
         ParticleDocument::Trail(trail) => DocumentSummary {
-            subtitle: format!("最多 {} 个轨迹点", trail.max_points),
-            primary_label: "轨迹点",
-            primary_value: trail.max_points.max(0).to_string(),
+            subtitle_key: "animation.max-points",
+            count: trail.max_points.max(0) as usize,
             track_nodes: trail_track_node_count(trail),
             images: usize::from(trail.image.is_some()),
             format_label: "Trail".to_string(),
@@ -259,22 +265,7 @@ pub fn trail_track_node_count(trail: &Trail) -> usize {
         .sum()
 }
 
-pub fn emitter_name(emitter: &ParticlesEmitter, index: usize) -> String {
-    emitter
-        .name
-        .clone()
-        .unwrap_or_else(|| format!("Emitter {}", index + 1))
-}
-
-pub fn emitter_image_label(emitter: &ParticlesEmitter) -> &str {
-    emitter
-        .image
-        .as_deref()
-        .or(emitter.image_path.as_deref())
-        .unwrap_or("No image")
-}
-
-pub fn decode_document(name: &str, bytes: &[u8]) -> Result<ParticleDocument, String> {
+pub fn decode_document(name: &str, bytes: &[u8]) -> Result<ParticleDocument, DocumentError> {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".particle.xml")
         && std::str::from_utf8(bytes)
@@ -296,26 +287,29 @@ pub fn decode_document(name: &str, bytes: &[u8]) -> Result<ParticleDocument, Str
                     particles,
                     version: ParticlesVersion::PC,
                 })
-                .map_err(|error| error.to_string());
+                .map_err(|error| DocumentError::Codec(error.to_string()));
         }
         if lower.contains("trail") || looks_like_trail_xml(text) {
             return xml::parse_trail_xml(text)
                 .map(ParticleDocument::Trail)
-                .map_err(|error| error.to_string());
+                .map_err(|error| DocumentError::Codec(error.to_string()));
         }
-        return Err("未识别的 XML：缺少 Emitter 或 Trail 属性".to_string());
+        return Err(DocumentError::UnknownXml);
     }
 
     if lower.contains("trail") {
         return trail::decode_trail(bytes)
             .map(ParticleDocument::Trail)
-            .map_err(|error| error.to_string());
+            .map_err(|error| DocumentError::Codec(error.to_string()));
     }
 
     decode_particle_binary(bytes).or_else(|particle_error| {
         trail::decode_trail(bytes)
             .map(ParticleDocument::Trail)
-            .map_err(|trail_error| format!("Particle: {particle_error}; Trail: {trail_error}"))
+            .map_err(|trail_error| DocumentError::InvalidBinary {
+                particle: particle_error,
+                trail: trail_error.to_string(),
+            })
     })
 }
 
@@ -424,7 +418,18 @@ mod tests {
         let trail = decode_document("test.trail.xml", b"<MaxPoints>20</MaxPoints>").unwrap();
         assert!(matches!(trail, ParticleDocument::Trail(_)));
 
-        assert!(decode_document("unknown.xml", b"<Unknown />").is_err());
+        assert!(matches!(
+            decode_document("unknown.xml", b"<Unknown />"),
+            Err(DocumentError::UnknownXml)
+        ));
+        assert!(matches!(
+            particle.parse_edit("<Sample/>"),
+            Err(DocumentError::MissingEmitter)
+        ));
+        assert!(matches!(
+            trail.parse_edit("<Sample/>"),
+            Err(DocumentError::MissingTrailProperties)
+        ));
     }
 
     #[test]
@@ -486,6 +491,6 @@ mod tests {
             empty.normalized_xml().unwrap().as_bytes(),
         )
         .unwrap();
-        assert_eq!(document_summary(&reopened).primary_value, "0");
+        assert_eq!(document_summary(&reopened).count, 0);
     }
 }

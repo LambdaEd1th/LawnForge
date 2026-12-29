@@ -1,34 +1,19 @@
-//! The legacy RTON text surface, applied to both layers of the NSH Editor.
+//! Token colors come from NSH. Selection and find feedback follow the app theme.
 
-use nsh_base::{EditorClasses, EditorStyles};
+use nsh_base::EditorStyles;
 use nsh_core::{
     element::{Style, StyleRefinement},
     prelude::*,
 };
 
-use crate::ui::Palette;
+use crate::ui::{Palette, editor::editor_styles, mix};
 
 const GUTTER: f32 = 76.0;
 const TEXT_LEFT: f32 = 12.0;
 const TEXT_RIGHT: f32 = 18.0;
 
-pub(super) fn editor_classes() -> EditorClasses {
-    let mut classes = EditorClasses::default();
-    // The legacy editor paints only the current hit, as a normal selection.
-    // Hide NSH's separate search rectangles without changing search/replace
-    // or suppressing the editor's actual selections. The current hit also
-    // carries the SearchMatch class.
-    classes.search_match = Some("opacity-0".into());
-    classes
-}
-
 pub(super) fn editor(palette: Palette) -> EditorStyles {
-    let (active_line, selection) = if palette.dark {
-        (0x94a3b813, 0x29456f)
-    } else {
-        (0x1e405c13, 0xd9e7ff)
-    };
-    let mut styles = EditorStyles::default();
+    let mut styles = editor_styles(palette);
     styles.gutter = Some(
         Style::from(
             StyleRefinement::default()
@@ -42,8 +27,6 @@ pub(super) fn editor(palette: Palette) -> EditorStyles {
         )
         .into(),
     );
-    styles.line_number =
-        Some(Style::from(StyleRefinement::default().text_color(rgb(palette.faint))).into());
     // The workspace owns the background. An opaque Content style also
     // paints on the upper layer, hiding the current line underneath.
     styles.content = Some(
@@ -60,21 +43,36 @@ pub(super) fn editor(palette: Palette) -> EditorStyles {
             StyleRefinement::default()
                 .left(px(-TEXT_LEFT))
                 .right(px(-TEXT_RIGHT))
-                .bg(rgba(active_line)),
+                .bg(rgb(mix(palette.card, palette.ink, 4))),
         )
         .into(),
     );
-    // The old inline selection colors the ~15px glyph box, not the whole
-    // 21px row. Scale just the paint: the Editor still owns hit geometry.
+    // Search rectangles sit behind the selection. Underline the current
+    // match outside the glyph band so a manual selection stays distinct.
+    styles.search_match = Some(
+        Style::from(StyleRefinement::default().rounded(px(4.0)).bg(rgb(mix(
+            palette.card,
+            palette.accent,
+            12,
+        ))))
+        .into(),
+    );
+    styles.current_search_match = Some(
+        Style::from(
+            StyleRefinement::default()
+                .border_b(px(2.0))
+                .border_color(rgb(palette.focus())),
+        )
+        .into(),
+    );
     styles.selection = Some(
         Style::from(
             StyleRefinement::default()
-                .bg(rgb(selection))
+                .bg(rgb(palette.text_selection()))
                 .origin_center()
                 .scale_y(0.72),
         )
         .into(),
     );
-    styles.caret = Some(Style::from(StyleRefinement::default().bg(rgb(palette.accent))).into());
     styles
 }

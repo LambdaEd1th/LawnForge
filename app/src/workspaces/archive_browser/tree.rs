@@ -64,7 +64,7 @@ impl DirectoryRow {
                             .child(label(name.clone(), 12.0, 560, color).truncate())
                     }))
                     .child(self.count.map(|n| {
-                        label(n.to_string(), 10.0, 550, p.faint)
+                        label(n.to_string(), 11.0, 550, p.muted)
                             .tabular_nums()
                             .flex_shrink_0()
                     })),

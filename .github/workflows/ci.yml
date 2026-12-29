@@ -64,6 +64,33 @@ jobs:
       - name: Lint LawnForge crates
         run: cargo +stable clippy --locked --workspace --all-targets --no-deps -- -D warnings
 
+  native-smoke:
+    name: NSH macOS input
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+
+      - name: Setup NSH
+        uses: ./.github/actions/setup-nsh
+        with:
+          platform: macos
+          arch: arm64
+
+      - name: Exercise AppKit input, focus and undo
+        working-directory: app
+        run: |
+          export LAWNFORGE_CONFIG_DIR="$(mktemp -d)"
+          nsh test --target macos --headless --filter "on resize"
+
   web-build:
     name: NSH Web Build
     runs-on: ubuntu-24.04

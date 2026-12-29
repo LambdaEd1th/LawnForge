@@ -133,11 +133,35 @@ async function check(browser, width, locale, colorScheme) {
     const settingsLabel = await id('archive-quick-properties').getAttribute('aria-label');
     const detailsLabel = await details.getAttribute('aria-label');
     assert.ok(settingsLabel && detailsLabel && settingsLabel !== detailsLabel, 'archive settings and entry details have distinct names');
+    const archivePriority = async dirty => {
+      await page.mouse.move(1, 1);
+      await page.waitForFunction(dirty => {
+        const primary = key => getComputedStyle(document.querySelector('[data-testid="' + key + '"]'))
+          .backgroundColor === 'rgb(51, 204, 187)';
+        return primary('archive-quick-save') === dirty && primary('archive-extract') !== dirty;
+      }, dirty);
+    };
     assert.ok(await id('archive-quick-save').isDisabled(), 'empty DZip cannot be saved');
+    await archivePriority(false);
     const picking = page.waitForEvent('filechooser');
     await id('archive-add-files').click();
     await (await picking).setFiles({ name: 'sample.txt', mimeType: 'text/plain', buffer: Buffer.from('sample') });
     await reach('archive-quick-save');
+    await archivePriority(true);
+    const extract = id('archive-extract');
+    const caption = await extract.getAttribute('aria-label');
+    const add = await id('archive-add-files').boundingBox();
+    const before = await extract.boundingBox();
+    await id('archive-row-check').first().click();
+    await page.waitForFunction(previous => {
+      const node = document.querySelector('[data-testid="archive-extract"]');
+      return node && node.getAttribute('aria-label') !== previous;
+    }, caption);
+    const after = await extract.boundingBox();
+    assert.ok(Math.abs(after.x - before.x) <= 1 && Math.abs(after.width - before.width) <= 1
+      && Math.abs((await id('archive-add-files').boundingBox()).x - add.x) <= 1,
+      'changing the extraction scope keeps the action group in place');
+    await archivePriority(true);
     assert.equal(await id('archive-new').count(), 0);
     await create('dzip');
     await id('dzip-workspace').getByRole('tab').nth(1).waitFor();

@@ -10,20 +10,20 @@ use nsh_core::{
     prelude::*,
 };
 use rsb_tool::{
-    archive_save,
-    domain::{
+    archive::domain::{
         ArchiveDocument, BrowserLocation, PacketDocument, RowSelection, archive_path_components,
         format_bytes,
     },
-    editing::{self, AddedFile, PacketEdits, RemovedPackets},
-    packet_edit::VirtualDirectories,
+    archive::editing::{self, AddedFile, PacketEdits, RemovedPackets},
+    archive::packet_edit::VirtualDirectories,
+    archive::save,
+    archive::view_model::BrowserSort,
     preview::{PreviewAsset, PtxPreview, PtxPreviewState},
     processing,
-    resource_actions::{self, ResourceReader},
-    resource_browser::{BrowserSelection, DirectoryIndex, NavigationHistory},
-    resource_edit::ResourceDraft,
+    resources::actions::{self, ResourceReader},
+    resources::browser::{BrowserSelection, DirectoryIndex, NavigationHistory},
+    resources::edit::ResourceDraft,
     resources::{ResourceCatalog, ResourceLocation, normalize_path},
-    view_model::BrowserSort,
 };
 
 use super::{
@@ -61,17 +61,15 @@ fn archive_log(tone: Tone, message: &'static str) {
     push_application_log("RSB", level, "ARCHIVE", message);
 }
 
-pub(super) fn packet_file_tool(path: &str) -> Option<(ToolKind, &'static str)> {
-    let kind = ToolKind::from_path(path)?;
-    let label = match kind {
-        ToolKind::Newton => "在 NEWTON Manifest 中打开",
-        ToolKind::Rton => "在 RTON Editor 中打开",
-        ToolKind::Wem => "在 WEM Audio 中打开",
-        ToolKind::Particle => "在 Particle 中打开",
-        ToolKind::Reanim => "在 REANIM 中打开",
-        _ => return None,
-    };
-    Some((kind, label))
+pub(super) fn packet_file_tool(path: &str) -> Option<ToolKind> {
+    match ToolKind::from_path(path)? {
+        kind @ (ToolKind::Newton
+        | ToolKind::Rton
+        | ToolKind::Wem
+        | ToolKind::Particle
+        | ToolKind::Reanim) => Some(kind),
+        _ => None,
+    }
 }
 
 #[derive(Clone)]
@@ -215,7 +213,7 @@ impl RsbImagePreview {
         }
     }
 
-    fn resource(name: String, png: resource_actions::ResourcePng) -> Result<Self, String> {
+    fn resource(name: String, png: actions::ResourcePng) -> Result<Self, String> {
         let dimensions = [png.width, png.height];
         Ok(Self {
             asset: PreviewAsset::from_png(&png.bytes)?,
@@ -321,7 +319,7 @@ pub(crate) struct RsbTab {
     pub packet_query: Signal<String>,
     pub(super) file_kind: Signal<String>,
     pub packet_sort: Signal<BrowserSort>,
-    pub operation: Signal<Option<&'static str>>,
+    pub operation: Signal<Option<String>>,
     pub export_cancel: Signal<Option<Arc<AtomicBool>>>,
     pub notice: Signal<Option<(String, bool)>>,
     pub draft: Signal<Option<ResourceDraft>>,
@@ -347,12 +345,12 @@ impl RsbTab {
         self.notice.set(Some((message.into(), error)));
     }
 
-    fn begin(self, operation: &'static str) -> bool {
+    fn begin(self, operation: impl Into<String>) -> bool {
         if self.operation.get_untracked().is_some() {
             return false;
         }
         batch(|| {
-            self.operation.set(Some(operation));
+            self.operation.set(Some(operation.into()));
             self.notice.set(None);
         });
         true
@@ -381,6 +379,22 @@ pub(crate) struct RsbWorkspace {
 }
 
 impl crate::session::Session for RsbWorkspace {
+    fn handoff_blocked(&self) -> bool {
+        self.opening.get() != 0
+            || self.chooser.get()
+            || self.pending_close.get().is_some()
+            || self.active.get().is_some_and(|tab| {
+                tab.busy()
+                    || tab.draft.with(Option::is_some)
+                    || tab.rsg_dialog.with(Option::is_some)
+                    || tab.file_dialog.with(Option::is_some)
+                    || tab.physical_deletion.with(Option::is_some)
+                    || tab.import_dialog.with(Option::is_some)
+                    || tab.attributes_dialog.with(Option::is_some)
+                    || tab.preview.with(Option::is_some)
+            })
+    }
+
     fn count(&self) -> usize {
         self.tabs.with(Vec::len)
     }
@@ -519,7 +533,7 @@ impl RsbWorkspace {
     }
 
     pub fn locate_resource(self, tab: RsbTab, location: ResourceLocation) {
-        if self.active.get_untracked() != Some(tab) || !tab.begin("正在定位资源文件…") {
+        if self.active.get_untracked() != Some(tab) || !tab.begin(nsh_core::t!("rsb.locating")) {
             return;
         }
         let snapshot = tab.data.get_untracked();
@@ -544,7 +558,7 @@ impl RsbWorkspace {
                             .iter()
                             .position(|file| normalize_path(&file.path) == normalized)
                     })
-                    .ok_or("索引对应的文件不存在；请重新扫描资源清单")?;
+                    .ok_or_else(|| nsh_core::t!("rsb.not-found"))?;
                 let mut directory = archive_path_components(&packet.files[index].path);
                 directory.pop();
                 Ok::<_, String>((packet, index, directory))
@@ -559,9 +573,9 @@ impl RsbWorkspace {
                     Ok((packet, index, directory)) => {
                         tab.file_kind.set("all".into());
                         let target = Bookmark {
-                            selection: rsb_tool::view_model::Selection::one(SavedTarget::File(
-                                packet.files[index].path.clone(),
-                            )),
+                            selection: rsb_tool::archive::view_model::Selection::one(
+                                SavedTarget::File(packet.files[index].path.clone()),
+                            ),
                             location: BrowserLocation::Packet {
                                 packet_index: packet.record.index,
                                 directory,
@@ -580,11 +594,15 @@ impl RsbWorkspace {
                             self.show_resources(false);
                         }
                         tab.status(
-                            format!("已定位 {} / {}", location.packet_name, location.path),
+                            nsh_core::t!(
+                                "rsb.located",
+                                packet = location.packet_name,
+                                path = location.path
+                            ),
                             false,
                         );
                     }
-                    Err(error) => tab.status(format!("定位失败：{error}"), true),
+                    Err(error) => tab.status(nsh_core::t!("rsb.locate-error", error = error), true),
                 }
             });
         });
@@ -604,21 +622,13 @@ impl RsbWorkspace {
     pub fn close(self, tab: RsbTab) {
         batch(|| {
             self.pending_close.set(None);
-            let mut successor = None;
-            self.tabs.update(|tabs| {
-                if let Some(index) = tabs.iter().position(|other| *other == tab) {
-                    tabs.remove(index);
-                    successor = tabs.get(index).or_else(|| tabs.last()).copied();
-                }
-            });
-            if self.active.get_untracked() == Some(tab) {
-                self.active.set(successor);
-                if let Some(next) = successor {
-                    self.activate(next);
-                }
+            if crate::session::close(self.tabs, self.active, tab)
+                && let Some(next) = self.active.get_untracked()
+            {
+                self.activate(next);
             }
         });
-        after_answer(move || tab.owner.dispose());
+        crate::session::dispose_tab(tab.owner);
     }
 
     pub fn choose(self) {
@@ -627,7 +637,7 @@ impl RsbWorkspace {
         }
         self.chooser.set(true);
         #[cfg(target_arch = "wasm32")]
-        let picker = crate::browser_files::pick_filtered(".rsb", false);
+        let picker = crate::platform::files::web::pick_filtered(".rsb", false);
         #[cfg(not(target_arch = "wasm32"))]
         let picker = FileDialog::new().open_files();
         self.task(async move {
@@ -665,22 +675,6 @@ impl RsbWorkspace {
         self.open_inputs(paths.into_iter().map(OpenInput::Selected).collect());
     }
 
-    pub fn handoff_blocked(self) -> bool {
-        self.opening.get() != 0
-            || self.chooser.get()
-            || self.pending_close.get().is_some()
-            || self.active.get().is_some_and(|tab| {
-                tab.busy()
-                    || tab.draft.with(Option::is_some)
-                    || tab.rsg_dialog.with(Option::is_some)
-                    || tab.file_dialog.with(Option::is_some)
-                    || tab.physical_deletion.with(Option::is_some)
-                    || tab.import_dialog.with(Option::is_some)
-                    || tab.attributes_dialog.with(Option::is_some)
-                    || tab.preview.with(Option::is_some)
-            })
-    }
-
     pub fn open_extracted(self, files: Vec<ToolFile>) {
         self.open_inputs(files.into_iter().map(OpenInput::Extracted).collect());
     }
@@ -696,7 +690,7 @@ impl RsbWorkspace {
                 let loaded = match input {
                     OpenInput::Extracted(file) => open_extracted_archive(file).await,
                     #[cfg(target_arch = "wasm32")]
-                    OpenInput::Selected(file) => rsb_tool::web_file::open_browser(file).await,
+                    OpenInput::Selected(file) => rsb_tool::web::file::open_browser(file).await,
                     #[cfg(not(target_arch = "wasm32"))]
                     OpenInput::Selected(path) => processing::open_native(path).await,
                 };
@@ -722,8 +716,10 @@ impl RsbWorkspace {
                         }
                         Err(error) => {
                             archive_log(Tone::Error, "Could not open archive");
-                            self.notice
-                                .set(Some((format!("打开 RSB 失败：{error}"), true)));
+                            self.notice.set(Some((
+                                nsh_core::t!("rsb.open-rsb-error", error = error),
+                                true,
+                            )));
                         }
                     }
                 });
@@ -734,7 +730,7 @@ impl RsbWorkspace {
     pub fn save(self, tab: RsbTab, save_as: bool) {
         let snapshot = tab.data.get_untracked();
         let dirty = snapshot.dirty();
-        if (!dirty && !save_as) || !tab.begin("正在保存 RSB…") {
+        if (!dirty && !save_as) || !tab.begin(nsh_core::t!("rsb.saving")) {
             return;
         }
         let selection = tab.selected_resource().map(|row| row.entry);
@@ -773,18 +769,18 @@ impl RsbWorkspace {
                             tab.refresh(selection);
                         }
                         archive_log(Tone::Normal, "Saved and verified archive");
-                        tab.status("RSB 归档已保存并重新验证", false);
+                        tab.status(nsh_core::t!("rsb.saved"), false);
                     }
                     #[cfg(target_arch = "wasm32")]
                     Ok(SaveResult::Original) => {
                         archive_log(Tone::Normal, "Exported unchanged archive");
-                        tab.status("已导出原始 RSB 归档", false);
+                        tab.status(nsh_core::t!("rsb.exported-original"), false);
                     }
                     #[cfg(not(target_arch = "wasm32"))]
                     Ok(SaveResult::Cancelled) => {}
                     Err(error) => {
                         archive_log(Tone::Error, "Could not save archive");
-                        tab.status(format!("保存失败：{error}"), true);
+                        tab.status(nsh_core::t!("rsb.save-failed", error = error), true);
                     }
                 }
             });
@@ -810,22 +806,25 @@ impl RsbWorkspace {
             };
             path
         };
-        if self.tabs.with_untracked(|tabs| {
-            tabs.iter().any(|other| {
-                *other != tab
-                    && other
-                        .data
-                        .with_untracked(|data| data.document.source_path() == Some(path.as_path()))
-            })
-        }) {
-            return Err("另一个标签页正在使用该文件".into());
-        }
-        let channel_order = snapshot.document.channel_order_mode;
-        let mut document =
-            blocking(move || archive_save::write_native(&snapshot.document, edit.as_ref(), path))
-                .await
-                .map_err(|error| error.to_string())??;
-        document.channel_order_mode = channel_order;
+        let open = self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .filter(|&&other| other != tab)
+                .filter_map(|other| {
+                    other.data.with_untracked(|data| {
+                        data.document.source_path().map(std::path::Path::to_owned)
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let in_use = nsh_core::t!("rsb.in-use");
+        let document = blocking(move || {
+            if save::target_in_use(&path, &open) {
+                return Err(in_use);
+            }
+            save::write_native(&snapshot.document, edit.as_ref(), path)
+        })
+        .await
+        .map_err(|error| error.to_string())??;
         Ok(SaveResult::Saved(Box::new(document)))
     }
 }
@@ -842,13 +841,13 @@ async fn open_extracted_archive(file: ToolFile) -> Result<ArchiveDocument, Strin
         // Extraction already materialized this individual resource. Move it
         // into a browser File so the new tab reads bounded slices and an
         // unchanged Save As uses the original bytes, including any padding.
-        rsb_tool::web_file::check_read_size(file.bytes.len())?;
+        rsb_tool::web::file::check_read_size(file.bytes.len())?;
         let bytes = js_sys::Uint8Array::from(file.bytes.as_slice());
         let parts = js_sys::Array::of1(&bytes);
         let input = web_sys::File::new_with_blob_sequence(&parts, file.leaf_name())
-            .map_err(|error| format!("无法创建内嵌归档文件：{error:?}"))?;
+            .map_err(|error| nsh_core::t!("rsb.embedded-error", error = format!("{:?}", error)))?;
         drop(file);
-        rsb_tool::web_file::open_browser(input).await
+        rsb_tool::web::file::open_browser(input).await
     }
 }
 
@@ -870,13 +869,13 @@ async fn save_browser(
     if edit.is_none()
         && let Some(file) = document.browser_file()
     {
-        rsb_tool::platform::save_blob(name, file)?;
+        crate::platform::files::web::download_blob(name, file)?;
         return Ok(SaveResult::Original);
     }
-    let file = archive_save::browser_file(document.clone(), &edit.unwrap_or_default()).await?;
-    let mut saved = rsb_tool::web_file::open_browser(file.clone()).await?;
+    let file = save::browser_file(document.clone(), &edit.unwrap_or_default()).await?;
+    let mut saved = rsb_tool::web::file::open_browser(file.clone()).await?;
     saved.channel_order_mode = document.channel_order_mode;
-    rsb_tool::platform::save_blob(name, &file)?;
+    crate::platform::files::web::download_blob(name, &file)?;
     Ok(SaveResult::Saved(Box::new(saved)))
 }
 
@@ -886,11 +885,11 @@ const PHYSICAL_PICK_LIMIT: u64 = MAX_PICKED_BYTES;
 #[cfg(not(target_arch = "wasm32"))]
 const PHYSICAL_PICK_LIMIT: u64 = u32::MAX as u64;
 
-fn file_pick_limit(limit: u64) -> &'static str {
+fn file_pick_limit(limit: u64) -> crate::i18n::Message {
     if limit == MAX_PICKED_BYTES {
-        "本次选择的文件总量不能超过 128 MiB"
+        crate::i18n::message!("rsb.selection-limit")
     } else {
-        "本次选择的文件总量超过 RSG 的 4 GiB 上限"
+        crate::i18n::message!("rsb.rsg-limit")
     }
 }
 
@@ -909,12 +908,12 @@ async fn pick_packet_files(multiple: bool, limit: u64) -> Result<Vec<AddedFile>,
         for path in paths {
             let name = path
                 .file_name()
-                .ok_or("所选文件没有名称")?
+                .ok_or(crate::i18n::message!("rsb.missing-name"))?
                 .to_string_lossy()
                 .into_owned();
             let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
             if file.metadata().map_err(|error| error.to_string())?.len() > remaining {
-                return Err(file_pick_limit(limit).into());
+                return Err(file_pick_limit(limit));
             }
             let mut data = Vec::new();
             file.take(remaining + 1)
@@ -929,6 +928,7 @@ async fn pick_packet_files(multiple: bool, limit: u64) -> Result<Vec<AddedFile>,
     })
     .await
     .map_err(|error| error.to_string())?
+    .map_err(crate::i18n::Message::resolve)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -936,20 +936,20 @@ fn pick_packet_files(
     multiple: bool,
     limit: u64,
 ) -> impl Future<Output = Result<Vec<AddedFile>, String>> {
-    let picked = crate::browser_files::pick_selection("", false, multiple);
+    let picked = crate::platform::files::web::pick_selection("", false, multiple);
     async move {
         let files = picked?.await;
         let size = files
             .iter()
             .fold(0_u64, |size, file| size.saturating_add(file.size() as u64));
         if size > limit {
-            return Err(file_pick_limit(limit).into());
+            return Err(file_pick_limit(limit).resolve());
         }
         let mut output = Vec::with_capacity(files.len());
         for file in files {
             output.push(AddedFile {
                 name: file.name(),
-                data: rsb_tool::web_file::read_range(&file, 0, file.size() as usize).await?,
+                data: rsb_tool::web::file::read_range(&file, 0, file.size() as usize).await?,
             });
         }
         Ok(output)
@@ -958,7 +958,7 @@ fn pick_packet_files(
 
 #[cfg(target_arch = "wasm32")]
 pub(super) async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
-    crate::browser_files::download(name, &bytes).map(|()| true)
+    crate::platform::files::web::download(name, &bytes).map(|()| true)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -967,9 +967,8 @@ pub(super) async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<b
     let Some(path) = dialog.save_file().await? else {
         return Ok(false);
     };
-    blocking(move || std::fs::write(path, bytes.as_slice()))
+    blocking(move || crate::platform::files::write_path(&path, &bytes))
         .await
         .map_err(|error| error.to_string())?
         .map(|()| true)
-        .map_err(|error| error.to_string())
 }

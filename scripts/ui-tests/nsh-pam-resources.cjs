@@ -183,6 +183,14 @@ async function exercise(page, engine) {
     await trigger(kind).click();
     await sheet(kind).waitFor();
     await sheet(kind === 'images' ? 'sprites' : 'images').waitFor({ state: 'hidden' });
+    // The entrance spring briefly scales the sheet past its final width.
+    // Wait for its resting transform before measuring or interacting with it.
+    await page.waitForFunction(kind => {
+      const panel = document.querySelector(`[data-testid="pam-${kind}-sheet"], [data-testid="pam-${kind}-dock"]`);
+      if (!panel?.offsetWidth) return false;
+      const { opacity, transform } = getComputedStyle(panel);
+      return Number(opacity) === 1 && (transform === 'none' || new DOMMatrixReadOnly(transform).isIdentity);
+    }, kind);
   };
   const keyboardStaysIn = async kind => {
     const inside = () => page.waitForFunction(id =>
@@ -212,12 +220,6 @@ async function exercise(page, engine) {
   };
   const resourceGeometry = async (kind, compact) => {
     const panel = sheet(kind);
-    // The sheet slides and scales on entry. Read both ends of the action
-    // group in the same frame so movement cannot change the measured gap.
-    await page.waitForFunction(kind => {
-      const p = document.querySelector(`[data-testid="pam-${kind}-sheet"], [data-testid="pam-${kind}-dock"]`);
-      return p && Math.abs(p.getBoundingClientRect().width - p.offsetWidth) < 0.01;
-    }, kind);
     const [frame, track, a, b, lastAction] = await Promise.all([
       panel, id(`pam-${kind}-list`), rows(kind).nth(0), rows(kind).nth(1),
       id(kind === 'images' ? 'pam-images-select-none' : 'pam-sprites-default'),
@@ -257,6 +259,9 @@ async function exercise(page, engine) {
     await rows(kind).nth(count - 1).waitFor();
     assert.equal(await rows(kind).count(), count, 'invalid regex falls back to the full list');
     assert.equal(await field.getAttribute('aria-invalid'), 'true', 'invalid regex is exposed to assistive tech');
+    await sheet(kind).getByRole('alert', { name: /Invalid regular expression/ }).waitFor();
+    assert.ok(await field.evaluate(input => input === document.activeElement),
+      'showing the error keeps the editor ready for the next character');
   };
   const snapshot = async suffix => {
     if (screenshots) {
@@ -336,6 +341,7 @@ async function exercise(page, engine) {
   for (const index of [0, 1, 2]) await checkVisible(imageToggle(index), true);
   await imagesFilter.fill(imageQuery);
   await id('pam-image-row-1').waitFor({ state: 'hidden' });
+  await sheet('images').getByRole('alert').waitFor({ state: 'hidden' });
   await imageToggle(0).click();
   await checkVisible(imageToggle(0), false);
   await close('images', true);
@@ -388,6 +394,7 @@ async function exercise(page, engine) {
   await checkVisible(spriteToggle(1), true);
   await checkVisible(spriteToggle(2), false);
   await spritesFilter.fill(spriteQuery);
+  await sheet('sprites').getByRole('alert').waitFor({ state: 'hidden' });
   await spriteToggle(1).click();
   await checkVisible(spriteToggle(1), false);
   await close('sprites', true);

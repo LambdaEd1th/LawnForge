@@ -7,9 +7,9 @@ use std::{
 
 use nsh_core::{element::PressEvent, time::Instant};
 use rsb_tool::{
-    domain::{BrowserLocation, PacketDocument, RowSelection},
-    packet_edit::VirtualDirectories,
-    view_model::{BrowserSort, Selection},
+    archive::domain::{BrowserLocation, PacketDocument, RowSelection},
+    archive::packet_edit::VirtualDirectories,
+    archive::view_model::{BrowserSort, Selection},
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -265,7 +265,8 @@ mod tests {
     #[test]
     fn history_resolves_reordered_files_and_keeps_the_range_anchor_by_path() {
         let packet = |paths: &[&str]| {
-            let base = rsb_tool::editing::create_empty_packet(0, "Test".into(), 4, 0).unwrap();
+            let base =
+                rsb_tool::archive::editing::create_empty_packet(0, "Test".into(), 4, 0).unwrap();
             let files = paths
                 .iter()
                 .map(|path| rsb_archive::UnpackedFile {

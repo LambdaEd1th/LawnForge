@@ -420,8 +420,9 @@ async function bnkHircLayout(page, h) {
         ? panelBox.x > listBox.x && equal(panelBox.y, listBox.y) && sectionBox.y > propertyBox.y
         : panelBox.y > listBox.y && equal(panelBox.width, rect(node('panes')).width)
           && equal(sectionBox.x, propertyBox.x) && sectionBox.y > propertyBox.y;
-      // WebKit can paint the new layout before the Apply color transition ends.
-      if (!ready || apply.getAnimations().some(a => a.pending || a.playState === 'running')) return false;
+      // A responsive remount can start each button's shape transition on a different frame.
+      if (!ready || [reset, apply].some(button =>
+        button.getAnimations().some(a => a.pending || a.playState === 'running'))) return false;
       const css = el => getComputedStyle(el);
       const border = editor.querySelector(':scope > .nsh-border') || editor;
       return {
@@ -444,7 +445,7 @@ async function bnkHircLayout(page, h) {
     close(apply.left - reset.right, 6, `${caption}: Reset/Apply gap`);
     close(editor.right - apply.right, 0, `${caption}: actions are right-aligned`);
     close(note.top - actions.bottom, 7, `${caption}: validation note gap`);
-    assert.deepEqual(skin, ['12px', 'rgb(147, 151, 158)', '9999px', '9999px', 'rgb(51, 204, 187)']);
+    assert.deepEqual(skin, ['12px', 'rgb(147, 151, 158)', '20px', '20px', 'rgb(51, 204, 187)']);
     if (width === 1440) await h.capture('bnk-hirc-desktop');
   }
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -640,7 +641,7 @@ async function bnk(page, h, { wire, alternate }) {
       const border = node.querySelector(':scope > .nsh-border') || node;
       return [node.getBoundingClientRect().height, style.borderRadius, getComputedStyle(border).borderTopColor];
     });
-    assert.deepEqual(skin, [40, '12px', 'rgb(147, 151, 158)']);
+    assert.deepEqual(skin, [40, '12px', 'rgb(48, 50, 53)']);
     assert.equal(await field.evaluate(node => getComputedStyle(node).textAlign), 'right');
   }
   assert.equal((await h.id('bnk-header-apply').boundingBox()).height, 40);

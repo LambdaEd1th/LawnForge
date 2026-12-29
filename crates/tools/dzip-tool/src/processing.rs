@@ -2,9 +2,11 @@
 use crate::model::{ArchiveSummary, BuildRequest, BuiltArchive, MaterializeRequest, NamedBytes};
 use crate::service::ArchiveService;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 enum ArchiveTask {
     Open {
         main_name: String,
+        #[serde(with = "serde_bytes")]
         main_bytes: Vec<u8>,
         auxiliary_files: Vec<NamedBytes>,
     },
@@ -13,11 +15,44 @@ enum ArchiveTask {
     Close(u64),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 enum ArchiveResponse {
     Opened(ArchiveSummary),
     Files(Vec<NamedBytes>),
     Built(BuiltArchive),
     Closed,
+}
+
+impl ArchiveResponse {
+    fn new_session(&self) -> Option<u64> {
+        match self {
+            Self::Opened(summary) => Some(summary.session_id),
+            Self::Built(archive) => Some(archive.summary.session_id),
+            _ => None,
+        }
+    }
+}
+
+// A send can succeed before the caller polls its receiver one last time.
+// Keep ownership of any new session with the queued reply until then.
+struct PendingReply(Option<ArchiveResponse>);
+
+impl PendingReply {
+    fn new(response: ArchiveResponse) -> Self {
+        Self(Some(response))
+    }
+
+    fn claim(mut self) -> ArchiveResponse {
+        self.0.take().expect("queued archive reply")
+    }
+}
+
+impl Drop for PendingReply {
+    fn drop(&mut self) {
+        if let Some(id) = self.0.as_ref().and_then(ArchiveResponse::new_session) {
+            release_archive(id);
+        }
+    }
 }
 
 pub async fn open_archive(
@@ -60,7 +95,9 @@ pub fn release_archive(session_id: u64) {
     #[cfg(not(target_arch = "wasm32"))]
     drop(submit(ArchiveTask::Close(session_id)));
     #[cfg(target_arch = "wasm32")]
-    let _ = SERVICE.try_with(|service| service.borrow_mut().close(session_id));
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = web_request(ArchiveTask::Close(session_id)).await;
+    });
 }
 
 fn execute_task(
@@ -89,13 +126,13 @@ fn execute_task(
 #[cfg(not(target_arch = "wasm32"))]
 fn submit(
     task: ArchiveTask,
-) -> Result<futures_channel::oneshot::Receiver<Result<ArchiveResponse, String>>, String> {
+) -> Result<futures_channel::oneshot::Receiver<Result<PendingReply, String>>, String> {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{OnceLock, mpsc};
 
     struct Message {
         task: ArchiveTask,
-        reply: futures_channel::oneshot::Sender<Result<ArchiveResponse, String>>,
+        reply: futures_channel::oneshot::Sender<Result<PendingReply, String>>,
     }
 
     static WORKER: OnceLock<mpsc::Sender<Message>> = OnceLock::new();
@@ -110,15 +147,7 @@ fn submit(
                         execute_task(&mut service, message.task)
                     }))
                     .unwrap_or_else(|_| Err("DZip 后台任务意外终止".to_string()));
-                    if let Err(Ok(result)) = message.reply.send(result) {
-                        match result {
-                            ArchiveResponse::Opened(summary) => service.close(summary.session_id),
-                            ArchiveResponse::Built(archive) => {
-                                service.close(archive.summary.session_id)
-                            }
-                            _ => {}
-                        }
-                    }
+                    let _ = message.reply.send(result.map(PendingReply::new));
                 }
             })
             .expect("failed to start DZip archive worker");
@@ -136,14 +165,164 @@ async fn run_task(task: ArchiveTask) -> Result<ArchiveResponse, String> {
     submit(task)?
         .await
         .map_err(|_| "DZip 后台服务已断开".to_string())?
+        .map(PendingReply::claim)
+}
+
+/// The worker keeps volume readers across operations. The UI receives only
+/// the catalog and requested output bytes.
+#[derive(Default)]
+pub struct ArchiveWorker(ArchiveService);
+
+impl ArchiveWorker {
+    pub fn process(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        let (sequence, task) = lawnforge_archive::decode(bytes)?;
+        self.0.reserve_session_ids_through(sequence);
+        let response = execute_task(&mut self.0, task)?;
+        let encoded = lawnforge_archive::encode(&response);
+        if encoded.is_err()
+            && let Some(id) = response.new_session()
+        {
+            self.0.close(id);
+        }
+        encoded
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-thread_local! {
-    static SERVICE: std::cell::RefCell<ArchiveService> = std::cell::RefCell::new(ArchiveService::default());
+async fn web_request(task: ArchiveTask) -> Result<ArchiveResponse, String> {
+    use lawnforge_archive::{DZIP, decode, encode, request};
+
+    thread_local! {
+        static SEQUENCE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    let sequence = SEQUENCE.with(|n| {
+        let id = n.get();
+        n.set(id + 1);
+        id
+    });
+    let data = encode(&(sequence, task))?;
+    decode(&request(DZIP, data).await?)
 }
 
 #[cfg(target_arch = "wasm32")]
 async fn run_task(task: ArchiveTask) -> Result<ArchiveResponse, String> {
-    SERVICE.with(|service| execute_task(&mut service.borrow_mut(), task))
+    // Keep receiving even if the UI closed while the worker was reading a
+    // volume. No document will own a returned session in that case.
+    let (tx, rx) = futures_channel::oneshot::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = tx.send(web_request(task).await.map(PendingReply::new));
+    });
+    rx.await
+        .map_err(|_| "DZip worker disconnected".to_owned())?
+        .map(PendingReply::claim)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::DraftEntry;
+    use lawnforge_archive::{decode, encode};
+
+    fn split_archive() -> ArchiveTask {
+        let mut entry = DraftEntry::replacement(
+            1,
+            "data/one.bin".into(),
+            vec![0, 255, 42],
+            dzip::Compression::Copy,
+        );
+        entry.replace_volume(1);
+        ArchiveTask::Build(BuildRequest {
+            source_session: None,
+            archive_name: "demo.dz".into(),
+            volume_count: 2,
+            alignment: 0,
+            range_settings: Default::default(),
+            use_common_buffer: false,
+            entries: vec![entry],
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn dropping_a_queued_reply_releases_the_new_session() {
+        let ArchiveResponse::Built(archive) =
+            pollster::block_on(run_task(split_archive())).unwrap()
+        else {
+            panic!("expected an archive");
+        };
+        let request = MaterializeRequest {
+            source_session: Some(archive.summary.session_id),
+            entries: archive
+                .summary
+                .entries
+                .iter()
+                .cloned()
+                .map(DraftEntry::from_summary)
+                .collect(),
+        };
+        let (tx, rx) = futures_channel::oneshot::channel();
+        assert!(
+            tx.send(PendingReply::new(ArchiveResponse::Built(archive)))
+                .is_ok()
+        );
+        assert!(pollster::block_on(materialize_entries(request.clone())).is_ok());
+
+        // The receiver is cancelled after the send, before claiming its reply.
+        drop(rx);
+        assert!(pollster::block_on(materialize_entries(request)).is_err());
+    }
+
+    #[test]
+    fn worker_retains_volumes_and_never_reuses_a_stale_session_after_restart() {
+        let mut sequence = 0u64;
+        let mut send =
+            |worker: &mut ArchiveWorker, task: ArchiveTask| -> Result<ArchiveResponse, String> {
+                let request = encode(&(sequence, task))?;
+                sequence += 1;
+                decode(&worker.process(&request)?)
+            };
+        let mut worker = ArchiveWorker::default();
+        let build = split_archive();
+        let ArchiveResponse::Built(built) = send(&mut worker, build).unwrap() else {
+            panic!()
+        };
+        assert_eq!(built.volumes.len(), 2);
+        let mut volumes = built.volumes.into_iter();
+        let main = volumes.next().unwrap();
+        let open = || ArchiveTask::Open {
+            main_name: main.name.clone(),
+            main_bytes: main.bytes.clone(),
+            auxiliary_files: volumes.clone().collect(),
+        };
+        let ArchiveResponse::Opened(summary) = send(&mut worker, open()).unwrap() else {
+            panic!()
+        };
+        let extract = |id| {
+            ArchiveTask::Materialize(MaterializeRequest {
+                source_session: Some(id),
+                entries: summary
+                    .entries
+                    .iter()
+                    .cloned()
+                    .map(DraftEntry::from_summary)
+                    .collect(),
+            })
+        };
+        let ArchiveResponse::Files(files) = send(&mut worker, extract(summary.session_id)).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(files[0].bytes, [0, 255, 42]);
+        let old = built.summary.session_id;
+        send(&mut worker, ArchiveTask::Close(old)).unwrap();
+        assert!(send(&mut worker, extract(old)).is_err());
+
+        let mut restarted = ArchiveWorker::default();
+        let ArchiveResponse::Opened(fresh) = send(&mut restarted, open()).unwrap() else {
+            panic!()
+        };
+        assert_ne!(fresh.session_id, old);
+        assert!(send(&mut restarted, extract(summary.session_id)).is_err());
+        assert!(send(&mut restarted, extract(fresh.session_id)).is_ok());
+    }
 }

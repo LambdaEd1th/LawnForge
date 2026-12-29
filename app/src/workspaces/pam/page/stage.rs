@@ -1,13 +1,10 @@
+use crate::i18n::I18n;
 use nsh_core::prelude::*;
-use pam_tool::model::Locale;
 
-use crate::{
-    i18n::{I18n, pam as tr},
-    ui::{
-        Palette, button,
-        expressive::{self, Edge},
-        label, studio,
-    },
+use crate::ui::{
+    Palette, button,
+    expressive::{self, Edge},
+    label, studio,
 };
 
 use super::super::stage::Status;
@@ -22,7 +19,7 @@ const SHRINK: &str = "M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5";
 pub(super) fn heading(
     state: PamWorkspace,
     p: Palette,
-    locale: Locale,
+    locale: I18n,
     size: Signal<[f32; 2]>,
     focus: nsh_core::element::LinkedSignal<bool>,
     docked: Memo<bool>,
@@ -49,7 +46,7 @@ pub(super) fn heading(
                 .child(
                     when(
                         move || docked.get(),
-                        move || studio::heading(p, studio::PREVIEW, tr(locale, "stage")),
+                        move || studio::heading(p, studio::PREVIEW, locale.pam("stage")),
                     )
                     .otherwise(move || super::scenes::chooser(state, p, locale)),
                 )
@@ -91,7 +88,7 @@ pub(super) fn heading(
                 .child(
                     Edge::Middle.shape(
                         button(nsh_core::t!("studio-fit-view"), move || state.reset_view())
-                            .tooltip(crate::ui::tooltip(tr(locale, "reset_view")))
+                            .tooltip(crate::ui::tooltip(locale.pam("reset_view")))
                             .test_id("pam-stage-fit")
                             .h(px(36.0))
                             .min_w(px(58.0))
@@ -150,7 +147,7 @@ pub(super) fn heading(
 pub(super) fn surface(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
+    locale: I18n,
     size: Signal<[f32; 2]>,
 ) -> View {
     let gpu_status = signal(Status::Starting);
@@ -197,10 +194,9 @@ pub(super) fn surface(
 pub(super) fn status_bar(
     state: PamWorkspace,
     palette: Palette,
-    locale: Locale,
-    width: f32,
+    locale: I18n,
+    width: Memo<f32>,
 ) -> View {
-    let i18n = I18n::new(if locale == Locale::ZhCn { "zh" } else { "en" });
     view()
         .h(px(34.0))
         .flex_shrink_0()
@@ -215,17 +211,17 @@ pub(super) fn status_bar(
         .child(dynamic(move || {
             let (message, foreground) = match (state.exporting(), state.status.get()) {
                 (Some(format), _) => (
-                    format!("{} · {format}", tr(locale, "exporting")),
+                    format!("{} · {format}", locale.pam("exporting")),
                     palette.muted,
                 ),
-                _ if state.busy.get() => (tr(locale, "loading"), palette.muted),
+                _ if state.busy.get() => (locale.pam("loading"), palette.muted),
                 (_, Some((message, error))) => {
                     (message, if error { palette.error } else { palette.muted })
                 }
                 (_, None) => state.active.get()?.model.with(|tab| {
                     let loaded = tab.loaded_images;
                     let count = tab.document.pam.image.len();
-                    let message = i18n.t_args(
+                    let message = locale.t_args(
                         "pam.stage_summary",
                         &[
                             ("name", tab.display_name()),
@@ -254,35 +250,38 @@ pub(super) fn status_bar(
                     .number_of_lines(1),
             )
         }))
-        .child((width > 640.0).then(|| {
-            dynamic(move || {
-                let tab = state.active.get()?;
-                Some(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .flex_shrink_0()
-                        .child(dynamic(move || {
-                            state.cursor_world.get().map(|[x, y]| {
+        .child(when(
+            move || width.get() > 640.0,
+            move || {
+                dynamic(move || {
+                    let tab = state.active.get()?;
+                    Some(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .flex_shrink_0()
+                            .child(dynamic(move || {
+                                state.cursor_world.get().map(|[x, y]| {
+                                    status_chip(
+                                        palette,
+                                        format!("x {x:.1}  y {y:.1}"),
+                                        "pam-stage-coordinate",
+                                    )
+                                })
+                            }))
+                            .child(dynamic(move || {
+                                let [width, height] = tab.model.with(|tab| tab.export_size);
                                 status_chip(
                                     palette,
-                                    format!("x {x:.1}  y {y:.1}"),
-                                    "pam-stage-coordinate",
+                                    format!("{width} x {height}"),
+                                    "pam-export-dimensions",
                                 )
-                            })
-                        }))
-                        .child(dynamic(move || {
-                            let [width, height] = tab.model.with(|tab| tab.export_size);
-                            status_chip(
-                                palette,
-                                format!("{width} x {height}"),
-                                "pam-export-dimensions",
-                            )
-                        })),
-                )
-            })
-        }))
+                            })),
+                    )
+                })
+            },
+        ))
 }
 
 fn status_chip(palette: Palette, value: String, id: &'static str) -> Text {

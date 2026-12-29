@@ -249,6 +249,8 @@ async function reachable(locator, scroll, name, hit = true) {
 }
 
 async function smokeControls(page, ui, spec, name, legacy) {
+  const play = legacy ? '播放' : 'Play';
+  const pause = legacy ? '暂停' : 'Pause';
   const action = (locator, label) => locator.and(ui.controls.getByRole('button', { name: label, exact: true }));
   const activate = (locator, label) => legacy ? action(locator, label).press('Space') : action(locator, label).click();
   const time = value => ui.position.filter({ hasText: new RegExp(`^${value}$`) }).waitFor();
@@ -261,12 +263,12 @@ async function smokeControls(page, ui, spec, name, legacy) {
   }
   // Use the pointer in NSH, where the phone footer no longer occupies part
   // of the button row. Play silently during the test.
-  await activate(ui.mute, '静音');
-  await action(ui.mute, '取消静音').waitFor();
-  await activate(ui.play, '播放');
-  await action(ui.play, '暂停').waitFor();
-  await activate(ui.play, '暂停');
-  await action(ui.play, '播放').waitFor();
+  await activate(ui.mute, legacy ? '静音' : 'Mute');
+  await action(ui.mute, legacy ? '取消静音' : 'Unmute').waitFor();
+  await activate(ui.play, play);
+  await action(ui.play, pause).waitFor();
+  await activate(ui.play, pause);
+  await action(ui.play, play).waitFor();
   await ui.seek.scrollIntoViewIfNeeded();
   const seek = await box(ui.seek);
   await page.mouse.click(seek.x + seek.width * 0.65, seek.y + seek.height / 2);
@@ -277,13 +279,13 @@ async function smokeControls(page, ui, spec, name, legacy) {
   if (spec.width === 1440) {
     await page.mouse.click(seek.x + seek.width * 0.78, seek.y + seek.height / 2);
     await time('0:01');
-    await activate(ui.play, '播放');
-    await ui.ended.filter({ hasText: /^已结束$/ }).waitFor();
+    await activate(ui.play, play);
+    await ui.ended.filter({ hasText: legacy ? /^已结束$/ : /^Ended$/ }).waitFor();
     await time('0:02');
-    await activate(ui.play, '播放');
-    await action(ui.play, '暂停').waitFor();
+    await activate(ui.play, play);
+    await action(ui.play, pause).waitFor();
     await time('0:00');
-    await activate(ui.play, '暂停');
+    await activate(ui.play, pause);
   }
 
   await reachable(ui.format, ui.scroll, `${name}: output selector`);
@@ -389,19 +391,19 @@ async function run(browser, rawUrl, legacy, spec) {
       seek: cell('.wem-seek-input', 'wem-seek'), position: cell('.wem-current-time', 'wem-position'), duration: cell('.wem-duration-time', 'wem-duration'),
       converter: cell('.wem-convert-panel', 'wem-converter'),
       format: legacy ? workspace.locator('.wem-select-trigger')
-        : workspace.getByTestId('wem-output-format').getByRole('combobox', { name: '输出格式', exact: true }),
+        : workspace.getByTestId('wem-output-format').getByRole('combobox', { name: 'Output format', exact: true }),
       detail: cell('.wem-target-detail', 'wem-target-detail'), encode: cell('.wem-convert-button', 'wem-convert'),
       placeholder: cell('.wem-output-placeholder', 'wem-output-placeholder'),
     };
     await ui.strip.getByRole('tab', { name: filename, exact: true, selected: true }).waitFor();
     await ui.duration.filter({ hasText: /^0:02$/ }).waitFor();
     await ui.identity.getByText(filename, { exact: true }).waitFor();
-    await ui.metadata.getByText('单声道', { exact: true }).waitFor();
+    await ui.metadata.getByText(legacy ? '单声道' : 'Mono', { exact: true }).waitFor();
     await ui.metadata.getByText('16 kHz', { exact: true }).waitFor();
-    await ui.placeholder.getByText('输出将在这里出现', { exact: true }).waitFor();
-    assert.equal(clean(await ui.status.textContent()), '音频已就绪，可以播放或转换。', `${name}: loaded status`);
+    await ui.placeholder.getByText(legacy ? '输出将在这里出现' : 'Output will appear here', { exact: true }).waitFor();
+    assert.equal(clean(await ui.status.textContent()), legacy ? '音频已就绪，可以播放或转换。' : 'Audio is ready to play or convert.', `${name}: loaded status`);
     if (legacy) assert.equal(await ui.open.getAttribute('aria-label'), '添加音频');
-    else assert.ok(await ui.open.and(ui.strip.getByRole('button', { name: '打开文件', exact: true })).isVisible(), `${name}: icon Open remains named`);
+    else assert.ok(await ui.open.and(ui.strip.getByRole('button', { name: 'Open files', exact: true })).isVisible(), `${name}: icon Open remains named`);
     await settle(page);
     try {
       if (legacy) {

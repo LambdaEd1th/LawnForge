@@ -11,10 +11,10 @@ pub(crate) const FOCUS_CLASS: &str = "focus-visible:outline-2 focus-visible:-out
 const DEPTH_LIMIT: usize = 64;
 const LABEL_BUDGET: usize = 4 * 1024 * 1024;
 
-pub(crate) fn bounded_items<'a, Children>(
+pub(crate) fn bounded_items<'a, Name: AsRef<str>, Children>(
     root: &'a str,
     node_count: usize,
-    describe: impl Fn(&'a str) -> Option<(&'a str, Children)>,
+    describe: impl Fn(&'a str) -> Option<(Name, Children)>,
 ) -> Option<Vec<TreeItem>>
 where
     Children: IntoIterator<Item = &'a str>,
@@ -23,17 +23,18 @@ where
         return None;
     }
 
-    fn visit<'a, Children: IntoIterator<Item = &'a str>>(
+    fn visit<'a, Name: AsRef<str>, Children: IntoIterator<Item = &'a str>>(
         id: &'a str,
         depth: usize,
         seen: &mut HashSet<&'a str>,
         bytes_left: &mut usize,
-        describe: &impl Fn(&'a str) -> Option<(&'a str, Children)>,
+        describe: &impl Fn(&'a str) -> Option<(Name, Children)>,
     ) -> Option<TreeItem> {
         if depth > DEPTH_LIMIT || seen.len() == NODE_LIMIT || !seen.insert(id) {
             return None;
         }
         let (label, descendants) = describe(id)?;
+        let label = label.as_ref();
         *bytes_left = bytes_left.checked_sub(id.len().saturating_add(label.len()))?;
         let mut item = TreeItem::new(id.to_owned(), label.to_owned());
         for child in descendants {
