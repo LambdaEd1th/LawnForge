@@ -23,23 +23,24 @@ function installProbes() {
 
   // These media elements are detached. Observe their native state without
   // keeping any of them (or their Blob URLs) alive after a tab closes.
-  const seen = new WeakSet();
+  const playheads = new WeakMap();
   const media = [];
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function (...args) {
-    if (!seen.has(this)) {
-      seen.add(this);
-      media.push(new WeakRef(this));
-    }
+    if (!playheads.has(this)) media.push(new WeakRef(this));
+    playheads.set(this, this.currentTime);
     return Reflect.apply(play, this, args);
   };
   window.__wemTestMedia = () => {
     let running = 0;
+    let clock = null;
     for (const ref of media) {
       const element = ref.deref();
-      if (element && !element.paused && !element.ended) running++;
+      if (!element || element.paused || element.ended) continue;
+      running++;
+      clock = { from: playheads.get(element), now: element.currentTime, seeking: element.seeking };
     }
-    return { running, starts: media.length };
+    return { running, starts: media.length, clock };
   };
 
   // Only read the player's actual transparent Canvas. Its CSS glow sits on
@@ -79,6 +80,14 @@ async function waveUntil(page, phase, idle, label) {
       window.__wemTestPeakDuringPlayback = { samples: 0, peak: 0, band: null };
       window.__wemTestSettledIdle = { bands: null, count: 0 };
     });
+    if (phase === 'low' || phase === 'high') {
+      // WebKit can fire "playing" before the audio device starts. Start the
+      // spectrum check once this playback has advanced past its seek point.
+      await page.waitForFunction(() => {
+        const { running, clock } = window.__wemTestMedia();
+        return running === 1 && !clock.seeking && clock.now > clock.from;
+      });
+    }
     handle = await page.waitForFunction(({ phase, idle }) => {
       const sample = window.__wemTestWave();
       if (!sample) return false;
@@ -232,7 +241,7 @@ async function checkIndependentTabs(page, ui, [first, second], name) {
   await waveUntil(page, 'idle', first.idle, `${name} after closing active tab`);
   await ui.close(first.name).click();
   await ui.id('wem-open').waitFor();
-  assert.deepEqual(await page.evaluate(() => window.__wemTestMedia()), { running: 0, starts: 2 },
+  assert.deepEqual(await page.evaluate(() => window.__wemTestMedia()), { running: 0, starts: 2, clock: null },
     `${name}: each tab reuses its playback element and none are playing after close`);
 }
 

@@ -1,17 +1,12 @@
 const { setTimeout: delay } = require('node:timers/promises');
 
-// Software renderers and hosted CI can spend a whole transition on the
-// first paint. Advance NSH's clock one frame at a time, without changing
-// the application's animation values or the poses the tests require.
+// A busy first paint can consume the visible part of a spring on any host.
+// Give both NSH and the pose sampler one animation frame per clock step.
 async function withMotionPage(page, url, exercise) {
-  const stepped = process.platform === 'linux' || process.env.CI === 'true';
-  if (stepped) {
-    const start = Date.now();
-    await page.clock.install({ time: start - 1000 });
-    await page.clock.pauseAt(start);
-  }
+  const start = Date.now();
+  await page.clock.install({ time: start - 1000 });
+  await page.clock.pauseAt(start);
   await page.goto(url);
-  if (!stepped) return exercise();
 
   let running = true;
   const frames = (async () => {

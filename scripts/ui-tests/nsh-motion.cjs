@@ -87,6 +87,28 @@ async function focus(page, id) {
   await page.waitForFunction(id => document.activeElement?.getAttribute('data-testid') === id, id);
 }
 
+// The dock uses NSH's frame clock, but its content inset uses Web Animations.
+// Step that element's existing animation on the same clock, keeping its
+// keyframes, easing, duration and cancellation when the dock reverses.
+function syncContentClock(element) {
+  const animate = element.animate.bind(element);
+  element.animate = (...args) => {
+    const animation = animate(...args);
+    const start = performance.now();
+    const { endTime } = animation.effect.getComputedTiming();
+    animation.pause();
+    const step = () => {
+      if (animation.playState === 'idle') return;
+      const elapsed = performance.now() - start;
+      if (elapsed >= endTime) return animation.finish();
+      animation.currentTime = elapsed;
+      requestAnimationFrame(step);
+    };
+    step();
+    return animation;
+  };
+}
+
 async function sidebar(page, compact, reduced) {
   const toggle = page.getByTestId('lawnforge-nav-toggle');
   const panels = { panel: testId('lawnforge-sidebar') };
@@ -103,6 +125,7 @@ async function sidebar(page, compact, reduced) {
     document.querySelector(selector)?.getAttribute('aria-expanded') === String(!compact),
   { selector: testId('lawnforge-nav-toggle'), compact });
   if (!compact) {
+    await page.getByTestId('lawnforge-content').evaluate(syncContentClock);
     await watch(page, panels, () => toggle.click(), closed, 'initial desktop sidebar close');
   }
   const opening = await watch(page, panels, () => toggle.click(), opened, 'sidebar open');

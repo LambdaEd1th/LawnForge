@@ -14,13 +14,18 @@ async function openPamPlayback(app) {
   await app.waitUntil(() => app.shows(fps) && app.enabled(fps) && Number(app.value(fps)) > 0);
 }
 
+async function typePanelValue(app, field: string, value: string) {
+  // A picker can leave its parent AppKit panel without keyboard focus.
+  // Let the field's press finish focusing the panel before Select All/Delete.
+  await app.press(field);
+  await app.clear(field);
+  await app.waitUntil(() => app.value(field) === "");
+  await app.type(field, value);
+  await app.waitUntil(() => app.value(field) === value);
+}
+
 async function editPamFps(app, value: string) {
-  // Give the AppKit panel keyboard focus after using a switch or picker.
-  await app.press(fps);
-  await app.clear(fps);
-  await app.waitUntil(() => app.value(fps) === "");
-  await app.type(fps, value);
-  await app.waitUntil(() => app.value(fps) === value);
+  await typePanelValue(app, fps, value);
   await app.submit(fps);
   await app.waitUntil(() => app.value(fps) === value);
 }
@@ -231,10 +236,7 @@ test("keeps PAM export dimensions and presets separate from native document edit
   await app.press("label:2x");
   await app.waitFor("label:1x", { state: "gone" });
   await app.waitUntil(() => app.value(width) === "1280" && app.value(height) === "960");
-  await app.clear(width);
-  await app.waitUntil(() => app.value(width) === "");
-  await app.type(width, "700");
-  await app.waitUntil(() => app.value(width) === "700");
+  await typePanelValue(app, width, "700");
   await app.keyboard.press("tab");
   await app.waitFor("text:700 x 960");
   expect(app.value(width)).toBe("700");

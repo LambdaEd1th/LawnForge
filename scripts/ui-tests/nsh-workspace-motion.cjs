@@ -46,10 +46,10 @@ async function watch(page, ids, action, gone = false) {
 
 function entrance(frames, axis, direction, reduced, name) {
   const fades = frames.some(({ panel }) => intermediate(panel));
-  const moves = frames.map(frame => frame.panel).filter(panel => panel?.opacity > .005
-    && panel[axis] * direction > 2 && panel.scale < .998);
+  const visible = frames.map(frame => frame.panel).filter(panel => panel?.opacity > .005);
+  const moves = visible.some(panel => panel[axis] * direction > 2 && panel.scale < .998);
   assert.equal(fades, !reduced, `${name}: intermediate panel opacity`);
-  assert.equal(moves.length > 0, !reduced, `${name}: visible ${axis} movement and scale ${JSON.stringify(moves.slice(0, 3))}`);
+  assert.equal(moves, !reduced, `${name}: visible ${axis} movement and scale ${JSON.stringify(visible.slice(0, 3))}`);
 }
 
 async function exercise(page, compact, reduced) {

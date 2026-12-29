@@ -32,9 +32,9 @@ tool scenarios in `Archives.test.ts`, `Tools.test.ts`, `Pam*.test.ts` and
 `Rton*.test.ts`. Reuse [editor helpers](../app/test-utils/editors.ts)
 for native menu readiness and focus.
 
-The macOS CI job uses `--filter "on resize"` to check native input focus
-in NEWTON and draft continuity, undo and redo in PAM. Run it from `app/`
-with a fresh `LAWNFORGE_CONFIG_DIR` as above.
+To reproduce the macOS CI job, use `--filter "on resize" --filter "keeps PAM export dimensions"`
+in the command above. This covers NEWTON input focus, PAM draft continuity,
+undo and redo, and editing export dimensions after choosing a preset.
 
 For a Windows release, run the following command in a PowerShell 7 desktop
 session. It extracts the ZIP and checks for a responsive window.
@@ -87,6 +87,9 @@ UI_TEST_URL=http://127.0.0.1:8097/LawnForge/ bash scripts/ui-tests/test-nsh-web.
 
 - Use `--list` to see the groups. Replace `all` with `smoke`, `rsb`, `rton`
   or a suite name such as `nsh-dashboard` or `nsh-rton-hex-grid-parity`.
+- `nsh-workspace-motion` and `nsh-motion` advance NSH one frame at a time
+  to sample intermediate poses even on busy machines. `nsh-wem-live-waveform`
+  uses the real media clock and checks both tones on the rendered canvas.
 - Use `nsh-workspace-panels` to check divider dragging, keyboard resizing
   and panel switches in PAM, RSB, PAK, DZip, NEWTON, BNK and RSB Patch.
 - `nsh-launch-i18n` checks all 14 launch cards, loaded samples and RSB

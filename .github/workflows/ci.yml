@@ -85,11 +85,12 @@ jobs:
           platform: macos
           arch: arm64
 
-      - name: Exercise AppKit input, focus and undo
+      - name: Exercise AppKit resize, undo and PAM export fields
         working-directory: app
         run: |
           export LAWNFORGE_CONFIG_DIR="$(mktemp -d)"
-          nsh test --target macos --headless --filter "on resize"
+          nsh test --target macos --headless \
+            --filter "on resize" --filter "keeps PAM export dimensions"
 
   web-build:
     name: NSH Web Build
