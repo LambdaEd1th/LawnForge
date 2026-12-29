@@ -1,4 +1,5 @@
 mod animation;
+mod companions;
 mod loader;
 mod text;
 
@@ -6,7 +7,8 @@ pub use animation::{
     AnimatedWebpEncoder, ApngEncoder, encode_animated_webp, encode_animated_webp_with_cancel,
     encode_apng, encode_apng_with_cancel, encode_png,
 };
-pub use loader::{InputFile, LoadedPam, load_pam_document};
+pub use companions::companion_indices;
+pub use loader::{InputFile, LoadedPam, decode_source, load_pam_document};
 pub use pam_editor_core::parse_image_file_name;
 pub use text::{TextFormat, decode_text, encode_text};
 

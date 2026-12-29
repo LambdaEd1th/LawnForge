@@ -6,6 +6,7 @@ mod waveform;
 
 use converter::converter;
 use empty::empty;
+pub(crate) use player::archive_player;
 use player::player;
 use transport::controls;
 use waveform::waveform;

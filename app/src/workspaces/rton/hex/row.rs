@@ -5,7 +5,9 @@ use nsh_core::{
     element::{Position, StyleRefinement},
     prelude::*,
 };
-use rton_editor_core::{ByteDocument, ByteRead, HexSearchMatch};
+#[cfg(test)]
+use rton_editor_core::ByteDocument;
+use rton_editor_core::{ByteRead, HexSearchMatch};
 
 use super::{
     CELL_HEIGHT, Grid, Lane, MAX_COLUMNS, ROW, Selection, Tracks, ascii,
@@ -22,7 +24,7 @@ struct RowBytes {
 }
 
 impl RowBytes {
-    fn read(document: Option<&ByteDocument>, index: usize, columns: usize) -> Self {
+    fn read(document: Option<&(impl ByteRead + ?Sized)>, index: usize, columns: usize) -> Self {
         let base = index.saturating_mul(columns);
         let mut bytes = [0; MAX_COLUMNS];
         let count = document.map_or(0, |doc| {
@@ -242,10 +244,17 @@ struct CellState {
 pub(super) fn line(grid: Grid, position: Position) -> View {
     let address = computed(move || position.index().saturating_mul(grid.columns.get()));
     let bytes = computed(move || {
-        grid.tab
-            .hex
-            .current
-            .with(|doc| RowBytes::read(doc.as_ref(), position.index(), grid.columns.get()))
+        let (index, columns) = (position.index(), grid.columns.get());
+        match grid.source {
+            super::Source::Editor(tab) => tab
+                .get()
+                .hex
+                .current
+                .with(|doc| RowBytes::read(doc.as_ref(), index, columns)),
+            super::Source::Preview(data) => {
+                data.with(|data| RowBytes::read(Some(data.as_ref().as_ref()), index, columns))
+            }
+        }
     });
     let selection = computed(move || {
         RowSelection::project(
@@ -259,7 +268,10 @@ pub(super) fn line(grid: Grid, position: Position) -> View {
     // The current hit only invalidates the rows it previously or newly
     // intersects. Ordinary hit lookup stays bound to the search answer.
     let hits = computed(move || {
-        grid.find.with_matches(|matches| {
+        let Some(find) = grid.find else {
+            return [None; MAX_COLUMNS];
+        };
+        find.with_matches(|matches| {
             if matches.is_empty() {
                 [None; MAX_COLUMNS]
             } else {

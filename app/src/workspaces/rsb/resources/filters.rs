@@ -27,7 +27,7 @@ pub(super) fn resource_toolbar(
             palette,
             tab.grid,
             ["rsb-view-list", "rsb-view-grid"],
-            move || tab.selection.update(BrowserSelection::clear_press),
+            move || tab.clicks.set(Default::default()),
         ))
         .child(sheet.map(|open| {
             view_switch_button(

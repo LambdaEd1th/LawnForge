@@ -174,6 +174,7 @@ fn write_archive_fixtures_when_requested() {
 
         fs::write(dir.join("nested-inner.rsb"), &base).unwrap();
         fs::write(dir.join("nested-change.rsbp"), &patch).unwrap();
+        write_entry_samples(&dir, &base, &patch, &smf, &crypt);
         let handoffs = rebuild(
             &base,
             "Nested_Handoffs_Common",
@@ -182,9 +183,139 @@ fn write_archive_fixtures_when_requested() {
                 file("nested/nested-change.rsbp", patch),
                 file("nested/nested-payload.txt.smf", smf.clone()),
                 file("nested/nested-payload.bin", smf),
+                file("nested/nested-unknown.bin", vec![0, 3, 5, 9]),
                 file("nested/nested-secret.txt.cdat", crypt),
             ],
         );
         fs::write(dir.join("nested-handoffs.rsb"), handoffs).unwrap();
     }
+}
+
+// Identical contents let the Web tests exercise the same interaction in
+// both RSB views, PAK and a compressed DZip without game assets.
+fn write_entry_samples(dir: &std::path::Path, base: &[u8], patch: &[u8], smf: &[u8], crypt: &[u8]) {
+    use pam_editor_core::{FrameInfo, ImageInfo, PamInfo, SpriteInfo};
+    let png = pam_editor_formats::encode_png(&[23, 91, 140, 255].repeat(12), 4, 3).unwrap();
+    let animation = pam_editor_core::encode_pam_bytes(&PamInfo {
+        version: 6,
+        frame_rate: 24,
+        position: [0.0; 2],
+        size: [4.0, 3.0],
+        image: vec![ImageInfo {
+            name: "companion".into(),
+            size: Some([4, 3]),
+            transform: vec![1., 0., 0., 1., 0., 0.],
+        }],
+        sprite: vec![],
+        main_sprite: Some(SpriteInfo {
+            name: Some("preview".into()),
+            frame_rate: Some(24.),
+            work_area: Some([0, 1]),
+            frame: vec![FrameInfo::default()],
+        }),
+    })
+    .unwrap();
+    let manifest = serde_json::json!({
+        "slot_count":1, "groups":[{"type":"simple","id":"PREVIEW_COMMON","resources":[
+            {"type":"File","slot":0,"id":"FILE","path":"sample.json"}]}]
+    });
+    let compiled = pollster::block_on(compiled_text_tool::processing::encode_document(
+        compiled_text_tool::processing::EncodeRequest {
+            data: b"text from archive".to_vec(),
+            seed: "preview".into(),
+            variant: compiled_text_tool::processing::HeaderVariant::Compact32,
+            compression_level: 6,
+        },
+    ))
+    .unwrap()
+    .data;
+    let wave = crate::test_support::change_pitch_wav(70400);
+    let files = [
+        ("sample.json", br#"{"value":"archive test"}"#.to_vec()),
+        ("sample.yaml", b"value: archive test".to_vec()),
+        ("sample.yml", b"value: archive test".to_vec()),
+        ("sample.toml", br#"value = "archive test""#.to_vec()),
+        (
+            "settings.xml",
+            b"<Settings>archive test</Settings>".to_vec(),
+        ),
+        ("raw", "archive text · 資料".as_bytes().to_vec()),
+        (
+            "utf16.ini",
+            "\u{feff}资料预览"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        ),
+        (
+            "sample.rton",
+            serde_rton::to_bytes(&serde_json::json!({"message":"archive test"})).unwrap(),
+        ),
+        ("message.compiled.txt", compiled),
+        ("sample.txt", b"text from archive".to_vec()),
+        ("sample.pam", animation),
+        ("companion.png", png.clone()),
+        ("no-extension", png),
+        ("malformed.png", b"bad image".to_vec()),
+        ("sample.wav", wave.clone()),
+        ("sample.wem", wave),
+        ("broken.ogg", b"OggSbad".to_vec()),
+        (
+            "sample.xml",
+            b"<Emitter><Name>PreviewSnow</Name><SpawnRate>4</SpawnRate></Emitter>".to_vec(),
+        ),
+        (
+            "sample.reanim.json",
+            serde_json::to_vec(&reanim_tool::model::blank_animation()).unwrap(),
+        ),
+        (
+            "sample.newton",
+            newton_manifest::to_bytes(&serde_json::from_value(manifest).unwrap()).unwrap(),
+        ),
+        ("sample.smf", smf.to_vec()),
+        ("sample.cdat", crypt.to_vec()),
+        ("sample.rsbp", patch.to_vec()),
+        ("inner.rsb", base.to_vec()),
+        ("hidden.json", base.to_vec()),
+        ("hidden.png", base.to_vec()),
+        ("hidden.ptx", base.to_vec()),
+        ("unknown.bin", vec![0, 2, 7, 255]),
+    ];
+    let mut dz = ArchiveBuilder::with_options(PackOptions {
+        volume_names: vec!["entries.dz".into()],
+        ..Default::default()
+    });
+    for (name, bytes) in &files {
+        dz.add_bytes(
+            *name,
+            bytes.clone(),
+            EntryOptions::new().compression(Compression::Zlib),
+        )
+        .unwrap();
+    }
+    let mut sink = MemoryVolumeSink::default();
+    dz.write_to_sink(&mut sink).unwrap();
+    fs::write(dir.join("entries.dz"), sink.volume(0).unwrap()).unwrap();
+    let pak = PakArchive::new(
+        EncodeOptions::default(),
+        files
+            .iter()
+            .map(|(name, data)| PakEntry::new(*name, data.clone()))
+            .collect(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("entries.pak"),
+        pak_archive::to_bytes(&pak).unwrap(),
+    )
+    .unwrap();
+    let rsb = rebuild(
+        base,
+        "Entry_Previews_Common",
+        files
+            .into_iter()
+            .map(|(name, data)| file(name, data))
+            .collect(),
+    );
+    fs::write(dir.join("entries.rsb"), rsb).unwrap();
 }

@@ -1,6 +1,11 @@
 //! Framework-independent format routing and files for in-memory handoffs.
 use std::sync::Arc;
 
+mod entry;
+mod text;
+pub use entry::{AudioFormat, EntryAction};
+pub use text::TextEncoding;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolKind {
     Rsb,
@@ -56,45 +61,36 @@ impl ToolKind {
         }
     }
 
+    pub fn is_archive(self) -> bool {
+        matches!(self, Self::Rsb | Self::Pak | Self::Dzip | Self::Bnk)
+    }
+
     pub fn from_path(path: &str) -> Option<Self> {
-        let path = path.to_ascii_lowercase();
-        if [".pam.json", ".pam.yaml", ".pam.yml", ".pam.toml"]
-            .iter()
-            .any(|extension| path.ends_with(extension))
-        {
-            return Some(Self::Pam);
+        Self::from_name(&path.rsplit(['/', '\\']).next()?.to_ascii_lowercase())
+    }
+
+    fn from_name(path: &str) -> Option<Self> {
+        let (stem, extension) = path.rsplit_once('.')?;
+        let variant = stem.rsplit_once('.').map(|(_, subtype)| subtype);
+        match (variant, extension) {
+            (Some("reanim"), "compiled") => return Some(Self::Reanim),
+            (Some("xml" | "particle" | "trail"), "compiled")
+            | (Some("particle" | "trail"), "xml") => return Some(Self::Particle),
+            (_, "json" | "yaml" | "yml" | "toml") => {
+                return match variant {
+                    Some("pam") => Some(Self::Pam),
+                    Some("reanim") => Some(Self::Reanim),
+                    Some("newton") => Some(Self::Newton),
+                    Some("rton") => Some(Self::Rton),
+                    _ => None,
+                };
+            }
+            _ => {}
         }
-        if [
-            ".reanim.compiled",
-            ".reanim.json",
-            ".reanim.yaml",
-            ".reanim.yml",
-            ".reanim.toml",
-        ]
-        .iter()
-        .any(|extension| path.ends_with(extension))
-        {
-            return Some(Self::Reanim);
-        }
-        if [
-            ".xml.compiled",
-            ".particle.compiled",
-            ".trail.compiled",
-            ".particle.xml",
-            ".trail.xml",
-        ]
-        .iter()
-        .any(|extension| path.ends_with(extension))
-        {
-            return Some(Self::Particle);
-        }
-        if path.ends_with(".compiled.txt") {
-            return Some(Self::CompiledText);
-        }
-        match path.rsplit('.').next()? {
+        match extension {
             "rsb" | "obb" => Some(Self::Rsb),
             "patch" | "rsbp" | "rsbpatch" => Some(Self::RsbPatch),
-            "pak" => Some(Self::Pak),
+            "pak" | "zip" => Some(Self::Pak),
             "dz" | "dzip" => Some(Self::Dzip),
             "smf" => Some(Self::Smf),
             "ctxt" | "compiledtext" | "compiled" | "txt" => Some(Self::CompiledText),
@@ -103,7 +99,7 @@ impl ToolKind {
             "pam" => Some(Self::Pam),
             "particle" | "trail" => Some(Self::Particle),
             "reanim" => Some(Self::Reanim),
-            "wem" => Some(Self::Wem),
+            "wem" | "wav" | "ogg" | "oga" | "aac" | "m4a" | "mp4" => Some(Self::Wem),
             "bnk" => Some(Self::Bnk),
             "newton" => Some(Self::Newton),
             _ => None,
@@ -122,6 +118,19 @@ impl ToolFile {
         Self {
             name: name.into(),
             bytes: Arc::new(bytes),
+        }
+    }
+
+    /// The PAM loader picks its animation by extension. A manifest or binary
+    /// header may have identified the file even when its name did not.
+    pub fn ensure_pam_extension(&mut self) {
+        if !self.name.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "pam" | "json" | "yaml" | "yml" | "toml"
+            )
+        }) {
+            self.name.push_str(".pam");
         }
     }
 

@@ -312,7 +312,11 @@ fn selected_inspector(tab: RsbTab, palette: Palette) -> View {
                     .gap(px(10.0))
                     .child(title(
                         palette,
-                        if file.is_part1 { preview::IMAGE } else { FILE },
+                        if file.is_part1 {
+                            crate::workspaces::archive_browser::preview::IMAGE
+                        } else {
+                            FILE
+                        },
                         name,
                         kind,
                     ))
@@ -320,7 +324,7 @@ fn selected_inspector(tab: RsbTab, palette: Palette) -> View {
                         tab.file_preview
                             .get()
                             .filter(|state| state.file_index() == index)
-                            .map(|state| preview::inspector(tab, palette, state))
+                            .map(|state| thumbnail::inspector(tab, palette, state))
                     }))
                     .child(properties(palette, rows));
             }

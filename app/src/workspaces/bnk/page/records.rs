@@ -1,11 +1,19 @@
 //! Loaded SoundBank browser. Keep the scroll/selection model virtualized;
 //! its header, search and sort controls stay put while the rows scroll.
 use super::*;
+use crate::{ui::file_menu, workspaces::archive_browser::entry};
+use nsh_base::ContextMenuEvents;
 
 const SEARCH: &str = "M21 21l-4.35-4.35 M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0";
 const ROW_HEIGHT: f32 = 56.0;
 
-pub(super) fn list(tab: Tab, section: BrowserSection, palette: Palette, phone: Memo<bool>) -> View {
+pub(super) fn list(
+    state: Workspace,
+    tab: Tab,
+    section: BrowserSection,
+    palette: Palette,
+    phone: Memo<bool>,
+) -> View {
     let found = computed(move || {
         visible_rows(
             &tab.index.get(),
@@ -28,7 +36,7 @@ pub(super) fn list(tab: Tab, section: BrowserSection, palette: Palette, phone: M
                     move |i| {
                         found
                             .with(|(rows, _)| rows.get(i).cloned())
-                            .map_or_else(view, |row| item(tab, palette, row, phone.get()))
+                            .map_or_else(view, |row| item(state, tab, palette, row, phone.get()))
                     },
                 ))
             },
@@ -76,6 +84,7 @@ pub(super) fn list(tab: Tab, section: BrowserSection, palette: Palette, phone: M
                             nsh_core::t!("common.previous")
                         },
                         move || {
+                            tab.clicks.set(Default::default());
                             tab.page.update(|page| {
                                 *page = if forward {
                                     (*page + 1).min(count().saturating_sub(1))
@@ -181,6 +190,7 @@ fn header(tab: Tab, section: BrowserSection, palette: Palette, phone: Memo<bool>
 
 fn search(tab: Tab, palette: Palette) -> View {
     let query = form::bound_input(palette, nsh_core::t!("bnk.search"), tab.query, move || {
+        tab.clicks.set(Default::default());
         tab.page.set(0)
     })
     .test_id("bnk-search");
@@ -221,6 +231,7 @@ fn sort_control(
         .on_change(move |_: &bool| {
             focus.focus();
             batch(|| {
+                tab.clicks.set(Default::default());
                 tab.sort.update(|sort| *sort = sort.toggled(key));
                 tab.page.set(0);
             })
@@ -283,7 +294,7 @@ fn sort_control(
     view().tooltip(crate::ui::tooltip(hint)).child(control)
 }
 
-fn item(tab: Tab, palette: Palette, row: RowModel, phone: bool) -> View {
+fn item(state: Workspace, tab: Tab, palette: Palette, row: RowModel, phone: bool) -> View {
     let selection = row.selection;
     let current = move || tab.selection.get() == selection;
     let path = match row.glyph {
@@ -292,96 +303,160 @@ fn item(tab: Tab, palette: Palette, row: RowModel, phone: bool) -> View {
         _ => CHUNKS,
     };
     let focus = element_ref();
-    button(row.title.clone(), move || {
-        // Activating the record leaves search: subsequent typing must not
-        // silently change the filter or leave the search outline painted.
-        focus.focus();
-        tab.selection.set(selection);
-    })
-    .element_ref(&focus)
-    .test_id("bnk-row")
-    .focusable(true)
-    .w_full()
-    .min_w(px(0.0))
-    .h(px(ROW_HEIGHT))
-    .flex_row()
-    .items_center()
-    .justify_start()
-    .group()
-    .gap(px(9.0))
-    .px(px(8.0))
-    .py(px(5.0))
-    .rounded(px(13.0))
-    .border_1()
-    .border_color(move || {
-        if current() {
-            rgb(mix(palette.border, palette.accent, 24)).alpha(1.0)
-        } else {
-            rgba(0)
+    let open = move || {
+        if let Some(media) = tab.media(selection) {
+            state.open_media(tab, media);
         }
-    })
-    .bg(move || {
-        if current() {
-            rgb(palette.accent_soft).alpha(1.0)
-        } else {
-            rgba(0)
-        }
-    })
-    .hover(move |s| {
-        s.bg(rgb(if current() {
-            palette.accent_soft
-        } else {
-            palette.control
-        }))
-    })
-    .transition_colors()
-    .duration(120.0)
-    .style_when(reduce_motion, |s| s.transition_none())
-    .child(
-        view()
-            .test_id("bnk-row-icon")
-            .w(px(36.0))
-            .h(px(36.0))
-            .flex_shrink_0()
-            .rounded(px(12.0))
-            .bg(rgb(palette.control))
-            .items_center()
-            .justify_center()
-            .child(glyph(path, palette.accent_text, 14.0)),
-    )
-    .child(
-        view()
-            .flex_1()
-            .min_w(px(0.0))
-            .gap(px(2.0))
-            .child(
-                label(row.title, 14.0, 620, palette.muted)
-                    .text_color(move || {
-                        rgb(if current() {
-                            palette.ink
-                        } else {
-                            palette.muted
+    };
+    let row = view()
+        .role(AccessibilityRole::Button)
+        .label(row.title.clone())
+        .cursor(Cursor::Pointer)
+        .focus_visible(move |s| {
+            s.outline(px(2.0))
+                .outline_color(rgb(palette.accent_text))
+                .outline_offset(px(-2.0))
+        })
+        .active(|s| s.opacity(0.84))
+        .on_press_down(move |event: &PressEvent| {
+            tab.clicks.update(|clicks| clicks.begin(selection, event));
+        })
+        .on_press(move |event: &PressEvent| {
+            // Leave search before opening a media row so its filter survives the handoff.
+            focus.focus();
+            let mut activate = false;
+            tab.clicks
+                .update(|clicks| activate = clicks.press(&selection, event.clicks));
+            tab.selection.set(selection);
+            if activate {
+                open();
+            }
+        })
+        .on_key_down(move |event: &KeyEvent| {
+            if !event.repeat && event.key.as_str() == "Enter" {
+                tab.clicks.set(Default::default());
+                tab.selection.set(selection);
+                open();
+            }
+        })
+        .element_ref(&focus)
+        .test_id("bnk-row")
+        .focusable(true)
+        .w_full()
+        .min_w(px(0.0))
+        .h(px(ROW_HEIGHT))
+        .flex_row()
+        .items_center()
+        .justify_start()
+        .group()
+        .gap(px(9.0))
+        .px(px(8.0))
+        .py(px(5.0))
+        .rounded(px(13.0))
+        .border_1()
+        .border_color(move || {
+            if current() {
+                rgb(mix(palette.border, palette.accent, 24)).alpha(1.0)
+            } else {
+                rgba(0)
+            }
+        })
+        .bg(move || {
+            if current() {
+                rgb(palette.accent_soft).alpha(1.0)
+            } else {
+                rgba(0)
+            }
+        })
+        // Read the selection in the style binding. Reading it while building
+        // the row would unmount its menu as soon as a right-click selects it.
+        .hover(move |s| {
+            s.bg(move || {
+                rgb(if current() {
+                    palette.accent_soft
+                } else {
+                    palette.control
+                })
+            })
+        })
+        .transition_colors()
+        .duration(120.0)
+        .style_when(reduce_motion, |s| s.transition_none())
+        .child(
+            view()
+                .test_id("bnk-row-icon")
+                .w(px(36.0))
+                .h(px(36.0))
+                .flex_shrink_0()
+                .rounded(px(12.0))
+                .bg(rgb(palette.control))
+                .items_center()
+                .justify_center()
+                .child(glyph(path, palette.accent_text, 14.0)),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(
+                    label(row.title, 14.0, 620, palette.muted)
+                        .text_color(move || {
+                            rgb(if current() {
+                                palette.ink
+                            } else {
+                                palette.muted
+                            })
                         })
-                    })
-                    .group_hover(move |s| s.text_color(rgb(palette.ink)))
-                    .truncate(),
-            )
-            .child(
-                label(
-                    format!("{} · {}", row.type_label, row.detail),
-                    11.0,
-                    400,
-                    palette.faint,
+                        .group_hover(move |s| s.text_color(rgb(palette.ink)))
+                        .truncate(),
                 )
-                .truncate(),
-            ),
-    )
-    .child((!phone).then(|| {
-        label(row.meta, 11.0, 400, palette.faint)
-            .test_id("bnk-row-meta")
-            .font_family("monospace")
-            .line_height(px(15.0))
-            .flex_shrink_0()
-            .number_of_lines(1)
-    }))
+                .child(
+                    label(
+                        format!("{} · {}", row.type_label, row.detail),
+                        11.0,
+                        400,
+                        palette.faint,
+                    )
+                    .truncate(),
+                ),
+        )
+        .child((!phone).then(|| {
+            label(row.meta, 11.0, 400, palette.faint)
+                .test_id("bnk-row-meta")
+                .font_family("monospace")
+                .line_height(px(15.0))
+                .flex_shrink_0()
+                .number_of_lines(1)
+        }));
+    let Some(media) = tab.media(selection) else {
+        return row;
+    };
+    if media.action == lawnforge_handoff::EntryAction::Archive
+        || media.data_chunk.is_none()
+        || media.size == 0
+    {
+        return row;
+    }
+    let menu = file_menu::context(palette)
+        .trigger(row)
+        .disabled(move || state.io.busy.get())
+        .on_open_change(move |event: &ContextMenuEvents| {
+            if matches!(event, ContextMenuEvents::OpenChange(true, _)) {
+                tab.clicks.set(Default::default());
+                tab.selection.set(selection);
+            }
+        });
+    let menu = entry::menu(
+        menu,
+        palette,
+        media.action,
+        move || state.io.busy.get(),
+        move |mode| {
+            if let Some(media) = tab.media(selection) {
+                state.open_media_as(tab, media, mode);
+            }
+        },
+    );
+    view().w_full().h(px(ROW_HEIGHT)).child(menu)
 }

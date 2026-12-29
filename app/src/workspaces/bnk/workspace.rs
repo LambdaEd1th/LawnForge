@@ -2,9 +2,10 @@ pub(crate) mod labels;
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use crate::workspaces::archive_browser::{Clicks, entry, preview::Viewer};
 use bnk_archive::{BankChunk, EmbeddedMediaLocation, HierarchyObject, SoundBank};
 use bnk_tool::{model::*, processing};
-use lawnforge_handoff::{ToolFile, ToolKind};
+use lawnforge_handoff::{EntryAction, ToolFile};
 use nsh_core::{element::create_root, prelude::*};
 
 use crate::{
@@ -27,6 +28,7 @@ pub(super) struct Tab {
     pub dirty: Signal<bool>,
     pub section: Signal<BrowserSection>,
     pub selection: Signal<BankSelection>,
+    pub clicks: Signal<Clicks<BankSelection>>,
     pub query: Signal<String>,
     pub sort: Signal<BrowserSort>,
     pub page: Signal<usize>,
@@ -58,9 +60,29 @@ impl Tab {
         batch(|| {
             self.section.set(section);
             self.selection.set(first.unwrap_or(BankSelection::Overview));
+            self.clicks.set(Clicks::default());
             self.query.set(String::new());
             self.page.set(0);
         });
+    }
+
+    pub(super) fn media(self, selection: BankSelection) -> Option<MediaSummary> {
+        let BankSelection::Media {
+            index_chunk,
+            entry_index,
+        } = selection
+        else {
+            return None;
+        };
+        self.index.with(|index| {
+            // The index follows DIDX order, independently of the sorted visible rows.
+            let key = (index_chunk, entry_index);
+            let i = index
+                .media
+                .binary_search_by_key(&key, |media| (media.index_chunk, media.entry_index))
+                .ok()?;
+            Some(index.media[i].clone())
+        })
     }
 
     fn has_changes(self) -> bool {
@@ -86,11 +108,12 @@ pub(crate) struct Workspace {
     owner: Owner,
     next_id: Signal<u64>,
     handoff: OpenInTool,
+    pub(crate) viewer: Viewer,
 }
 
 impl crate::session::Session for Workspace {
     fn handoff_blocked(&self) -> bool {
-        self.io.busy.get() || self.discard.with(Option::is_some)
+        self.io.busy.get() || self.discard.with(Option::is_some) || self.viewer.is_open()
     }
 
     fn count(&self) -> usize {
@@ -129,6 +152,7 @@ impl Workspace {
             owner: Owner::current(),
             next_id: signal(1),
             handoff,
+            viewer: Viewer::new("BNK"),
         }
     }
 
@@ -248,6 +272,7 @@ impl Workspace {
                     dirty: signal(false),
                     section: signal(BrowserSection::Overview),
                     selection: signal(BankSelection::Overview),
+                    clicks: signal(Clicks::default()),
                     query: signal(String::new()),
                     sort: signal(BrowserSort::default()),
                     page: signal(0),
@@ -416,15 +441,26 @@ impl Workspace {
     }
 
     pub(super) fn export_media(self, tab: Tab, media: MediaSummary) {
-        if !self.io.begin(nsh_core::t!("bnk.extracting")) {
+        let message = if media.extension == "wem" {
+            nsh_core::t!("bnk.extracting")
+        } else {
+            nsh_core::t!("rsb.extracting-file")
+        };
+        if !self.io.begin(message) {
             return;
         }
         self.io.task(async move {
             let doc = tab.doc.get_untracked();
-            let name = format!("{}.wem", media.id);
+            let name = media.title.clone();
             let result = async {
                 let bytes = selected_media(&doc, &media)?;
-                save_file(&name, "Wwise WEM", &["wem"], bytes.to_vec()).await
+                save_file(
+                    &name,
+                    &media.extension.to_ascii_uppercase(),
+                    &[media.extension],
+                    bytes.to_vec(),
+                )
+                .await
             }
             .await;
             self.saved(
@@ -436,19 +472,44 @@ impl Workspace {
     }
 
     pub(super) fn open_media(self, tab: Tab, media: MediaSummary) {
+        self.open_media_as(tab, media, entry::Open::Auto);
+    }
+
+    pub(super) fn open_media_as(self, tab: Tab, media: MediaSummary, mode: entry::Open) {
+        if self.io.busy.get_untracked()
+            || self.viewer.is_open()
+            || self.discard.get_untracked().is_some()
+        {
+            return;
+        }
         let doc = tab.doc.get_untracked();
-        let name = format!("{}.wem", media.id);
-        match selected_media(&doc, &media) {
-            Ok(bytes) => {
+        let bytes = match selected_media(&doc, &media) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.report("OPEN_MEDIA", Err(error));
+                return;
+            }
+        };
+        let action = mode.apply(media.action).resolve(bytes);
+        match action {
+            EntryAction::Archive => self.io.notice(nsh_core::t!("archive.nested"), Tone::Normal),
+            EntryAction::Image
+            | EntryAction::Text
+            | EntryAction::Hex
+            | EntryAction::Audio(_)
+            | EntryAction::Unknown => {
+                self.viewer
+                    .open(action, ToolFile::new(media.title, bytes.to_vec()));
+            }
+            EntryAction::Tool(kind) => {
                 self.handoff
-                    .enqueue(ToolKind::Wem, vec![ToolFile::new(&name, bytes.to_vec())]);
+                    .enqueue(kind, vec![ToolFile::new(media.title, bytes.to_vec())]);
                 log(
                     Tone::Normal,
-                    "OPEN_WEM",
-                    &format!("Opened embedded media {name} in WEM Audio"),
+                    "OPEN_MEDIA",
+                    "Sent embedded media to another tool",
                 );
             }
-            Err(error) => self.report("OPEN_WEM", Err(error)),
         }
     }
 

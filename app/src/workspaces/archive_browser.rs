@@ -1,8 +1,12 @@
 //! Shared NSH archive browser. The workspace supplies its folder tree, columns,
 //! inspector and commands. Formats keep their own document and selection keys.
+mod clicks;
+pub(super) mod entry;
+pub(crate) mod preview;
 mod selection;
 pub(super) mod tree;
 
+pub(super) use clicks::Clicks;
 pub(super) use selection::{SelectionList, SelectionStore};
 
 use lawnforge_browser::{BrowserSort, BrowserSortKey};

@@ -1,41 +1,61 @@
-//! Shared, non-destructive viewer for physical textures and logical images.
+//! Shared read-only archive viewer for images, audio, text and raw bytes.
 mod controls;
-mod thumbnail;
+mod file;
+mod geometry;
+mod viewer;
 
+use geometry::Viewport;
+use nsh_base::ContextMenuElement;
 use nsh_core::{prelude::*, t};
+use viewer::PreviewState;
+pub(crate) use viewer::{PreviewImage, PreviewKind, Viewer};
 
-use super::{
-    context,
-    preview_geometry::Viewport,
-    session::{PreviewKind, RsbPreview, RsbTab},
-};
 use crate::{
     shell::topbar_bottom,
-    ui::{Palette, dialog, icon, label, mix, studio, tooltip, workspace::document_shadow},
+    ui::{
+        Palette, dialog,
+        file_menu::{self, item},
+        icon, label, mix, studio, tooltip,
+        workspace::{self, document_shadow},
+    },
 };
 
-pub(super) use thumbnail::inspector;
-
-pub(super) const IMAGE: &str =
+pub(crate) const IMAGE: &str =
     "M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM3 16l5-5 5 5 3-3 5 5M15 8h.01";
 const ZOOM_STEP: f32 = 1.25;
 
-pub(crate) fn overlay(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> impl IntoElement {
+pub(crate) fn overlay(
+    viewer: Viewer,
+    palette: Palette,
+    narrow: Memo<bool>,
+    locale: Signal<&'static str>,
+) -> impl IntoElement {
     when(
-        move || tab.preview.with(Option::is_some),
-        move || viewer(tab, palette, narrow),
+        move || viewer.preview.with(Option::is_some),
+        move || dialog_view(viewer, palette, narrow, locale),
     )
 }
 
-fn viewer(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> Dialog {
+fn dialog_view(
+    viewer: Viewer,
+    palette: Palette,
+    narrow: Memo<bool>,
+    locale: Signal<&'static str>,
+) -> Dialog {
     let failed = computed(move || {
-        tab.preview
-            .with(|state| matches!(state, Some(RsbPreview::Failed { .. })))
+        viewer
+            .preview
+            .with(|state| matches!(state, Some(PreviewState::Failed { .. })))
+    });
+    let file = computed(move || {
+        viewer
+            .preview
+            .with(|state| matches!(state, Some(PreviewState::File(_))))
     });
     let full = computed(move || narrow.get() || window().height.0 <= 520.0);
     dialog::workspace_modal()
         .animation(ModalAnimation::None)
-        .on_cancel(move || tab.close_preview())
+        .on_cancel(move || viewer.close())
         .close_on_escape(true)
         .close_on_backdrop_press(false)
         .bg(rgba(0))
@@ -47,17 +67,18 @@ fn viewer(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> Dialog {
             }
         })
         .label(move || {
-            tab.preview.with(|state| match state {
-                Some(RsbPreview::Failed { kind, .. }) => failure_title(*kind),
-                Some(RsbPreview::Loading {
+            viewer.preview.with(|state| match state {
+                Some(PreviewState::Failed { kind, .. }) => failure_title(*kind),
+                Some(PreviewState::Loading {
                     kind,
                     thumbnail: None,
                     ..
                 }) => loading_title(*kind),
+                Some(PreviewState::File(file)) => file.content.title(),
                 _ => t!("rsb-preview-name"),
             })
         })
-        .child(preview_backdrop(tab))
+        .child(preview_backdrop(viewer))
         .child(
             // Lay out the whole dialog in the visible area. Clipping a centered
             // viewer at the app bar would leave its close button unreachable.
@@ -80,14 +101,26 @@ fn viewer(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> Dialog {
                 .pb(move || px(if full.get() { 0.0 } else { 20.0 }))
                 .child(when(
                     move || failed.get(),
-                    move || preview_error(tab, palette, full),
+                    move || preview_error(viewer, palette, full),
                 ))
                 .child(when(
-                    move || !failed.get(),
+                    move || file.get(),
+                    move || {
+                        dynamic(move || {
+                            let PreviewState::File(file) = viewer.preview.get()? else {
+                                return None;
+                            };
+                            Some(file.panel(viewer, palette, narrow, full, locale))
+                        })
+                    },
+                ))
+                .child(when(
+                    move || !failed.get() && !file.get(),
                     move || {
                         let available = computed(move || {
-                            tab.preview
-                                .with(|state| state.as_ref().and_then(RsbPreview::image).is_some())
+                            viewer.preview.with(|state| {
+                                state.as_ref().and_then(PreviewState::image).is_some()
+                            })
                         });
                         studio::surface(palette)
                             .test_id("rsb-preview-dialog")
@@ -98,37 +131,37 @@ fn viewer(tab: RsbTab, palette: Palette, narrow: Memo<bool>) -> Dialog {
                             .rounded(move || px(if full.get() { 0.0 } else { 32.0 }))
                             .shadow(document_shadow(palette.dark))
                             .overflow_hidden()
-                            .child(controls::header(tab, palette, narrow, available))
+                            .child(controls::header(viewer, palette, narrow))
                             .child(when(
                                 move || !available.get(),
-                                move || decode_progress(tab, palette),
+                                move || decode_progress(viewer, palette),
                             ))
                             .child(when(
                                 move || available.get(),
-                                move || stage(tab, palette, full),
+                                move || stage(viewer, palette, full),
                             ))
                             .child(when(
                                 move || available.get(),
-                                move || controls::footer(tab, palette, narrow),
+                                move || controls::footer(viewer, palette, narrow),
                             ))
                     },
                 )),
         )
 }
 
-fn preview_backdrop(tab: RsbTab) -> View {
+fn preview_backdrop(viewer: Viewer) -> View {
     view()
         .test_id("rsb-preview-backdrop")
         .absolute()
         .inset_0()
         .focusable(false)
-        .on_press(move || tab.close_preview())
+        .on_press(move || viewer.close())
         .child(dialog::workspace_scrim().test_id("rsb-preview-scrim"))
         .child(dialog::toolbar_shade())
 }
 
-fn stage(tab: RsbTab, palette: Palette, full: Memo<bool>) -> View {
-    let viewport = tab.preview_viewport;
+fn stage(viewer: Viewer, palette: Palette, full: Memo<bool>) -> View {
+    let viewport = viewer.viewport;
     let drag = signal(None::<[f32; 2]>);
     let can_pan = move || viewport.get().can_pan();
     let frame = computed(move || viewport.get().frame());
@@ -191,7 +224,7 @@ fn stage(tab: RsbTab, palette: Palette, full: Memo<bool>) -> View {
         .on_responder_release(move |_: &ResponderEvent| drag.set(None))
         .on_responder_terminate(move |_: &ResponderEvent| drag.set(None))
         .child(dynamic(move || {
-            let (uri, name, rendered) = tab.preview.with(|preview| {
+            let (uri, name, rendered) = viewer.preview.with(|preview| {
                 let image = preview.as_ref()?.image()?;
                 Some((image.asset.url(), image.name.clone(), image.rendered))
             })?;
@@ -235,19 +268,19 @@ fn stage(tab: RsbTab, palette: Palette, full: Memo<bool>) -> View {
         })
         .child(checkerboard(palette, move || stage_size.get()))
         .child(
-            context::image_menu(
-                tab,
+            image_menu(
+                viewer,
                 palette,
                 input,
-                move || tab.copy_current_preview(),
-                move || tab.export_current_preview(),
+                move || viewer.copy_current_preview(),
+                move || viewer.export_current_preview(),
             )
             .absolute()
             .inset_0(),
         )
 }
 
-fn preview_spinner(palette: Palette, size: f32) -> View {
+pub(crate) fn preview_spinner(palette: Palette, size: f32) -> View {
     view()
         .size(px(size))
         .flex_shrink_0()
@@ -274,7 +307,7 @@ fn failure_title(kind: PreviewKind) -> String {
     }
 }
 
-fn decode_progress(tab: RsbTab, p: Palette) -> View {
+fn decode_progress(viewer: Viewer, p: Palette) -> View {
     view()
         .test_id("rsb-preview-loading")
         .flex_1()
@@ -288,8 +321,8 @@ fn decode_progress(tab: RsbTab, p: Palette) -> View {
         .justify_center()
         .child(preview_spinner(p, 32.0).test_id("rsb-preview-spinner"))
         .child(dynamic(move || {
-            tab.preview.with(|state| match state {
-                Some(RsbPreview::Loading { kind, .. }) => {
+            viewer.preview.with(|state| match state {
+                Some(PreviewState::Loading { kind, .. }) => {
                     Some(label(loading_title(*kind), 15.0, 650, p.ink))
                 }
                 _ => None,
@@ -298,7 +331,7 @@ fn decode_progress(tab: RsbTab, p: Palette) -> View {
         .child(label(t!("rsb-preview-cancel-hint"), 12.0, 450, p.muted))
 }
 
-fn preview_error(tab: RsbTab, p: Palette, full: Memo<bool>) -> View {
+fn preview_error(viewer: Viewer, p: Palette, full: Memo<bool>) -> View {
     let dismiss = element_ref();
     after_answer(move || dismiss.focus());
     dialog::panel(p)
@@ -314,11 +347,12 @@ fn preview_error(tab: RsbTab, p: Palette, full: Memo<bool>) -> View {
                 .min_h(px(0.0))
                 .flex_shrink(1.0)
                 .child(dynamic(move || {
-                    let RsbPreview::Failed {
+                    let PreviewState::Failed {
                         kind,
                         name,
                         message,
-                    } = tab.preview.get()?
+                        ..
+                    } = viewer.preview.get()?
                     else {
                         return None;
                     };
@@ -343,17 +377,37 @@ fn preview_error(tab: RsbTab, p: Palette, full: Memo<bool>) -> View {
                 })),
         )
         .child(
-            view().items_end().child(
-                dialog::action(p, t!("studio-close"), dialog::Action::Confirm, move || {
-                    tab.close_preview()
-                })
-                .test_id("rsb-preview-error-dismiss")
-                .element_ref(&dismiss),
-            ),
+            view()
+                .flex_row()
+                .justify_end()
+                .gap(px(8.0))
+                .child(when(
+                    move || {
+                        viewer.preview.with(|state| {
+                            matches!(state, Some(PreviewState::Failed { raw: Some(_), .. }))
+                        })
+                    },
+                    move || {
+                        dialog::action(
+                            p,
+                            t!("archive.hex-preview"),
+                            dialog::Action::Cancel,
+                            move || viewer.fallback(),
+                        )
+                        .test_id("archive-error-hex")
+                    },
+                ))
+                .child(
+                    dialog::action(p, t!("studio-close"), dialog::Action::Confirm, move || {
+                        viewer.close()
+                    })
+                    .test_id("rsb-preview-error-dismiss")
+                    .element_ref(&dismiss),
+                ),
         )
 }
 
-fn error_icon(p: Palette) -> View {
+pub(crate) fn error_icon(p: Palette) -> View {
     view()
         .size(px(42.0))
         .rounded(px(15.0))
@@ -363,11 +417,11 @@ fn error_icon(p: Palette) -> View {
         .child(icon(IMAGE, p.error, 21.0))
 }
 
-fn resolution([w, h]: [u32; 2]) -> String {
+pub(crate) fn resolution([w, h]: [u32; 2]) -> String {
     t!("rsb-preview-resolution", size = format!("{w} × {h}"))
 }
 
-fn checkerboard(palette: Palette, size: impl Fn() -> [f32; 2] + 'static) -> CanvasView {
+pub(crate) fn checkerboard(palette: Palette, size: impl Fn() -> [f32; 2] + 'static) -> CanvasView {
     canvas(move || {
         let [width, height] = size();
         let base = mix(palette.tool_surface(), palette.muted, 5);
@@ -387,4 +441,28 @@ fn checkerboard(palette: Palette, size: impl Fn() -> [f32; 2] + 'static) -> Canv
     .absolute()
     .inset_0()
     .pointer_events(PointerEvents::None)
+}
+
+pub(crate) fn image_menu(
+    viewer: Viewer,
+    palette: Palette,
+    trigger: View,
+    copy: impl Fn() + 'static,
+    export: impl Fn() + 'static,
+) -> ContextMenuElement {
+    file_menu::context(palette)
+        .disabled(move || viewer.busy())
+        .trigger(trigger)
+        .child(item(
+            palette,
+            nsh_core::t!("rsb-preview-copy"),
+            file_menu::COPY,
+            copy,
+        ))
+        .child(item(
+            palette,
+            nsh_core::t!("rsb-preview-export"),
+            workspace::DOWNLOAD,
+            export,
+        ))
 }

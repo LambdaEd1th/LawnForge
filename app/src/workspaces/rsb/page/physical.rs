@@ -203,6 +203,7 @@ fn archive_packets(
     });
     let choices = browser::SelectionList {
         selection: tab,
+        clicks: tab.file_clicks,
         items: computed(move || {
             rows.with(|rows| {
                 indices.with(|indices| {
@@ -299,6 +300,7 @@ fn packet_files(
     });
     let choices = browser::SelectionList {
         selection: tab,
+        clicks: tab.file_clicks,
         items: computed(move || {
             items.with(|items| {
                 Arc::new(
@@ -466,50 +468,12 @@ fn physical_row(
     columns: PhysicalColumns,
 ) -> View {
     let tab = choices.selection;
-    let focused = stored(false);
-    let control = element_ref();
-    let down = target.clone();
-    let press = target.clone();
-    let select = target.clone();
-    let selected = move || {
-        tab.file_selection
-            .with(|current| current.targets.contains(&select))
-    };
-    let a11y = selected.clone();
-    browser::row(columns.grid(), palette, selected, false)
-        .element_ref(&control)
-        .h(px(browser::ROW_HEIGHT))
-        .role(AccessibilityRole::Row)
-        .accessibility_state(move || AccessibilityState {
-            selected: a11y(),
-            ..Default::default()
-        })
-        .on_press_down(move |event: &PressEvent| tab.start_file_press(down.clone(), event))
-        .on_press(move |event: &PressEvent| {
-            if event.clicks > 0 {
-                control.focus_in_place();
-            }
-            choices
-                .items
-                .with_untracked(|keys| tab.press_file_row(keys, position, &press, event))
-        })
-        .on_focus(move || {
-            focused.replace(true);
-        })
-        .on_blur(move || {
-            focused.replace(false);
-        })
-        .on_key_down(move |event: &KeyEvent| {
-            if event.key.as_str() == "Enter"
-                && !event.repeat
-                && focused.get()
-                && choices
-                    .items
-                    .with_untracked(|keys| keys.get(position) == Some(&target))
-            {
-                tab.activate_file_row(target.clone());
-            }
-        })
+    let key = target.clone();
+    let selected = move || tab.file_selection.with(|s| s.targets.contains(&key));
+    let row = browser::row(columns.grid(), palette, selected, false).h(px(browser::ROW_HEIGHT));
+    choices.bind(row, position, target.clone(), move || {
+        tab.activate_file_row(target.clone())
+    })
 }
 
 fn restore_file_list(tab: RsbTab, list: List, height: f32, located: Option<usize>) -> List {

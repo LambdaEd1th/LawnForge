@@ -132,6 +132,7 @@ fn catalog_browser(
     let choices = SelectionList {
         items,
         selection: tab.selection,
+        clicks: tab.clicks,
     };
     let narrow = width <= 700.0;
     let panes = super::page::browser_panes(state, tab.details, width);
@@ -300,5 +301,6 @@ fn center_message(palette: Palette, text: impl Into<SharedString>) -> View {
 }
 
 fn reset_selection(tab: RsbTab) {
+    tab.clicks.set(Default::default());
     tab.selection.set(BrowserSelection::default());
 }

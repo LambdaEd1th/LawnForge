@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
-use lawnforge_handoff::{ToolFile, ToolKind};
+use crate::workspaces::archive_browser::entry;
+use lawnforge_handoff::{EntryAction, ToolFile, ToolKind};
 use nsh_core::prelude::*;
+use rsb_tool::archive::domain::PacketDocument;
 use rsb_tool::{
     resources::actions,
     resources::browser::{BrowserSelection, BrowserTarget, NavigationHistory},
@@ -44,7 +46,7 @@ impl RsbTab {
             self.scan_epoch.set(epoch);
             self.scan.set(Scan::Loading);
             self.selection.set(BrowserSelection::default());
-            self.close_preview();
+            self.viewer.close();
         });
         let snapshot = self.data.get_untracked();
         let imports = self.imports.get_untracked();
@@ -156,26 +158,42 @@ impl RsbTab {
         })
     }
 
-    pub(in crate::workspaces::rsb) fn open_resource(self, row: MappedResource) {
+    pub(in crate::workspaces::rsb) fn open_resource(self, row: MappedResource, mode: entry::Open) {
         if self.busy() || !actions::can_extract(&row) {
             return;
         }
-        if actions::can_preview(&row) {
-            self.preview_row(row);
-            return;
+        let action = mode.apply(actions::entry_action(&row));
+        match action {
+            EntryAction::Image if actions::uses_texture_metadata(&row) => self.preview_row(row),
+            EntryAction::Archive => self.nested_archive(),
+            _ => self.open_entry(OpenEntry::Logical(Box::new(row)), action),
         }
-        let Some(kind) = actions::tool_kind(&row) else {
-            self.status(nsh_core::t!("rsb.unavailable"), true);
-            archive_log(
-                Tone::Warning,
-                "No compatible tool for the selected resource",
-            );
+    }
+
+    pub(super) fn open_packet_file(
+        self,
+        packet: Arc<PacketDocument>,
+        index: usize,
+        mode: entry::Open,
+    ) {
+        let Some(file) = packet.files.get(index) else {
             return;
         };
-        let Scan::Ready(ready) = self.scan.get_untracked() else {
-            return;
-        };
-        if !self.begin(if kind == ToolKind::Pam {
+        let action = mode.apply(super::packet_action(file));
+        match action {
+            EntryAction::Archive => self.nested_archive(),
+            _ => self.open_entry(OpenEntry::Physical(packet, index), action),
+        }
+    }
+
+    fn nested_archive(self) {
+        self.status(nsh_core::t!("archive.nested"), false);
+        archive_log(Tone::Normal, "Skipped nested archive");
+    }
+
+    fn open_entry(self, input: OpenEntry, action: EntryAction) {
+        let pam = action == EntryAction::Tool(ToolKind::Pam);
+        if !self.begin(if pam {
             nsh_core::t!("rsb.pam")
         } else {
             nsh_core::t!("rsb.reading-resource")
@@ -183,8 +201,20 @@ impl RsbTab {
             return;
         }
         let snapshot = self.data.get_untracked();
+        let scan = self.scan.get_untracked();
+        let imports = self.imports.get_untracked();
         self.task(async move {
-            let job = files_for_tool(snapshot, row, kind, ready.catalog.clone());
+            // Only a physical PAM can need a manifest before the logical view
+            // has been visited. Never change the logical selection or filters.
+            let catalog = match scan {
+                Scan::Ready(ready) => Some(ready.catalog.clone()),
+                _ if pam => catalog::scan(snapshot.clone(), imports, None)
+                    .await
+                    .ok()
+                    .map(|view| view.catalog),
+                _ => None,
+            };
+            let job = files_for_tool(snapshot, input, action, catalog);
             #[cfg(target_arch = "wasm32")]
             let result = job.await;
             #[cfg(not(target_arch = "wasm32"))]
@@ -198,7 +228,12 @@ impl RsbTab {
             batch(|| {
                 self.operation.set(None);
                 match result {
-                    Ok((files, warnings)) => {
+                    Ok(Opened::Archive) => self.nested_archive(),
+                    Ok(Opened::Preview(action, file)) => {
+                        self.show_file_properties.set(false);
+                        self.viewer.open(action, file);
+                    }
+                    Ok(Opened::Files(kind, files, warnings)) => {
                         if !warnings.is_empty() {
                             push_application_log(
                                 "RSB",
@@ -378,17 +413,67 @@ impl RsbTab {
     }
 }
 
+enum OpenEntry {
+    Logical(Box<MappedResource>),
+    Physical(Arc<PacketDocument>, usize),
+}
+
+enum Opened {
+    Archive,
+    Preview(EntryAction, actions::ResourceExport),
+    Files(ToolKind, Vec<ToolFile>, Vec<String>),
+}
+
 async fn files_for_tool(
     snapshot: ArchiveSnapshot,
-    row: MappedResource,
-    kind: ToolKind,
-    catalog: Arc<ResourceCatalog>,
-) -> Result<(Vec<ToolFile>, Vec<String>), String> {
+    source: OpenEntry,
+    action: EntryAction,
+    catalog: Option<Arc<ResourceCatalog>>,
+) -> Result<Opened, String> {
     let mut reader = snapshot.reader();
-    if kind == ToolKind::Pam {
-        reader.pam_files(&row, &catalog, || false).await
-    } else {
-        let file = reader.extract(&row).await?;
-        Ok((vec![file], Vec::new()))
+    let file = match &source {
+        OpenEntry::Logical(row) => reader.export_entry(row).await?,
+        OpenEntry::Physical(packet, index) => {
+            actions::ResourceExport::packet_file(packet.clone(), *index)?
+        }
+    };
+    let action = entry::resolve(action, &file.name, file.bytes());
+    let kind = match action {
+        EntryAction::Archive => return Ok(Opened::Archive),
+        EntryAction::Image
+        | EntryAction::Text
+        | EntryAction::Hex
+        | EntryAction::Audio(_)
+        | EntryAction::Unknown => {
+            return Ok(Opened::Preview(action, file));
+        }
+        EntryAction::Tool(kind) => kind,
+    };
+    let mut file = file.into_file();
+    if kind != ToolKind::Pam {
+        return Ok(Opened::Files(kind, vec![file], Vec::new()));
     }
+    file.ensure_pam_extension();
+    let Some(catalog) = catalog else {
+        return Ok(Opened::Files(kind, vec![file], Vec::new()));
+    };
+    let entry = match &source {
+        OpenEntry::Logical(row) => &row.entry,
+        OpenEntry::Physical(packet, index) => {
+            let path = rsb_tool::resources::normalize_path(&packet.files[*index].path);
+            let row = catalog.rows.iter().find(|row| {
+                actions::can_extract(row)
+                    && row.locations[0].packet_index == packet.record.index
+                    && rsb_tool::resources::normalize_path(&row.locations[0].path) == path
+            });
+            let Some(row) = row else {
+                return Ok(Opened::Files(kind, vec![file], Vec::new()));
+            };
+            &row.entry
+        }
+    };
+    let (files, warnings) = reader
+        .pam_with_images(file, entry, &catalog, || false)
+        .await?;
+    Ok(Opened::Files(kind, files, warnings))
 }

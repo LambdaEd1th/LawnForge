@@ -17,14 +17,12 @@ pub(crate) struct Request {
 pub(crate) struct OpenInTool(Signal<VecDeque<Request>>);
 
 impl OpenInTool {
-    pub const DESTINATIONS: &[ToolKind] = &ToolKind::ALL;
-
     pub fn new() -> Self {
         Self(signal_with(VecDeque::new(), SignalEquals::Never))
     }
 
     pub fn enqueue(self, kind: ToolKind, files: Vec<ToolFile>) {
-        if !files.is_empty() {
+        if !kind.is_archive() && !files.is_empty() {
             self.0
                 .update(|requests| requests.push_back(Request { kind, files }));
         }

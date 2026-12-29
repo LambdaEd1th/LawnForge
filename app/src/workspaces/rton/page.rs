@@ -23,7 +23,6 @@ use crate::{
 
 mod desk;
 mod dock;
-mod editor_menu;
 mod files;
 mod find;
 mod inspector;
@@ -642,7 +641,7 @@ fn text_editor(
     text_find: find::TextFind,
 ) -> View {
     let visible = computed(move || shown.get() && state.active.get() == Some(tab));
-    let edit_menu = editor_menu::EditMenu::new(visible, tab);
+    let edit_menu = crate::ui::editor::EditMenu::editable(visible, tab.editor);
     let scrollbars = editor_scrollbars();
     let last_query = stored(None::<(String, bool)>);
     let label_ = move || {
@@ -697,9 +696,9 @@ fn text_editor(
                     if moved {
                         tab.selection.set(next);
                     }
-                    edit_menu.selection_changed(tab, selections, moved);
+                    edit_menu.selection_changed(selections, moved);
                 })
-                .on_context_menu(move |event: &EditorContextMenuEvent| edit_menu.show(tab, event))
+                .on_context_menu(move |event: &EditorContextMenuEvent| edit_menu.show(event))
                 .on_focus(move || edit_menu.editor_focused.set(true))
                 .on_blur(move || edit_menu.editor_focused.set(false))
                 .on_search_change(move |result: &EditorSearchResult| {
@@ -721,7 +720,7 @@ fn text_editor(
                 .size_full(),
         )
         .child(scrollbars)
-        .child(edit_menu.popup(tab, locale))
+        .child(edit_menu.popup(locale))
 }
 
 fn control(

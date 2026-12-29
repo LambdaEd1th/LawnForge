@@ -125,18 +125,22 @@ impl EditMenu {
                     file_menu::COPY,
                     |grid| grid.copy(false),
                 ))
-                .child(choice(
-                    "rton-hex-cut",
-                    "editor-context-cut",
-                    file_menu::CUT,
-                    |grid| grid.copy(true),
-                ))
-                .child(choice(
-                    "rton-hex-paste",
-                    "editor-context-paste",
-                    file_menu::PASTE,
-                    Grid::paste,
-                ))
+                .child(grid.source.editor().map(|_| {
+                    choice(
+                        "rton-hex-cut",
+                        "editor-context-cut",
+                        file_menu::CUT,
+                        |grid| grid.copy(true),
+                    )
+                }))
+                .child(grid.source.editor().map(|_| {
+                    choice(
+                        "rton-hex-paste",
+                        "editor-context-paste",
+                        file_menu::PASTE,
+                        Grid::paste,
+                    )
+                }))
                 .child(file_menu::divider(palette))
                 .child(choice(
                     "rton-hex-select-all",

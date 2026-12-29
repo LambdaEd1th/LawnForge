@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { access, readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
+const { png, readPng } = require('./rsb/images.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const sampleRate = 16_000;
@@ -701,10 +702,24 @@ async function bnk(page, h, { wire, alternate }) {
   await bnkMediaLayout(page, h);
   await bnkMediaActionStates(page, h, false);
   assert.deepEqual(await h.download(h.button(inspector, '提取 WEM'), '99.wem'), wire);
+  const preview = h.id('rsb-preview-dialog');
+  const item = name => page.getByRole('menuitem', { name, exact: true });
+  await row('99.wem').click({ button: 'right' });
+  await item('音频预览').click();
+  await preview.getByTestId('wem-ready').waitFor();
+  assert.deepEqual(await h.download(preview.getByTestId('rsb-preview-export'), '99.wem'), wire);
+  await preview.getByTestId('rsb-preview-close').click();
+  await preview.waitFor({ state: 'hidden' });
   await h.button(inspector, '在 WEM Audio 中打开').click();
   const wem = h.id('wem-workspace');
   await wem.getByRole('tab', { name: '99.wem', exact: true }).waitFor();
   await wem.getByTestId('wem-ready').waitFor();
+  await h.route('BNK Archive');
+  assert.equal(await search.inputValue(), '99');
+  await row('99.wem').dblclick();
+  const opened = wem.getByRole('tab', { name: '99.wem', exact: true });
+  await opened.nth(1).waitFor();
+  assert.equal(await opened.count(), 2);
   await h.route('BNK Archive');
   assert.equal(await search.inputValue(), '99');
   const replace = h.button(inspector, '替换 WEM');
@@ -785,6 +800,39 @@ async function bnk(page, h, { wire, alternate }) {
   await pickSection('内嵌媒体');
   await row('123.wem').click();
   await bnkMediaActionStates(page, h, true);
+
+  // A DIDX ID carries no filename. Preserve the real format when possible,
+  // and keep opaque bytes and nested banks in the original bank.
+  const pixel = [9, 23, 83, 255];
+  const image = await png(page, 3, pixel);
+  await h.pick(openTab, 'mixed.bnk', soundBank(image, unknown, false));
+  await app.getByRole('tab', { name: 'mixed.bnk', exact: true }).waitFor();
+  await pickSection('内嵌媒体');
+  // Target a different row from the one automatically selected when
+  // entering this section. Changing selection must keep the menu mounted.
+  const unselected = await row('123.bin').elementHandle();
+  await row('123.bin').click({ button: 'right' });
+  await item('文本预览').waitFor();
+  assert.ok(await unselected.evaluate(el => el.isConnected));
+  await item('Hex 预览').click();
+  await h.id('archive-hex-preview').waitFor();
+  assert.deepEqual(await h.download(preview.getByTestId('rsb-preview-export'), '123.bin'), unknown);
+  await h.id('rsb-preview-close').click();
+  await h.id('rsb-preview-dialog').waitFor({ state: 'hidden' });
+  assert.deepEqual(await h.download(inspector.getByTestId('bnk-media-export'), '123.bin'), unknown);
+  await row('99.png').press('Enter');
+  await h.id('rsb-image-preview').waitFor();
+  const exported = page.waitForEvent('download');
+  await h.id('rsb-preview-export').click();
+  assert.deepEqual(await readPng(page, await exported), { size: [3, 3], pixel });
+  await h.id('rsb-preview-close').click();
+  assert.deepEqual(await h.download(inspector.getByTestId('bnk-media-export'), '99.png'), image);
+  await h.pick(openTab, 'embedded.bnk', soundBank(strict, wire, false));
+  await app.getByRole('tab', { name: 'embedded.bnk', exact: true }).waitFor();
+  await pickSection('内嵌媒体');
+  await row('99.bnk').dblclick();
+  await status.filter({ hasText: '归档内的归档文件需要先导出才能打开。' }).waitFor();
+  assert.equal(await app.getByRole('tab', { name: '99.bnk', exact: true }).count(), 0);
 }
 
 // Optional archive fixtures:
@@ -820,10 +868,10 @@ async function archiveHandoffs(page, h, engine) {
     await h.route('RSB Archive');
     await search.fill('rsb-bank.bnk');
     await h.id('rsb-resource-row').filter({ hasText: 'rsb-bank.bnk' }).dblclick();
-    const bnk = h.id('bnk-workspace');
-    await bnk.getByRole('tab', { name: 'rsb-bank.bnk', exact: true }).waitFor();
-    await bnk.getByTestId('bnk-parse-mode').filter({ hasText: '严格模式' }).waitFor();
-    console.log(`${engine}: RSB → WEM and BNK in-memory handoffs passed`);
+    await h.id('rsb-status').getByText('归档内的归档文件需要先导出才能打开。').waitFor();
+    assert.equal(await page.getByRole('tab', { name: 'rsb-bank.bnk', exact: true }).count(), 0);
+    assert.equal(await search.inputValue(), 'rsb-bank.bnk');
+    console.log(`${engine}: RSB → WEM and nested BNK exclusion passed`);
   }
   assert.equal(downloads, 0, 'archive handoffs do not save temporary files');
   console.log(`${engine}: PAK → WEM in-memory handoff passed`);

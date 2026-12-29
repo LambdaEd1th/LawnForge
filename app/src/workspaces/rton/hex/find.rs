@@ -118,7 +118,8 @@ impl Find {
         });
     }
 
-    fn current(self, tab: RtonTab) -> Option<Arc<Answer>> {
+    fn current(self, grid: Grid) -> Option<Arc<Answer>> {
+        let tab = grid.source.editor()?;
         let answer = self.answer.get()?;
         (self.open.get() && self.query(tab).as_ref() == Some(&answer.query)).then_some(answer)
     }
@@ -144,7 +145,7 @@ impl Find {
     }
 
     fn navigate(self, grid: Grid, forward: bool) {
-        let Some(answer) = untracked(|| self.current(grid.tab)) else {
+        let Some(answer) = untracked(|| self.current(grid)) else {
             return;
         };
         let Ok(result) = &answer.result else { return };
@@ -159,7 +160,10 @@ impl Find {
     }
 
     fn replace(self, grid: Grid, all: bool) {
-        let Some(answer) = untracked(|| self.current(grid.tab)) else {
+        let Some(tab) = grid.source.editor() else {
+            return;
+        };
+        let Some(answer) = untracked(|| self.current(grid)) else {
             return;
         };
         let Ok(result) = &answer.result else { return };
@@ -172,8 +176,7 @@ impl Find {
         };
         if all {
             if !result.capped {
-                grid.tab
-                    .replace_byte_matches(result.matches.iter().map(span), replacement.into());
+                tab.replace_byte_matches(result.matches.iter().map(span), replacement.into());
             }
         } else {
             let offset = grid.cursor.get_untracked().range(grid.len()).start;
@@ -181,7 +184,7 @@ impl Find {
                 .map(|index| &result.matches[index])
                 .or_else(|| relative_match(&result.matches, offset, true))
             {
-                grid.tab.edit_bytes(span(hit), replacement.into());
+                tab.edit_bytes(span(hit), replacement.into());
                 grid.go(hit.offset, lane, false, false);
                 grid.reveal(hit.offset.min(grid.len().saturating_sub(1)));
             }
@@ -213,7 +216,7 @@ impl Find {
         if let Err(key) = self.replacement.with(|text| pattern(lane, text, true)) {
             return (i18n.t(key), true);
         }
-        let Some(answer) = self.current(grid.tab) else {
+        let Some(answer) = self.current(grid) else {
             return (
                 i18n.t_args("inspector-searching-scanned", &[("count", "0".into())]),
                 false,
@@ -248,7 +251,7 @@ impl Find {
     }
 
     fn available(self, grid: Grid, all: bool) -> bool {
-        self.current(grid.tab).is_some_and(|answer| {
+        self.current(grid).is_some_and(|answer| {
             answer
                 .result
                 .as_ref()

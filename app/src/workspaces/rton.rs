@@ -10,6 +10,7 @@ use rton_tool::web as processing;
 mod splitter;
 mod workspace;
 
+pub(crate) use hex::hex_preview;
 use nsh_core::prelude::{Signal, window};
 pub(crate) use page::rton_page;
 pub(crate) use workspace::RtonWorkspace;

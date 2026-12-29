@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { resolve } from "path";
+import { platform } from "process";
 import { pathToFileURL } from "url";
 
 test("mounts the PAK workspace and creates a DZip archive", async () => {
@@ -101,6 +102,52 @@ async function openRsbFixture() {
   await app.waitFor("id:rsb-file-check");
   return app;
 }
+
+test("previews RSB text and its raw bytes with Enter and keeps the archive selection", async () => {
+  const app = await openRsbFixture();
+  for (const row of [
+    "id:rsb-packets >> label:/^Data_Common$/i",
+    "id:rsb-packet-files >> label:/^data$/i",
+    "id:rsb-packet-files >> label:/^config[.]txt$/i",
+  ]) {
+    await app.waitFor(row);
+    await app.press(row);
+    await app.keyboard.press("enter");
+  }
+  await app.waitFor("id:archive-text-preview");
+  expect(app.enabled("id:rsb-preview-export")).toBe(true);
+  if (platform === "macos") {
+    await app.waitFor("text:original config");
+    await app.rightClick("text:original config");
+    await app.waitFor("id:rton-text-select-all");
+    expect(app.shows("id:rton-text-paste")).toBe(false);
+    await app.press("id:rton-text-select-all");
+    await app.waitFor("id:rton-text-select-all", { state: "gone" });
+  }
+  await app.press("id:archive-show-hex");
+  await app.waitFor("id:archive-hex-preview");
+  await app.keyboard.press("delete");
+  await app.press("id:archive-show-text");
+  await app.waitFor("id:archive-text-preview");
+  await app.press("id:rsb-preview-close");
+  await app.waitFor("id:rsb-preview-dialog", { state: "gone" });
+  await app.waitFor("id:rsb-packet-file-row");
+  if (platform === "macos") {
+    await app.rightClick("id:rsb-packet-files >> label:/^config[.]txt$/i");
+    await app.waitFor("label:Hex 预览");
+    await app.press("label:Hex 预览");
+    await app.waitFor("id:archive-hex-preview");
+    await app.rightClick("label:00000000: 6F");
+    await app.waitFor("id:rton-hex-select-all");
+    expect(app.shows("id:rton-hex-cut")).toBe(false);
+    await app.press("id:rton-hex-select-all");
+    await app.waitFor("id:rton-hex-select-all", { state: "gone" });
+    await app.press("id:rsb-preview-close");
+    await app.waitFor("id:rsb-preview-dialog", { state: "gone" });
+  }
+  await app.waitFor("text:已选 1 项");
+  expect(app.shows("id:rsb-unsaved")).toBe(false);
+});
 
 test("keeps RSB resource details on demand across the phone height breakpoint", async () => {
   const app = await openRsbFixture();

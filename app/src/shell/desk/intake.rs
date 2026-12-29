@@ -19,18 +19,11 @@ pub(super) fn name(file: &SelectedFile) -> String {
 }
 
 fn detect(name: &str) -> Option<ToolKind> {
-    let lower = name.to_ascii_lowercase();
-    let (stem, ext) = lower.rsplit_once('.')?;
+    let (stem, _) = name.rsplit_once('.')?;
     if stem.is_empty() {
         return None;
     }
-    match ext {
-        "wav" | "ogg" | "oga" | "aac" | "m4a" | "mp4" => Some(ToolKind::Wem),
-        "zip" => Some(ToolKind::Pak),
-        "json" | "yaml" | "yml" | "toml" if stem.ends_with(".newton") => Some(ToolKind::Newton),
-        "json" | "yaml" | "yml" | "toml" if stem.ends_with(".rton") => Some(ToolKind::Rton),
-        _ => ToolKind::from_path(name),
-    }
+    ToolKind::from_path(name)
 }
 
 /// Ambiguous input is a single choice, never a partial background import.

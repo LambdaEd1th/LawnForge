@@ -143,7 +143,10 @@ impl Workspace {
                         warning: prepared.warning.clone(),
                         bytes: file.bytes.into(),
                     };
-                    Ok((document, Source::prepare(prepared).await))
+                    Ok((
+                        document,
+                        Source::prepare(prepared.playback, prepared.playback_mime).await,
+                    ))
                 }
                 .await;
                 match result {

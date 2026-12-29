@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use lawnforge_handoff::{ToolFile, ToolKind};
+use lawnforge_handoff::{EntryAction, ToolFile};
 use nsh_core::{
     element::{SignalEquals, create_root, signal_with},
     prelude::*,
@@ -12,27 +12,29 @@ use nsh_core::{
 use rsb_tool::{
     archive::domain::{
         ArchiveDocument, BrowserLocation, PacketDocument, RowSelection, archive_path_components,
-        format_bytes,
     },
     archive::editing::{self, AddedFile, PacketEdits, RemovedPackets},
     archive::packet_edit::VirtualDirectories,
     archive::save,
     archive::view_model::BrowserSort,
-    preview::{PreviewAsset, PtxPreview, PtxPreviewState},
+    preview::PtxPreviewState,
     processing,
-    resources::actions::{self, ResourceReader},
-    resources::browser::{BrowserSelection, DirectoryIndex, NavigationHistory},
+    resources::actions::ResourceReader,
+    resources::browser::{BrowserSelection, BrowserTarget, DirectoryIndex, NavigationHistory},
     resources::edit::ResourceDraft,
     resources::{ResourceCatalog, ResourceLocation, normalize_path},
 };
 
 use super::{
     catalog,
-    file_navigation::{Bookmark, Clicks, FileSelection, History, SavedTarget, Visit},
-    preview_geometry::Viewport,
+    file_navigation::{Bookmark, FileSelection, History, SavedTarget, Visit},
     texture_dialog::{AttributeForm, AttributesDialog, ImportDraft},
 };
 use crate::{app_logs::push_application_log, file_io::Tone, open_in_tool::OpenInTool};
+use crate::{
+    platform::files::save_small_file,
+    workspaces::archive_browser::{Clicks, preview::Viewer},
+};
 
 mod extraction;
 mod files;
@@ -61,14 +63,12 @@ fn archive_log(tone: Tone, message: &'static str) {
     push_application_log("RSB", level, "ARCHIVE", message);
 }
 
-pub(super) fn packet_file_tool(path: &str) -> Option<ToolKind> {
-    match ToolKind::from_path(path)? {
-        kind @ (ToolKind::Newton
-        | ToolKind::Rton
-        | ToolKind::Wem
-        | ToolKind::Particle
-        | ToolKind::Reanim) => Some(kind),
-        _ => None,
+pub(super) fn packet_action(file: &rsb_archive::UnpackedFile) -> EntryAction {
+    let action = EntryAction::from_path(&file.path).resolve(&file.data);
+    if file.is_part1 && action != EntryAction::Archive {
+        EntryAction::Image
+    } else {
+        action
     }
 }
 
@@ -169,104 +169,6 @@ pub(super) struct RsgDialog {
     pub textures: u32,
 }
 
-#[derive(Clone, PartialEq)]
-pub(super) struct RsbImagePreview {
-    pub asset: PreviewAsset,
-    pub name: String,
-    pub dimensions: [u32; 2],
-    pub rendered: [u32; 2],
-    pub format: String,
-    pub apple_channel_order: bool,
-    pub summary: String,
-    source: PreviewSource,
-}
-
-#[derive(Clone, PartialEq)]
-enum PreviewSource {
-    Ptx {
-        packet_index: usize,
-        file_index: usize,
-    },
-    Png(Arc<Vec<u8>>),
-}
-
-impl RsbImagePreview {
-    fn texture(packet_index: usize, image: PtxPreview) -> Self {
-        let dimensions = [image.width, image.height];
-        let rendered = [image.rendered_width, image.rendered_height];
-        Self {
-            asset: image.asset,
-            name: image.name,
-            dimensions,
-            rendered,
-            format: image.format,
-            apple_channel_order: image.apple_channel_order,
-            summary: format!(
-                "PTX #{} · {}",
-                image.global_index,
-                format_bytes(image.payload_size as u64)
-            ),
-            source: PreviewSource::Ptx {
-                packet_index,
-                file_index: image.file_index,
-            },
-        }
-    }
-
-    fn resource(name: String, png: actions::ResourcePng) -> Result<Self, String> {
-        let dimensions = [png.width, png.height];
-        Ok(Self {
-            asset: PreviewAsset::from_png(&png.bytes)?,
-            name,
-            dimensions,
-            rendered: dimensions,
-            format: "PNG".into(),
-            apple_channel_order: false,
-            summary: format_bytes(png.bytes.len() as u64),
-            source: PreviewSource::Png(Arc::new(png.bytes)),
-        })
-    }
-}
-
-// A logical PNG may keep its atlas's .ptx name. Use the request type for progress and errors.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum PreviewKind {
-    Texture,
-    Resource,
-}
-
-#[derive(Clone, PartialEq)]
-pub(super) enum RsbPreview {
-    Loading {
-        kind: PreviewKind,
-        name: String,
-        thumbnail: Option<RsbImagePreview>,
-    },
-    Ready(RsbImagePreview),
-    Failed {
-        kind: PreviewKind,
-        name: String,
-        message: String,
-    },
-}
-
-impl RsbPreview {
-    pub fn image(&self) -> Option<&RsbImagePreview> {
-        match self {
-            Self::Loading { thumbnail, .. } => thumbnail.as_ref(),
-            Self::Ready(image) => Some(image),
-            Self::Failed { .. } => None,
-        }
-    }
-
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Loading { name, .. } | Self::Failed { name, .. } => name,
-            Self::Ready(image) => &image.name,
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(super) struct PhysicalDeletion {
     packet: Option<Arc<PacketDocument>>,
@@ -295,7 +197,8 @@ pub(crate) struct RsbTab {
     pub details: Signal<bool>,
     pub packet: Signal<Option<Arc<PacketDocument>>>,
     pub file_selection: Signal<FileSelection>,
-    file_clicks: Signal<Clicks>,
+    pub(super) file_clicks: Signal<Clicks<RowSelection>>,
+    pub(super) clicks: Signal<Clicks<BrowserTarget>>,
     pub(super) file_history: Signal<History>,
     pub(super) file_scroll_y: Signal<Option<f32>>,
     pub(super) file_route_revision: Signal<u64>,
@@ -325,9 +228,7 @@ pub(crate) struct RsbTab {
     pub draft: Signal<Option<ResourceDraft>>,
     pub draft_error: Signal<Option<String>>,
     pub replacement: Signal<Option<Arc<AddedFile>>>,
-    pub(super) preview: Signal<Option<RsbPreview>>,
-    pub(super) preview_viewport: Signal<Viewport>,
-    preview_task: Stored<Option<Spawned<()>>>,
+    pub(crate) viewer: Viewer,
 }
 
 impl PartialEq for RsbTab {
@@ -391,7 +292,7 @@ impl crate::session::Session for RsbWorkspace {
                     || tab.physical_deletion.with(Option::is_some)
                     || tab.import_dialog.with(Option::is_some)
                     || tab.attributes_dialog.with(Option::is_some)
-                    || tab.preview.with(Option::is_some)
+                    || tab.viewer.is_open()
             })
     }
 
@@ -452,59 +353,61 @@ impl RsbWorkspace {
         let id = self.next.get_untracked();
         self.next.set(id.wrapping_add(1));
         let (_, tab) = self.owner.run(|| {
-            create_root(|| RsbTab {
-                id,
-                owner: Owner::current(),
-                handoff: self.handoff,
-                data: signal_with(ArchiveSnapshot::new(document), SignalEquals::Never),
-                scan: signal_with(Scan::Idle, SignalEquals::Never),
-                imports: signal_with(Default::default(), SignalEquals::Never),
-                scan_epoch: signal(0),
-                history: signal(NavigationHistory::default()),
-                expanded: signal(BTreeSet::from([String::new()])),
-                query: signal(String::new()),
-                group: signal(String::new()),
-                kind: signal(String::new()),
-                mapping: signal(String::new()),
-                sort: signal(BrowserSort::default()),
-                selection: signal(BrowserSelection::default()),
-                grid: signal(false),
-                details: signal(true),
-                packet: signal(None),
-                file_selection: signal(FileSelection::default()),
-                file_clicks: signal(Clicks::default()),
-                file_history: signal(History::default()),
-                file_scroll_y: signal(Some(0.0)),
-                file_route_revision: signal(0),
-                file_list: element_ref(),
-                show_file_properties: signal(false),
-                file_preview: signal(None),
-                file_preview_epoch: signal(0),
-                physical_deletion: signal_with(None, SignalEquals::Never),
-                file_dialog: signal_with(None, SignalEquals::Never),
-                import_dialog: signal_with(None, SignalEquals::Never),
-                import_as_texture: signal(false),
-                attributes_dialog: signal_with(None, SignalEquals::Never),
-                attributes_form: signal(AttributeForm::default()),
-                texture_encoding: signal("metadata".into()),
-                rsg_dialog: signal_with(None, SignalEquals::Never),
-                rsg_compression: signal("2".into()),
-                file_name: signal(String::new()),
-                file_error: signal(None),
-                packet_dir: signal(Vec::new()),
-                file_directories: signal(BTreeMap::new()),
-                packet_query: signal(String::new()),
-                file_kind: signal("all".into()),
-                packet_sort: signal(BrowserSort::default()),
-                operation: signal(None),
-                export_cancel: signal_with(None, SignalEquals::Never),
-                notice: signal(None),
-                draft: signal_with(None, SignalEquals::Never),
-                draft_error: signal(None),
-                replacement: signal(None),
-                preview: signal(None),
-                preview_viewport: signal(Viewport::new([1.0; 2])),
-                preview_task: stored(None),
+            create_root(|| {
+                let viewer = Viewer::new("RSB");
+                RsbTab {
+                    id,
+                    owner: Owner::current(),
+                    handoff: self.handoff,
+                    data: signal_with(ArchiveSnapshot::new(document), SignalEquals::Never),
+                    scan: signal_with(Scan::Idle, SignalEquals::Never),
+                    imports: signal_with(Default::default(), SignalEquals::Never),
+                    scan_epoch: signal(0),
+                    history: signal(NavigationHistory::default()),
+                    expanded: signal(BTreeSet::from([String::new()])),
+                    query: signal(String::new()),
+                    group: signal(String::new()),
+                    kind: signal(String::new()),
+                    mapping: signal(String::new()),
+                    sort: signal(BrowserSort::default()),
+                    selection: signal(BrowserSelection::default()),
+                    clicks: signal(Clicks::default()),
+                    grid: signal(false),
+                    details: signal(true),
+                    packet: signal(None),
+                    file_selection: signal(FileSelection::default()),
+                    file_clicks: signal(Clicks::default()),
+                    file_history: signal(History::default()),
+                    file_scroll_y: signal(Some(0.0)),
+                    file_route_revision: signal(0),
+                    file_list: element_ref(),
+                    show_file_properties: signal(false),
+                    file_preview: signal(None),
+                    file_preview_epoch: signal(0),
+                    physical_deletion: signal_with(None, SignalEquals::Never),
+                    file_dialog: signal_with(None, SignalEquals::Never),
+                    import_dialog: signal_with(None, SignalEquals::Never),
+                    import_as_texture: signal(false),
+                    attributes_dialog: signal_with(None, SignalEquals::Never),
+                    attributes_form: signal(AttributeForm::default()),
+                    texture_encoding: signal("metadata".into()),
+                    rsg_dialog: signal_with(None, SignalEquals::Never),
+                    rsg_compression: signal("2".into()),
+                    file_name: signal(String::new()),
+                    file_error: signal(None),
+                    packet_dir: signal(Vec::new()),
+                    file_directories: signal(BTreeMap::new()),
+                    packet_query: signal(String::new()),
+                    file_kind: signal("all".into()),
+                    packet_sort: signal(BrowserSort::default()),
+                    operation: viewer.operation,
+                    export_cancel: signal_with(None, SignalEquals::Never),
+                    notice: viewer.notice,
+                    draft: signal_with(None, SignalEquals::Never),
+                    draft_error: signal(None),
+                    replacement: signal(None),
+                    viewer,
+                }
             })
         });
         batch(|| {
@@ -749,7 +652,7 @@ impl RsbWorkspace {
                 tab.operation.set(None);
                 match result {
                     Ok(SaveResult::Saved(document)) => {
-                        tab.close_preview();
+                        tab.viewer.close();
                         tab.data.set(ArchiveSnapshot::new(*document));
                         tab.packet.set(None);
                         tab.packet_dir.set(Vec::new());
@@ -954,21 +857,4 @@ fn pick_packet_files(
         }
         Ok(output)
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
-    crate::platform::files::web::download(name, &bytes).map(|()| true)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) async fn save_small_file(name: &str, bytes: Arc<Vec<u8>>) -> Result<bool, String> {
-    let dialog = FileDialog::new().file_name(name);
-    let Some(path) = dialog.save_file().await? else {
-        return Ok(false);
-    };
-    blocking(move || crate::platform::files::write_path(&path, &bytes))
-        .await
-        .map_err(|error| error.to_string())?
-        .map(|()| true)
 }

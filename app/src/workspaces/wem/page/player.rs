@@ -19,49 +19,9 @@ pub(super) fn player(
                 .items_center()
                 .gap(px(12.0))
                 .child(wem_now_playing(doc, palette))
-                .child(dynamic(move || {
-                    let (value, key) = playback.state.with(|state| {
-                        if state.failed.is_some() {
-                            (nsh_core::t!("wem.unavailable"), "wem-unavailable")
-                        } else if state.buffering {
-                            (nsh_core::t!("wem.buffering"), "wem-buffering")
-                        } else if state.playing {
-                            (nsh_core::t!("wem.playing"), "wem-playing")
-                        } else if state.ended {
-                            (nsh_core::t!("wem.ended"), "wem-ended")
-                        } else if !state.loaded {
-                            (nsh_core::t!("wem.loading"), "wem-loading")
-                        } else if state.position > 0.0 {
-                            (nsh_core::t!("wem.paused"), "wem-paused")
-                        } else {
-                            (nsh_core::t!("wem.ready"), "wem-ready")
-                        }
-                    });
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(7.0))
-                        .test_id(key)
-                        .child(
-                            view()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded_full()
-                                .bg(rgb(palette.accent)),
-                        )
-                        .child(label(value, 11.0, 650, palette.muted).line_height(px(14.0)))
-                })),
+                .child(playback_status(playback, palette)),
         )
-        .child(
-            view()
-                .test_id("wem-monitor")
-                .rounded(px(19.0))
-                .overflow_hidden()
-                .bg_linear_to_r()
-                .gradient_from(rgb(mix(palette.accent_soft, palette.tool_surface(), 56)))
-                .gradient_to(rgb(mix(palette.accent_soft, palette.control, 30)))
-                .child(waveform(palette, playback, sizes)),
-        )
+        .child(monitor(palette, playback, sizes))
         .child(controls(palette, playback, layout, viewport, sizes))
         .child(
             doc.warning
@@ -73,6 +33,133 @@ pub(super) fn player(
                 .state
                 .with(|state| state.failed.clone())
                 .map(|error| wem_player_warning(palette, error, true))
+        }))
+}
+
+fn playback_status(playback: Playback, palette: Palette) -> impl IntoElement {
+    dynamic(move || {
+        let (value, key) = playback.state.with(|state| {
+            if state.failed.is_some() {
+                (nsh_core::t!("wem.unavailable"), "wem-unavailable")
+            } else if state.buffering {
+                (nsh_core::t!("wem.buffering"), "wem-buffering")
+            } else if state.playing {
+                (nsh_core::t!("wem.playing"), "wem-playing")
+            } else if state.ended {
+                (nsh_core::t!("wem.ended"), "wem-ended")
+            } else if !state.loaded {
+                (nsh_core::t!("wem.loading"), "wem-loading")
+            } else if state.position > 0.0 {
+                (nsh_core::t!("wem.paused"), "wem-paused")
+            } else {
+                (nsh_core::t!("wem.ready"), "wem-ready")
+            }
+        });
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(7.0))
+            .test_id(key)
+            .child(
+                view()
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded_full()
+                    .bg(rgb(palette.accent)),
+            )
+            .child(label(value, 11.0, 650, palette.muted).line_height(px(14.0)))
+    })
+}
+
+fn monitor(palette: Palette, playback: Playback, sizes: Memo<(f32, f32)>) -> View {
+    view()
+        .test_id("wem-monitor")
+        .rounded(px(19.0))
+        .overflow_hidden()
+        .bg_linear_to_r()
+        .gradient_from(rgb(mix(palette.accent_soft, palette.tool_surface(), 56)))
+        .gradient_to(rgb(mix(palette.accent_soft, palette.control, 30)))
+        .child(waveform(palette, playback, sizes))
+}
+
+/// The modal owns the player, its event task and any temporary URL or file.
+/// Closing the modal drops all three without adding a WEM document.
+pub(crate) fn archive_player(
+    file: impl AsRef<[u8]> + Send + 'static,
+    format: lawnforge_handoff::AudioFormat,
+    palette: Palette,
+    failed: impl Fn() + Copy + 'static,
+) -> View {
+    let owner = Owner::current();
+    let current =
+        nsh_core::element::signal_with(None::<Playback>, nsh_core::element::SignalEquals::Never);
+    drop(spawn(async move {
+        use super::super::playback::Source;
+        use wem_tool::processing::{PrepareRequest, prepare_audio};
+
+        let source = if let Some(mime) = format.playback_mime() {
+            Source::prepare(file, mime.into()).await
+        } else {
+            let request = PrepareRequest {
+                name: "entry.wem".into(),
+                data: file.as_ref().to_vec(),
+            };
+            match prepare_audio(request).await {
+                Ok(prepared) => Source::prepare(prepared.playback, prepared.playback_mime).await,
+                Err(error) => Err(error),
+            }
+        };
+        if owner.is_live() {
+            current.set(Some(owner.run(|| Playback::new(source))));
+        }
+    }));
+    effect(move || {
+        if let Some(playback) = current.get()
+            && playback.state.with(|state| state.failed.is_some())
+        {
+            after_answer(failed);
+        }
+    });
+    let width = signal(0.0_f32);
+    let viewport = computed(move || width.get());
+    let layout = computed(move || WemLayout::at(viewport.get()));
+    let sizes = computed(move || {
+        let height = wem_player_sizes(window().height.0, layout.get()).1;
+        let wave = (window().height.0 - height - 176.0).clamp(48.0, 164.0);
+        (wave, height)
+    });
+    view()
+        .test_id("archive-audio-preview")
+        .role(AccessibilityRole::Group)
+        .label(nsh_core::t!("wem.controls"))
+        .min_w(px(0.0))
+        .gap(px(14.0))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let value = bounds.size.width.0;
+            if width.get_untracked() != value {
+                width.set(value);
+            }
+        })
+        .child(dynamic(move || {
+            let Some(playback) = current.get() else {
+                return view().items_center().child(label(
+                    nsh_core::t!("wem.loading"),
+                    14.0,
+                    550,
+                    palette.muted,
+                ));
+            };
+            let focus = element_ref();
+            after_answer(move || focus.focus());
+            view()
+                .gap(px(14.0))
+                .child(monitor(palette, playback, sizes))
+                .child(controls(palette, playback, layout, viewport, sizes).element_ref(&focus))
+                .child(
+                    view()
+                        .items_center()
+                        .child(playback_status(playback, palette)),
+                )
         }))
 }
 

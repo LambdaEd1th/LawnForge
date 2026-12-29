@@ -1,5 +1,24 @@
 //! Archive, selection and entry properties.
 use super::*;
+use lawnforge_handoff::EntryAction;
+
+fn open_action(
+    state: Workspace,
+    tab: Tab,
+    target: &Target,
+    path: &str,
+    p: Palette,
+) -> Option<View> {
+    let (label, icon) = browser::entry::command(EntryAction::from_path(path))?;
+    let target = target.clone();
+    Some(
+        studio::action(p, label, icon, true, move || {
+            state.open_target(tab, target.clone())
+        })
+        .disabled(move || state.io.busy.get())
+        .test_id("archive-open-entry"),
+    )
+}
 
 pub(super) fn inspector(state: Workspace, tab: Tab, palette: Palette) -> View {
     studio::surface(palette)
@@ -96,18 +115,11 @@ fn inspector_body(
                     Data::Pak(archive) => {
                         if let Some(entry) = archive.entry_at(id as usize) {
                             let path = model::normalized(&entry.path().to_string_lossy());
-                            let open = Workspace::destination(&path).map(|kind| {
-                                let entry = target.clone();
-                                studio::action(
-                                    palette,
-                                    format!("{} · {}", nsh_core::t!("desk-open"), kind.label()),
-                                    studio::PREVIEW,
-                                    true,
-                                    move || state.open_target(tab, entry.clone()),
-                                )
-                                .disabled(move || state.io.busy.get())
-                                .test_id("archive-open-entry")
-                            });
+                            let open = if entry.kind() == PakEntryKind::File {
+                                open_action(state, tab, &target, &path, palette)
+                            } else {
+                                None
+                            };
                             let mut details = body
                                 .child(browser::hero(
                                     palette,
@@ -297,6 +309,10 @@ fn dzip_inspector_body(
                         )
                         .px(px(13.0))
                         .pb(px(10.0)),
+                    )
+                    .child(
+                        open_action(state, tab, target, &entry.path, palette)
+                            .map(|button| view().px(px(13.0)).pb(px(6.0)).child(button)),
                     )
                     .child(actions(target, true));
             }

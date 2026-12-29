@@ -222,7 +222,8 @@ async function pakSelection(h) {
   await h.id('archive-selection-count').getByText('已选 2 项').waitFor();
   await h.row('config.txt').click({ button: 'right' });
   assert.ok(await h.item('重命名').isDisabled());
-  assert.ok(await h.item('打开').isDisabled());
+  assert.ok(await h.item('文本预览').isDisabled());
+  assert.ok(await h.item('Hex 预览').isDisabled());
   const files = zipEntries(await h.download(h.item('提取'), 'sample-extracted.zip'));
   assert.deepEqual([...files], [
     ['assets/config.txt', Buffer.from('original config')],
@@ -257,6 +258,15 @@ async function pakSelection(h) {
   assert.deepEqual([...zipEntries(await h.download(h.id('archive-extract'), 'saved-extracted.zip')).keys()],
     ['assets/sample.rton']);
   await h.button('关闭 saved.pak').click();
+}
+
+async function checkEditedText(page, h, name) {
+  await h.row(name).press('Enter');
+  await page.getByTestId('archive-text-preview').getByText(changed.toString().trim()).waitFor();
+  await page.getByTestId('rsb-preview-close').click();
+  await page.getByTestId('rsb-preview-dialog').waitFor({ state: 'hidden' });
+  await h.id('archive-dirty-tab').waitFor();
+  assert.equal(await h.row(name).getAttribute('aria-pressed'), 'true');
 }
 
 async function pak(page, h) {
@@ -324,6 +334,7 @@ async function pak(page, h) {
   await h.pick(h.button('替换', h.inspector), payload('replacement.txt', changed));
   await h.status.getByText('已使用 replacement.txt 替换条目 · 尚未保存', { exact: true }).waitFor();
   await h.id('archive-dirty-tab').waitFor();
+  await checkEditedText(page, h, 'renamed.txt');
 
   await h.row('sample.rton').dblclick();
   const rton = page.getByTestId('rton-workspace');
@@ -425,7 +436,9 @@ async function dzip(page, h) {
   await h.pick(h.id('archive-open'), [path('split.dz')]);
   await h.id('archive-volume-warning').waitFor();
   await h.enter('scene');
-  await h.row('extra.txt').click();
+  await h.row('extra.txt').dblclick();
+  await h.status.getByRole('alert').filter({ hasText: '当前只加载了部分分卷' }).waitFor();
+  assert.ok(await h.tab('split.dz').isVisible());
   await h.id('archive-extract').click();
   await h.status.getByRole('alert').waitFor();
   await h.button('关闭 split.dz').click();
@@ -472,6 +485,7 @@ async function dzip(page, h) {
   await h.pick(h.button('替换', h.inspector), payload('replacement.txt', changed));
   await h.select('压缩算法', 'Copy', h.inspector);
   await h.select('分卷', 'Volume 0', h.inspector);
+  await checkEditedText(page, h, 'extra.txt');
 
   await h.id('archive-quick-properties').click();
   await h.dialog.getByRole('textbox', { name: '归档文件名', exact: true }).fill('roundtrip.dzip');
@@ -614,14 +628,16 @@ async function nested(page, h) {
   await page.getByTestId('rsb-show-resources').click();
   await page.getByTestId('rsb-catalog-ready').waitFor();
   const search = page.getByTestId('rsb-resource-search').locator('input');
-  for (const [name, target] of [['nested-example.pak', 'pak-workspace'], ['nested-example.dz', 'dzip-workspace']]) {
+  for (const name of ['nested-example.pak', 'nested-example.dz']) {
     await search.fill(name);
-    await page.getByTestId('rsb-resource-row').filter({ hasText: name }).dblclick();
-    await page.getByTestId(target).getByRole('tab', { name, exact: true }).waitFor();
-    await h.route('RSB Archive');
+    const row = page.getByTestId('rsb-resource-row').filter({ hasText: name });
+    await row.dblclick();
+    await page.getByTestId('rsb-status').getByText('归档内的归档文件需要先导出才能打开。').waitFor();
+    assert.equal(await page.getByRole('tab', { name, exact: true }).count(), 0);
     assert.equal(await search.inputValue(), name);
+    assert.equal(await row.getByTestId('rsb-resource-check').getAttribute('aria-checked'), 'true');
   }
-  console.log('RSB → PAK and DZip in-memory handoffs: OK');
+  console.log('Nested PAK and DZip remain selected in RSB: OK');
 }
 
 // A long import label used to cover the adjacent create-folder button.

@@ -17,11 +17,12 @@ use crate::{
         dialog::{FILES_SHORTCUT, OPEN_SHORTCUT},
         theme::Accent,
     },
+    workspaces::archive_browser::preview,
     workspaces::archives::{
         Kind as ArchiveKind, Workspace as ArchiveWorkspace, page as archive_page,
     },
     workspaces::pam::{PamWorkspace, pam_page},
-    workspaces::rsb::{RsbWorkspace, preview_overlay, rsb_page},
+    workspaces::rsb::{RsbWorkspace, rsb_page},
     workspaces::rton::{RtonWorkspace, rton_page},
     workspaces::{bnk, compiled_text, crypt_data, newton, particle, reanim, rsb_patch, smf, wem},
 };
@@ -390,14 +391,22 @@ pub(crate) fn shell() -> impl IntoElement {
                 )
             })
         }))
-        // The RSB table remounts when its columns change. Keep the viewer and
+        // Archive tables remount when their columns change. Keep the viewer and
         // its modal focus scope mounted across that responsive layout change.
         .child(dynamic(move || {
-            if shell.route.get() != AppRoute::Tool(ToolKind::Rsb) {
-                return None;
-            }
-            let tab = shell.rsb.active.get()?;
-            Some(preview_overlay(tab, Palette::current(), preview_narrow))
+            let viewer = match shell.route.get() {
+                AppRoute::Tool(ToolKind::Rsb) => shell.rsb.active.get()?.viewer,
+                AppRoute::Tool(ToolKind::Pak) => shell.pak.viewer,
+                AppRoute::Tool(ToolKind::Dzip) => shell.dzip.viewer,
+                AppRoute::Tool(ToolKind::Bnk) => shell.bnk.viewer,
+                _ => return None,
+            };
+            Some(preview::overlay(
+                viewer,
+                Palette::current(),
+                preview_narrow,
+                shell.locale,
+            ))
         }))
         .child(dynamic(move || {
             shell

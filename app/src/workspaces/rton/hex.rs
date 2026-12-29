@@ -1,6 +1,6 @@
 //! The binary surface is a virtualized NSH grid. Structured text still uses
 //! NSH's built-in code editor.
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, rc::Rc, sync::Arc};
 
 use nsh_base::EditorCommand;
 use nsh_core::{keymap::Keystroke, prelude::*};
@@ -84,9 +84,50 @@ enum EditOrigin {
     Clipboard,
 }
 
+/// A preview reads its original buffer without creating an editor tab,
+/// a byte history or a second copy of the file.
+#[derive(Clone, Copy)]
+enum Source {
+    Editor(Stored<RtonTab>),
+    Preview(Stored<Rc<dyn AsRef<[u8]>>>),
+}
+
+impl Source {
+    fn editor(self) -> Option<RtonTab> {
+        match self {
+            Self::Editor(tab) => Some(tab.get()),
+            Self::Preview(_) => None,
+        }
+    }
+
+    fn len(self) -> usize {
+        match self {
+            Self::Editor(tab) => tab
+                .get()
+                .hex
+                .current
+                .with(|doc| doc.as_ref().map_or(0, ByteDocument::len)),
+            Self::Preview(data) => data.with(|data| data.as_ref().as_ref().len()),
+        }
+    }
+
+    fn slice(self, span: Range<usize>) -> Option<Vec<u8>> {
+        match self {
+            Self::Editor(tab) => tab
+                .get()
+                .hex
+                .current
+                .with_untracked(|doc| doc.as_ref()?.range_to_vec(span.start, span.end)),
+            Self::Preview(data) => {
+                data.with(|data| data.as_ref().as_ref().get(span).map(<[u8]>::to_vec))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Grid {
-    tab: RtonTab,
+    source: Source,
     cursor: Signal<Selection>,
     pending: Signal<Option<u8>>,
     insert: Signal<bool>,
@@ -100,7 +141,7 @@ struct Grid {
     pointer_selecting: Signal<bool>,
     focus: ElementRef,
     list: ElementRef,
-    find: Find,
+    find: Option<Find>,
     current_hit: Memo<Option<(usize, usize)>>,
     menu: EditMenu,
 }
@@ -178,10 +219,13 @@ impl Grid {
     }
 
     fn replace(self, span: Range<usize>, bytes: Arc<[u8]>, caret: usize, origin: EditOrigin) {
-        let before = self.tab.hex.current.get_untracked();
-        self.tab.edit_bytes(span, bytes);
+        let Some(tab) = self.source.editor() else {
+            return;
+        };
+        let before = tab.hex.current.get_untracked();
+        tab.edit_bytes(span, bytes);
         // A no-op clipboard edit must not collapse an existing selection.
-        if origin == EditOrigin::Key || self.tab.hex.current.get_untracked() != before {
+        if origin == EditOrigin::Key || tab.hex.current.get_untracked() != before {
             self.go(caret, self.cursor.get_untracked().lane, false, true);
         }
     }
@@ -201,18 +245,20 @@ impl Grid {
         if span.is_empty() {
             return;
         }
-        let data = self
-            .tab
-            .hex
-            .current
-            .with_untracked(|doc| doc.as_ref()?.range_to_vec(span.start, span.end));
+        let data = self.source.slice(span);
         if let Some(data) = data {
             let write = set_clipboard_text(match cursor.lane {
-                Lane::Hex => data
-                    .iter()
-                    .map(|byte| format!("{byte:02X}"))
-                    .collect::<Vec<_>>()
-                    .join(" "),
+                Lane::Hex => {
+                    use std::fmt::Write;
+                    let mut text = String::with_capacity(data.len().saturating_mul(3));
+                    for byte in data {
+                        if !text.is_empty() {
+                            text.push(' ');
+                        }
+                        let _ = write!(text, "{byte:02X}");
+                    }
+                    text
+                }
                 Lane::Ascii => data.into_iter().map(char::from).collect(),
             });
             drop(spawn(async move {
@@ -225,13 +271,16 @@ impl Grid {
     }
 
     fn paste(self) {
+        let Some(tab) = self.source.editor() else {
+            return;
+        };
         let selection = self.cursor.get_untracked();
-        let document = self.tab.hex.current.get_untracked();
+        let document = tab.hex.current.get_untracked();
         let answer = clipboard_text();
         drop(spawn(async move {
             let text = answer.await;
             if self.cursor.get_untracked() != selection
-                || self.tab.hex.current.get_untracked() != document
+                || tab.hex.current.get_untracked() != document
             {
                 return;
             }
@@ -249,15 +298,18 @@ impl Grid {
             match key.to_ascii_lowercase().as_str() {
                 "a" => self.select_all(),
                 "c" => self.copy(false),
+                _ if self.source.editor().is_none() => {}
                 "x" => self.copy(true),
                 "v" => self.paste(),
                 "z" | "y" => {
-                    self.tab
-                        .command(if event.modifiers.shift || key.eq_ignore_ascii_case("y") {
-                            EditorCommand::Redo
-                        } else {
-                            EditorCommand::Undo
-                        });
+                    let Some(tab) = self.source.editor() else {
+                        return;
+                    };
+                    tab.command(if event.modifiers.shift || key.eq_ignore_ascii_case("y") {
+                        EditorCommand::Redo
+                    } else {
+                        EditorCommand::Undo
+                    });
                     self.go(cursor.caret, cursor.lane, false, true);
                 }
                 _ => {}
@@ -277,6 +329,7 @@ impl Grid {
             "PageDown" => cursor.caret.saturating_add(columns * 16),
             "Home" => cursor.caret / columns * columns,
             "End" => cursor.caret / columns * columns + columns - 1,
+            _ if self.source.editor().is_none() => return,
             "Backspace" | "Delete" => return self.clear(EditOrigin::Key),
             "Insert" => {
                 self.pending.set(None);
@@ -377,23 +430,15 @@ fn keys() -> KeyCapture {
     KeyCapture::keys(bindings)
 }
 
-pub(crate) fn surface(
-    tab: RtonTab,
-    panels: super::splitter::Panels,
-    viewport: Memo<f32>,
+fn make_grid(
+    source: Source,
+    width: Memo<f32>,
+    table_width: Signal<f32>,
     locale: Signal<&'static str>,
-    search_open: Signal<bool>,
     active: Memo<bool>,
-) -> View {
-    let table_width = signal(0.0_f32);
-    let width = panels.workspace;
-    let length = computed(move || {
-        tab.hex
-            .current
-            .with(|doc| doc.as_ref().map_or(0, ByteDocument::len))
-    });
-    let has_bytes = computed(move || length.get() != 0);
-    let inspector = computed(move || has_bytes.get() && panels.bytes.width() > 0.0);
+    find: Option<Find>,
+) -> Grid {
+    let length = computed(move || source.len());
     let digits = computed(move || offset_digits(length.get()));
     // NSH rounds measured text widths up to whole points. Averaging a
     // long metric sample keeps that rounding out of the per-digit width.
@@ -418,11 +463,9 @@ pub(crate) fn surface(
         )
     });
     let columns = computed(move || tracks.get().columns);
-    let find = Find::new(search_open);
-    find.bind(tab, active);
     let cursor = signal(Selection::new(0, 0, Lane::Hex));
-    let grid = Grid {
-        tab,
+    Grid {
+        source,
         cursor,
         pending: signal(None),
         insert: signal(false),
@@ -437,9 +480,53 @@ pub(crate) fn surface(
         focus: element_ref(),
         list: element_ref(),
         find,
-        current_hit: computed(move || find.active_span(cursor.get().caret)),
+        current_hit: computed(move || find?.active_span(cursor.get().caret)),
         menu: EditMenu::new(active),
-    };
+    }
+}
+
+pub(crate) fn hex_preview(bytes: impl AsRef<[u8]> + 'static, locale: Signal<&'static str>) -> View {
+    let source = Source::Preview(stored(Rc::new(bytes)));
+    let table_width = signal(0.0);
+    let grid = make_grid(
+        source,
+        computed(|| window().width.0),
+        table_width,
+        locale,
+        computed(|| true),
+        None,
+    );
+    after_answer(move || grid.focus.focus());
+    grid_view(
+        grid,
+        table_width,
+        computed(move || grid.length.get() > 0),
+        locale,
+    )
+}
+
+pub(crate) fn surface(
+    tab: RtonTab,
+    panels: super::splitter::Panels,
+    viewport: Memo<f32>,
+    locale: Signal<&'static str>,
+    search_open: Signal<bool>,
+    active: Memo<bool>,
+) -> View {
+    let table_width = signal(0.0_f32);
+    let find = Find::new(search_open);
+    find.bind(tab, active);
+    let grid = make_grid(
+        Source::Editor(stored(tab)),
+        panels.workspace,
+        table_width,
+        locale,
+        active,
+        Some(find),
+    );
+    let columns = grid.columns;
+    let has_bytes = computed(move || grid.length.get() != 0);
+    let inspector = computed(move || has_bytes.get() && panels.bytes.width() > 0.0);
     // NSH sees a focusable grid, not a native text input. Let printable
     // shortcut keys reach the ASCII lane like any other byte.
     effect(move || {
@@ -579,7 +666,15 @@ fn grid_view(
         .child(when(move || has_bytes.get(), move || byte_rows(grid)))
         .child(when(
             move || !has_bytes.get(),
-            move || dynamic(move || empty_state(I18n::new(locale.get()), Palette::current())),
+            move || {
+                dynamic(move || {
+                    empty_state(
+                        I18n::new(locale.get()),
+                        Palette::current(),
+                        grid.source.editor().is_none(),
+                    )
+                })
+            },
         ))
         .child(grid.menu.backdrop(grid.focus))
         .child(grid.menu.popup(grid, locale))
@@ -614,7 +709,7 @@ fn byte_rows(grid: Grid) -> impl IntoElement {
         )
 }
 
-fn empty_state(i18n: I18n, p: Palette) -> View {
+fn empty_state(i18n: I18n, p: Palette, preview: bool) -> View {
     view()
         .test_id("rton-hex-empty")
         .flex_1()
@@ -631,7 +726,16 @@ fn empty_state(i18n: I18n, p: Palette) -> View {
                 .bg(rgb(p.accent_soft))
                 .child(ui::icon(ui::studio::GRID, p.on_soft, 26.0)),
         )
-        .child(ui::label(i18n.t("hex-empty"), 14.0, 550, p.muted))
+        .child(ui::label(
+            if preview {
+                nsh_core::t!("archive.preview-empty")
+            } else {
+                i18n.t("hex-empty")
+            },
+            14.0,
+            550,
+            p.muted,
+        ))
 }
 
 fn offset_digits(length: usize) -> usize {
@@ -652,7 +756,7 @@ fn hex_mono(value: impl IntoReactive<SharedString>, ink: impl IntoReactive<Adapt
 }
 
 fn selected(grid: Grid) -> Option<(ByteDocument, usize, u8)> {
-    let document = grid.tab.hex.current.get()?;
+    let document = grid.source.editor()?.hex.current.get()?;
     let offset = grid
         .cursor
         .get()

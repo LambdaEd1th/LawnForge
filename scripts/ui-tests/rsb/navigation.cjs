@@ -85,7 +85,8 @@ async function fileNavigation(page, engine) {
   await directories(/^data$/i).click();
   await details.getByText('包内目录', { exact: true }).waitFor();
   assert.equal(await files(/^config\.txt$/i).count(), 0, 'first directory press only selects');
-  await directories(/^data$/i).dblclick();
+  // Do not issue three consecutive clicks where the next file will appear.
+  await directories(/^data$/i).press('Enter');
   await pathBar.getByRole('button', { name: /^data$/i }).waitFor();
   const config = files(/^config\.txt$/i);
   await config.click();
@@ -271,7 +272,7 @@ async function menusAndScroll(page, engine) {
   const insidePosition = await scroll(files, 50 * 50 + 17, file);
   await openMenu(file, '属性');
   assert.equal(await file.getAttribute('aria-selected'), 'true');
-  assert.deepEqual(await allItems(), ['替换文件', '重命名', '删除', '属性', '提取']);
+  assert.deepEqual(await allItems(), ['文本预览', 'Hex 预览', '替换文件', '重命名', '删除', '属性', '提取']);
   await page.keyboard.press('Escape');
   await menu('属性').waitFor({ state: 'hidden' });
 
@@ -306,7 +307,7 @@ async function menusAndScroll(page, engine) {
   await id('rsb-packet-import-dialog').getByRole('button', { name: '添加', exact: true }).click();
   const rawPtx = row('packet-file', /^00-menu\.ptx$/i);
   await openMenu(rawPtx, '替换文件');
-  assert.deepEqual(await allItems(), ['替换文件', '重命名', '删除', '属性', '提取'],
+  assert.deepEqual(await allItems(), ['文本预览', 'Hex 预览', '替换文件', '重命名', '删除', '属性', '提取'],
     'a raw Part 0 file named .PTX cannot be previewed or exported as PNG');
   assert.ok(await menu('删除').isEnabled());
   await page.keyboard.press('Escape');
@@ -362,11 +363,14 @@ async function menusAndScroll(page, engine) {
   await result.getByText('已导出', { exact: true }).waitFor();
   await result.waitFor({ state: 'hidden' });
   await page.evaluate(() => { window.rsbFailCopy = true; });
-  await id('rsb-preview-copy').click();
+  assert.equal(await id('rsb-preview-copy').count(), 0);
+  await openMenu(id('rsb-preview-canvas'), '复制图像');
+  await menu('复制图像').click();
   await result.getByText(/复制图像失败/).waitFor();
   await button('关闭预览').click();
   await id('rsb-physical-ptx-thumbnail').click();
-  await id('rsb-preview-copy').waitFor();
+  await id('rsb-preview-export').waitFor();
+  await id('rsb-preview-loading').waitFor({ state: 'hidden' });
   assert.equal(await result.count(), 0, 'reopening a preview clears feedback for the previous action');
   await button('关闭预览').click();
   await openMenu(id('rsb-physical-ptx-thumbnail'), '复制图像');

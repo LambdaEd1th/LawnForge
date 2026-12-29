@@ -11,6 +11,8 @@ use nsh_core::{
 use super::Palette;
 
 mod json;
+mod menu;
+pub(crate) use menu::EditMenu;
 
 const BAR_SIZE: f32 = 12.0;
 

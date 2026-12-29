@@ -339,6 +339,14 @@ fn looks_like_xml(text: &str) -> bool {
     trimmed.starts_with('<')
 }
 
+/// Only route generic XML to this editor when it contains a particle or trail.
+pub fn is_particle_xml(name: &str, text: &str) -> bool {
+    looks_like_xml(text)
+        && (text.contains("<Emitter")
+            || name.to_ascii_lowercase().contains("trail")
+            || looks_like_trail_xml(text))
+}
+
 fn looks_like_trail_xml(text: &str) -> bool {
     [
         "<MaxPoints",

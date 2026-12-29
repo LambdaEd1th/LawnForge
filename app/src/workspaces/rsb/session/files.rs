@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use lawnforge_handoff::ToolFile;
+use crate::workspaces::archive_browser::entry;
+use lawnforge_handoff::EntryAction;
 use nsh_core::prelude::*;
 use rsb_tool::{
     archive::domain::{BrowserLocation, PacketDocument, RowSelection, archive_path_components},
@@ -12,11 +13,13 @@ use rsb_tool::{
 };
 
 use super::super::file_navigation::{
-    Bookmark, Clicks, FileSelection, SavedTarget, Visit, restore_selection,
+    Bookmark, FileSelection, SavedTarget, Visit, restore_selection,
 };
-use super::{RsbTab, packet_file_tool};
+use super::{Clicks, RsbTab, packet_action};
 
 impl crate::workspaces::archive_browser::SelectionStore<RowSelection> for RsbTab {
+    const ROLE: AccessibilityRole = AccessibilityRole::Row;
+
     fn state(self) -> Signal<FileSelection> {
         self.file_selection
     }
@@ -27,7 +30,6 @@ impl crate::workspaces::archive_browser::SelectionStore<RowSelection> for RsbTab
 
     fn change(self, apply: impl FnOnce(&mut FileSelection)) {
         if !self.busy() {
-            self.file_clicks.set(Clicks::default());
             self.change_file_selection(apply);
         }
     }
@@ -82,7 +84,7 @@ impl RsbTab {
         };
         let selection = restore_selection(&destination.selection, packet.as_deref(), &folders);
         batch(|| {
-            self.close_preview();
+            self.viewer.close();
             self.packet_dir.set(directory);
             self.packet_query.set(destination.query);
             // A new level contains different row types. Back and Up restore
@@ -330,43 +332,15 @@ impl RsbTab {
         }
     }
 
-    pub(in crate::workspaces::rsb) fn start_file_press(
+    pub(in crate::workspaces::rsb) fn activate_file_row(self, target: RowSelection) {
+        self.activate_file_as(target, entry::Open::Auto);
+    }
+
+    pub(in crate::workspaces::rsb) fn activate_file_as(
         self,
         target: RowSelection,
-        event: &PressEvent,
+        mode: entry::Open,
     ) {
-        if !self.busy() {
-            self.file_clicks
-                .update(|sequence| sequence.begin(target, event));
-        }
-    }
-
-    pub(in crate::workspaces::rsb) fn press_file_row(
-        self,
-        rows: &[RowSelection],
-        position: usize,
-        target: &RowSelection,
-        event: &PressEvent,
-    ) {
-        if self.busy() || rows.get(position) != Some(target) {
-            return;
-        }
-        let toggle = event.modifiers.cmd || event.modifiers.ctrl;
-        let range = event.modifiers.shift;
-        let mut activate = false;
-        if toggle || range {
-            self.file_clicks.set(Clicks::default());
-        } else {
-            self.file_clicks
-                .update(|sequence| activate = sequence.press(target, event.clicks));
-        }
-        self.change_file_selection(|s| s.select(rows, position, toggle, range));
-        if activate {
-            self.activate_file_row(target.clone());
-        }
-    }
-
-    pub(in crate::workspaces::rsb) fn activate_file_row(self, target: RowSelection) {
         if self.busy() {
             return;
         }
@@ -383,12 +357,14 @@ impl RsbTab {
             RowSelection::Directory(path) => self.open_file_directory(path),
             RowSelection::File(index) => {
                 if let Some(packet) = self.packet.get_untracked() {
-                    if packet.files.get(index).is_some_and(|file| {
-                        file.is_part1 || file.path.to_ascii_lowercase().ends_with(".ptx")
-                    }) {
+                    if mode == entry::Open::Auto
+                        && packet.files.get(index).is_some_and(|file| {
+                            file.is_part1 && packet_action(file) == EntryAction::Image
+                        })
+                    {
                         self.open_file_preview();
                     } else {
-                        self.open_packet_file(&packet, index);
+                        self.open_packet_file(packet, index, mode);
                     }
                 }
             }
@@ -403,27 +379,9 @@ impl RsbTab {
                     packet
                         .as_ref()
                         .and_then(|packet| packet.files.get(index))
-                        .is_some_and(|file| file.is_part1 || packet_file_tool(&file.path).is_some())
+                        .is_some_and(|file| packet_action(file) != EntryAction::Archive)
                 }),
                 None => false,
             }
-    }
-
-    pub(in crate::workspaces::rsb) fn open_packet_file(
-        self,
-        packet: &PacketDocument,
-        index: usize,
-    ) {
-        if self.busy() {
-            return;
-        }
-        let Some(file) = packet.files.get(index) else {
-            return;
-        };
-        if let Some(kind) = packet_file_tool(&file.path) {
-            let name = file.path.rsplit(['/', '\\']).next().unwrap_or(&file.path);
-            self.handoff
-                .enqueue(kind, vec![ToolFile::new(name, file.data.clone())]);
-        }
     }
 }

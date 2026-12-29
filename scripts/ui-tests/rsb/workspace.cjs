@@ -192,7 +192,7 @@ async function checkPreviewLayout(page, width, height, { cold = false } = {}) {
     } else if (panel.top < bar.bottom || panel.bottom > height || Math.abs(box('scrim').top - bar.bottom) > 1) {
       return false;
     }
-    const actions = cold ? ['close'] : ['close', 'copy', 'export', 'fit', 'actual', 'in', 'out'];
+    const actions = cold ? ['close'] : ['close', 'export', 'fit', 'actual', 'in', 'out'];
     for (const name of actions) {
       const el = find(name), rect = box(name);
       if (!rect || rect.width < 32 || rect.height < 32 || rect.left < 0 || rect.right > width

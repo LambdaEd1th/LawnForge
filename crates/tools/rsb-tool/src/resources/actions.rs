@@ -8,9 +8,9 @@ use crate::resources::{
 };
 use image::RgbaImage;
 pub use lawnforge_handoff::ToolFile as ResourceFile;
-use lawnforge_handoff::ToolKind;
+use lawnforge_handoff::{EntryAction, ToolKind};
 pub use rsb_preview_worker::ResourcePng;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 #[cfg(test)]
 use std::io::Cursor;
 use std::io::{Seek, Write};
@@ -27,26 +27,52 @@ pub fn can_extract(row: &MappedResource) -> bool {
 }
 
 pub fn can_preview(row: &MappedResource) -> bool {
-    can_extract(row)
-        && (row.state == MappingState::AtlasChild
-            || row.entry.atlas
-            || row.locations.first().is_some_and(|location| {
-                [".PTX", ".PNG", ".JPEG", ".JPG", ".WEBP", ".BMP"]
-                    .iter()
-                    .any(|extension| location.path.to_ascii_uppercase().ends_with(extension))
-            }))
+    can_extract(row) && entry_action(row) == EntryAction::Image
 }
 
-pub fn tool_kind(row: &MappedResource) -> Option<ToolKind> {
-    row.locations
+/// Physical paths protect against misleading manifest aliases. Atlas children
+/// keep using the crop-aware reader even if they have no filename extension.
+pub fn entry_action(row: &MappedResource) -> EntryAction {
+    let path = row
+        .locations
         .first()
-        .and_then(|location| ToolKind::from_path(&location.path))
-        .or_else(|| ToolKind::from_path(&row.entry.path))
-        .or(match row.entry.kind.as_str() {
-            "PopAnim" => Some(ToolKind::Pam),
-            "SoundBank" => Some(ToolKind::Bnk),
-            _ => None,
-        })
+        .map_or("", |location| location.path.as_str());
+    let physical = EntryAction::from_path(path);
+    let logical = if row.entry.path == path {
+        physical
+    } else {
+        EntryAction::from_path(&row.entry.path)
+    };
+    if physical == EntryAction::Archive
+        || logical == EntryAction::Archive
+        || row.entry.kind.eq_ignore_ascii_case("SoundBank")
+        || row.entry.kind.eq_ignore_ascii_case("DecodedSoundBank")
+    {
+        return EntryAction::Archive;
+    }
+    if uses_texture_metadata(row) {
+        return EntryAction::Image;
+    }
+    if row.entry.kind.eq_ignore_ascii_case("PopAnim") {
+        return EntryAction::Tool(ToolKind::Pam);
+    }
+    if physical == EntryAction::Unknown {
+        logical
+    } else {
+        physical
+    }
+}
+
+/// RSB texture dimensions, channel order and atlas coordinates do not exist
+/// in a standalone raster payload. These rows need the catalog-aware reader.
+pub fn uses_texture_metadata(row: &MappedResource) -> bool {
+    row.state == MappingState::AtlasChild
+        || row.entry.atlas
+        || row
+            .locations
+            .first()
+            .and_then(|file| file.path.rsplit_once('.'))
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("ptx"))
 }
 
 pub fn output_path(row: &MappedResource) -> String {
@@ -120,14 +146,31 @@ pub struct ResourceReader {
 
 /// A stored entry can be streamed from the cached packet without cloning its
 /// entire payload. An atlas child owns just its encoded PNG.
+#[derive(Clone)]
 pub struct ResourceExport {
     pub name: String,
     contents: ExportContents,
 }
 
+#[derive(Clone)]
 enum ExportContents {
     Packet(Arc<PacketDocument>, usize),
     Buffer(Arc<Vec<u8>>),
+}
+
+impl From<ResourceFile> for ResourceExport {
+    fn from(file: ResourceFile) -> Self {
+        Self {
+            name: file.name,
+            contents: ExportContents::Buffer(file.bytes),
+        }
+    }
+}
+
+impl AsRef<[u8]> for ResourceExport {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
+    }
 }
 
 impl ResourceExport {
@@ -147,6 +190,20 @@ impl ResourceExport {
         }
     }
 
+    pub async fn raster_png(self) -> Result<ResourcePng, String> {
+        match self.contents {
+            ExportContents::Packet(packet, index) => {
+                let source = ResourceImageFile::Packet {
+                    packet,
+                    index,
+                    ptx: None,
+                };
+                ResourceImages::default().png(Some(source), None).await
+            }
+            ExportContents::Buffer(bytes) => crate::processing::raster_png(bytes).await,
+        }
+    }
+
     pub fn bytes(&self) -> &[u8] {
         match &self.contents {
             ExportContents::Packet(packet, index) => &packet.files[*index].data,
@@ -154,7 +211,8 @@ impl ResourceExport {
         }
     }
 
-    fn into_file(self) -> ResourceFile {
+    /// Keep packet storage shared until a destination needs its own editable bytes.
+    pub fn into_file(self) -> ResourceFile {
         let bytes = match self.contents {
             ExportContents::Packet(packet, index) => packet.files[index].data.clone(),
             ExportContents::Buffer(bytes) => Arc::unwrap_or_clone(bytes),
@@ -258,6 +316,10 @@ impl ResourceReader {
             None
         } else {
             let (packet, index) = self.resolve(row).await?;
+            // A manifest can label an arbitrary packet file as a texture.
+            if EntryAction::identify(&packet.files[index].data).0 == EntryAction::Archive {
+                return Err("归档文件无法作为纹理预览".into());
+            }
             Some(ResourceImageFile::new(&self.archive, packet, index)?)
         };
         let result = self.images.png(source, region).await;
@@ -271,51 +333,52 @@ impl ResourceReader {
         &mut self,
         row: &MappedResource,
         catalog: &ResourceCatalog,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<(Vec<ResourceFile>, Vec<String>), String> {
+        let file = self.extract(row).await?;
+        self.pam_with_images(file, &row.entry, catalog, cancelled)
+            .await
+    }
+
+    /// Physical and logical entries both resolve atlas sprites through the
+    /// manifest, but a physical handoff must keep the exact selected PAM bytes.
+    pub async fn pam_with_images(
+        &mut self,
+        mut file: ResourceFile,
+        entry: &ResourceEntry,
+        catalog: &ResourceCatalog,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(Vec<ResourceFile>, Vec<String>), String> {
-        let mut file = self.extract(row).await?;
-        let extension = file
-            .name
-            .rsplit('.')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let format = match extension.as_str() {
-            "json" => Some(pam_editor_formats::TextFormat::Json),
-            "yaml" | "yml" => Some(pam_editor_formats::TextFormat::Yaml),
-            "toml" => Some(pam_editor_formats::TextFormat::Toml),
-            _ => None,
-        };
-        let pam = if let Some(format) = format {
-            pam_editor_formats::decode_text(
-                std::str::from_utf8(&file.bytes).map_err(|error| error.to_string())?,
-                format,
-            )
-            .map_err(|error| error.to_string())?
-        } else {
-            if extension != "pam" {
-                file.name.push_str(".pam");
-            }
-            pam_editor_core::decode_pam_bytes(&file.bytes).map_err(|error| error.to_string())?
-        };
+        file.ensure_pam_extension();
+        let pam = pam_editor_formats::decode_source(&file.name, &file.bytes)
+            .map_err(|error| error.to_string())?;
         let mut files = vec![file];
         let mut warnings = Vec::new();
         let mut names = BTreeSet::new();
         let mut total = files[0].bytes.len();
         let mut companions = Vec::new();
+        let images = PamImages::new(
+            entry,
+            catalog,
+            pam.image.iter().flat_map(|image| {
+                image
+                    .name
+                    .split('|')
+                    .take(2)
+                    .map(pam_editor_core::parse_image_file_name)
+            }),
+        );
         for image in &pam.image {
             let name = pam_editor_core::parse_image_file_name(&image.name);
             if name.is_empty() || !names.insert(normalize_path(&name)) {
                 continue;
             }
-            let candidate = match find_pam_image(&row.entry, &name, image.size, catalog) {
+            let candidate = match images.find(&name, image.size) {
                 Ok(index) => Ok(index),
                 Err(first) => match image.name.split_once('|') {
-                    Some((_, alternate)) => find_pam_image(
-                        &row.entry,
+                    Some((_, alternate)) => images.find(
                         &pam_editor_core::parse_image_file_name(alternate),
                         image.size,
-                        catalog,
                     ),
                     None => Err(first),
                 },
@@ -358,63 +421,127 @@ fn image_key(value: &str) -> String {
     normalize_path(value).trim_end_matches(".PNG").to_string()
 }
 
+// Index only keys referenced by this animation. A catalog may contain hundreds
+// of thousands of rows, and a single animation can reference many sprites.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ImageMatch {
+    Basename,
+    Path,
+    Sibling,
+    Id,
+}
+
+struct PamImages<'a> {
+    pam: &'a ResourceEntry,
+    catalog: &'a ResourceCatalog,
+    matches: HashMap<String, Vec<(usize, ImageMatch)>>,
+}
+
+impl<'a> PamImages<'a> {
+    fn new(
+        pam: &'a ResourceEntry,
+        catalog: &'a ResourceCatalog,
+        names: impl Iterator<Item = String>,
+    ) -> Self {
+        let mut matches: HashMap<_, Vec<_>> =
+            names.map(|name| (image_key(&name), Vec::new())).collect();
+        if !matches.is_empty() {
+            let path = normalize_path(&pam.path);
+            let parent = path.rsplit_once('/').map(|(dir, _)| dir);
+            for (index, row) in catalog.rows.iter().enumerate() {
+                if row.entry.atlas || !can_preview(row) {
+                    continue;
+                }
+                let id = image_key(&row.entry.id);
+                if !id.is_empty()
+                    && let Some(items) = matches.get_mut(&id)
+                {
+                    items.push((index, ImageMatch::Id));
+                }
+                let path = image_key(&row.entry.path);
+                if path != id
+                    && let Some(items) = matches.get_mut(&path)
+                {
+                    items.push((index, ImageMatch::Path));
+                }
+                // Files without a manifest have no sprite IDs. A nearby PNG is
+                // preferred over a basename shared by unrelated directories.
+                if row.state == MappingState::Unlisted
+                    && let Some((dir, leaf)) = path.rsplit_once('/')
+                    && let Some(items) = matches.get_mut(leaf)
+                {
+                    let kind = if Some(dir) == parent {
+                        ImageMatch::Sibling
+                    } else {
+                        ImageMatch::Basename
+                    };
+                    items.push((index, kind));
+                }
+            }
+        }
+        Self {
+            pam,
+            catalog,
+            matches,
+        }
+    }
+
+    fn find(&self, name: &str, size: Option<[i32; 2]>) -> Result<usize, String> {
+        let pam = self.pam;
+        let mut candidates = self
+            .matches
+            .get(&image_key(name))
+            .into_iter()
+            .flatten()
+            .filter_map(|&(index, match_kind)| {
+                let entry = &self.catalog.rows[index].entry;
+                // Explicit locale/resolution must never silently cross to a different variant.
+                if !pam.language.is_empty()
+                    && !entry.language.is_empty()
+                    && !pam.language.eq_ignore_ascii_case(&entry.language)
+                {
+                    return None;
+                }
+                if !pam.resolution.is_empty()
+                    && !entry.resolution.is_empty()
+                    && pam.resolution != entry.resolution
+                {
+                    return None;
+                }
+                let dimensions = entry.region.as_ref().is_some_and(|region| {
+                    size == Some([region.width as i32, region.height as i32])
+                });
+                let rank = (
+                    match_kind,
+                    entry.subgroup.eq_ignore_ascii_case(&pam.subgroup),
+                    !pam.group.is_empty() && entry.group.eq_ignore_ascii_case(&pam.group),
+                    entry.language.eq_ignore_ascii_case(&pam.language),
+                    dimensions,
+                    entry.resolution.parse::<u32>().unwrap_or_default(),
+                );
+                Some((rank, index))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_unstable_by_key(|candidate| std::cmp::Reverse(candidate.0));
+        let Some(&(rank, index)) = candidates.first() else {
+            return Err("未找到对应图片".into());
+        };
+        if candidates
+            .get(1)
+            .is_some_and(|candidate| candidate.0 == rank)
+        {
+            return Err("存在多个同等优先级的图片，未自动选择".into());
+        }
+        Ok(index)
+    }
+}
 pub fn find_pam_image(
     pam: &ResourceEntry,
     name: &str,
     size: Option<[i32; 2]>,
     catalog: &ResourceCatalog,
 ) -> Result<usize, String> {
-    let name = image_key(name);
-    let mut candidates = catalog
-        .rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| can_preview(row) && !row.entry.atlas)
-        .filter_map(|(index, row)| {
-            let entry = &row.entry;
-            let id_match = image_key(&entry.id) == name;
-            if !id_match && image_key(&entry.path) != name {
-                return None;
-            }
-            // Explicit locale/resolution must never silently cross to a different variant.
-            if !pam.language.is_empty()
-                && !entry.language.is_empty()
-                && !pam.language.eq_ignore_ascii_case(&entry.language)
-            {
-                return None;
-            }
-            if !pam.resolution.is_empty()
-                && !entry.resolution.is_empty()
-                && pam.resolution != entry.resolution
-            {
-                return None;
-            }
-            let dimensions = entry
-                .region
-                .as_ref()
-                .is_some_and(|region| size == Some([region.width as i32, region.height as i32]));
-            let rank = (
-                id_match,
-                entry.subgroup.eq_ignore_ascii_case(&pam.subgroup),
-                !pam.group.is_empty() && entry.group.eq_ignore_ascii_case(&pam.group),
-                entry.language.eq_ignore_ascii_case(&pam.language),
-                dimensions,
-                entry.resolution.parse::<u32>().unwrap_or_default(),
-            );
-            Some((rank, index))
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_unstable_by_key(|candidate| std::cmp::Reverse(candidate.0));
-    let Some(&(rank, index)) = candidates.first() else {
-        return Err("未找到对应图片".into());
-    };
-    if candidates
-        .get(1)
-        .is_some_and(|candidate| candidate.0 == rank)
-    {
-        return Err("存在多个同等优先级的图片，未自动选择".into());
-    }
-    Ok(index)
+    PamImages::new(pam, catalog, std::iter::once(name.to_owned())).find(name, size)
 }
 
 /// ZIP is built incrementally over any seekable writer. Native exports stream
@@ -529,6 +656,60 @@ mod tests {
             size: None,
         }
     }
+    #[test]
+    fn archives_win_over_resource_aliases_and_image_metadata() {
+        let mut row = image_row("LEAF", "Plant", "768", "", 20);
+        assert_eq!(entry_action(&row), EntryAction::Image);
+        row.locations[0].path = "nested.obb".into();
+        assert_eq!(entry_action(&row), EntryAction::Archive);
+        assert!(!can_preview(&row));
+        row.locations[0].path = "clip.wav".into();
+        row.entry.path = "nested.bnk".into();
+        assert_eq!(entry_action(&row), EntryAction::Archive);
+        row.entry.path = "clip".into();
+        row.state = MappingState::File;
+        row.entry.kind = "SoundBank".into();
+        assert_eq!(entry_action(&row), EntryAction::Archive);
+        row.entry.kind = "File".into();
+        assert_eq!(
+            entry_action(&row),
+            EntryAction::Audio(lawnforge_handoff::AudioFormat::Wav)
+        );
+        row.locations[0].path = "source.bin".into();
+        row.entry.path = "clip.reanim.yaml".into();
+        assert_eq!(entry_action(&row), EntryAction::Tool(ToolKind::Reanim));
+    }
+
+    #[test]
+    fn unlisted_pngs_use_a_sibling_before_a_unique_basename() {
+        let unlisted = |path: &str| {
+            let mut row = image_row("", "", "", "", 4);
+            row.entry = ResourceEntry {
+                path: path.into(),
+                ..Default::default()
+            };
+            row.locations[0].path = path.into();
+            row.state = MappingState::Unlisted;
+            row
+        };
+        let catalog = ResourceCatalog {
+            rows: vec![
+                unlisted("other/leaf.png"),
+                unlisted(r"plants\LEAF.PNG"),
+                unlisted("one/stem.png"),
+            ],
+            ..Default::default()
+        };
+        let mut pam = ResourceEntry {
+            path: "PLANTS/sprout.pam".into(),
+            ..Default::default()
+        };
+        assert_eq!(find_pam_image(&pam, "leaf", None, &catalog).unwrap(), 1);
+        assert_eq!(find_pam_image(&pam, "stem", None, &catalog).unwrap(), 2);
+        pam.path = "elsewhere.pam".into();
+        assert!(find_pam_image(&pam, "leaf", None, &catalog).is_err());
+    }
+
     #[test]
     fn pam_matching_prefers_group_size_and_explicit_variants_without_guessing_ties() {
         let mut catalog = ResourceCatalog {

@@ -29,7 +29,9 @@ use std::cell::RefCell;
 use wasm_bindgen::JsValue;
 
 mod resource_image;
-pub(crate) use resource_image::{ResourceImageFile, ResourceImages, replace_resource_image};
+pub(crate) use resource_image::{
+    ResourceImageFile, ResourceImages, raster_png, replace_resource_image,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 static GENERATION: AtomicU64 = AtomicU64::new(0);

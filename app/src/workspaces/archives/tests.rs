@@ -68,9 +68,9 @@ fn shift_selection_follows_the_original_entry_after_sorting() {
     assert!(selection.targets.contains(&rows[1].target));
     selection.select(&rows, 0, true, true);
     assert_eq!(selection.targets.len(), 3);
-    assert!(!selection.press(&rows, 0, 1, true, false));
-    assert!(!selection.press(&rows, 0, 2, true, false));
-    assert!(!selection.press(&rows, 0, 3, false, false));
+    selection.select(&rows, 0, true, false);
+    selection.select(&rows, 0, true, false);
+    selection.select(&rows, 0, false, false);
     assert_eq!(selection.only(), Some(&rows[0].target));
 }
 

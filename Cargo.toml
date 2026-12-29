@@ -120,8 +120,12 @@ gstreamer = "0.25.4"
 hex = "0.4.3"
 hound = "3.5.1"
 image = { version = "0.25.10", default-features = false, features = [
+    "bmp",
+    "gif",
+    "ico",
     "jpeg",
     "png",
+    "tiff",
     "webp",
 ] }
 js-sys = "0.3.108"
@@ -152,7 +156,9 @@ yaml_serde = "0.10.7"
 semver = "1.0.28"
 symphonia = { version = "0.6.1", default-features = false, features = [
     "aac",
+    "flac",
     "isomp4",
+    "mp3",
     "ogg",
     "vorbis",
 ] }

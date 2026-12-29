@@ -7,8 +7,10 @@ use nsh_core::{Checked, keymap::Keystroke, prelude::*, t};
 use crate::ui::{Palette, button, checked, expressive, icon, icons, label, tooltip};
 
 /// Most browsers only need a signal. Physical RSB entries also coordinate
-/// the preview and pointer sequence, and lock selection during an edit.
+/// the preview and lock selection during an edit.
 pub(crate) trait SelectionStore<K: Ord + Clone + 'static>: Copy + 'static {
+    const ROLE: AccessibilityRole = AccessibilityRole::Button;
+
     fn state(self) -> Signal<Selection<K>>;
 
     fn locked(self) -> bool {
@@ -33,6 +35,7 @@ pub(crate) struct SelectionList<
 > {
     pub items: Memo<Arc<Vec<R>>>,
     pub selection: S,
+    pub clicks: Signal<super::Clicks<R::Key>>,
 }
 
 impl<R: SelectableRow, S: Copy> Copy for SelectionList<R, S> {}
@@ -44,11 +47,13 @@ impl<R: SelectableRow, S: Copy> Clone for SelectionList<R, S> {
 
 impl<R: SelectableRow, S: SelectionStore<R::Key>> SelectionList<R, S> {
     fn select_all(self) {
+        self.clicks.set(Default::default());
         self.selection
             .change(|s| *s = self.items.with_untracked(|rows| Selection::all(rows)));
     }
 
     fn clear(self) {
+        self.clicks.set(Default::default());
         self.selection.change(|s| *s = Selection::default());
     }
 
@@ -126,7 +131,7 @@ impl<R: SelectableRow, S: SelectionStore<R::Key>> SelectionList<R, S> {
                 ]
                 .map(|(title, key)| {
                     super::sort_button(palette, sort, title, key, false, move || {
-                        self.selection.change(Selection::clear_press)
+                        self.clicks.set(Default::default())
                     })
                     .flex_1()
                     .justify_center()
@@ -201,6 +206,7 @@ impl<R: SelectableRow, S: SelectionStore<R::Key>> SelectionList<R, S> {
                 self.items.with_untracked(|rows| {
                     // A stale event must never affect a new item occupying the same slot.
                     if rows.get(index).is_some_and(|row| row.target() == &target) {
+                        self.clicks.set(Default::default());
                         self.selection
                             .change(|s| s.select(rows, index, true, false));
                     }
@@ -219,12 +225,13 @@ impl<R: SelectableRow, S: SelectionStore<R::Key>> SelectionList<R, S> {
         open: impl Fn() + Clone + 'static,
     ) -> View {
         let selected = key.clone();
+        let down = key.clone();
         let pressed = key.clone();
         let activate = open.clone();
         // Enter on the nested checkbox bubbles to this row too.
         let focused = stored(false);
         let control = element_ref();
-        row.role(AccessibilityRole::Button)
+        row.role(S::ROLE)
             .element_ref(&control)
             .on_focus(move || {
                 focused.replace(true);
@@ -239,25 +246,37 @@ impl<R: SelectableRow, S: SelectionStore<R::Key>> SelectionList<R, S> {
                     .with(|s| s.targets.contains(&selected));
                 AccessibilityState {
                     selected: active,
-                    pressed: Some(checked(active)),
+                    pressed: (S::ROLE == AccessibilityRole::Button).then(|| checked(active)),
                     ..Default::default()
                 }
             })
+            .on_press_down(move |event: &PressEvent| {
+                if !self.selection.locked() {
+                    self.clicks
+                        .update(|clicks| clicks.begin(down.clone(), event));
+                }
+            })
             .on_press(move |event: &PressEvent| {
+                if self.selection.locked() {
+                    return;
+                }
                 if event.clicks > 0 {
                     control.focus_in_place();
                 }
                 let mut enter = false;
                 self.items.with_untracked(|rows| {
                     if rows.get(index).is_some_and(|row| row.target() == &pressed) {
+                        let toggle = event.modifiers.cmd || event.modifiers.ctrl;
+                        let range = event.modifiers.shift;
+                        if toggle || range || event.clicks == 0 {
+                            self.clicks.set(Default::default());
+                        } else {
+                            self.clicks
+                                .update(|clicks| enter = clicks.press(&pressed, event.clicks));
+                        }
                         self.selection.change(|s| {
-                            enter = s.press(
-                                rows,
-                                index,
-                                event.clicks,
-                                event.modifiers.cmd || event.modifiers.ctrl,
-                                event.modifiers.shift,
-                            );
+                            enter &= s.only() == Some(&pressed);
+                            s.select(rows, index, toggle, range);
                         });
                     }
                 });
@@ -269,11 +288,12 @@ impl<R: SelectableRow, S: SelectionStore<R::Key>> SelectionList<R, S> {
                 if event.key.as_str() == "Enter"
                     && !event.repeat
                     && focused.get()
+                    && !self.selection.locked()
                     && self.items.with_untracked(|rows| {
                         rows.get(index).is_some_and(|row| row.target() == &key)
                     })
                 {
-                    self.selection.change(Selection::clear_press);
+                    self.clicks.set(Default::default());
                     open();
                 }
             })

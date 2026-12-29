@@ -168,7 +168,15 @@ pub(super) fn media_actions(
     palette: Palette,
     media: &MediaSummary,
 ) -> View {
+    use lawnforge_handoff::EntryAction;
     let disabled = media.data_chunk.is_none() || media.size == 0;
+    let action = media.action;
+    let (label, glyph) = match action {
+        EntryAction::Tool(ToolKind::Wem) => (nsh_core::t!("bnk.open-wem"), PLAY),
+        _ if disabled => (nsh_core::t!("bnk.open-wem"), PLAY),
+        _ => crate::workspaces::archive_browser::entry::command(action)
+            .unwrap_or_else(|| (nsh_core::t!("archive-open"), ui::OPEN_FOLDER)),
+    };
     let blocked = computed(move || disabled || state.io.busy.get());
     let (open, save, replace) = (media.clone(), media.clone(), media.clone());
     view()
@@ -178,10 +186,10 @@ pub(super) fn media_actions(
         .child(
             media_action(
                 palette,
-                nsh_core::t!("bnk.open-wem"),
-                PLAY,
+                label,
+                glyph,
                 true,
-                blocked,
+                computed(move || blocked.get() || action == EntryAction::Archive),
                 move || state.open_media(tab, open.clone()),
             )
             .test_id("bnk-media-open"),
@@ -189,7 +197,11 @@ pub(super) fn media_actions(
         .child(
             media_action(
                 palette,
-                nsh_core::t!("bnk.extract-wem"),
+                if media.extension == "wem" {
+                    nsh_core::t!("bnk.extract-wem")
+                } else {
+                    nsh_core::t!("archive-extract")
+                },
                 SAVE_WEM,
                 false,
                 blocked,

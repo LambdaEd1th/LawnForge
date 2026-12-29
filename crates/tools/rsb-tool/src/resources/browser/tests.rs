@@ -1,25 +1,5 @@
 use super::*;
 
-#[test]
-fn click_counts_do_not_activate_a_replacement_at_the_same_position() {
-    let folder = BrowserItem {
-        target: BrowserTarget::Folder("atlases".into()),
-        count: 1,
-    };
-    let file = BrowserItem {
-        target: BrowserTarget::Resource(0),
-        count: 1,
-    };
-    let mut selection = BrowserSelection::default();
-    assert!(!selection.press(std::slice::from_ref(&folder), 0, 1, false, false));
-    assert!(selection.press(&[folder], 0, 2, false, false));
-    assert!(!selection.press(std::slice::from_ref(&file), 0, 3, false, false));
-    assert_eq!(selection.focused, Some(file.target.clone()));
-    assert!(selection.press(std::slice::from_ref(&file), 0, 4, false, false));
-    assert!(!selection.press(std::slice::from_ref(&file), 0, 5, false, false));
-    selection.select(std::slice::from_ref(&file), 0, false, false);
-    assert!(!selection.press(&[file], 0, 6, false, false));
-}
 use crate::archive::view_model::BrowserSortDirection;
 use crate::resources::{
     FileSizeMap, ManifestData, ResourceEntry, ResourceLocation, build_catalog,
@@ -112,7 +92,7 @@ fn selection_supports_toggle_ranges_and_deduplicated_recursive_folders() {
 }
 
 #[test]
-fn unchecking_the_last_row_clears_focus_and_a_stale_press_cannot_open_it() {
+fn unchecking_the_last_row_clears_focus_and_ignores_stale_indices() {
     let items = [BrowserItem {
         target: BrowserTarget::Resource(42),
         count: 1,
@@ -121,9 +101,9 @@ fn unchecking_the_last_row_clears_focus_and_a_stale_press_cannot_open_it() {
     selection.select(&items, 0, true, false);
     assert!(selection.targets.is_empty());
     assert!(selection.focused.is_none());
-    assert!(!selection.press(&items, 1, 2, false, false));
+    selection.select(&items, 1, false, false);
     assert!(selection.targets.is_empty());
-    assert!(!selection.press(&items, 0, 2, false, false));
+    selection.select(&items, 0, false, false);
     assert_eq!(selection.only(), Some(&items[0].target));
 }
 

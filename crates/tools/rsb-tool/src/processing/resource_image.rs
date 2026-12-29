@@ -10,10 +10,13 @@ use {lawnforge_worker::Connection, serde::Serialize};
 #[cfg(not(target_arch = "wasm32"))]
 use {rsb_preview_worker::ResourceImageCache, std::sync::Mutex};
 
-pub(crate) struct ResourceImageFile {
-    packet: Arc<PacketDocument>,
-    index: usize,
-    ptx: Option<PreviewSpec>,
+pub(crate) enum ResourceImageFile {
+    Packet {
+        packet: Arc<PacketDocument>,
+        index: usize,
+        ptx: Option<PreviewSpec>,
+    },
+    Raster(Arc<Vec<u8>>),
 }
 
 impl ResourceImageFile {
@@ -29,18 +32,58 @@ impl ResourceImageFile {
                     .map(|prepared| prepared.spec)
             })
             .transpose()?;
-        Ok(Self { packet, index, ptx })
+        Ok(Self::Packet { packet, index, ptx })
     }
 
     fn source(&self) -> Result<AtlasSource<&[u8]>, String> {
-        let data = self.packet.files[self.index].data.as_slice();
+        let (data, ptx) = match self {
+            Self::Packet { packet, index, ptx } => {
+                (packet.files[*index].data.as_slice(), ptx.clone())
+            }
+            Self::Raster(bytes) => (bytes.as_slice(), None),
+        };
         #[cfg(target_arch = "wasm32")]
         crate::web::file::check_read_size(data.len())?;
-        Ok(AtlasSource {
-            data,
-            ptx: self.ptx.clone(),
-        })
+        Ok(AtlasSource { data, ptx })
     }
+}
+
+/// Decode one ordinary image using the same allocation limits, background
+/// pool and Web Worker as atlas previews. No RSB or texture header is needed.
+pub(crate) async fn raster_png(bytes: Arc<Vec<u8>>) -> Result<ResourcePng, String> {
+    ResourceImages::default()
+        .png(Some(ResourceImageFile::Raster(bytes)), None)
+        .await
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn raster_previews_decode_the_original_size_without_a_packet() {
+    use image::{ImageFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+    let image = image::DynamicImage::from(RgbaImage::from_pixel(7, 5, Rgba([23, 91, 140, 255])));
+    for format in [
+        ImageFormat::Png,
+        ImageFormat::Gif,
+        ImageFormat::Ico,
+        ImageFormat::Tiff,
+        ImageFormat::Bmp,
+        ImageFormat::WebP,
+        ImageFormat::Jpeg,
+    ] {
+        let mut stream = Cursor::new(Vec::new());
+        image.write_to(&mut stream, format).unwrap();
+        let raw = stream.into_inner();
+        let (kind, _) = lawnforge_handoff::EntryAction::identify(&raw);
+        assert_eq!(kind, lawnforge_handoff::EntryAction::Image, "{format:?}");
+        let png = pollster::block_on(raster_png(Arc::new(raw))).unwrap();
+        assert_eq!([png.width, png.height], [7, 5]);
+        let decoded = image::load_from_memory_with_format(&png.bytes, ImageFormat::Png).unwrap();
+        if format != ImageFormat::Jpeg {
+            assert_eq!(decoded.to_rgba8(), image.to_rgba8());
+        }
+    }
+    assert!(pollster::block_on(raster_png(Arc::new(vec![1, 2]))).is_err());
 }
 
 /// An export or preview owns its decoder. Dropping it releases the browser

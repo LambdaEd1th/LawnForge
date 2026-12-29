@@ -2,12 +2,13 @@ use nsh_base::{ContextMenuElement, ContextMenuEvents};
 use nsh_core::prelude::*;
 use rsb_tool::{archive::domain::RowSelection, preview::PreviewAsset};
 
-use super::session::{FileDialogMode, RsbTab, RsgEditMode, packet_file_tool};
+use super::session::{FileDialogMode, RsbTab, RsgEditMode, packet_action};
 use crate::ui::{
     Palette,
     file_menu::{self, divider as separator, item},
-    studio, workspace,
+    workspace,
 };
+use crate::workspaces::archive_browser::entry;
 
 fn popup(tab: RsbTab, palette: Palette) -> ContextMenuElement {
     file_menu::context(palette).disabled(move || tab.busy())
@@ -44,72 +45,52 @@ fn create_or_import(
     )
 }
 
-fn file_actions(path: &str, is_part1: bool) -> (Option<&'static str>, bool) {
-    // A Part 0 entry has no RSG texture metadata, even if named `*.ptx`.
-    let texture = is_part1
-        && path
-            .rsplit_once('.')
-            .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("ptx"));
-    (
-        packet_file_tool(path)
-            .map(|kind| crate::tool_registry::ToolDescriptor::for_kind(kind).label),
-        texture,
-    )
-}
-
 pub(super) fn row(tab: RsbTab, palette: Palette, target: RowSelection, trigger: View) -> View {
-    let (tool, texture) = match &target {
+    let (action, texture) = match &target {
+        RowSelection::Packet(_) | RowSelection::Directory(_) => (None, false),
         RowSelection::File(index) => tab.packet.with_untracked(|packet| {
             packet
                 .as_ref()
                 .and_then(|packet| packet.files.get(*index))
                 .map_or((None, false), |file| {
-                    file_actions(&file.path, file.is_part1)
+                    let hint = packet_action(file);
+                    (
+                        Some(hint),
+                        file.is_part1 && hint == lawnforge_handoff::EntryAction::Image,
+                    )
                 })
         }),
-        _ => (None, false),
-    };
-    let open = match &target {
-        RowSelection::Packet(_) | RowSelection::Directory(_) => Some(nsh_core::t!("archive-open")),
-        RowSelection::File(_) => tool
-            .map(|tool| nsh_core::t!("common.open-in", tool = tool))
-            .or_else(|| texture.then(|| nsh_core::t!("desk-preview"))),
     };
     let focused = target.clone();
     let multiple = move || tab.multiple_file_targets();
     let delete_target = target.clone();
     let delete_disabled = move || !tab.can_delete_file_context(&delete_target);
-    let menu = popup(tab, palette)
-        .trigger(trigger)
-        .on_open_change(move |event: &ContextMenuEvents| {
-            if matches!(event, ContextMenuEvents::OpenChange(true, _)) {
-                tab.select_file_context(Some(focused.clone()));
-            }
+    let menu =
+        popup(tab, palette)
+            .trigger(trigger)
+            .on_open_change(move |event: &ContextMenuEvents| {
+                if matches!(event, ContextMenuEvents::OpenChange(true, _)) {
+                    tab.select_file_context(Some(focused.clone()));
+                }
+            });
+    let open = target.clone();
+    let menu = if let Some(hint) = action {
+        entry::menu(menu, palette, hint, multiple, move |mode| {
+            tab.activate_file_as(open.clone(), mode)
         })
-        .child(open.map(|title| {
-            let target = target.clone();
+    } else if matches!(target, RowSelection::File(_)) {
+        menu
+    } else {
+        menu.child(
             item(
                 palette,
-                title,
-                if texture {
-                    studio::PREVIEW
-                } else {
-                    workspace::OPEN_FOLDER
-                },
-                move || {
-                    if tool.is_some() {
-                        if let RowSelection::File(index) = &target
-                            && let Some(packet) = tab.packet.get_untracked()
-                        {
-                            tab.open_packet_file(&packet, *index);
-                        }
-                    } else {
-                        tab.activate_file_row(target.clone());
-                    }
-                },
+                nsh_core::t!("archive-open"),
+                workspace::OPEN_FOLDER,
+                move || tab.activate_file_row(open.clone()),
             )
-            .disabled(multiple)
-        }));
+            .disabled(multiple),
+        )
+    };
     let delete = move || {
         if multiple() {
             tab.ask_delete_selection();
@@ -269,34 +250,11 @@ pub(super) fn preview(
     asset: PreviewAsset,
     trigger: View,
 ) -> ContextMenuElement {
-    image_menu(
-        tab,
+    crate::workspaces::archive_browser::preview::image_menu(
+        tab.viewer,
         palette,
         trigger.focusable(true),
-        move || tab.copy_preview_image(asset.clone()),
+        move || tab.viewer.copy_preview_image(asset.clone()),
         move || tab.export_file_png(),
     )
-}
-
-pub(super) fn image_menu(
-    tab: RsbTab,
-    palette: Palette,
-    trigger: View,
-    copy: impl Fn() + 'static,
-    export: impl Fn() + 'static,
-) -> ContextMenuElement {
-    popup(tab, palette)
-        .trigger(trigger)
-        .child(item(
-            palette,
-            nsh_core::t!("rsb-preview-copy"),
-            file_menu::COPY,
-            copy,
-        ))
-        .child(item(
-            palette,
-            nsh_core::t!("rsb-preview-export"),
-            workspace::DOWNLOAD,
-            export,
-        ))
 }

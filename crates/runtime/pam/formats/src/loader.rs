@@ -40,7 +40,7 @@ pub fn load_pam_document(files: &[InputFile]) -> Result<LoadedPam> {
     }
 
     let source = find_source(files).ok_or(FormatError::AnimationNotFound)?;
-    let pam = decode_source(source)?;
+    let pam = decode_source(&source.path, &source.bytes)?;
     let original_pam_bytes = source
         .path
         .to_ascii_lowercase()
@@ -123,16 +123,17 @@ fn find_source(files: &[InputFile]) -> Option<&InputFile> {
     .find_map(|extension| files.iter().find(|file| ends_with(&file.path, extension)))
 }
 
-fn decode_source(file: &InputFile) -> Result<PamInfo> {
-    let lower = file.path.to_ascii_lowercase();
+/// Decode just the animation so archive readers can fetch its referenced images.
+pub fn decode_source(path: &str, bytes: &[u8]) -> Result<PamInfo> {
+    let lower = path.to_ascii_lowercase();
     if lower.ends_with(".json") {
-        decode_text(std::str::from_utf8(&file.bytes)?, TextFormat::Json)
+        decode_text(std::str::from_utf8(bytes)?, TextFormat::Json)
     } else if lower.ends_with(".yaml") || lower.ends_with(".yml") {
-        decode_text(std::str::from_utf8(&file.bytes)?, TextFormat::Yaml)
+        decode_text(std::str::from_utf8(bytes)?, TextFormat::Yaml)
     } else if lower.ends_with(".toml") {
-        decode_text(std::str::from_utf8(&file.bytes)?, TextFormat::Toml)
+        decode_text(std::str::from_utf8(bytes)?, TextFormat::Toml)
     } else {
-        Ok(pam_editor_core::decode_pam_bytes(&file.bytes)?)
+        Ok(pam_editor_core::decode_pam_bytes(bytes)?)
     }
 }
 

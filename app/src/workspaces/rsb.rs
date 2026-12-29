@@ -8,13 +8,11 @@ mod file_panes;
 mod notices;
 mod packet_ops;
 mod page;
-mod preview;
-mod preview_geometry;
 mod resource_dialog;
 mod resources;
 mod session;
 mod texture_dialog;
+mod thumbnail;
 
 pub(crate) use page::rsb_page;
-pub(crate) use preview::overlay as preview_overlay;
 pub(crate) use session::RsbWorkspace;

@@ -93,6 +93,16 @@ each volume separately.
   MessagePack preserves raw paths and 64-bit timestamps. Flat PAK catalogs
   use positional fields. ZIP timestamps require named fields. The last
   DZip draft snapshot releases the source volumes.
+- [EntryAction](../crates/runtime/lawnforge-handoff/src/entry.rs) classifies
+  archive entries. Use the path for menu labels and resolve the header on
+  activation before handing bytes to another tool. Reject nested archives
+  even when a manifest or filename suggests another format. The
+  [shared browser](../app/src/workspaces/archive_browser) owns row gestures
+  and the preview modal. Route file menus through `entry::menu` so manual
+  preview choices obey the same archive checks. Each archive supplies the
+  current entry bytes for display and lossless export. Reuse
+  the NSH text editor, read-only byte grid and WEM playback controls in
+  previews. Keep player handles and decoder tasks scoped to the preview.
 - [rsb-tool](../crates/tools/rsb-tool/src) groups packets under `archive/`,
   manifests and logical edits under `resources/`, texture edits under
   `preview/` and browser adapters under `web/`. The catalog Worker has

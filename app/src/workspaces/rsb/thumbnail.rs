@@ -1,7 +1,10 @@
 use nsh_core::{prelude::*, t};
 use rsb_tool::preview::{PtxPreview, PtxPreviewState};
 
-use super::{checkerboard, context, error_icon, preview_spinner, resolution};
+use super::context;
+use crate::workspaces::archive_browser::preview::{
+    checkerboard, error_icon, preview_spinner, resolution,
+};
 use crate::{
     ui::{Palette, button, icon, label, studio, tooltip, workspace},
     workspaces::rsb::session::RsbTab,

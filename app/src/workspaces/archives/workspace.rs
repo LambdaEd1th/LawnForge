@@ -3,12 +3,12 @@ use std::collections::BTreeSet;
 use dzip::Compression;
 use dzip_tool::processing;
 use lawnforge_browser::BrowserSort;
-use lawnforge_handoff::{ToolFile, ToolKind};
+use lawnforge_handoff::ToolFile;
 use nsh_core::{
     element::{SignalEquals, create_root, signal_with},
     prelude::*,
 };
-use pak_archive::{EncodeOptions, PakEntryKind};
+use pak_archive::EncodeOptions;
 use pak_tool::model::normalized_pak_name;
 
 use crate::{
@@ -16,13 +16,13 @@ use crate::{
     file_io::{FileIo, Tone},
     open_in_tool::OpenInTool,
     platform::files::{Input, SelectedFile},
+    workspaces::archive_browser::Clicks,
 };
 
 use super::{
     io::{self, Files},
     model::{
-        Data, Document, DzipOptions, Kind, Scope, Selection, Target, contains_path, leaf,
-        normalized, parent,
+        Data, Document, DzipOptions, Kind, Scope, Selection, Target, contains_path, leaf, parent,
     },
 };
 
@@ -35,6 +35,7 @@ pub(super) struct Tab {
     pub collapsed: Signal<BTreeSet<String>>,
     pub query: Signal<String>,
     pub selection: Signal<Selection>,
+    pub clicks: Signal<Clicks<Target>>,
     pub sort: Signal<BrowserSort>,
     pub limit: Signal<usize>,
     pub scope: Signal<Scope>,
@@ -104,14 +105,15 @@ pub(crate) struct Workspace {
     pub(super) dialog_error: Signal<Option<String>>,
     pub(super) tree: Signal<bool>,
     pub(super) inspector: Signal<bool>,
+    pub(crate) viewer: crate::workspaces::archive_browser::preview::Viewer,
     owner: Owner,
     next_id: Signal<u64>,
-    handoff: OpenInTool,
+    pub(super) handoff: OpenInTool,
 }
 
 impl crate::session::Session for Workspace {
     fn handoff_blocked(&self) -> bool {
-        self.io.busy.get() || self.dialog.with(Option::is_some)
+        self.io.busy.get() || self.dialog.with(Option::is_some) || self.viewer.is_open()
     }
 
     fn count(&self) -> usize {
@@ -144,6 +146,7 @@ impl Workspace {
         Self {
             kind,
             handoff,
+            viewer: crate::workspaces::archive_browser::preview::Viewer::new(kind.label()),
             io: FileIo::new(),
             processing: signal(false),
             tabs,
@@ -169,6 +172,7 @@ impl Workspace {
                 collapsed: signal(BTreeSet::new()),
                 query: signal(String::new()),
                 selection: signal(Selection::default()),
+                clicks: signal(Clicks::default()),
                 sort: signal(BrowserSort::default()),
                 limit: signal(self.kind.page_size()),
                 scope: signal(Scope::Directory),
@@ -477,55 +481,6 @@ impl Workspace {
         self.io.notice(result.0, result.1);
     }
 
-    pub(super) fn destination(path: &str) -> Option<ToolKind> {
-        ToolKind::from_path(path).filter(|kind| {
-            matches!(
-                kind,
-                ToolKind::Rton
-                    | ToolKind::Wem
-                    | ToolKind::Newton
-                    | ToolKind::Particle
-                    | ToolKind::Reanim
-            ) && OpenInTool::DESTINATIONS.contains(kind)
-        })
-    }
-
-    pub(super) fn open_target(self, tab: Tab, target: Target) {
-        match target {
-            Target::Directory(path) => tab.navigate(self.kind, path),
-            Target::Entry(id) => {
-                let doc = tab.doc.get_untracked();
-                let Data::Pak(archive) = doc.data else {
-                    return;
-                };
-                let Some(entry) = archive.entry_at(id as usize) else {
-                    return;
-                };
-                let path = normalized(&entry.path().to_string_lossy());
-                if entry.kind() == PakEntryKind::Directory {
-                    tab.navigate(self.kind, path);
-                    return;
-                }
-                let destination = Self::destination(&path);
-                if let Some(kind) = destination {
-                    self.handoff.enqueue(
-                        kind,
-                        vec![ToolFile::new(leaf(&path), entry.data().to_vec())],
-                    );
-                    self.log_action("Open in tool", "queued", Tone::Normal);
-                    self.io.notice(
-                        nsh_core::t!("archive.sent", tool = kind.label()),
-                        Tone::Normal,
-                    );
-                } else {
-                    self.log_action("Open in tool", "unavailable", Tone::Normal);
-                    self.io
-                        .notice(nsh_core::t!("archive.no-preview"), Tone::Normal);
-                }
-            }
-        }
-    }
-
     pub(super) fn show(self, dialog: Dialog) {
         if !self.io.busy.get_untracked() {
             batch(|| {
@@ -699,7 +654,7 @@ impl Workspace {
         }
     }
 
-    fn begin(self, action: &'static str, message: impl Into<String>) -> bool {
+    pub(super) fn begin(self, action: &'static str, message: impl Into<String>) -> bool {
         batch(|| {
             if !self.io.begin(message) {
                 return false;
@@ -747,7 +702,12 @@ impl Workspace {
         });
     }
 
-    fn finish(self, action: &'static str, result: Result<Option<String>, String>, tone: Tone) {
+    pub(super) fn finish(
+        self,
+        action: &'static str,
+        result: Result<Option<String>, String>,
+        tone: Tone,
+    ) {
         batch(|| {
             self.end_processing();
             match result {

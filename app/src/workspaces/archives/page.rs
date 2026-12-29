@@ -86,6 +86,7 @@ pub(crate) fn page(
             if (event.modifiers.cmd || event.modifiers.ctrl)
                 && !event.modifiers.alt
                 && state.dialog.get_untracked().is_none()
+                && !state.viewer.is_open()
             {
                 match event.key.as_str() {
                     "o" | "O" => state.choose(),
@@ -362,6 +363,7 @@ impl ArchiveRows {
         SelectionList {
             items: self.data,
             selection: tab.selection,
+            clicks: tab.clicks,
         }
     }
 

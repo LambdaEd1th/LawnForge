@@ -46,7 +46,7 @@ keeps its tabs while you switch workspaces. Save before quitting or reloading.
 | Particle | Select an emitter or an active track to locate its XML. Apply and validate edits before exporting. |
 | REANIM | Scrub through the track, select a transform and edit its values in the frame inspector. |
 | WEM | Preview the audio, check its codec and choose an output format. Convert before saving the result. |
-| BNK | Select a chunk by size, filter HIRC objects by type or open the embedded media list to export a WEM. |
+| BNK | Select a chunk by size, filter HIRC objects by type or double-click an embedded WEM to open it in WEM Audio. |
 
 ## Arrange side panels
 
@@ -176,6 +176,37 @@ In PAK and DZip, **Extract selection** exports the checked entries. Clearing
 the selection restores **Extract all**, which includes the whole archive.
 Review the entry count before confirming **Delete selected**.
 
+### Preview or open a file
+
+In PAK, DZip, either RSB view or BNK **Embedded media**, double-click a file
+or focus its row and press Enter. Right-click a single file to choose
+**Text preview** or **Hex preview** directly. Closing the preview keeps
+the current selection and search.
+
+- Read plain text, JSON, YAML and TOML in place. Switch to **Hex** for
+  the original bytes. The reader accepts UTF-8 and BOM-marked UTF-16
+  and splits large files into pages. Right-click the text or byte grid
+  to copy a selection or select all. Text selection covers the current page.
+- Zoom, copy or export a full-size PNG from PNG, JPEG, WebP, BMP, GIF,
+  ICO or TIFF. Animated images show a still frame. RSB supplies the
+  metadata for PTX textures and atlas regions.
+- Play WAV, Ogg, FLAC, MP3, AAC and M4A in the preview. Playback starts
+  when you press **Play**. Press Escape to stop playback and close the
+  preview. For a WEM, right-click and choose **Audio preview** to listen
+  without opening the editor. Codec support depends on the host.
+- Unknown binary files and undecodable media open in a read-only **Hex**
+  grid. Select bytes in the Hex or ASCII column and copy with Ctrl/⌘+C.
+- **Export** in the text, Hex or audio preview saves the entire entry,
+  including its original encoding, even when viewing a single page or
+  listening to a decoded stream.
+- Dedicated formats such as `.rton`, `.wem`, `.compiled.txt`, `.rsbp`,
+  `walk.reanim.json` and `scene.pam.yaml` open an independent copy in the
+  corresponding editor. A PAM can use nearby images. Use **Replace** in
+  the archive to bring an edited file back.
+- Extract nested archives before opening them. For split DZip files, include
+  the volume containing the selected entry. PAK and DZip support direct
+  opening of individual entries up to 512 MiB.
+
 ## RSB and RSG
 
 The file and resource views share the folder and details panel widths.
@@ -201,8 +232,9 @@ Right-click, long-press or use the Web keyboard menu key for entry actions.
 - In a texture or resource preview, use the wheel to zoom up to 1600% and
   drag to pan. Double-click to switch between Fit and 1:1. With the canvas
   focused, use `0` to fit, `1` for 1:1 and `+` or `-` to zoom. `Esc` closes the viewer.
-- Copy the displayed image or export a full-resolution PNG from the preview
-  header. Browser clipboard access requires a secure context.
+- Right-click the image to copy it. Export a full-resolution PNG from the
+  preview header or the same context menu. Browser clipboard access
+  requires a secure context.
 - Check several RSG packets at the archive root and choose **Extract** for a
   ZIP of raw `.rsg` files. Inside a packet, check files and folders together
   to extract a ZIP that preserves their paths and original file formats.
@@ -243,12 +275,8 @@ separately.
 
 ### Open and export resources
 
-Double-click a logical resource or press Enter on its row to preview an
-image or open a recognized file in the corresponding tool. For an unknown
-format, use **Export selected** to save the original file.
-
-Nested RSBs open in separate tabs. Opening a PAM
-resolves image IDs using the group, locale, resolution and dimensions, then
+Opening a PAM from either RSB view resolves image IDs using the group,
+locale, resolution and dimensions, then
 crops atlas children in memory. Ambiguous and missing matches are reported.
 
 A single file saves directly. Batch ZIPs use

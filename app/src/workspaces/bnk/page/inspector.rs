@@ -113,23 +113,19 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette) -> View {
                     hierarchy_json(object),
                 ))
         }
-        BankSelection::Media {
-            index_chunk,
-            entry_index,
-        } => {
-            let index = tab.index.get();
-            let Some(media) = index
-                .media
-                .iter()
-                .find(|media| media.index_chunk == index_chunk && media.entry_index == entry_index)
-            else {
+        selection @ BankSelection::Media { .. } => {
+            let Some(media) = tab.media(selection) else {
                 return content.child(missing(palette));
             };
             content
                 .child(
                     properties(
                         palette,
-                        nsh_core::t!("bnk.embedded-wem"),
+                        if media.extension == "wem" {
+                            nsh_core::t!("bnk.embedded-wem")
+                        } else {
+                            nsh_core::t!("bnk.media")
+                        },
                         [
                             (nsh_core::t!("bnk.media-id"), media.id.to_string()),
                             (nsh_core::t!("bnk.offset"), media.offset.to_string()),
@@ -149,7 +145,7 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette) -> View {
                     )
                     .test_id("bnk-media-properties"),
                 )
-                .child(media_actions(state, tab, palette, media))
+                .child(media_actions(state, tab, palette, &media))
                 .child(media_note(palette).mb(px(9.0)))
         }
     }

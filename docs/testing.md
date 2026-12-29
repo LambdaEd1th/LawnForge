@@ -107,6 +107,13 @@ UI_TEST_URL=http://127.0.0.1:8097/LawnForge/ bash scripts/ui-tests/test-nsh-web.
 - Run `nsh-other-archives` for PAK and DZip selection, filtered deletion,
   split-volume extraction and save/reopen. Use `nsh-archive-board-parity`
   to check the list-only PAK layout and DZip's list and grid.
+- `nsh-archive-entries` opens the same synthetic files in PAK, DZip and both
+  RSB views. It checks all ten non-archive destinations, read-only text
+  and Hex menus, copy and byte-for-byte downloads, image pixels, audio
+  playback and cleanup, PAM companions, selection on return and nested
+  archive exclusion.
+  `nsh-audio` covers BNK embedded media. Rebuild the fixtures when adding
+  a sample in [archives.rs](../app/src/test_support/fixtures/archives.rs).
 - `NSH_TEST_BROWSER=chromium` or `NSH_TEST_BROWSER=webkit` selects one
   engine. `NSH_TEST_ENGINE` is an alias. CI uses Linux Chromium with
   `LIBGL_ALWAYS_SOFTWARE=1` and macOS WebKit for PAM's GPU export Worker.

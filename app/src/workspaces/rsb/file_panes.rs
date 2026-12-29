@@ -27,8 +27,9 @@ use rsb_tool::{
 use super::{
     file_navigation::Visit,
     page::{ARCHIVE, FILE, FOLDER, LEFT, PACKAGE, PhysicalList, RIGHT},
-    preview, resources,
+    resources,
     session::{RsbTab, RsgEditMode},
+    thumbnail,
 };
 use crate::ui::{
     CHEVRON_UP as UP, Palette, button, card,

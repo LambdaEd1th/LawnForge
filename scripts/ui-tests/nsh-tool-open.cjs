@@ -29,8 +29,8 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
     await tab(expectedTab).waitFor();
     assert.equal(downloadCount(), before, 'handoff never downloads a temporary file');
   };
-  const returnToSource = async (query, otherTool) => {
-    if (otherTool) await route('RSB Archive');
+  const returnToSource = async query => {
+    await route('RSB Archive');
     await source.click();
     await ready();
     assert.equal(await search.inputValue(), query);
@@ -39,18 +39,12 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
   };
 
   const inner = 'nested-inner.rsb';
-  await handoff(inner);
-  await ready();
-  assert.ok(await source.isVisible(), 'opening a nested RSB does not replace its parent');
-  assert.equal(await search.inputValue(), '', 'each archive has its own search state');
-  await search.fill('config');
-  await rsb.getByTestId('rsb-resource-row').filter({ hasText: 'config.txt' }).waitFor();
-  assert.deepEqual(await download(id('rsb-quick-save-as'), inner), await readFile(resolve(archiveFixtures, inner)));
-  await returnToSource(inner, false);
-  await tab(inner).click();
-  await ready();
-  assert.equal(await search.inputValue(), 'config');
-  await returnToSource(inner, false);
+  await search.fill(inner);
+  await resource(inner).dblclick();
+  await id('rsb-status').getByText('归档内的归档文件需要先导出才能打开。', { exact: true }).waitFor();
+  assert.equal(await tab(inner).count(), 0, 'a nested RSB stays in the parent');
+  assert.ok(await source.isVisible());
+  assert.ok(await id('rsb-export-selected').isEnabled());
 
   const patch = 'nested-change.rsbp';
   const patchName = patch + '.rsbpatch';
@@ -60,7 +54,7 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
     await download(id('patch-quick-export'), patchName),
     await readFile(resolve(archiveFixtures, patch)),
   );
-  await returnToSource(patch, true);
+  await returnToSource(patch);
 
   const secret = 'nested-secret.txt.cdat';
   await handoff(secret);
@@ -70,18 +64,25 @@ async function additionalDestinations(page, { id, button, tab, rsb, search, rout
     (await download(id('crypt-export'), 'nested-secret.txt')).toString(),
     'nested Crypt-Data fixture\n'.repeat(12),
   );
-  await returnToSource(secret, true);
+  await returnToSource(secret);
 
   const smf = 'nested-payload.txt.smf';
   await handoff(smf);
   assert.equal((await download(id('smf-save-payload'), 'nested-payload.txt')).toString(), 'nested SMF payload\n');
-  await returnToSource(smf, true);
+  await returnToSource(smf);
 
-  const unknown = 'nested-payload.bin';
+  // A .bin containing a supported header is not an unknown file.
+  await handoff('nested-payload.bin');
+  await id('smf-save-payload').filter({ visible: true }).waitFor();
+  await returnToSource('nested-payload.bin');
+
+  const unknown = 'nested-unknown.bin';
   await search.fill(unknown);
   const before = downloadCount();
   await resource(unknown).dblclick();
-  await id('rsb-status').getByText('没有可用的对应工具。请导出原始文件。', { exact: true }).waitFor();
+  await id('archive-hex-preview').waitFor();
+  await id('rsb-preview-close').click();
+  await id('rsb-preview-dialog').waitFor({ state: 'hidden' });
   assert.equal(downloadCount(), before, 'unknown formats stay in the archive until explicitly exported');
   assert.ok(await id('rsb-export-selected').isEnabled());
   return true;
@@ -103,7 +104,6 @@ async function check(engine) {
     const rsb = id('rsb-resources');
     const rton = id('rton-workspace');
     const pam = id('pam-workspace');
-    const compiled = id('compiled-workspace');
     const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
     const tab = name => page.getByRole('tab', { name, exact: true });
     const search = id('rsb-resource-search').locator('input');
@@ -179,22 +179,19 @@ async function check(engine) {
 
     await search.fill('CONFIG');
     await row('CONFIG').dblclick();
-    const text = compiled.getByTestId(/^compiled-editor-\d+$/).filter({ visible: true });
-    await text.waitFor();
+    await id('archive-text-preview').getByText('original config').waitFor();
     assert.equal(downloads, 2);
-    assert.equal(
-      (await download(compiled.getByTestId('compiled-save-text').filter({ visible: true }), 'config.txt')).toString(),
-      'original config',
-    );
-    await restoredRsb('CONFIG');
+    await id('rsb-preview-close').click();
+    await id('rsb-preview-dialog').waitFor({ state: 'hidden' });
+    assert.equal(await search.inputValue(), 'CONFIG');
     const expanded = await additionalDestinations(page, {
       id, button, tab, rsb, search, route, download, downloadCount: () => downloads,
     });
     await route('RTON Editor');
     await editor.waitFor();
     assert.deepEqual(errors, []);
-    console.log(engine.name(), 'RSB → RTON, PAM with cropped PNG, Compiled Text, retained source tab: OK');
-    if (expanded) console.log(engine.name(), 'RSB → nested RSB, RSB Patch, Crypt-Data and SMF, automatic routing and exact exports: OK');
+    console.log(engine.name(), 'RSB → RTON, PAM with cropped PNG, text preview, retained source tab: OK');
+    if (expanded) console.log(engine.name(), 'RSB → patch, Crypt-Data and SMF, header recognition, nested archive exclusion and exact exports: OK');
   } finally {
     await browser.close();
   }

@@ -112,7 +112,9 @@ async function resourceImageWorker(page, engine) {
   await search.fill('');
   await id('rsb-resource-folder').and(button('images')).dblclick();
   await row('LEAF').click();
-  await row('BUD').click({ modifiers: ['Control'] });
+  // Control-click opens the file context menu on macOS.
+  await row('BUD').click({ modifiers: ['ControlOrMeta'] });
+  await button('导出所选 (2)').waitFor();
   const beginBatch = (await work()).length;
   const zipFile = await download(button('导出所选 (2)'), filename.replace(/\.rsb$/i, '-resources.zip'));
   const zip = storedZipEntries(fs.readFileSync(await zipFile.path()));

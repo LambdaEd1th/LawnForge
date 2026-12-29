@@ -2,6 +2,7 @@
 
 use lawnforge_browser::compare_text;
 pub use lawnforge_browser::{BrowserSort, BrowserSortDirection, BrowserSortKey};
+use lawnforge_handoff::EntryAction;
 use std::{collections::BTreeMap, sync::Arc};
 
 use bnk_archive::{BankChunk, ChunkId, HierarchyBody, HierarchyKind, HierarchyObject, SoundBank};
@@ -98,6 +99,8 @@ pub struct MediaSummary {
     pub offset: u32,
     pub size: u32,
     pub data_chunk: Option<usize>,
+    pub action: EntryAction,
+    pub extension: &'static str,
     pub title: String,
     pub search: String,
 }
@@ -387,22 +390,33 @@ fn summarize_media(bank: &SoundBank) -> Vec<MediaSummary> {
         let BankChunk::MediaIndex(entries) = chunk else {
             continue;
         };
-        let data_chunk = matches!(
-            bank.chunks.get(index_chunk + 1),
-            Some(BankChunk::MediaData(_))
-        )
-        .then_some(index_chunk + 1);
+        let data = match bank.chunks.get(index_chunk + 1) {
+            Some(BankChunk::MediaData(data)) => Some(data.as_slice()),
+            _ => None,
+        };
         for (entry_index, entry) in entries.iter().enumerate() {
-            let title = format!("{}.wem", entry.id);
+            let (action, extension) = data
+                .and_then(|data| media_slice(data, entry.offset, entry.size).ok())
+                .filter(|bytes| !bytes.is_empty())
+                .map_or((EntryAction::Unknown, "wem"), |bytes| {
+                    // DIDX identifies PCM WEMs even when the bytes are also valid WAV.
+                    if looks_like_wem(bytes) {
+                        (EntryAction::Tool(lawnforge_handoff::ToolKind::Wem), "wem")
+                    } else {
+                        EntryAction::identify(bytes)
+                    }
+                });
             summaries.push(MediaSummary {
                 index_chunk,
                 entry_index,
                 id: entry.id,
                 offset: entry.offset,
                 size: entry.size,
-                data_chunk,
-                title,
-                search: format!("{} wem {:08x}", entry.id, entry.id),
+                data_chunk: data.map(|_| index_chunk + 1),
+                action,
+                extension,
+                title: format!("{}.{extension}", entry.id),
+                search: format!("{} {extension} {:08x}", entry.id, entry.id),
             });
         }
     }
@@ -501,7 +515,11 @@ impl RowCandidate<'_> {
                 glyph: "audio",
                 title: summary.title.clone(),
                 detail: format!("DATA + {}", summary.offset),
-                type_label: media_label.to_owned(),
+                type_label: if summary.extension == "wem" {
+                    media_label.to_owned()
+                } else {
+                    summary.extension.to_ascii_uppercase()
+                },
                 meta: format_bytes(summary.size as usize),
             },
         }
@@ -598,9 +616,13 @@ pub fn media_bytes<'a>(
     else {
         return Err("所选数据块不再是 DATA".to_string());
     };
-    let begin = entry.offset as usize;
+    media_slice(data, entry.offset, entry.size)
+}
+
+fn media_slice(data: &[u8], offset: u32, size: u32) -> Result<&[u8], String> {
+    let begin = offset as usize;
     let end = begin
-        .checked_add(entry.size as usize)
+        .checked_add(size as usize)
         .ok_or_else(|| "媒体范围溢出".to_string())?;
     data.get(begin..end)
         .ok_or_else(|| "媒体范围超出 DATA 块".to_string())

@@ -19,8 +19,9 @@ use rsb_tool::{
     resources::actions::{ResourceExport, ResourceReader, output_path},
 };
 
-use super::session::{ArchiveSnapshot, save_small_file};
+use super::session::ArchiveSnapshot;
 use crate::i18n::{Message, message};
+use crate::platform::files::save_small_file;
 use std::collections::BTreeSet;
 
 pub(super) async fn physical_directory(

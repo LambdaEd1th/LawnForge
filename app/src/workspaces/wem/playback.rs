@@ -10,7 +10,6 @@ use nsh_core::{
     element::{Stored, stored},
     prelude::*,
 };
-use wem_tool::processing::PreparedAudio;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -55,29 +54,32 @@ pub(super) struct Source {
 }
 
 impl Source {
-    pub async fn prepare(audio: PreparedAudio) -> Result<Self, String> {
-        if audio.playback.is_empty() {
+    pub async fn prepare(
+        data: impl AsRef<[u8]> + Send + 'static,
+        mime: String,
+    ) -> Result<Self, String> {
+        if data.as_ref().is_empty() {
             return Err(nsh_core::t!("wem.no-data"));
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let bytes = js_sys::Uint8Array::from(audio.playback.as_slice());
+            let bytes = js_sys::Uint8Array::from(data.as_ref());
             let parts = js_sys::Array::new();
             parts.push(bytes.as_ref());
             let options = web_sys::BlobPropertyBag::new();
-            options.set_type(&audio.playback_mime);
+            options.set_type(&mime);
             let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options)
                 .map_err(crate::platform::js_error)?;
             let uri = web_sys::Url::create_object_url_with_blob(&blob)
                 .map_err(crate::platform::js_error)?;
-            let waveform = Spectrum::from_blob(&audio.playback, blob);
+            let waveform = Spectrum::from_blob(data.as_ref(), blob);
             Ok(Self { uri, waveform })
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let base = nsh_core::element::data_dir()
                 .unwrap_or_else(|| std::env::temp_dir().join(crate::APP_ID));
-            blocking(move || local_source(audio, base.join("wem-preview")))
+            blocking(move || local_source(data.as_ref(), &mime, base.join("wem-preview")))
                 .await
                 .map_err(|error| error.to_string())?
                 .map_err(|error| match error {
@@ -103,33 +105,29 @@ enum PreviewError {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn local_source(
-    mut audio: PreparedAudio,
+    bytes: &[u8],
+    mime: &str,
     cache: std::path::PathBuf,
 ) -> Result<Source, PreviewError> {
     use std::io::Write as _;
 
     // AVFoundation does not play Ogg Vorbis directly. Prefer the same
     // PCM preview on desktops for compressed input when a decoder is present.
-    if audio.playback_mime != "audio/wav"
-        && let Ok(bytes) = decode_preview_pcm(&audio.playback, &audio.playback_mime)
-    {
-        audio.playback = bytes;
-        audio.playback_mime = "audio/wav".to_owned();
-    }
-    let suffix = match audio.playback_mime.as_str() {
-        "audio/wav" => ".wav",
-        "audio/ogg" => ".ogg",
-        "audio/aac" => ".aac",
-        _ => ".m4a",
-    };
+    let pcm = (mime != "audio/wav")
+        .then(|| decode_preview_pcm(bytes, mime).ok())
+        .flatten();
+    let (bytes, mime) = pcm
+        .as_deref()
+        .map_or((bytes, mime), |data| (data, "audio/wav"));
+    let suffix = format!(".{}", audio_extension(mime));
     std::fs::create_dir_all(&cache).map_err(PreviewError::Io)?;
     let mut file = tempfile::Builder::new()
         .prefix("preview-")
-        .suffix(suffix)
+        .suffix(&suffix)
         .tempfile_in(&cache)
         .map_err(PreviewError::Io)?;
-    file.write_all(&audio.playback).map_err(PreviewError::Io)?;
-    let waveform = Spectrum::from_file(&audio.playback, &file);
+    file.write_all(bytes).map_err(PreviewError::Io)?;
+    let waveform = Spectrum::from_file(bytes, &file);
     let path = file.into_temp_path();
     // Use the actual pinned temporary file rather than granting the audio
     // player direct access to arbitrary user input paths.
@@ -148,6 +146,18 @@ fn local_source(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn audio_extension(mime: &str) -> &'static str {
+    match mime {
+        "audio/wav" => "wav",
+        "audio/ogg" => "ogg",
+        "audio/flac" => "flac",
+        "audio/mpeg" => "mp3",
+        "audio/aac" => "aac",
+        _ => "m4a",
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn decode_preview_pcm(bytes: &[u8], mime: &str) -> Result<Vec<u8>, String> {
     use symphonia::core::{
         codecs::audio::{AudioCodecId, AudioDecoderOptions},
@@ -156,11 +166,7 @@ fn decode_preview_pcm(bytes: &[u8], mime: &str) -> Result<Vec<u8>, String> {
         meta::MetadataOptions,
     };
     let mut hint = Hint::new();
-    hint.with_extension(match mime {
-        "audio/ogg" => "ogg",
-        "audio/aac" => "aac",
-        _ => "m4a",
-    });
+    hint.with_extension(audio_extension(mime));
     let input = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
     let mut format = symphonia::default::get_probe()
         .probe(

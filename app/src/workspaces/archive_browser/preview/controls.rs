@@ -1,21 +1,30 @@
 use std::time::Duration;
 
-use nsh_core::{LiveRegion, element::linked_signal, prelude::*, t};
+use nsh_core::{
+    LiveRegion,
+    element::{LinkedSignal, linked_signal},
+    prelude::*,
+    t,
+};
 
-use super::{IMAGE, RsbPreview, RsbTab, Viewport, ZOOM_STEP, preview_spinner, resolution};
-use crate::{
-    ui::{
-        Palette, button,
-        expressive::{self, Edge},
-        file_menu, icon, icons, label, mix, studio, tooltip, workspace,
-    },
-    workspaces::rsb::preview_geometry::MAX_ZOOM,
+use super::{
+    IMAGE, PreviewState, Viewer, Viewport, ZOOM_STEP, geometry::MAX_ZOOM, preview_spinner,
+    resolution,
+};
+use crate::ui::{
+    Palette, button,
+    expressive::{self, Edge},
+    icon, icons, label, mix, studio, tooltip, workspace,
 };
 
 const MINUS: &str = "M4 12h16";
 
-pub(super) fn header(tab: RsbTab, p: Palette, narrow: Memo<bool>, available: Memo<bool>) -> View {
+pub(super) fn header(viewer: Viewer, p: Palette, narrow: Memo<bool>) -> View {
     let compact = computed(|| window().width.0 <= 760.0);
+    let file = viewer
+        .preview
+        .with_untracked(|state| matches!(state, Some(PreviewState::File(_))));
+    let feedback = file.then(|| action_feedback(viewer));
     view()
         .test_id("rsb-preview-header")
         .flex_row()
@@ -33,7 +42,13 @@ pub(super) fn header(tab: RsbTab, p: Palette, narrow: Memo<bool>, available: Mem
                     .bg(rgb(p.accent_soft))
                     .items_center()
                     .justify_center()
-                    .child(icon(IMAGE, p.on_soft, 23.0))
+                    .child(dynamic(move || {
+                        let glyph = viewer.preview.with(|state| match state {
+                            Some(PreviewState::File(file)) => file.content.icon(),
+                            _ => IMAGE,
+                        });
+                        icon(glyph, p.on_soft, 23.0)
+                    }))
             },
         ))
         .child(
@@ -42,7 +57,7 @@ pub(super) fn header(tab: RsbTab, p: Palette, narrow: Memo<bool>, available: Mem
                 .min_w(px(0.0))
                 .gap(px(4.0))
                 .child(dynamic(move || {
-                    let name = tab
+                    let name = viewer
                         .preview
                         .with(|state| Some(state.as_ref()?.name().to_string()))?;
                     Some(
@@ -58,7 +73,11 @@ pub(super) fn header(tab: RsbTab, p: Palette, narrow: Memo<bool>, available: Mem
                     )
                 }))
                 .child(dynamic(move || {
-                    let state = tab.preview.get()?;
+                    let state = viewer.preview.get()?;
+                    if let PreviewState::File(file) = &state {
+                        return action_result(viewer, p, feedback.is_some_and(|value| value.get()))
+                            .or_else(|| Some(file.metadata(p)));
+                    }
                     let image = state.image()?;
                     let [w, h] = image.dimensions;
                     let format = if image.apple_channel_order {
@@ -76,44 +95,46 @@ pub(super) fn header(tab: RsbTab, p: Palette, narrow: Memo<bool>, available: Mem
                                     .test_id("rsb-preview-dimensions")
                                     .flex_shrink_0(),
                             )
-                            .child(
-                                label(format.clone(), 11.0, 620, p.on_soft)
-                                    .test_id("rsb-preview-format")
-                                    .rounded(px(7.0))
-                                    .bg(rgb(p.accent_soft))
-                                    .px(px(7.0))
-                                    .line_height(px(19.0))
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .tooltip(tooltip(format)),
-                            ),
+                            .child(format_badge(format, p)),
                     )
                 })),
         )
-        .child(when(
-            move || available.get(),
-            move || {
-                dynamic(move || {
-                    let ready = tab
-                        .preview
-                        .with(|state| matches!(state, Some(RsbPreview::Ready(_))));
-                    actions(tab, p, compact.get(), ready)
-                })
-            },
-        ))
+        .child(dynamic(move || {
+            let file = viewer.preview.with(|state| match state.as_ref()? {
+                PreviewState::File(_) => Some(true),
+                state => state.image().map(|_| false),
+            })?;
+            Some(export_button(viewer, p, compact.get(), file))
+        }))
         .child(
             studio::icon_action(p, t!("rsb-preview-close"), icons::CLOSE, move || {
-                tab.close_preview()
+                viewer.close()
             })
             .test_id("rsb-preview-close")
             .size(px(42.0)),
         )
 }
 
-fn actions(tab: RsbTab, p: Palette, compact: bool, ready: bool) -> View {
-    let export = move || tab.export_current_preview();
-    let original = t!("rsb-preview-original");
-    let export = if compact {
+pub(super) fn format_badge(format: String, p: Palette) -> Text {
+    label(format.clone(), 11.0, 620, p.on_soft)
+        .test_id("rsb-preview-format")
+        .rounded(px(7.0))
+        .bg(rgb(p.accent_soft))
+        .px(px(7.0))
+        .line_height(px(19.0))
+        .min_w(px(0.0))
+        .truncate()
+        .tooltip(tooltip(format))
+}
+
+fn export_button(viewer: Viewer, p: Palette, compact: bool, file: bool) -> View {
+    let export = move || viewer.export_current_preview();
+    let (title, original) = if file {
+        (t!("desk-export"), t!("common.export"))
+    } else {
+        (t!("rsb-preview-export"), t!("rsb-preview-original"))
+    };
+    if compact {
         button(original.clone(), export)
             .tooltip(tooltip(original))
             .size(px(42.0))
@@ -126,7 +147,7 @@ fn actions(tab: RsbTab, p: Palette, compact: bool, ready: bool) -> View {
     } else {
         studio::action_with_hint(
             p,
-            t!("rsb-preview-export"),
+            title,
             original.clone(),
             workspace::DOWNLOAD,
             true,
@@ -135,36 +156,22 @@ fn actions(tab: RsbTab, p: Palette, compact: bool, ready: bool) -> View {
         .label(original)
     }
     .test_id("rsb-preview-export")
-    .disabled(move || tab.busy());
-    if !ready {
-        return export;
-    }
-
-    let copy = move || tab.copy_current_preview();
-    let title = t!("rsb-preview-copy");
-    let copy = if compact {
-        studio::icon_action(p, title, file_menu::COPY, copy).size(px(42.0))
-    } else {
-        studio::action(p, title, file_menu::COPY, false, copy)
-    }
-    .test_id("rsb-preview-copy")
-    .disabled(move || tab.busy());
-    expressive::pair(copy, export, if compact { 42.0 } else { 40.0 }).flex_shrink_0()
+    .disabled(move || viewer.busy())
+    .flex_shrink_0()
 }
 
-pub(super) fn footer(tab: RsbTab, p: Palette, narrow: Memo<bool>) -> View {
-    let hint = t!("rsb-preview-gestures");
+fn action_feedback(viewer: Viewer) -> LinkedSignal<bool> {
     // Only report actions started in this viewer. The effect owns the timer,
     // so another action or closing the dialog cancels the pending reset.
     let pending = stored(false);
     let feedback = linked_signal(move || {
-        let busy = tab.busy();
+        let busy = viewer.busy();
         let was_busy = pending.replace(busy);
         was_busy && !busy
     });
     effect(move || {
         if feedback.get() {
-            let error = tab
+            let error = viewer
                 .notice
                 .with_untracked(|notice| matches!(notice, Some((_, true))));
             drop(spawn(async move {
@@ -173,6 +180,12 @@ pub(super) fn footer(tab: RsbTab, p: Palette, narrow: Memo<bool>) -> View {
             }));
         }
     });
+    feedback
+}
+
+pub(super) fn footer(viewer: Viewer, p: Palette, narrow: Memo<bool>) -> View {
+    let hint = t!("rsb-preview-gestures");
+    let feedback = action_feedback(viewer);
     view()
         .test_id("rsb-preview-footer")
         .flex_shrink_0()
@@ -194,9 +207,9 @@ pub(super) fn footer(tab: RsbTab, p: Palette, narrow: Memo<bool>) -> View {
                 .justify_center()
                 .style_when(move || !narrow.get(), |s| s.flex_1())
                 .style_when(move || narrow.get(), |s| s.items_center().w_full())
-                .child(dynamic(move || summary(tab, p, feedback.get()))),
+                .child(dynamic(move || summary(viewer, p, feedback.get()))),
         )
-        .child(zoom_controls(tab, p))
+        .child(zoom_controls(viewer, p))
         .child(when(
             || window().width.0 >= 960.0,
             move || {
@@ -209,10 +222,34 @@ pub(super) fn footer(tab: RsbTab, p: Palette, narrow: Memo<bool>) -> View {
         ))
 }
 
-fn summary(tab: RsbTab, p: Palette, feedback: bool) -> Option<View> {
-    let state = tab.preview.get()?;
+fn action_result(viewer: Viewer, p: Palette, feedback: bool) -> Option<View> {
+    if feedback && let Some((message, error)) = viewer.notice.get() {
+        let ink = if error { p.error } else { p.accent_text };
+        return Some(
+            view()
+                .test_id("rsb-preview-result")
+                .max_w_full()
+                .min_w(px(0.0))
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .when(!error, |row| row.child(icon(icons::CHECK, ink, 16.0)))
+                .child(
+                    label(message.clone(), 12.0, 580, ink)
+                        .min_w(px(0.0))
+                        .truncate()
+                        .tooltip(tooltip(message)),
+                ),
+        );
+    }
+    None
+}
+
+fn summary(viewer: Viewer, p: Palette, feedback: bool) -> Option<View> {
+    let state = viewer.preview.get()?;
     let image = state.image()?;
-    if matches!(state, RsbPreview::Loading { .. }) {
+    if matches!(state, PreviewState::Loading { .. }) {
         return Some(
             view()
                 .test_id("rsb-preview-loading")
@@ -234,25 +271,8 @@ fn summary(tab: RsbTab, p: Palette, feedback: bool) -> Option<View> {
                 ),
         );
     }
-    if feedback && let Some((message, error)) = tab.notice.get() {
-        let ink = if error { p.error } else { p.accent_text };
-        return Some(
-            view()
-                .test_id("rsb-preview-result")
-                .max_w_full()
-                .min_w(px(0.0))
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .when(!error, |row| row.child(icon(icons::CHECK, ink, 16.0)))
-                .child(
-                    label(message.clone(), 12.0, 580, ink)
-                        .min_w(px(0.0))
-                        .truncate()
-                        .tooltip(tooltip(message)),
-                ),
-        );
+    if let Some(result) = action_result(viewer, p, feedback) {
+        return Some(result);
     }
     let text = if image.rendered != image.dimensions {
         format!("{} · {}", image.summary, resolution(image.rendered))
@@ -268,8 +288,8 @@ fn summary(tab: RsbTab, p: Palette, feedback: bool) -> Option<View> {
     )
 }
 
-fn zoom_controls(tab: RsbTab, p: Palette) -> View {
-    let viewport = tab.preview_viewport;
+fn zoom_controls(viewer: Viewer, p: Palette) -> View {
+    let viewport = viewer.viewport;
     view()
         .test_id("rsb-preview-controls")
         .flex_row()

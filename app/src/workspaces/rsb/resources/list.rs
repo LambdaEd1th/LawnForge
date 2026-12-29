@@ -1,5 +1,8 @@
 //! Logical resource rows and tiles.
 use super::*;
+use crate::ui::file_menu;
+use browser::entry;
+use nsh_base::ContextMenuEvents;
 
 fn resource_columns(narrow: bool) -> View {
     let tracks = if narrow {
@@ -23,7 +26,7 @@ fn resource_list_header(
             title,
             key,
             key == BrowserSortKey::Size,
-            move || tab.selection.update(BrowserSelection::clear_press),
+            move || tab.clicks.set(Default::default()),
         )
     };
     browser::table_header(
@@ -69,6 +72,7 @@ pub(super) fn resource_list(
     let choices = SelectionList {
         items,
         selection: tab.selection,
+        clicks: tab.clicks,
     };
     choices
         .region(browser::table(palette, "rsb-resource-list"))
@@ -183,11 +187,14 @@ fn resource_item(
     let entered = ready.clone();
     let enter = move || match &opened {
         BrowserTarget::Folder(path) => tab.navigate(path.clone(), &entered),
-        BrowserTarget::Resource(i) => tab.open_resource(entered.catalog.rows[*i].clone()),
+        BrowserTarget::Resource(i) => {
+            tab.open_resource(entered.catalog.rows[*i].clone(), entry::Open::Auto)
+        }
     };
     let choices = SelectionList {
         items,
         selection: tab.selection,
+        clicks: tab.clicks,
     };
     let checkbox = choices.checkbox(palette, &name, "rsb-resource-check", index, &target);
     let subtitle = (!sub.is_empty()).then(|| {
@@ -264,7 +271,43 @@ fn resource_item(
         selected,
         grid,
     );
-    choices.bind(row, index, target, enter)
+    let row = choices.bind(row, index, target.clone(), enter);
+    let BrowserTarget::Resource(i) = target else {
+        return row;
+    };
+    let resource = &ready.catalog.rows[i];
+    if !can_extract(resource) {
+        return row;
+    }
+    let hint = rsb_tool::resources::actions::entry_action(resource);
+    if hint == lawnforge_handoff::EntryAction::Archive {
+        return row;
+    }
+    let menu = file_menu::context(palette)
+        .trigger(row)
+        .disabled(move || tab.busy())
+        .on_open_change(move |event: &ContextMenuEvents| {
+            if matches!(event, ContextMenuEvents::OpenChange(true, _)) {
+                tab.clicks.set(Default::default());
+                if !tab
+                    .selection
+                    .with_untracked(|s| s.targets.contains(&target))
+                {
+                    tab.selection.set(BrowserSelection::one(target.clone()));
+                }
+            }
+        });
+    let catalog = ready.catalog.clone();
+    let menu = entry::menu(
+        menu,
+        palette,
+        hint,
+        move || tab.selection.with(|s| s.targets.len() > 1),
+        move |mode| {
+            tab.open_resource(catalog.rows[i].clone(), mode);
+        },
+    );
+    view().h_full().min_w(px(0.0)).child(menu)
 }
 
 fn resource_row_symbol(palette: Palette, (glyph, _): (&'static str, u32)) -> View {

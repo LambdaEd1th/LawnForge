@@ -289,7 +289,7 @@ fn document(
             panes
                 .gap(px(9.0))
                 .child(
-                    browser(tab, palette, width, compact)
+                    browser(state, tab, palette, width, compact)
                         .style_when(move || mode.get() == Pane::Inspector, |s| s.hidden())
                         .h(move || px((height.get() * 0.58).max(360.0)))
                         .flex_shrink_0(),
@@ -317,7 +317,7 @@ fn document(
             panes
                 .flex_1()
                 .flex_row()
-                .child(browser(tab, palette, width, compact))
+                .child(browser(state, tab, palette, width, compact))
                 .child(right.divider(palette, "bnk-inspector-splitter"))
                 .child(right.dock(inspector(state, tab, palette, false).flex_1()))
         });
@@ -454,7 +454,7 @@ fn navigation(tab: Tab, p: Palette, width: Memo<f32>) -> View {
         }))
 }
 
-fn browser(tab: Tab, palette: Palette, width: Memo<f32>, compact: bool) -> View {
+fn browser(state: Workspace, tab: Tab, palette: Palette, width: Memo<f32>, compact: bool) -> View {
     let phone = computed(move || {
         let w = width.get();
         w <= 480.0 || (700.0..=815.0).contains(&w)
@@ -472,7 +472,7 @@ fn browser(tab: Tab, palette: Palette, width: Memo<f32>, compact: bool) -> View 
                         .child(dynamic(move || overview(tab, &tab.doc.get(), palette))),
                 )
             } else {
-                records::list(tab, section, palette, phone)
+                records::list(state, tab, section, palette, phone)
             }
         }))
 }

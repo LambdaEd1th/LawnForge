@@ -1,5 +1,5 @@
 use nsh_base::{
-    ContextMenuEvents, EditorApi, EditorCommand, EditorContextMenuEvent, EditorSelection,
+    ContextMenuEvents, Editor, EditorApi, EditorCommand, EditorContextMenuEvent, EditorSelection,
     OpenChangeReason,
 };
 use nsh_core::{keymap::When, prelude::*};
@@ -7,14 +7,15 @@ use nsh_core::{keymap::When, prelude::*};
 use crate::{
     i18n::RtonI18n as I18n,
     ui::{Palette, file_menu},
-    workspaces::rton::workspace::RtonTab,
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct EditMenu {
-    pub(super) editor_frame: ElementRef,
-    pub(super) editor_focused: Signal<bool>,
+pub(crate) struct EditMenu {
+    pub(crate) editor_frame: ElementRef,
+    pub(crate) editor_focused: Signal<bool>,
     visible: Memo<bool>,
+    editor: ComponentRef<Editor>,
+    read_only: bool,
     open: Signal<bool>,
     point: Signal<Point<Points>>,
     has_selection: Signal<bool>,
@@ -22,11 +23,44 @@ pub(super) struct EditMenu {
 }
 
 impl EditMenu {
-    pub(super) fn new(visible: Memo<bool>, tab: RtonTab) -> Self {
+    pub(crate) fn editable(visible: Memo<bool>, editor: ComponentRef<Editor>) -> Self {
+        Self::new(visible, editor, false)
+    }
+
+    pub(crate) fn reader(editor: ComponentRef<Editor>, close: impl Fn() + Copy + 'static) -> Self {
+        let menu = Self::new(computed(|| true), editor, true);
+        effect(move || {
+            if menu.editor_focused.get() && !menu.open.get() {
+                // A read-only viewer leaves Tab traversal and Escape to its
+                // modal, including when the editor has a selection.
+                let options = KeyOptions {
+                    when: When::Always,
+                    over_focused: nsh_core::keymap::OverFocused::Always,
+                    ..Default::default()
+                };
+                on_key_with("escape", options, move |_| close());
+                for key in ["tab", "shift+tab"] {
+                    on_key_with(
+                        key,
+                        KeyOptions {
+                            pass_through: true,
+                            ..options
+                        },
+                        |_| {},
+                    );
+                }
+            }
+        });
+        menu
+    }
+
+    fn new(visible: Memo<bool>, editor: ComponentRef<Editor>, read_only: bool) -> Self {
         let menu = Self {
             editor_frame: element_ref(),
             editor_focused: signal(false),
             visible,
+            editor,
+            read_only,
             open: signal(false),
             point: signal(Point::default()),
             has_selection: signal(false),
@@ -37,6 +71,9 @@ impl EditMenu {
                 menu.open.set(false);
             }
         });
+        if read_only {
+            return menu;
+        }
         // NSH's menu now takes printable keys for typeahead even when an
         // outside text field has focus. While the editor keeps the caret,
         // send the first typed character through its normal undoable edit.
@@ -53,7 +90,7 @@ impl EditMenu {
                             ..Default::default()
                         },
                         move |text| {
-                            if let Some(api) = tab.editor.api::<EditorApi>() {
+                            if let Some(api) = menu.editor.api::<EditorApi>() {
                                 menu.open.set(false);
                                 type_from_menu(&api, text);
                             }
@@ -65,25 +102,20 @@ impl EditMenu {
         menu
     }
 
-    pub(super) fn selection_changed(
-        self,
-        tab: RtonTab,
-        selections: &[EditorSelection],
-        moved: bool,
-    ) {
+    pub(crate) fn selection_changed(self, selections: &[EditorSelection], moved: bool) {
         self.has_selection.set(has_text_selection(selections));
         if moved && self.open.get_untracked() {
-            self.close_and_refocus(tab);
+            self.close_and_refocus();
         }
     }
 
-    pub(super) fn edited(self) {
+    pub(crate) fn edited(self) {
         if self.open.get_untracked() {
             self.open.set(false);
         }
     }
 
-    pub(super) fn show(self, tab: RtonTab, event: &EditorContextMenuEvent) {
+    pub(crate) fn show(self, event: &EditorContextMenuEvent) {
         let (x, y) = (event.x, event.y);
         let request = self.request.get().wrapping_add(1);
         self.request.replace(request);
@@ -98,7 +130,7 @@ impl EditMenu {
                 return;
             }
             self.point.set(point(x - frame.page.x, y - frame.page.y));
-            let Some(api) = tab.editor.api::<EditorApi>() else {
+            let Some(api) = self.editor.api::<EditorApi>() else {
                 return;
             };
             let offset = api.scroll_offset();
@@ -114,31 +146,31 @@ impl EditMenu {
                 {
                     break;
                 }
-                let Some(api) = tab.editor.api::<EditorApi>() else {
+                let Some(api) = self.editor.api::<EditorApi>() else {
                     break;
                 };
                 if api.scroll_offset() != offset {
-                    self.close_and_refocus(tab);
+                    self.close_and_refocus();
                     break;
                 }
             }
         });
     }
 
-    fn close_and_refocus(self, tab: RtonTab) {
+    fn close_and_refocus(self) {
         let request = self.request.get();
         self.open.set(false);
         after_answer(move || {
             if self.visible.get_untracked()
                 && self.request.get() == request
-                && let Some(api) = tab.editor.api::<EditorApi>()
+                && let Some(api) = self.editor.api::<EditorApi>()
             {
                 api.focus();
             }
         });
     }
 
-    fn keep_editor_focus(self, tab: RtonTab) {
+    fn keep_editor_focus(self) {
         if !is_desktop() {
             return;
         }
@@ -152,26 +184,26 @@ impl EditMenu {
             if self.open.get_untracked()
                 && self.visible.get_untracked()
                 && self.request.get() == request
-                && let Some(api) = tab.editor.api::<EditorApi>()
+                && let Some(api) = self.editor.api::<EditorApi>()
             {
                 api.focus();
             }
         }));
     }
 
-    pub(super) fn popup(self, tab: RtonTab, locale: Signal<&'static str>) -> impl IntoElement {
+    pub(crate) fn popup(self, locale: Signal<&'static str>) -> impl IntoElement {
         dynamic(move || {
             let palette = Palette::current();
             let i18n = I18n::new(locale.get());
             let item = |id, title, glyph, command, needs_selection| {
                 file_menu::item(palette, i18n.t(title), glyph, move || {
-                    if let Some(api) = tab.editor.api::<EditorApi>()
+                    if let Some(api) = self.editor.api::<EditorApi>()
                         && (!needs_selection || has_text_selection(&api.selections()))
                     {
                         // Release menu focus before the command: it can
                         // edit synchronously or return after a clipboard
                         // request, and stock closing starts after Select.
-                        self.close_and_refocus(tab);
+                        self.close_and_refocus();
                         api.focus();
                         api.run(command);
                     }
@@ -185,11 +217,11 @@ impl EditMenu {
             file_menu::context(palette)
                 .open(move || Some(self.open.get() && self.visible.get()))
                 .trigger(view().size(px(1.0)).pointer_events(PointerEvents::None))
-                .on_open(move || self.keep_editor_focus(tab))
+                .on_open(move || self.keep_editor_focus())
                 .on_open_change(move |event: &ContextMenuEvents| {
                     if let ContextMenuEvents::OpenChange(false, reason) = event {
                         if matches!(reason, OpenChangeReason::Select | OpenChangeReason::Cancel) {
-                            self.close_and_refocus(tab);
+                            self.close_and_refocus();
                         } else {
                             self.open.set(false);
                         }
@@ -202,20 +234,24 @@ impl EditMenu {
                     EditorCommand::Copy,
                     true,
                 ))
-                .child(item(
-                    "rton-text-cut",
-                    "editor-context-cut",
-                    file_menu::CUT,
-                    EditorCommand::Cut,
-                    true,
-                ))
-                .child(item(
-                    "rton-text-paste",
-                    "editor-context-paste",
-                    file_menu::PASTE,
-                    EditorCommand::Paste,
-                    false,
-                ))
+                .child((!self.read_only).then(|| {
+                    item(
+                        "rton-text-cut",
+                        "editor-context-cut",
+                        file_menu::CUT,
+                        EditorCommand::Cut,
+                        true,
+                    )
+                }))
+                .child((!self.read_only).then(|| {
+                    item(
+                        "rton-text-paste",
+                        "editor-context-paste",
+                        file_menu::PASTE,
+                        EditorCommand::Paste,
+                        false,
+                    )
+                }))
                 .child(file_menu::divider(palette))
                 .child(item(
                     "rton-text-select-all",

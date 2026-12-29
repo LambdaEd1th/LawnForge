@@ -251,7 +251,7 @@ pub(super) fn list_header(
                         p,
                         tab.tiles,
                         ["archive-list-mode", "archive-grid-mode"],
-                        move || tab.selection.update(Selection::clear_press),
+                        move || tab.clicks.set(Default::default()),
                     )
                 })),
         )
@@ -267,6 +267,7 @@ pub(super) fn list_header(
                         tab.query,
                         move || {
                             tab.limit.set(state.kind.page_size());
+                            tab.clicks.set(Default::default());
                             tab.selection.set(Selection::default());
                         },
                         element_ref(),

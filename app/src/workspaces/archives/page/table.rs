@@ -1,5 +1,6 @@
 //! Virtualized file rows, table sorting and context actions.
 use super::*;
+use lawnforge_handoff::EntryAction;
 
 pub(super) fn file_table(state: Workspace, tab: Tab, palette: Palette, rows: ArchiveRows) -> View {
     let kind = state.kind;
@@ -64,7 +65,7 @@ pub(super) fn file_table(state: Workspace, tab: Tab, palette: Palette, rows: Arc
                                 .child(when(
                                     move || blank_height() > 0.5,
                                     move || {
-                                        archive_menu(state, tab, palette, None, false)
+                                        archive_menu(state, tab, palette, None, None)
                                             .absolute()
                                             .left_0()
                                             .right_0()
@@ -169,7 +170,7 @@ fn table_header(
 ) -> View {
     let sort = move |title, key, right| {
         browser::sort_button(palette, tab.sort, title, key, right, move || {
-            tab.selection.update(Selection::clear_press);
+            tab.clicks.set(Default::default());
         })
     };
     if tab.tiles.get() {
@@ -326,7 +327,12 @@ fn file_row(
     let title = table_row_text(name, 13.0, 630)
         .text_color(rgb(palette.ink))
         .test_id("archive-row-name");
-    let badge = table_row_badge(pak, row.kind, &row.path, palette);
+    let action = if row.kind == PakEntryKind::File {
+        EntryAction::from_path(&row.path)
+    } else {
+        EntryAction::Unknown
+    };
+    let badge = table_row_badge(row.kind, action, palette);
     let trigger = if tiles {
         let meta = if is_folder {
             size
@@ -364,7 +370,14 @@ fn file_row(
             }))
     };
     view().h_full().min_w(px(0.0)).child(
-        archive_menu(state, tab, palette, Some(row.target.clone()), is_folder).trigger(trigger),
+        archive_menu(
+            state,
+            tab,
+            palette,
+            Some(row.target.clone()),
+            (row.kind == PakEntryKind::File).then_some(action),
+        )
+        .trigger(trigger),
     )
 }
 
@@ -377,13 +390,13 @@ fn table_row_text(value: String, size: f32, weight: u16) -> Text {
         .number_of_lines(1)
 }
 
-fn table_row_badge(pak: bool, kind: PakEntryKind, path: &str, palette: Palette) -> View {
-    let glyph = if pak && kind == PakEntryKind::File {
-        Workspace::destination(path)
-            .map(crate::ui::icons::tool)
-            .unwrap_or_else(|| entry_icon(kind))
-    } else {
-        entry_icon(kind)
+fn table_row_badge(kind: PakEntryKind, action: EntryAction, palette: Palette) -> View {
+    let glyph = match action {
+        EntryAction::Tool(kind) => crate::ui::icons::tool(kind),
+        EntryAction::Image => browser::preview::IMAGE,
+        EntryAction::Text => crate::ui::icons::tool(lawnforge_handoff::ToolKind::CompiledText),
+        EntryAction::Audio(_) => crate::ui::icons::tool(lawnforge_handoff::ToolKind::Wem),
+        _ => entry_icon(kind),
     };
     let (fill, ink) = match kind {
         PakEntryKind::Directory => (rgb(palette.warning).alpha(0.12), palette.warning),
@@ -401,12 +414,12 @@ fn archive_menu(
     tab: Tab,
     palette: Palette,
     target: Option<Target>,
-    dir: bool,
+    action: Option<EntryAction>,
 ) -> ContextMenuElement {
     let select = target.clone();
     let can_edit = target.is_some();
     let multiple = move || tab.selection.with(|s| s.targets.len() > 1);
-    file_menu::context(palette)
+    let menu = file_menu::context(palette)
         .disabled(move || state.io.busy.get())
         .on_open_change(move |event: &ContextMenuEvents| {
             if matches!(event, ContextMenuEvents::OpenChange(true, _))
@@ -415,45 +428,48 @@ fn archive_menu(
             {
                 tab.selection.set(Selection::one(target.clone()));
             }
-        })
-        .child(
-            target
-                .clone()
-                .filter(|_| dir || state.kind == Kind::Pak)
-                .map(|open| {
-                    file_menu::item(palette, nsh_core::t!("archive-open"), FOLDER, move || {
-                        state.open_target(tab, open.clone());
-                    })
-                    .disabled(multiple)
-                }),
-        )
-        .child(file_menu::item(
+        });
+    let menu = match (target.clone(), action) {
+        (Some(open @ Target::Directory(_)), _) => menu.child(
+            file_menu::item(palette, nsh_core::t!("archive-open"), FOLDER, move || {
+                state.open_target(tab, open.clone())
+            })
+            .disabled(multiple),
+        ),
+        (Some(open), Some(hint)) => {
+            browser::entry::menu(menu, palette, hint, multiple, move |mode| {
+                state.open_as(tab, open.clone(), mode)
+            })
+        }
+        _ => menu,
+    };
+    menu.child(file_menu::item(
+        palette,
+        nsh_core::t!("archive-extract"),
+        DOWNLOAD,
+        move || state.extract(tab),
+    ))
+    .child(file_menu::divider(palette))
+    .child((state.kind == Kind::Pak).then(|| {
+        file_menu::item(
             palette,
-            nsh_core::t!("archive-extract"),
-            DOWNLOAD,
-            move || state.extract(tab),
-        ))
-        .child(file_menu::divider(palette))
-        .child((state.kind == Kind::Pak).then(|| {
-            file_menu::item(
-                palette,
-                nsh_core::t!("studio-folder-new"),
-                file_menu::FOLDER_ADD,
-                move || state.show(Dialog::Folder(tab)),
-            )
-        }))
-        .child(
-            file_menu::item(palette, nsh_core::t!("archive-rename"), PENCIL, move || {
-                if let Some(rename) = &target {
-                    state.ask_rename(tab, rename.clone());
-                }
-            })
-            .disabled(move || !can_edit || multiple()),
+            nsh_core::t!("studio-folder-new"),
+            file_menu::FOLDER_ADD,
+            move || state.show(Dialog::Folder(tab)),
         )
-        .child(
-            file_menu::remove(palette, nsh_core::t!("archive-delete"), move || {
-                state.ask_delete(tab)
-            })
-            .disabled(!can_edit),
-        )
+    }))
+    .child(
+        file_menu::item(palette, nsh_core::t!("archive-rename"), PENCIL, move || {
+            if let Some(rename) = &target {
+                state.ask_rename(tab, rename.clone());
+            }
+        })
+        .disabled(move || !can_edit || multiple()),
+    )
+    .child(
+        file_menu::remove(palette, nsh_core::t!("archive-delete"), move || {
+            state.ask_delete(tab)
+        })
+        .disabled(!can_edit),
+    )
 }

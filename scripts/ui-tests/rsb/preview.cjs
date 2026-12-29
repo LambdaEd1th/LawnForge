@@ -150,7 +150,7 @@ async function textureViewer(page, engine) {
   for (const surface of [id('rsb-preview-controls'), scrim]) {
     assert.equal(await surface.evaluate(node => getComputedStyle(node).backdropFilter), 'none');
   }
-  assert.equal(await copy.count(), 0, 'only ready previews display the original-image copy action');
+  assert.equal(await copy.count(), 0, 'the header omits copy even while decoding');
   await exportPng.waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(() => document.querySelector('[data-testid="rsb-preview-canvas"]')?.clientWidth === 390);
@@ -174,7 +174,7 @@ async function textureViewer(page, engine) {
   await page.evaluate(() => window.rsbResumePreview());
   await decodePixels(image, 1024);
   await loading.waitFor({ state: 'hidden' });
-  await copy.waitFor();
+  assert.equal(await copy.count(), 0, 'image copy is available only from the context menu');
   const full = await dialog.boundingBox();
   const canvas = await stage.boundingBox();
   await checkPreviewLayout(page, 1440, 960);
@@ -318,7 +318,12 @@ async function textureViewer(page, engine) {
     const rect = button?.getBoundingClientRect();
     return rect && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   });
-  await dismiss.click();
+  await id('archive-error-hex').click();
+  await id('archive-hex-preview').waitFor();
+  await id('rton-hex-byte').first().waitFor();
+  const raw = await download(id('rsb-preview-export'), 'wide.ptx');
+  assert.equal(fs.readFileSync(await raw.path()).length, 1024 * 4 * 4);
+  await id('rsb-preview-close').click();
   await page.setViewportSize({ width: 1440, height: 960 });
   await dialog.waitFor({ state: 'hidden' });
 
