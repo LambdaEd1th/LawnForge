@@ -72,14 +72,20 @@ test("mounts the WEM and BNK workspaces in the desktop shell", async () => {
 });
 
 test("keeps the NEWTON path focused on resize", async () => {
-  const app = await open(".", { locale: "zh-CN" });
+  const app = await open(".", { locale: "en-US", localeSettings: { languages: ["en-US"] } });
   await app.setViewport(1440, 960);
-  await app.press("NEWTON Manifest");
+  await app.press("id:lawnforge-nav-newton");
+  await app.waitFor("id:newton-new");
   await app.press("id:newton-new");
-  await app.press("label:/^(简单组|Simple)$/");
+  // In English the group filter and the create action are both named Simple.
+  const addSimple = "id:newton-add-group >> text:Simple";
+  await app.waitFor(addSimple);
+  await app.press(addSimple);
+  await app.waitFor("id:newton-add-record");
   await app.press("id:newton-add-record");
   await app.waitFor("NEW_RESOURCE_1");
-  const path = "label:/^(路径|Path)$/";
+  const path = "id:newton-inspector >> label:Path";
+  await app.waitFor(path);
   await app.type(path, "assets/a");
   await app.setViewport(1440, 959);
   await app.keyboard.press("b");
