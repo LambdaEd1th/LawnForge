@@ -1,10 +1,10 @@
 // Home can show the same tool in the rail, shortcuts and catalog. Choose
 // the shortcut explicitly, then wait for the workspace's first action.
-export async function launchEditor(app, tool: "pam" | "rton") {
+export async function launchEditor(app, tool: "pam" | "rton" | "newton") {
   const shortcut = "id:lawnforge-shortcut-" + tool;
   await app.waitFor(shortcut);
   await app.press(shortcut);
-  await app.waitFor(tool === "pam" ? "id:pam-new" : "id:rton-new-menu");
+  await app.waitFor(tool === "rton" ? "id:rton-new-menu" : "id:" + tool + "-new");
   // The editor mounts while the rail is still sliding out. Wait for the
   // workspace to settle before opening a menu anchored to it.
   await app.waitFor("id:lawnforge-sidebar", { state: "gone" });

@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { launchEditor } from "./test-utils/editors";
 
 test("edits Particle and REANIM documents on the native desktop", async () => {
   const app = await open(".", { locale: "zh-CN" });
@@ -74,8 +75,7 @@ test("mounts the WEM and BNK workspaces in the desktop shell", async () => {
 test("keeps the NEWTON path focused on resize", async () => {
   const app = await open(".", { locale: "en-US", localeSettings: { languages: ["en-US"] } });
   await app.setViewport(1440, 960);
-  await app.press("id:lawnforge-nav-newton");
-  await app.waitFor("id:newton-new");
+  await launchEditor(app, "newton");
   await app.press("id:newton-new");
   // In English the group filter and the create action are both named Simple.
   const addSimple = "id:newton-add-group >> text:Simple";

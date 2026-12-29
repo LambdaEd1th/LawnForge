@@ -14,20 +14,17 @@ async function openPamPlayback(app) {
   await app.waitUntil(() => app.shows(fps) && app.enabled(fps) && Number(app.value(fps)) > 0);
 }
 
-async function typePanelValue(app, field: string, value: string) {
-  // A picker can leave its parent AppKit panel without keyboard focus.
-  // Let the field's press finish focusing the panel before Select All/Delete.
+async function submitPanelValue(app, field: string, value: string) {
+  // Replace the selection in one edit. After a picker closes, Tab can
+  // leave the AppKit panel's draft uncommitted, so submit the field by ID.
   await app.press(field);
-  await app.clear(field);
-  await app.waitUntil(() => app.value(field) === "");
+  await app.keyboard.press("mod+a");
   await app.type(field, value);
-  await app.waitUntil(() => app.value(field) === value);
-}
-
-async function editPamFps(app, value: string) {
-  await typePanelValue(app, fps, value);
-  await app.submit(fps);
-  await app.waitUntil(() => app.value(fps) === value);
+  await app.waitUntil(() => app.value(field) === value).catch((error) => {
+    throw new Error(`Expected ${field} to contain ${value}, got ${app.value(field)}. ${error}`);
+  });
+  await app.submit(field);
+  expect(app.value(field)).toBe(value);
 }
 
 test("mounts the PAM WGPU stage and edits frames", async () => {
@@ -68,7 +65,7 @@ test("mounts the PAM WGPU stage and edits frames", async () => {
   await app.waitFor("text:2/3");
   await openPamPlayback(app);
   await app.waitUntil(() => app.value(fps) === "60");
-  await editPamFps(app, "4");
+  await submitPanelValue(app, fps, "4");
   await app.press(playbackSettings);
   await app.waitFor("id:pam-playback-options", { state: "gone" });
   await app.press("id:pam-previous-frame");
@@ -235,14 +232,16 @@ test("keeps PAM export dimensions and presets separate from native document edit
   await app.waitFor("label:2x");
   await app.press("label:2x");
   await app.waitFor("label:1x", { state: "gone" });
-  await app.waitUntil(() => app.value(width) === "1280" && app.value(height) === "960");
-  await typePanelValue(app, width, "700");
-  await app.keyboard.press("tab");
+  await app.waitFor("text:1280 x 960");
+  expect(app.value(width)).toBe("1280");
+  expect(app.value(height)).toBe("960");
+  await submitPanelValue(app, width, "700");
   await app.waitFor("text:700 x 960");
   expect(app.value(width)).toBe("700");
   expect(app.value(height)).toBe("960");
   await app.keyboard.press("escape");
   await app.waitFor("id:pam-render-options", { state: "gone" });
+  expect(app.enabled("id:pam-undo")).toBe(false);
   await createPamTab(app, 2);
   await openToolMenu(app, "id:pam-render-menu", width);
   expect(app.value(width)).toBe("640");
@@ -384,7 +383,7 @@ test("remembers the PAM playback speed across native app instances", async () =>
   expect(app.accessibility(keep)?.checked).toBe("false");
   await app.press(keep);
   await app.waitUntil(() => app.accessibility(keep)?.checked === "true");
-  await editPamFps(app, "8");
+  await submitPanelValue(app, fps, "8");
 
   // End the first AppKit session, including its popover, before the next
   // instance takes keyboard focus and reads the saved preferences.
