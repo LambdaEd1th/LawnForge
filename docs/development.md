@@ -216,7 +216,7 @@ preferences. A relative or empty override disables preference reads and writes.
 ## Releases
 
 The [Release And Pages workflow](../.github/workflows/release-pages.yml)
-accepts a version such as `v0.2.0`. A manual run builds and tests artifacts
+accepts a version such as `v0.3.0`. A manual run builds and tests artifacts
 without publishing. Pushing a `v*` tag also publishes the GitHub Release
 and deploys the Web build to Pages after the desktop and Web builds pass.
 
@@ -225,9 +225,9 @@ Rust project with the workspace lockfile. Use the desktop script on a
 matching build host. Choose one command and replace the version as needed.
 
 ```bash
-bash scripts/package-nsh-desktop.sh linux lawnforge-linux-x86_64 v0.2.0 target/nsh-release
-bash scripts/package-nsh-desktop.sh macos lawnforge-macos-aarch64 v0.2.0 target/nsh-release
-bash scripts/package-nsh-desktop.sh windows lawnforge-windows-x86_64 v0.2.0 target/nsh-release
+bash scripts/package-nsh-desktop.sh linux lawnforge-linux-x86_64 v0.3.0 target/nsh-release
+bash scripts/package-nsh-desktop.sh macos lawnforge-macos-aarch64 v0.3.0 target/nsh-release
+bash scripts/package-nsh-desktop.sh windows lawnforge-windows-x86_64 v0.3.0 target/nsh-release
 ```
 
 For Linux or Windows on ARM64, use `aarch64` in the artifact name and
@@ -255,7 +255,7 @@ to the directory containing NSH's original `.deb`, `.app` or portable ZIP.
   content version for the entry URLs, imports and Wasm files.
   [The site script](../scripts/package-nsh-web.sh) passes the version to
   `nsh package --target web`, patches failed loader prefetches and stages
-  relative URLs for both Pages and the Web ZIP. Set `NSH_WEB_VERSION=0.2.0`
+  relative URLs for both Pages and the Web ZIP. Set `NSH_WEB_VERSION=0.3.0`
   to override the app version without the tag's `v` prefix.
 
 See [Testing](testing.md) for local checks.

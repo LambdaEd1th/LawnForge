@@ -53,7 +53,7 @@ For a Windows release, run the following command in a PowerShell 7 desktop
 session. It extracts the ZIP and checks for a responsive window.
 
 ```powershell
-./scripts/ui-tests/test-nsh-windows-package.ps1 -Archive target/nsh-release/lawnforge-windows-x86_64-v0.2.0.zip
+./scripts/ui-tests/test-nsh-windows-package.ps1 -Archive target/nsh-release/lawnforge-windows-x86_64-v0.3.0.zip
 ```
 
 On Linux, install the generated `.deb` together with `dbus-daemon`,
@@ -62,7 +62,7 @@ same package for the launch test.
 
 ```sh
 xvfb-run -a -s '-screen 0 1600x960x24' dbus-run-session -- \
-  bash scripts/ui-tests/test-nsh-linux-package.sh target/nsh-release/lawnforge-linux-x86_64-v0.2.0.deb
+  bash scripts/ui-tests/test-nsh-linux-package.sh target/nsh-release/lawnforge-linux-x86_64-v0.3.0.deb
 ```
 
 ## Browser tests

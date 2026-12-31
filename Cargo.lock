@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "archive_worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bnk-tool",
  "dzip-tool",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "bnk-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-channel",
  "lawnforge-archive",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "compiled-text-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "compiled-text",
  "lawnforge-worker",
@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "compiled_text_worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "compiled-text-tool",
  "lawnforge-worker",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "crypt-data-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crypt-data",
  "futures-channel",
@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "dzip-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dzip",
  "futures-channel",
@@ -1822,7 +1822,7 @@ dependencies = [
 
 [[package]]
 name = "lawnforge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "base64",
@@ -1888,7 +1888,7 @@ dependencies = [
 
 [[package]]
 name = "lawnforge-archive"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "image",
@@ -1905,15 +1905,15 @@ dependencies = [
 
 [[package]]
 name = "lawnforge-browser"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "lawnforge-handoff"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "lawnforge-worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "console_error_panic_hook",
  "futures-channel",
@@ -2239,7 +2239,7 @@ dependencies = [
 
 [[package]]
 name = "newton-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "newton-manifest",
  "serde_json",
@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "pak-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "lawnforge-archive",
  "pak-archive",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "pam-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pam_editor_core",
  "pam_editor_renderer",
@@ -2789,7 +2789,7 @@ dependencies = [
 
 [[package]]
 name = "pam_editor_core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pam-codec",
  "rayon",
@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "pam_editor_formats"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "pam_editor_core",
@@ -2814,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "pam_editor_renderer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytemuck",
  "console_error_panic_hook",
@@ -2834,7 +2834,7 @@ dependencies = [
 
 [[package]]
 name = "pam_editor_worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "console_error_panic_hook",
  "gloo-timers",
@@ -2957,7 +2957,7 @@ dependencies = [
 
 [[package]]
 name = "particle-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "particle-codec",
 ]
@@ -3249,7 +3249,7 @@ dependencies = [
 
 [[package]]
 name = "reanim-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "reanim-codec",
  "serde_json",
@@ -3432,7 +3432,7 @@ dependencies = [
 
 [[package]]
 name = "rsb-patch-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "lawnforge-worker",
  "rsb-patch",
@@ -3443,7 +3443,7 @@ dependencies = [
 
 [[package]]
 name = "rsb-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -3477,7 +3477,7 @@ dependencies = [
 
 [[package]]
 name = "rsb_catalog_worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
@@ -3488,7 +3488,7 @@ dependencies = [
 
 [[package]]
 name = "rsb_patch_worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "lawnforge-worker",
  "rsb-patch-tool",
@@ -3497,7 +3497,7 @@ dependencies = [
 
 [[package]]
 name = "rsb_preview_worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "console_error_panic_hook",
  "image",
@@ -3512,7 +3512,7 @@ dependencies = [
 
 [[package]]
 name = "rton-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-channel",
  "js-sys",
@@ -3526,7 +3526,7 @@ dependencies = [
 
 [[package]]
 name = "rton_editor_core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hex",
  "rayon",
@@ -3541,7 +3541,7 @@ dependencies = [
 
 [[package]]
 name = "rton_editor_worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "console_error_panic_hook",
  "rton_editor_core",
@@ -3891,7 +3891,7 @@ dependencies = [
 
 [[package]]
 name = "smf-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "lawnforge-worker",
  "serde",
@@ -3902,7 +3902,7 @@ dependencies = [
 
 [[package]]
 name = "smf_worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "lawnforge-worker",
  "smf-tool",
@@ -4691,7 +4691,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "wem-tool"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hound",
  "lawnforge-worker",
@@ -4704,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "wem_audio_worker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "lawnforge-worker",
  "wasm-bindgen",
