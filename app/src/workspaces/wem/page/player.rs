@@ -23,10 +23,18 @@ pub(super) fn player(
         )
         .child(monitor(palette, playback, sizes))
         .child(controls(palette, playback, layout, viewport, sizes))
+        // Conversion-only notices belong under the disabled output selector.
         .child(
             doc.warning
                 .as_ref()
-                .map(|warning| wem_player_warning(palette, warning.clone(), false)),
+                .filter(|_| !model::available_targets(&doc.info).is_empty())
+                .map(|warning| {
+                    wem_player_warning(
+                        palette,
+                        crate::i18n::Message::from(warning).resolve(),
+                        false,
+                    )
+                }),
         )
         .child(dynamic(move || {
             playback
@@ -95,18 +103,17 @@ pub(crate) fn archive_player(
         nsh_core::element::signal_with(None::<Playback>, nsh_core::element::SignalEquals::Never);
     drop(spawn(async move {
         use super::super::playback::Source;
-        use wem_tool::processing::{PrepareRequest, prepare_audio};
+        use lawnforge_handoff::AudioFormat;
+        use wem_tool::processing::{is_ogg_opus, prepare_shared};
 
-        let source = if let Some(mime) = format.playback_mime() {
+        let opus = format == AudioFormat::Ogg && is_ogg_opus(file.as_ref());
+        let source = if let Some(mime) = format.playback_mime().filter(|_| !opus) {
             Source::prepare(file, mime.into()).await
         } else {
-            let request = PrepareRequest {
-                name: "entry.wem".into(),
-                data: file.as_ref().to_vec(),
-            };
-            match prepare_audio(request).await {
+            let name = if opus { "entry.opus" } else { "entry.wem" };
+            match prepare_shared(name.into(), file).await {
                 Ok(prepared) => Source::prepare(prepared.playback, prepared.playback_mime).await,
-                Err(error) => Err(error),
+                Err(error) => Err(crate::workspaces::diagnostics::task_error(error)),
             }
         };
         if owner.is_live() {
@@ -214,10 +221,10 @@ fn wem_now_playing(doc: &Document, p: Palette) -> View {
                 .flex_1()
                 .gap(px(3.0))
                 .child(
-                    label(doc.name.clone(), 20.0, 660, p.ink)
+                    label(doc.file.name.clone(), 20.0, 660, p.ink)
                         .role(AccessibilityRole::Header)
                         .truncate()
-                        .tooltip(crate::ui::tooltip(doc.name.clone())),
+                        .tooltip(crate::ui::tooltip(doc.file.name.clone())),
                 )
                 .child(
                     label(

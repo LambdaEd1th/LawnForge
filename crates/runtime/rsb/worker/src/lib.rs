@@ -1,20 +1,18 @@
-use image::{ImageFormat, RgbaImage, imageops::FilterType};
+use image::{RgbaImage, imageops::FilterType};
+use lawnforge_archive::raster::{decode_texture_raster, encode_png, validate_source_dimensions};
 use rsb_archive::{
     ChannelOrder, PtxDecoder, PtxDescriptor, PtxEncodeOptions, PtxEncoder, PtxFormat,
-    PtxFormatCode, PtxPayloadLayout, PtxRsbMetadata, unpack_rsg,
+    PtxFormatCode, PtxPayloadLayout, PtxRsbMetadata, RsgProfile, unpack_rsg_bytes_with_profile,
 };
 use serde::{Deserialize, Serialize};
-use std::io::Cursor;
 use thiserror::Error;
 
 mod resource_image;
 pub use resource_image::{
     AtlasRegion, AtlasSource, ResourceImageCache, ResourceImageReplaceRequest,
-    ResourceImageReplacement, ResourceImageRequest, ResourcePng, crop_atlas,
-    replace_resource_image,
+    ResourceImageReplacement, ResourceImageRequest, crop_atlas, replace_resource_image,
 };
 
-const MAX_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
 const MAX_PREVIEW_EDGE: u32 = 4096;
 pub const FULL_RESOLUTION: u32 = 0;
 
@@ -49,6 +47,7 @@ pub struct PreviewResponse {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PacketRequest {
+    pub profile: RsgProfile,
     #[serde(with = "serde_bytes")]
     pub raw: Vec<u8>,
 }
@@ -96,6 +95,7 @@ pub struct TextureEncodeRequest {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TextureEncodeResponse {
+    pub pitch: i32,
     #[serde(with = "serde_bytes")]
     pub data: Vec<u8>,
     pub format: i32,
@@ -107,20 +107,12 @@ pub struct TextureEncodeResponse {
 pub enum PreviewWorkerError {
     #[error("PTX 预览任务已取消")]
     Cancelled,
-    #[error("PTX 尺寸无效")]
-    InvalidDimensions,
-    #[error("PTX 像素数量超过安全预览上限")]
-    TooLarge,
+    #[error(transparent)]
+    Raster(#[from] lawnforge_archive::raster::RasterError),
     #[error("PTX 预览边长超过安全上限")]
     PreviewEdgeTooLarge,
-    #[error("无法读取源图片：{0}")]
-    Image(String),
-    #[error("图片像素占用超过解码内存上限")]
-    RasterTooLarge,
     #[error("{0}")]
     Codec(String),
-    #[error("无法生成预览 PNG：{0}")]
-    Png(String),
     #[error("图集尚未载入")]
     AtlasNotLoaded,
     #[error("裁剪区域 ({x}, {y}, {width} × {height}) 超出图集 {atlas_width} × {atlas_height}")]
@@ -147,7 +139,7 @@ pub fn perform(request: PreviewRequest) -> Result<PreviewResponse> {
 }
 
 pub fn unpack_packet(request: PacketRequest) -> std::result::Result<PacketResponse, String> {
-    let files = unpack_rsg(&mut Cursor::new(request.raw))
+    let files = unpack_rsg_bytes_with_profile(&request.raw, request.profile)
         .map_err(|error| format!("RSG 解压失败：{error}"))?
         .into_iter()
         .map(|file| {
@@ -170,7 +162,7 @@ pub fn unpack_packet(request: PacketRequest) -> std::result::Result<PacketRespon
 
 pub fn encode_texture(mut request: TextureEncodeRequest) -> Result<TextureEncodeResponse> {
     validate_source_dimensions(request.width, request.height)?;
-    let source = resource_image::decode_texture_raster(&std::mem::take(&mut request.source))?;
+    let source = decode_texture_raster(&std::mem::take(&mut request.source))?;
     let image = if source.dimensions() == (request.width, request.height) {
         source
     } else {
@@ -219,8 +211,11 @@ fn encode_texture_image(
             PtxFormat::Etc1Palette,
         ),
     };
+    let pitch = format
+        .rsb_pitch(request.width, request.pitch)
+        .map_err(|error| PreviewWorkerError::Codec(error.to_string()))?;
     let mut options = PtxEncodeOptions::new(format);
-    options.row_pitch = u32::try_from(request.pitch).ok().filter(|pitch| *pitch > 0);
+    options.row_pitch = u32::try_from(pitch).ok().filter(|pitch| *pitch > 0);
     options.channel_order = channel_order;
     let data = PtxEncoder::encode_image(image, options)
         .map_err(|error| PreviewWorkerError::Codec(error.to_string()))?;
@@ -245,6 +240,7 @@ fn encode_texture_image(
         )
     };
     Ok(TextureEncodeResponse {
+        pitch,
         data,
         format: format_code,
         alpha_size,
@@ -252,27 +248,12 @@ fn encode_texture_image(
     })
 }
 
-fn validate_source_dimensions(width: u32, height: u32) -> Result<()> {
-    if width == 0 || height == 0 {
-        return Err(PreviewWorkerError::InvalidDimensions);
-    }
-    if u64::from(width) * u64::from(height) > MAX_SOURCE_PIXELS {
-        return Err(PreviewWorkerError::TooLarge);
-    }
-    Ok(())
-}
-
 pub fn perform_borrowed(
     data: &[u8],
     spec: &PreviewSpec,
     cancelled: impl Fn() -> bool,
 ) -> Result<PreviewResponse> {
-    if spec.width == 0 || spec.height == 0 {
-        return Err(PreviewWorkerError::InvalidDimensions);
-    }
-    if u64::from(spec.width) * u64::from(spec.height) > MAX_SOURCE_PIXELS {
-        return Err(PreviewWorkerError::TooLarge);
-    }
+    validate_source_dimensions(spec.width, spec.height)?;
     if spec.max_dimension != FULL_RESOLUTION && spec.max_dimension > MAX_PREVIEW_EDGE {
         return Err(PreviewWorkerError::PreviewEdgeTooLarge);
     }
@@ -349,14 +330,6 @@ fn decode_ptx(data: &[u8], spec: &PreviewSpec) -> Result<RgbaImage> {
     .map_err(|error| PreviewWorkerError::Codec(error.to_string()))
 }
 
-fn encode_png(image: &RgbaImage) -> Result<Vec<u8>> {
-    let mut output = Cursor::new(Vec::new());
-    image
-        .write_to(&mut output, ImageFormat::Png)
-        .map_err(|error| PreviewWorkerError::Png(error.to_string()))?;
-    Ok(output.into_inner())
-}
-
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn decode_preview(
@@ -368,6 +341,20 @@ pub fn decode_preview(
     let response =
         perform(request).map_err(|error| wasm_bindgen::JsValue::from_str(&error.to_string()))?;
     serde_wasm_bindgen::to_value(&response)
+        .map_err(|error| wasm_bindgen::JsValue::from_str(&error.to_string()))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn decode_section(
+    descriptor: wasm_bindgen::JsValue,
+    stored: &[u8],
+) -> std::result::Result<Vec<u8>, wasm_bindgen::JsValue> {
+    let section: rsb_archive::RsgSection = serde_wasm_bindgen::from_value(descriptor)?;
+    lawnforge_archive::preview::check_read_size(section.size as usize)?;
+    section
+        .decode(stored)
+        .map(|data| data.into_owned())
         .map_err(|error| wasm_bindgen::JsValue::from_str(&error.to_string()))
 }
 
@@ -477,6 +464,27 @@ mod tests {
     }
 
     #[test]
+    fn compressed_imports_return_the_rsb_pitch_and_reject_incorrect_astc_values() {
+        let image = RgbaImage::from_pixel(64, 64, Rgba([20, 30, 40, 255]));
+        let request = |format, pitch| TextureEncodeRequest {
+            source: encode_png(&image).unwrap(),
+            width: 64,
+            height: 64,
+            format,
+            alpha_size: None,
+            alpha_format: None,
+            pitch,
+            apple_channel_order: true,
+            encoding: TextureEncoding::Metadata,
+        };
+        for (format, expected) in [(161, 208), (30, 32), (148, 256)] {
+            let encoded = encode_texture(request(format, 0)).unwrap();
+            assert_eq!(encoded.pitch, expected);
+        }
+        assert!(encode_texture(request(161, 256)).is_err());
+    }
+
+    #[test]
     fn encodes_a_png_source_as_a_resized_ptx_payload() {
         let source = RgbaImage::from_fn(2, 2, |x, y| Rgba([x as u8 * 80, y as u8 * 90, 140, 200]));
         let response = encode_texture(TextureEncodeRequest {
@@ -492,6 +500,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(response.format, 0);
+        assert_eq!(response.pitch, 16);
         assert_eq!(response.data.len(), 4 * 3 * 4);
         let decoded = PtxDecoder::decode_with_descriptor(
             &response.data,

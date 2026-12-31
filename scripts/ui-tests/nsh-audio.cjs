@@ -161,15 +161,18 @@ async function wem(page, h) {
   assert.equal(wire.subarray(8, 12).toString(), 'WAVE');
   assert.ok(await format.isEnabled(), 'output selection is restored after encoding');
   await format.press('Enter');
-  const adpcm = page.getByRole('option', { name: 'ADPCM WEM', exact: true });
+  const adpcm = page.getByRole('option', { name: 'PTADPCM WEM', exact: true });
   await adpcm.waitFor();
+  await page.getByRole('option', { name: 'IMA ADPCM WEM', exact: true }).waitFor();
+  await page.getByRole('option', { name: 'Opus WEM', exact: true }).waitFor();
+  await h.capture('wem-codec-menu');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Escape');
   await adpcm.waitFor({ state: 'hidden' });
   assert.ok(await selectedFormat('PCM WEM').isVisible());
   assert.ok(await h.id('wem-save').isVisible(), 'cancelling the dropdown keeps the converted output');
-  await h.select('输出格式', 'ADPCM WEM');
-  await selectedFormat('ADPCM WEM').waitFor();
+  await h.select('输出格式', 'PTADPCM WEM');
+  await selectedFormat('PTADPCM WEM').waitFor();
   await h.id('wem-save').waitFor({ state: 'hidden' });
   await h.pick(h.id('wem-open-tab'), 'tone.wem', wire);
   await h.id('wem-ready').waitFor();
@@ -239,7 +242,7 @@ async function wemEmptyLayout(page, h) {
     return box;
   };
   const formats = h.id('wem-empty-copy');
-  for (const name of ['WEM', 'WAV', 'OGG', 'M4A / AAC']) {
+  for (const name of ['WEM', 'WAV', 'OGG', 'OPUS', 'M4A / AAC']) {
     await formats.getByText(name, { exact: true }).waitFor();
   }
   assert.match(await formats.textContent(), /重新封装为 WEM/, 'the copy describes conversion back to WEM');
@@ -286,13 +289,19 @@ const unknown = Buffer.from([0x7b, 0xf1, 0, 0xde, 0xad]);
 const malformedInit = Buffer.from([0xde]);
 const headerExtra = Buffer.from([0x0b, 0x0a, 0x03, 0x00]);
 
-function soundBank(wire, alternate, lossless) {
-  const hirc = Buffer.concat([u32s(1), Buffer.from([4]), u32s(9, 42), Buffer.from([1]), u32s(800)]);
+function embeddedSound(size) {
+  // Wwise 140 Sound 721, embedded PCM source 99 and an empty parameter node.
+  const body = Buffer.concat([u32s(721, 0x10001), Buffer.of(0), u32s(99, size), Buffer.alloc(33)]);
+  return Buffer.concat([u32s(1), Buffer.of(2), u32s(body.length), body]);
+}
+
+function soundBank(wire, alternate, lossless, hirc) {
+  const event = Buffer.concat([u32s(1), Buffer.from([4]), u32s(9, 42), Buffer.from([1]), u32s(800)]);
   return Buffer.concat([
     chunk('BKHD', Buffer.concat([u32s(140, 7, 2), headerExtra])),
     chunk('DIDX', u32s(99, 0, wire.length, 123, wire.length, alternate.length)),
     chunk('DATA', Buffer.concat([wire, alternate])),
-    chunk('HIRC', hirc),
+    chunk('HIRC', hirc ?? event),
     // An unknown fourCC is accepted even in the regular strict decoder.
     // A truncated known INIT payload actually triggers lossless fallback.
     ...(lossless ? [chunk('INIT', malformedInit), chunk('PVZ2', unknown)] : []),
@@ -537,7 +546,7 @@ async function bnkMediaLayout(page, h) {
     close(notice.height, wraps ? 48 : 34, `${caption}: height follows available text width`);
     close(lineSpan, wraps ? 14 : 0,
       `${caption}: rendered line count matches the notice height`);
-    assert.match(content, /16 字节 WEM 对齐；其他块和媒体顺序保持不变。/);
+    assert.match(content, /16 字节对齐.*当前 BNK.*HIRC 引用/);
     assert.deepEqual(paint, [
       ['20px', 'rgb(51, 204, 187)'], ['20px', 'rgb(31, 32, 35)'],
       ['20px', 'rgb(31, 32, 35)'], ['13px', 'rgb(32, 66, 64)'],
@@ -611,16 +620,40 @@ async function bnk(page, h, { wire, alternate }) {
   const inspector = app.getByTestId('bnk-inspector');
   const openTab = app.getByTestId('bnk-open-tab');
   const mode = app.getByTestId('bnk-parse-mode');
-  const strict = soundBank(wire, alternate, false);
+  const strict = soundBank(wire, alternate, false, embeddedSound(wire.length));
   const fallback = soundBank(wire, wire, true);
+  const editor = inspector.getByTestId('bnk-hirc-editor');
+  const typeJson = async text => {
+    await editor.click({ position: { x: 44, y: 20 } });
+    await page.keyboard.press(`${MOD}+a`);
+    await page.keyboard.insertText(text);
+  };
 
-  await h.route('BNK Archive');
+  await h.route('BNK Studio');
   await bnkEmptyLayout(page, h, app);
   await h.pick(app.getByTestId('bnk-open'), 'strict.bnk', strict);
   await mode.filter({ hasText: '严格模式' }).waitFor();
   await bnkLayout(page, h);
   await app.getByTestId('bnk-quick-check').click();
   await status.filter({ hasText: '通过基础校验与严格兼容性校验' }).waitFor();
+  await pickSection('HIRC 对象');
+  await typeJson('{pending');
+  await pickSection('内嵌媒体');
+  await h.pick(h.id('bnk-media-replace'), 'short.wem', alternate);
+  await status.filter({ hasText: '请先应用或放弃相关 HIRC 对象的草稿' }).waitFor();
+  assert.deepEqual(await h.download(h.id('bnk-media-export'), '99.wem'), wire);
+  await pickSection('HIRC 对象');
+  await h.id('bnk-hirc-reset').click();
+  await pickSection('内嵌媒体');
+  await h.pick(h.id('bnk-media-replace'), 'short.wem', alternate);
+  await status.filter({ hasText: '99.wem 已替换为 short.wem' }).waitFor();
+  await h.id('bnk-link-object').filter({ hasText: '#721' }).click();
+  await h.id('bnk-link-media').click();
+  assert.deepEqual(await h.download(h.id('bnk-media-export'), '99.wem'), alternate);
+  const edited = contents(await h.download(h.id('bnk-quick-save'), 'strict.bnk'));
+  assert.deepEqual(edited.get('HIRC'), embeddedSound(alternate.length));
+  assert.equal(edited.get('DIDX').readUInt32LE(8), alternate.length);
+
   await h.pick(openTab, 'preserved.bnk', fallback);
   await mode.filter({ hasText: '保留模式' }).waitFor();
   await app.getByTestId('bnk-fallback').waitFor();
@@ -676,13 +709,7 @@ async function bnk(page, h, { wire, alternate }) {
   await inspector.getByText('未知块会原样保留，实验性界面不会修改其内容。').waitFor();
   await pickSection('HIRC 对象');
   await bnkHircLayout(page, h);
-  const editor = inspector.getByTestId('bnk-hirc-editor');
   const applyJson = h.button(inspector, '应用 JSON');
-  const typeJson = async text => {
-    await editor.click({ position: { x: 44, y: 20 } });
-    await page.keyboard.press(`${MOD}+a`);
-    await page.keyboard.insertText(text);
-  };
   await typeJson('{garbled');
   await applyJson.click();
   await status.filter({ hasText: 'HIRC JSON 无法解析' }).waitFor();
@@ -708,19 +735,36 @@ async function bnk(page, h, { wire, alternate }) {
   await item('音频预览').click();
   await preview.getByTestId('wem-ready').waitFor();
   assert.deepEqual(await h.download(preview.getByTestId('rsb-preview-export'), '99.wem'), wire);
-  await preview.getByTestId('rsb-preview-close').click();
+  // The preview owns a detached media element. Capture it before handing
+  // the WEM to the editor so we can check that playback really stopped.
+  await page.evaluate(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (...args) {
+      HTMLMediaElement.prototype.play = play;
+      window.bankPreview = this;
+      return play.apply(this, args);
+    };
+  });
+  await preview.getByTestId('wem-mute').click();
+  await preview.getByTestId('wem-play').click();
+  await preview.getByTestId('wem-playing').waitFor();
+  await h.button(preview, '在 WEM Audio 中打开').click();
   await preview.waitFor({ state: 'hidden' });
-  await h.button(inspector, '在 WEM Audio 中打开').click();
+  await page.waitForFunction(() => window.bankPreview?.paused && !window.bankPreview.hasAttribute('src'));
   const wem = h.id('wem-workspace');
-  await wem.getByRole('tab', { name: '99.wem', exact: true }).waitFor();
-  await wem.getByTestId('wem-ready').waitFor();
-  await h.route('BNK Archive');
-  assert.equal(await search.inputValue(), '99');
-  await row('99.wem').dblclick();
   const opened = wem.getByRole('tab', { name: '99.wem', exact: true });
+  await opened.waitFor();
+  await wem.getByTestId('wem-ready').waitFor();
+  await h.route('BNK Studio');
+  assert.equal(await search.inputValue(), '99');
+  await h.button(inspector, '在 WEM Audio 中打开').click();
   await opened.nth(1).waitFor();
-  assert.equal(await opened.count(), 2);
-  await h.route('BNK Archive');
+  await wem.getByTestId('wem-ready').waitFor();
+  await h.route('BNK Studio');
+  await row('99.wem').dblclick();
+  await opened.nth(2).waitFor();
+  assert.equal(await opened.count(), 3);
+  await h.route('BNK Studio');
   assert.equal(await search.inputValue(), '99');
   const replace = h.button(inspector, '替换 WEM');
   await h.pick(replace, 'invalid.wem', Buffer.from('bad'));
@@ -816,6 +860,7 @@ async function bnk(page, h, { wire, alternate }) {
   assert.ok(await unselected.evaluate(el => el.isConnected));
   await item('Hex 预览').click();
   await h.id('archive-hex-preview').waitFor();
+  assert.equal(await preview.getByTestId('archive-preview-open-tool').count(), 0);
   assert.deepEqual(await h.download(preview.getByTestId('rsb-preview-export'), '123.bin'), unknown);
   await h.id('rsb-preview-close').click();
   await h.id('rsb-preview-dialog').waitFor({ state: 'hidden' });
@@ -850,10 +895,16 @@ async function archiveHandoffs(page, h, engine) {
     ?.getBoundingClientRect().width === 256);
   await h.route('PAK Archive');
   await h.pick(h.id('archive-open'), 'audio.pak', pakBytes);
+  await h.id('archive-file-row').and(h.button(h.id('pak-workspace'), 'preview.opus')).dblclick();
+  const preview = h.id('rsb-preview-dialog');
+  await preview.getByTestId('wem-ready').waitFor();
+  await page.keyboard.press('Escape');
+  await preview.waitFor({ state: 'hidden' });
   await h.id('archive-file-row').and(h.button(h.id('pak-workspace'), 'pak-audio.wem')).dblclick();
   const wem = h.id('wem-workspace');
   await wem.getByRole('tab', { name: 'pak-audio.wem', exact: true }).waitFor();
   await wem.getByTestId('wem-ready').waitFor();
+  await wem.getByTestId('wem-source-metadata').getByText('Wwise PTADPCM', { exact: true }).waitFor();
   if (await access(resolve(dir, 'audio.rsb')).then(() => true, () => false)) {
     await h.route('RSB Archive');
     await h.pick(h.id('rsb-open'), 'audio.rsb', await readFile(resolve(dir, 'audio.rsb')));
@@ -865,16 +916,99 @@ async function archiveHandoffs(page, h, engine) {
     await h.id('rsb-resource-row').filter({ hasText: 'rsb-audio.wem' }).dblclick();
     await wem.getByRole('tab', { name: 'rsb-audio.wem', exact: true }).waitFor();
     await wem.getByTestId('wem-ready').waitFor();
+    await wem.getByTestId('wem-source-metadata').getByText('Wwise IMA ADPCM', { exact: true }).waitFor();
     await h.route('RSB Archive');
     await search.fill('rsb-bank.bnk');
-    await h.id('rsb-resource-row').filter({ hasText: 'rsb-bank.bnk' }).dblclick();
-    await h.id('rsb-status').getByText('归档内的归档文件需要先导出才能打开。').waitFor();
-    assert.equal(await page.getByRole('tab', { name: 'rsb-bank.bnk', exact: true }).count(), 0);
+    await h.id('rsb-resource-row').filter({ hasText: 'rsb-bank.bnk' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '在 BNK Studio 中打开', exact: true }).click();
+    const bank = h.id('bnk-workspace');
+    await bank.getByRole('tab', { name: 'rsb-bank.bnk', exact: true }).waitFor();
+    await bank.getByTestId('bnk-section').and(h.button(bank, '内嵌媒体')).click();
+    await h.button(bank, '99.wem').press('Enter');
+    await wem.getByTestId('wem-ready').waitFor();
+    await wem.getByRole('tab', { name: '99.wem', exact: true }).last().waitFor();
+    await wem.getByTestId('wem-source-metadata').getByText('Wwise Opus', { exact: true }).waitFor();
+    await h.route('RSB Archive');
     assert.equal(await search.inputValue(), 'rsb-bank.bnk');
-    console.log(`${engine}: RSB → WEM and nested BNK exclusion passed`);
+    console.log(`${engine}: RSB → WEM and RSB → BNK → WEM passed`);
   }
   assert.equal(downloads, 0, 'archive handoffs do not save temporary files');
   console.log(`${engine}: PAK → WEM in-memory handoff passed`);
+}
+
+async function opusRoundTrip(h) {
+  await h.route('WEM Audio');
+  const open = async (name, bytes) => {
+    await h.pick(h.id('wem-open-tab'), name, bytes);
+    await h.id('wem-workspace').getByRole('tab', { name, exact: true }).waitFor();
+    await h.id('wem-ready').waitFor();
+  };
+  const convert = async name => {
+    await h.id('wem-convert').click();
+    return h.download(h.id('wem-save'), name);
+  };
+  await open('opus-test.wav', tone(650, 1));
+  await h.select('输出格式', 'Opus WEM');
+  const raw = await convert('opus-test.wem');
+  assert.equal(raw.readUInt16LE(20), 0x3041);
+  await open('opus-test.wem', raw);
+  await h.id('wem-source-metadata').getByText('Wwise Opus', { exact: true }).waitFor();
+  const ogg = await convert('opus-test.opus');
+  assert.equal(ogg.subarray(0, 4).toString(), 'OggS');
+  assert.ok(ogg.includes('OpusHead'));
+  await h.capture('wem-opus');
+  await open('wrapped.opus', ogg);
+  const wrapped = await convert('wrapped.wem');
+  assert.equal(wrapped.readUInt16LE(20), 0x3040);
+  await h.select('输出格式', 'WAV 音频');
+  const decoded = await convert('wrapped.wav');
+  assert.equal(decoded.readUInt32LE(24), 48_000);
+  assert.equal(decoded.readUInt32LE(decoded.indexOf('data') + 4), 48_000 * 2);
+  await open('wrapped.wem', wrapped);
+  await h.select('输出格式', 'Ogg Opus (.opus)');
+  assert.deepEqual(await convert('wrapped.opus'), ogg);
+}
+
+async function wemExportCapabilities(page, h, wire) {
+  const open = async (name, data) => {
+    await h.pick(h.id('wem-open-tab'), name, data);
+    await h.id('wem-workspace').getByRole('tab', { name, exact: true }).waitFor();
+  };
+  const convert = async name => {
+    await h.id('wem-convert').click();
+    return h.download(h.id('wem-save'), name);
+  };
+
+  // One second of float32 silence. This can play but cannot be encoded as integer PCM.
+  const float = tone(0, 2);
+  float.writeUInt16LE(3, 20);
+  float.writeUInt32LE(sampleRate * 4, 28);
+  float.writeUInt16LE(4, 32);
+  float.writeUInt16LE(32, 34);
+  await open('float.wav', float);
+  await h.id('wem-source-metadata').getByText('Float PCM 32-bit', { exact: true }).waitFor();
+  const format = page.getByRole('combobox', { name: '输出格式', exact: true });
+  assert.ok(await format.isDisabled());
+  assert.ok(await h.id('wem-convert').isDisabled());
+  assert.equal(await h.id('wem-workspace').getByText(/此格式仅支持预览/).count(), 1);
+  assert.equal(await h.id('wem-output-placeholder').count(), 0);
+
+  // Retain the complete frames in a bank prefix and flag the missing tail.
+  const prefix = wire.subarray(0, wire.length - 1001);
+  await open('clip.prefetch.wem', prefix);
+  await h.id('wem-player').getByText(/预览和导出均为片段/).waitFor();
+  assert.ok(await format.isEnabled());
+  const excerpt = await convert('clip.prefetch.wav');
+  assert.deepEqual(excerpt.subarray(excerpt.indexOf('data') + 8), prefix.subarray(44, -1));
+
+  // Synthetic silent ADTS AAC-LC frames need no system AAC encoder.
+  const frame = Buffer.from('fff14c8001bffc211004608c1c', 'hex');
+  const adts = Buffer.concat(Array(48).fill(frame));
+  await open('silent.aac', adts);
+  const wrapped = await convert('silent.wem');
+  await open('silent.wem', wrapped);
+  await h.id('wem-source-route').getByText('AAC', { exact: true }).waitFor();
+  assert.deepEqual(await convert('silent.aac'), adts);
 }
 
 async function compressedInputs(h, engine) {
@@ -915,6 +1049,10 @@ async function check(engine) {
       await archiveHandoffs(page, h, engine.name());
       await compressedInputs(h, engine.name());
     }
+    await opusRoundTrip(h);
+    console.log(`${engine.name()}: WAV to Wwise Opus, automatic Opus export and lossless Ogg rewrap passed`);
+    await wemExportCapabilities(page, h, audio.wire);
+    console.log(`${engine.name()}: preview-only WAV, partial PCM and ADTS export passed`);
     assert.deepEqual(pageErrors, [], `${engine.name()}: uncaught audio workspace errors`);
   } finally {
     await browser.close();

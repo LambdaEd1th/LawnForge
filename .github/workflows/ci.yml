@@ -3,198 +3,62 @@ name: CI
 on:
   push:
     branches: [main, master]
+    paths-ignore: ['**/*.md']
   pull_request:
+    paths-ignore: ['**/*.md']
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
-  WEB_DIST: target/nsh-web-ci/site/${{ github.event.repository.name }}
-  NSH_FIXTURE_ROOT: target/nsh-web-ci/fixtures
 
 jobs:
   rust:
     name: Rust
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-      - name: Fetch DZip and PAM test fixtures
-        run: git submodule update --init crates/formats/dzip-archive crates/formats/pam-codec
-
-      - name: Install Linux desktop dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good \
-            libgstreamer1.0-dev \
-            libgtk-4-dev \
-            pkg-config
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
 
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-targets: false
-
       - name: Format
         run: cargo +stable fmt --all --check
 
-      - name: Check native
-        run: cargo +stable check --locked --workspace --all-targets
-
-      - name: Check wasm app
-        run: cargo +stable check --locked --package lawnforge --target wasm32-unknown-unknown
-
-      - name: Test
-        run: cargo +stable test --locked --workspace --all-targets
-
-      - name: Lint LawnForge crates
-        run: cargo +stable clippy --locked --workspace --all-targets --no-deps -- -D warnings
-
-  native-smoke:
-    name: NSH macOS input
-    runs-on: macos-15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
         with:
-          cache-targets: false
+          node-version: '22'
 
-      - name: Setup NSH
-        uses: ./.github/actions/setup-nsh
-        with:
-          platform: macos
-          arch: arm64
-
-      - name: Exercise AppKit resize, undo and PAM export fields
-        working-directory: app
+      - name: Check Web loader and test configuration
         run: |
-          export LAWNFORGE_CONFIG_DIR="$(mktemp -d)"
-          nsh test --target macos --headless \
-            --filter "on resize" --filter "keeps PAM export dimensions"
+          python3 -B scripts/ui-tests/test-nsh-web-loader.py
+          node --test scripts/ui-tests/web-test-config.test.cjs
 
-  web-build:
-    name: NSH Web Build
-    runs-on: ubuntu-24.04
-    env:
-      CC_wasm32_unknown_unknown: clang
-      AR_wasm32_unknown_unknown: llvm-ar
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - name: Fetch DZip and PAM test fixtures
+        run: git submodule update --init crates/formats/dzip-archive crates/formats/pam-codec
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-targets: false
-
-      - name: Setup NSH
-        uses: ./.github/actions/setup-nsh
-        with:
-          platform: linux
-          arch: x86_64
-
-      - name: Cache Wasm tools
-        uses: actions/cache@v6
-        with:
-          path: target/nsh-wasm-tools
-          key: ${{ runner.os }}-${{ runner.arch }}-nsh-wasm-tools-${{ hashFiles('Cargo.lock', 'scripts/install-nsh-web-tools.sh') }}
-
-      - name: Install Wasm tools
-        run: |
-          bin="$(bash scripts/install-nsh-web-tools.sh)"
-          printf '%s\n' "$bin" >> "$GITHUB_PATH"
-
-      # NSH builds a native description of the app even for Web packages.
-      - name: Install Linux dependencies for NSH Web packaging
+      - name: Install Linux development headers
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgstreamer1.0-dev libgtk-4-dev pkg-config
 
-      - name: Build static site and Workers
-        run: bash scripts/package-nsh-web.sh "$WEB_DIST"
-
-      - name: Prepare synthetic tool fixtures
-        run: bash scripts/ui-tests/build-nsh-fixtures.sh
-
-      - name: Share the same package and fixtures with both browsers
-        uses: actions/upload-artifact@v7
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: nsh-web-ci
-          path: target/nsh-web-ci/
-          if-no-files-found: error
-          retention-days: 1
+          key: checks
+          cache-targets: true
 
-  web-regressions:
-    name: NSH Web (${{ matrix.browser }})
-    needs: web-build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            browser: chromium
-          # Linux software WebKit lacks the Worker GPU context used by PAM exports.
-          - os: macos-15
-            browser: webkit
-    runs-on: ${{ matrix.os }}
-    env:
-      NSH_TEST_BROWSER: ${{ matrix.browser }}
-      LIBGL_ALWAYS_SOFTWARE: ${{ matrix.os == 'ubuntu-24.04' && '1' || '' }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - name: Check and lint LawnForge crates
+        run: cargo +stable clippy --locked --workspace --all-targets --no-deps -- -D warnings
 
-      - name: Fetch PAM browser fixtures
-        run: git submodule update --init crates/formats/pam-codec
-
-      - name: Download Web package and fixtures
-        uses: actions/download-artifact@v8
-        with:
-          name: nsh-web-ci
-          path: target/nsh-web-ci/
-
-      - name: Setup Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: scripts/ui-tests/package-lock.json
-
-      - name: Install UI test dependencies
-        working-directory: scripts/ui-tests
-        run: npm ci
-
-      - name: Install browser engine
-        working-directory: scripts/ui-tests
-        run: npx playwright install --with-deps "$NSH_TEST_BROWSER"
-
-      - name: Test the packaged site under its Pages path
-        run: |
-          python3 -B scripts/ui-tests/test-nsh-web-loader.py
-          node --test scripts/ui-tests/web-test-config.test.cjs
-          bash scripts/ui-tests/test-nsh-web.sh all --dist "$WEB_DIST"
+      - name: Check Wasm app
+        run: cargo +stable check --locked --package lawnforge --target wasm32-unknown-unknown

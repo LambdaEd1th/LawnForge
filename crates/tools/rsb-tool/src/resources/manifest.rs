@@ -88,6 +88,7 @@ fn from_description(description: ResourcesDescription, source: &str) -> Manifest
         resources,
         sources: vec![source.into()],
         warnings: Vec::new(),
+        pairs: Default::default(),
     }
 }
 
@@ -131,12 +132,22 @@ fn unsigned(value: &Value, field: &str) -> Option<u32> {
         .or_else(|| value[field].as_str()?.parse().ok())
 }
 
+/// Keep the original typed tree for edits. Both read-only and editable
+/// manifests must expose the same decimal UID and unnamed-parent convention.
+pub(super) fn decode_rton(bytes: &[u8]) -> Result<(serde_rton::Frame, Value), String> {
+    let original =
+        serde_rton::Frame::from_bytes(bytes).map_err(|error| format!("RTON 解码失败：{error}"))?;
+    let value = serde_json::to_value(original.value()).map_err(|e| e.to_string())?;
+    Ok((original, value))
+}
+
 pub fn parse_manifest(name: &str, bytes: &[u8]) -> Result<ManifestData, String> {
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err("资源清单超过 128 MiB 限制".into());
     }
     let value: Value = if bytes.starts_with(b"RTON") {
-        serde_rton::from_bytes(bytes).map_err(|error| format!("RTON 解码失败：{error}"))?
+        let (_, value) = decode_rton(bytes)?;
+        value
     } else if name.to_ascii_lowercase().ends_with(".newton") {
         let manifest = newton_manifest::from_bytes(bytes)
             .map_err(|error| format!("NEWTON 解码失败：{error}"))?;
@@ -152,6 +163,7 @@ pub fn parse_manifest(name: &str, bytes: &[u8]) -> Result<ManifestData, String> 
 pub fn parse_external_manifest(name: &str, bytes: &[u8]) -> Result<ManifestData, String> {
     let mut data = parse_manifest(name, bytes)?;
     let source = format!("外部清单 · {name}");
+    data.pairs = Default::default();
     data.sources = vec![source.clone()];
     for entry in &mut data.resources {
         entry.source.clone_from(&source);
@@ -182,6 +194,7 @@ pub(crate) fn parse_manifest_json(name: &str, value: Value) -> Result<ManifestDa
     }
     let mut output = ManifestData {
         sources: vec![name.into()],
+        pairs: consistency::ManifestPairs::new(name),
         ..Default::default()
     };
     for group in groups {
@@ -213,6 +226,7 @@ pub(crate) fn parse_manifest_json(name: &str, value: Value) -> Result<ManifestDa
         } else {
             resolution
         };
+        let group_id: Arc<str> = subgroup.as_str().into();
         for item in items {
             let id = string(item, "id");
             if id.is_empty() {
@@ -221,6 +235,7 @@ pub(crate) fn parse_manifest_json(name: &str, value: Value) -> Result<ManifestDa
                     .push(format!("{name} / {subgroup}：跳过没有 ID 的资源"));
                 continue;
             }
+            output.pairs.insert(&group_id, &id, unsigned(item, "slot"));
             let kind = string(item, "type");
             let kind = kind
                 .parse::<i32>()

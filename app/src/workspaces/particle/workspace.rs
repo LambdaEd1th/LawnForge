@@ -50,7 +50,7 @@ impl Model for ParticleDocument {
             Self::Particle { particles, .. } => selected
                 .main
                 .min(particles.emitters.len().saturating_sub(1)),
-            Self::Trail(_) => 0,
+            Self::Trail { .. } => 0,
         };
         Selection { main, frame: 0 }
     }

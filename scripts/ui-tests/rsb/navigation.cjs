@@ -240,7 +240,17 @@ async function menusAndScroll(page, engine) {
     assert.deepEqual(await list.evaluate(firstVisible), expected);
   };
 
+  const beforeOpen = await page.evaluate(() => ({ ...window.rsbReads }));
   await pick(id('rsb-open'), navigationFixture);
+  await tab(path.basename(navigationFixture)).waitFor();
+  const opened = await page.evaluate(() => ({ ...window.rsbReads }));
+  const header = fs.readFileSync(navigationFixture);
+  const packetCount = header.readUInt32LE(40);
+  assert.ok(packetCount > 96, 'exercise a long packet list');
+  assert.equal(opened.bytes - beforeOpen.bytes, 112 + header.readUInt32LE(12) + packetCount * 80,
+    'opening a file reads the prefix, metadata and fixed packet headers only');
+  assert.ok(opened.calls - beforeOpen.calls <= 2 + Math.ceil(packetCount / 128),
+    'packet headers must be batched across Blob slices');
   const search = page.getByPlaceholder('搜索当前位置');
   await search.fill('Nav_Packet');
   await button('名称').click();

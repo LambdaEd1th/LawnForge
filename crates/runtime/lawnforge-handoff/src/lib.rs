@@ -2,9 +2,13 @@
 use std::sync::Arc;
 
 mod entry;
+mod entry_file;
+pub use entry_file::EntryFile;
 mod text;
+mod xbox360_ptx;
 pub use entry::{AudioFormat, EntryAction};
 pub use text::TextEncoding;
+pub use xbox360_ptx::Xbox360Ptx;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolKind {
@@ -65,6 +69,12 @@ impl ToolKind {
         matches!(self, Self::Rsb | Self::Pak | Self::Dzip | Self::Bnk)
     }
 
+    /// A SoundBank is an editable audio resource inside PAK, DZip and RSB.
+    /// General-purpose archives still require extraction before opening.
+    pub fn can_open_from_archive(self) -> bool {
+        self == Self::Bnk || !self.is_archive()
+    }
+
     pub fn from_path(path: &str) -> Option<Self> {
         Self::from_name(&path.rsplit(['/', '\\']).next()?.to_ascii_lowercase())
     }
@@ -73,7 +83,7 @@ impl ToolKind {
         let (stem, extension) = path.rsplit_once('.')?;
         let variant = stem.rsplit_once('.').map(|(_, subtype)| subtype);
         match (variant, extension) {
-            (Some("reanim"), "compiled") => return Some(Self::Reanim),
+            (Some("reanim"), "compiled" | "xml") => return Some(Self::Reanim),
             (Some("xml" | "particle" | "trail"), "compiled")
             | (Some("particle" | "trail"), "xml") => return Some(Self::Particle),
             (_, "json" | "yaml" | "yml" | "toml") => {
@@ -90,7 +100,7 @@ impl ToolKind {
         match extension {
             "rsb" | "obb" => Some(Self::Rsb),
             "patch" | "rsbp" | "rsbpatch" => Some(Self::RsbPatch),
-            "pak" | "zip" => Some(Self::Pak),
+            "pak" => Some(Self::Pak),
             "dz" | "dzip" => Some(Self::Dzip),
             "smf" => Some(Self::Smf),
             "ctxt" | "compiledtext" | "compiled" | "txt" => Some(Self::CompiledText),
@@ -99,7 +109,7 @@ impl ToolKind {
             "pam" => Some(Self::Pam),
             "particle" | "trail" => Some(Self::Particle),
             "reanim" => Some(Self::Reanim),
-            "wem" | "wav" | "ogg" | "oga" | "aac" | "m4a" | "mp4" => Some(Self::Wem),
+            "wem" | "wav" | "ogg" | "oga" | "opus" | "aac" | "m4a" | "mp4" => Some(Self::Wem),
             "bnk" => Some(Self::Bnk),
             "newton" => Some(Self::Newton),
             _ => None,
@@ -139,11 +149,14 @@ impl ToolFile {
     }
 
     pub fn leaf_name(&self) -> &str {
-        self.name
-            .rsplit(['/', '\\'])
-            .find(|part| !part.is_empty())
-            .unwrap_or(&self.name)
+        leaf_name(&self.name)
     }
+}
+
+fn leaf_name(path: &str) -> &str {
+    path.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
 }
 
 #[cfg(test)]
@@ -189,6 +202,13 @@ mod tests {
             None,
             "textures use resource preview"
         );
+    }
+
+    #[test]
+    fn only_pak_names_route_to_the_pak_tool() {
+        assert_eq!(ToolKind::from_path("Main.PAK"), Some(ToolKind::Pak));
+        assert_eq!(ToolKind::from_path("bundle.ZIP"), None);
+        assert_eq!(EntryAction::from_path("bundle.ZIP"), EntryAction::Archive);
     }
 
     #[test]

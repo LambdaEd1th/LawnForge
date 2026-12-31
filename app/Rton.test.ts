@@ -337,7 +337,7 @@ test("keeps native RTON mode clear with the encrypted output option", async () =
   await app.setViewport(1440, 960);
   const document = { value: "visible-in-both-modes" };
   const editor = await openRtonFixture(app, "json", JSON.stringify(document));
-  const enableExportOption = async (name: "encrypted" | "compact") => {
+  const enableExportOption = async (name: "encrypted" | "indexed") => {
     const trigger = "id:rton-export-menu";
     const panel = "id:rton-export-options";
     const option = "id:rton-download-" + name;
@@ -360,8 +360,8 @@ test("keeps native RTON mode clear with the encrypted output option", async () =
   await app.waitFor(rtonHexByte(7));
   await app.press(rtonHexByte(0));
   await app.waitFor("text:0x52");
-  await enableExportOption("compact");
-  // Compact re-encodes in the background. Byte 6 changes from 00 to 01
+  await enableExportOption("indexed");
+  // Indexed re-encodes in the background. Byte 6 changes from 00 to 01
   // when the grid has received the new header (version 0x00010001).
   await app.waitFor("label:/^00000006: 01$/");
   await app.press(rtonHexByte(6));
@@ -400,4 +400,19 @@ test("protects a dirty document removed from the native RTON file list", async (
   await app.press("id:rton-files-remove-discard");
   await app.waitFor("id:rton-file-row", { state: "gone" });
   await app.waitFor("id:rton-code-editor-1", { state: "gone" });
+});
+
+test("RTON validation reports China UID slot limits without changing the document", async () => {
+  const app = await open(".", { locale: "en-US" });
+  await app.setViewport(1280, 860);
+  const text = '{"ref":"RTID(1.4294967296.00000003@Book)"}';
+  const editor = await openRtonFixture(app, "json", text);
+  await app.press("id:rton-quick-check");
+  await app.waitFor("text:/.*slot.*4294967296.*/");
+  expect(app.value(editor)).toBe(text);
+  await selectRtonMode(app, "RTON");
+  await app.waitFor(rtonHexByte(0));
+  await selectRtonMode(app, "JSON");
+  await app.waitFor(editor);
+  await app.waitUntil(() => app.value(editor).includes("RTID(1.4294967296.00000003@Book)"));
 });

@@ -58,6 +58,7 @@ pub(super) struct AttributeForm {
     height: String,
     format: String,
     pitch: String,
+    custom_pitch: bool,
     alpha_size: String,
     alpha_format: String,
 }
@@ -84,8 +85,25 @@ impl AttributeForm {
             height: dimension(attrs.height),
             format: attrs.format.to_string(),
             pitch: attrs.pitch.to_string(),
+            custom_pitch: attrs.pitch != 0 && attrs.default_pitch().ok() != Some(attrs.pitch),
             alpha_size: number(attrs.alpha_size),
             alpha_format: number(attrs.alpha_format),
+        }
+    }
+
+    fn change(&mut self, write: fn(&mut Self) -> &mut String, value: &str) {
+        let before = self.clone();
+        *write(self) = value.to_owned();
+        if before.pitch != self.pitch {
+            self.custom_pitch = self.pitch.trim() != "0";
+        } else if !self.custom_pitch
+            && (before.width != self.width
+                || before.height != self.height
+                || before.format != self.format
+                || before.alpha_size != self.alpha_size)
+            && let Ok(pitch) = self.texture().and_then(TextureAttributes::default_pitch)
+        {
+            self.pitch = pitch.to_string();
         }
     }
 
@@ -451,8 +469,7 @@ fn field(
                 .label(caption)
                 .value(move || tab.attributes_form.with(|form| read(form).clone()))
                 .on_change(move |value: &str| {
-                    tab.attributes_form
-                        .update(|form| *write(form) = value.to_string())
+                    tab.attributes_form.update(|form| form.change(write, value))
                 })
                 .disabled(move || tab.busy()),
         )

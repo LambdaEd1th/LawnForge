@@ -17,23 +17,19 @@ pub(crate) struct Panel {
     max: f32,
 }
 
-// An explicit reset supersedes widths in an older profile. Ignore malformed
-// values so that the next available profile can supply its valid preference.
-fn parse_width(value: &str) -> Option<Option<f32>> {
-    match value.trim() {
-        "auto" => Some(None),
-        raw => raw
-            .parse::<u16>()
-            .ok()
-            .filter(|n| *n > 0)
-            .map(|n| Some(f32::from(n))),
-    }
+fn parse_width(value: &str) -> Option<f32> {
+    value
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|n| *n > 0)
+        .map(f32::from)
 }
 
 impl Panel {
     pub fn new(path: &'static str, min: f32, max: f32) -> Self {
         let pref = Preference::PanelWidth(path);
-        let value = preferences::read_with(pref, parse_width).flatten();
+        let value = preferences::read_with(pref, parse_width);
         Self {
             pref,
             preferred: signal(value),
@@ -70,6 +66,27 @@ pub(crate) struct Request {
 struct Span {
     width: f32,
     max: f32,
+    // Space reserved in the row, including the handle. A departing dock
+    // keeps its contents at full width while its visible slot shrinks.
+    space: f32,
+}
+
+impl Span {
+    fn between(self, other: Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| (a + (b - a) * t).round();
+        let space = mix(self.space, other.space);
+        if self.width == 0.0 {
+            return Self { space, ..other };
+        }
+        if other.width == 0.0 {
+            return Self { space, ..self };
+        }
+        Self {
+            width: mix(self.width, other.width),
+            max: mix(self.max, other.max),
+            space,
+        }
+    }
 }
 
 fn fit(available: f32, center: f32, left: Option<Request>, right: Option<Request>) -> (Span, Span) {
@@ -78,9 +95,11 @@ fn fit(available: f32, center: f32, left: Option<Request>, right: Option<Request
     let allocate = |request: Option<Request>, remaining: f32| {
         request.map_or(Span::default(), |r| {
             let max = remaining.clamp(r.min, r.max);
+            let width = r.width.clamp(r.min, max);
             Span {
-                width: r.width.clamp(r.min, max),
+                width,
                 max,
+                space: width + HANDLE,
             }
         })
     };
@@ -92,6 +111,73 @@ fn fit(available: f32, center: f32, left: Option<Request>, right: Option<Request
     (start, end)
 }
 
+/// A desktop drawer can cross a dock breakpoint in a single slide. Fit both
+/// resting layouts, then share the drawer's progress instead of starting
+/// another animation or collapsing a panel halfway through the transition.
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    pub width: Memo<f32>,
+    inset: Memo<f32>,
+    travel: f32,
+}
+
+impl Frame {
+    pub fn new(width: Memo<f32>, inset: Memo<f32>, travel: f32) -> Self {
+        Self {
+            width,
+            inset,
+            travel,
+        }
+    }
+
+    pub fn with_width(self, width: Memo<f32>) -> Self {
+        Self { width, ..self }
+    }
+
+    pub fn padded(self, inset: impl Fn() -> f32 + 'static) -> Self {
+        self.with_width(computed(move || {
+            (self.width.get() - 2.0 * inset()).max(0.0)
+        }))
+    }
+
+    /// Keep a dock mounted until the last visible part has slid out.
+    pub fn widest(self) -> f32 {
+        self.interpolate(|w| w, |full, _, _| full)
+    }
+
+    pub fn reveal(self, visible: impl Fn(f32) -> bool + 'static) -> Memo<f32> {
+        computed(move || self.interpolate(|w| f32::from(visible(w)), |a, b, t| a + (b - a) * t))
+    }
+
+    fn interpolate<T>(self, measure: impl Fn(f32) -> T, mix: impl Fn(T, T, f32) -> T) -> T {
+        let offset = self.inset.get();
+        let width = self.width.get();
+        if offset <= 0.0 || offset >= self.travel {
+            return measure(width);
+        }
+        let full = width + offset;
+        mix(
+            measure(full),
+            measure(full - self.travel),
+            offset / self.travel,
+        )
+    }
+
+    pub fn layout(
+        self,
+        center: impl Fn(f32) -> f32 + 'static,
+        left: impl Fn(f32) -> Option<Request> + 'static,
+        right: impl Fn(f32) -> Option<Request> + 'static,
+    ) -> Layout {
+        Layout::from_spans(computed(move || {
+            self.interpolate(
+                |w| fit(w, center(w), left(w), right(w)),
+                |(a, b), (c, d), t| (a.between(c, t), b.between(d, t)),
+            )
+        }))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Layout {
     left: Memo<Span>,
@@ -101,22 +187,18 @@ pub(crate) struct Layout {
 impl Layout {
     /// Only request visible panels. Use a compact layout below the sum
     /// of the minimum widths, including the dividers.
-    pub fn new(
-        available: impl Fn() -> f32 + 'static,
-        center: f32,
-        left: impl Fn() -> Option<Request> + 'static,
-        right: impl Fn() -> Option<Request> + 'static,
-    ) -> Self {
-        Self::responsive(available, move || center, left, right)
-    }
-
     pub fn responsive(
         available: impl Fn() -> f32 + 'static,
         center: impl Fn() -> f32 + 'static,
         left: impl Fn() -> Option<Request> + 'static,
         right: impl Fn() -> Option<Request> + 'static,
     ) -> Self {
-        let spans = computed(move || fit(available(), center(), left(), right()));
+        Self::from_spans(computed(move || {
+            fit(available(), center(), left(), right())
+        }))
+    }
+
+    fn from_spans(spans: Memo<(Span, Span)>) -> Self {
         Self {
             left: computed(move || spans.get().0),
             right: computed(move || spans.get().1),
@@ -153,20 +235,29 @@ impl Splitter {
     }
 
     pub fn space(self) -> f32 {
-        if self.width() > 0.0 {
-            self.width() + HANDLE
-        } else {
-            0.0
-        }
+        self.span.get().space
     }
 
     pub fn dock(self, body: impl IntoElement) -> View {
         view()
-            .w(move || px(self.width()))
+            .flex_row()
             .flex_shrink_0()
             .min_h(px(0.0))
+            .min_w(px(0.0))
+            .w(move || px((self.space() - HANDLE).max(0.0)))
+            .when(self.direction > 0.0, |s| s.justify_end())
             .style_when(move || self.width() == 0.0, |s| s.hidden())
-            .child(body)
+            .style_when(
+                move || self.space() < self.width() + HANDLE,
+                |s| s.overflow_hidden(),
+            )
+            .child(
+                view()
+                    .w(move || px(self.width()))
+                    .flex_shrink_0()
+                    .min_h(px(0.0))
+                    .child(body),
+            )
     }
 
     pub fn divider(self, p: Palette, id: &'static str) -> View {
@@ -251,8 +342,8 @@ impl Splitter {
             })
             .relative()
             .self_stretch()
-            .w(px(HANDLE))
-            .min_w(px(HANDLE))
+            .w(move || px(self.space().min(HANDLE)))
+            .min_w(px(0.0))
             .min_h(px(0.0))
             .flex_shrink_0()
             .cursor(Cursor::ColResize)
@@ -328,8 +419,8 @@ mod tests {
 
     #[test]
     fn reads_only_valid_panel_preferences() {
-        assert_eq!(parse_width("310\n"), Some(Some(310.0)));
-        assert_eq!(parse_width("auto"), Some(None));
+        assert_eq!(parse_width("310\n"), Some(310.0));
+        assert_eq!(parse_width("auto"), None);
         for bad in ["", "0", "-1", "inf", "1.2", "99999"] {
             assert_eq!(parse_width(bad), None);
         }
@@ -351,6 +442,37 @@ mod tests {
             assert_eq!(a.width + b.width, 508.0);
             assert_eq!(a.max + b.max, 520.0);
         }
+    }
+
+    #[test]
+    fn a_departing_dock_releases_its_handle_without_squeezing_the_contents() {
+        let dock = Span {
+            width: 320.0,
+            max: 560.0,
+            space: 320.0 + HANDLE,
+        };
+        let gone = Span::default();
+        for step in 1..268 {
+            let t = step as f32 / 268.0;
+            let leaving = dock.between(gone, t);
+            assert_eq!(leaving, gone.between(dock, 1.0 - t));
+            assert_eq!(leaving.width, dock.width);
+            assert_eq!(leaving.space, (dock.space * (1.0 - t)).round());
+        }
+    }
+
+    #[test]
+    fn a_persistent_dock_resizes_between_its_two_fitted_widths() {
+        let info = Some(Request {
+            min: 276.0,
+            max: 550.0,
+            width: 510.0,
+        });
+        let (_, wide) = fit(1200.0, 428.0, None, info);
+        let (_, narrow) = fit(932.0, 428.0, None, info);
+        let middle = wide.between(narrow, 0.5);
+        assert_eq!(middle.width, (wide.width + narrow.width) / 2.0);
+        assert_eq!(middle.space, middle.width + HANDLE);
     }
 
     #[test]

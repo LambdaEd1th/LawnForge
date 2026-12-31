@@ -17,7 +17,7 @@ pub use gpu::{StagePixels, StageReadback};
 pub use native::{NativeStageRenderer, NativeViewport};
 pub use scene::{SharedStage, StageScene};
 #[cfg(all(target_arch = "wasm32", feature = "web-host"))]
-pub use web::RendererHandle;
+pub use web::WebStageRenderer;
 
 use thiserror::Error;
 

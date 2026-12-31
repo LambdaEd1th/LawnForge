@@ -152,7 +152,7 @@ fn header(tab: Tab, section: BrowserSection, palette: Palette, phone: Memo<bool>
         .child(studio::heading(
             palette,
             section_icon(section),
-            nsh_core::t!(section.label_key()),
+            section_label(tab, section),
         ))
         .child(
             view()
@@ -432,10 +432,7 @@ fn item(state: Workspace, tab: Tab, palette: Palette, row: RowModel, phone: bool
     let Some(media) = tab.media(selection) else {
         return row;
     };
-    if media.action == lawnforge_handoff::EntryAction::Archive
-        || media.data_chunk.is_none()
-        || media.size == 0
-    {
+    if media.action == lawnforge_handoff::EntryAction::Archive || !media.readable() {
         return row;
     }
     let menu = file_menu::context(palette)

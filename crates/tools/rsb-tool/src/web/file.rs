@@ -1,26 +1,26 @@
 //! Browser archives retain a File handle, not a copy of every packet in WASM memory.
-//! All reads are bounded slices; only the small metadata prefix stays resident.
-use crate::archive::domain::{ArchiveDocument, PacketRecord};
-use crate::archive::loader::{ArchiveSource, read_archive_index};
-use rsb_archive::{Rsb, RsgHeader};
+//! Reads are bounded. The metadata prefix lives in Wasm and one small,
+//! frequently reused manifest packet may stay in JS-owned storage.
+mod manifest;
+use crate::archive::domain::ArchiveDocument;
+use crate::archive::loader::{ArchiveSource, packet_record, read_archive_index};
+pub use manifest::ManifestCache;
+use rsb_archive::{Rsb, RsgHeader, RsgInfo};
 use std::{io::Cursor, sync::Arc};
 use wasm_bindgen_futures::JsFuture;
 
-const MAX_READ_BYTES: usize = 256 * 1024 * 1024;
-
-pub fn check_read_size(length: usize) -> Result<(), String> {
-    if length > MAX_READ_BYTES {
-        return Err("此操作需要一次读取超过 256 MiB，已停止以避免浏览器内存耗尽；请使用桌面版处理。归档仍可按需浏览。".into());
-    }
-    Ok(())
-}
+pub use lawnforge_archive::preview::check_read_size;
 
 pub async fn read_range(
     file: &web_sys::Blob,
     offset: u64,
     length: usize,
 ) -> Result<Vec<u8>, String> {
-    let array = read_slice(file, offset, length).await?;
+    copy_slice(read_slice(file, offset, length).await?)
+}
+
+pub(crate) fn copy_slice(array: js_sys::Uint8Array) -> Result<Vec<u8>, String> {
+    let length = array.length() as usize;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(length)
@@ -65,33 +65,64 @@ pub async fn open_browser(file: web_sys::File) -> Result<ArchiveDocument, String
     let source = ArchiveSource::WebFile {
         file: file.clone(),
         metadata: metadata.clone(),
+        manifest: ManifestCache::default(),
     };
     let (mut document, infos) =
         read_archive_index(Cursor::new(metadata.as_slice()), file.name(), size, source)?;
+    document.set_detection(crate::archive::checks::detect_profile(&document, &infos, &[]).await?);
     let mut records = Vec::with_capacity(infos.len());
-    for (index, info) in infos.into_iter().enumerate() {
-        let result = if info.rsg_length < 80 {
-            Err("RSG 包短于固定头部".to_string())
-        } else if u64::from(info.rsg_offset) + u64::from(info.rsg_length) > size {
-            Err("RSG 包超出归档文件范围".to_string())
-        } else {
-            read_range(&file, u64::from(info.rsg_offset), 80)
-                .await
-                .and_then(|bytes| {
-                    RsgHeader::read_from(&mut Cursor::new(bytes)).map_err(|error| error.to_string())
-                })
-        };
-        let (header, error) = match result {
-            Ok(header) => (Some(header), None),
-            Err(error) => (None, Some(error)),
-        };
-        records.push(PacketRecord {
-            index,
-            info,
-            header,
-            error,
-        });
+    // Joining Blob slices reads only 80 bytes per RSG. Bound the temporary
+    // Blob graph and the number of outstanding JS objects on large archives.
+    let mut iter = infos.into_iter().enumerate();
+    while iter.len() != 0 {
+        let batch: Vec<_> = iter.by_ref().take(128).collect();
+        match header_batch(&file, &batch).await {
+            Ok(bytes) => {
+                let mut cursor = Cursor::new(bytes);
+                for (index, info) in batch {
+                    let result = info
+                        .packet_range(size)
+                        .and_then(|_| RsgHeader::read_from(&mut cursor))
+                        .map_err(|error| error.to_string());
+                    records.push(packet_record(index, info, document.rsg_profile, result));
+                }
+            }
+            Err(_) => {
+                // Keep an unreadable slice local to that packet.
+                for (index, info) in batch {
+                    let result = match info.packet_range(size) {
+                        Ok(range) => read_range(&file, range.start, RsgHeader::SIZE)
+                            .await
+                            .and_then(|bytes| {
+                                RsgHeader::read_from(&mut bytes.as_slice())
+                                    .map_err(|e| e.to_string())
+                            }),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    records.push(packet_record(index, info, document.rsg_profile, result));
+                }
+            }
+        }
     }
     document.packets = Arc::new(records);
     Ok(document)
+}
+
+async fn header_batch(file: &web_sys::File, infos: &[(usize, RsgInfo)]) -> Result<Vec<u8>, String> {
+    let parts = js_sys::Array::new();
+    let size = file.size() as u64;
+    for (_, info) in infos {
+        if let Ok(range) = info.packet_range(size) {
+            let slice = file
+                .slice_with_f64_and_f64(
+                    range.start as f64,
+                    (range.start + RsgHeader::SIZE as u64) as f64,
+                )
+                .map_err(|error| format!("{error:?}"))?;
+            parts.push(&slice);
+        }
+    }
+    let blob =
+        web_sys::Blob::new_with_blob_sequence(&parts).map_err(|error| format!("{error:?}"))?;
+    read_range(&blob, 0, parts.length() as usize * RsgHeader::SIZE).await
 }

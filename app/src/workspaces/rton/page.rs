@@ -46,19 +46,20 @@ pub(crate) fn rton_page(
     state: RtonWorkspace,
     shown: Memo<bool>,
     shortcuts: Memo<bool>,
-    width: Memo<f32>,
+    frame: crate::ui::panels::Frame,
     viewport: Memo<f32>,
     height: Memo<f32>,
     locale: Signal<&'static str>,
 ) -> View {
     let localize = move || I18n::new(locale.get());
+    let width = frame.width;
     let file_panel = files::Panel::new();
     let text_find = find::TextFind::new();
     text_find.bind_shortcut(state, shortcuts);
     let narrow = computed(move || viewport.get() <= 720.0);
     let confirmation_compact = computed(move || width.get() <= 640.0);
     let inset = move || if narrow.get() { 6.0 } else { 10.0 };
-    let usable = computed(move || width.get() - 2.0 * inset());
+    let area = frame.padded(inset);
     // In a short workspace, Find temporarily occupies the document
     // action strip's space. Closing it restores the controls without
     // unmounting the editor or either search field.
@@ -77,7 +78,7 @@ pub(crate) fn rton_page(
     });
     // Use the shell's single viewport snapshot for both axes. Removing
     // the inspector input inside ResizeObserver interrupts WebKit delivery.
-    let wide = computed(move || usable.get() >= DOCK_MIN && height.get() >= 560.0);
+    let wide = computed(move || area.widest() >= DOCK_MIN && height.get() >= 560.0);
     let files = dock::Dock::new(wide, state.files_sheet_open, false);
     let inspector = dock::Dock::new(
         computed(move || {
@@ -91,7 +92,7 @@ pub(crate) fn rton_page(
         true,
     );
     let panels = Panels::new(
-        usable,
+        area,
         computed(move || files.docked()),
         computed(move || {
             if inspector.docked() {
@@ -251,14 +252,16 @@ pub(crate) fn rton_page(
             move || {
                 dynamic(move || {
                     state.active.get().map(|tab| {
-                        inspector::dock(
-                            state,
-                            tab,
-                            Palette::current(),
-                            localize(),
-                            inspector.pinned,
+                        panels.inspector.dock(
+                            inspector::dock(
+                                state,
+                                tab,
+                                Palette::current(),
+                                localize(),
+                                inspector.pinned,
+                            )
+                            .flex_1(),
                         )
-                        .w(move || px(panels.inspector.width()))
                     })
                 })
             },
@@ -318,7 +321,7 @@ pub(crate) fn rton_page(
             move || state.active.get().is_some(),
             move || {
                 dynamic(move || {
-                    tabs::strip(state, Palette::current(), localize(), viewport.get()).style_when(
+                    tabs::strip(state, Palette::current(), localize(), viewport).style_when(
                         move || compact_find() && height.get() < 370.0,
                         |s| s.hidden(),
                     )
@@ -334,7 +337,7 @@ pub(crate) fn rton_page(
                     localize(),
                     text_find,
                     desk::Layout {
-                        usable,
+                        area,
                         files,
                         inspector,
                     },
@@ -350,7 +353,11 @@ pub(crate) fn rton_page(
                 .flex_row()
                 .child(when(
                     move || shown.get() && files.docked(),
-                    move || files::dock(state, file_panel, locale, files.pinned, panels.files),
+                    move || {
+                        panels
+                            .files
+                            .dock(files::dock(state, file_panel, locale, files.pinned))
+                    },
                 ))
                 .child(when(
                     move || shown.get() && files.docked(),

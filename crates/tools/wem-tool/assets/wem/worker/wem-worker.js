@@ -1,6 +1,6 @@
 import { serveWorker } from "../../worker-runtime.js";
 
-const url = new URL("./pkg/wem_audio_worker.js?v=20260729-wem-audio-1", import.meta.url);
+const url = new URL("./pkg/__MODULE__.js", import.meta.url);
 serveWorker(url, (module, kind, payload) => {
   switch (kind) {
     case "prepare": return module.prepare_audio(payload);

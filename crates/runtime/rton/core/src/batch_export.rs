@@ -39,6 +39,16 @@ impl BatchZipBuilder {
         bytes: Vec<u8>,
         format: Option<TextFormat>,
     ) -> Result<(), String> {
+        self.push_with_original(path, bytes, format, None)
+    }
+
+    pub fn push_with_original(
+        &mut self,
+        path: &str,
+        bytes: Vec<u8>,
+        format: Option<TextFormat>,
+        original: Option<Vec<u8>>,
+    ) -> Result<(), String> {
         if path.len() > u16::MAX as usize
             || path.split('/').any(|name| {
                 name.is_empty()
@@ -50,10 +60,14 @@ impl BatchZipBuilder {
         {
             return Err("Unsafe or oversized ZIP path".into());
         }
-        if bytes.len() > BATCH_SOURCE_LIMIT {
+        if bytes.len() > BATCH_SOURCE_LIMIT
+            || original
+                .as_ref()
+                .is_some_and(|data| data.len() > BATCH_SOURCE_LIMIT)
+        {
             return Err("RTON batch source exceeds 32 MiB".into());
         }
-        let bytes = encode_batch_export_bytes(bytes, format, self.mode, self.options)?;
+        let bytes = encode_entry(bytes, format, original, self.mode, self.options)?;
         if bytes.len() > BATCH_ENTRY_LIMIT {
             return Err("Encoded RTON batch entry exceeds 64 MiB".into());
         }
@@ -77,14 +91,35 @@ pub fn encode_batch_export_bytes(
     mode: BatchExportMode,
     options: EncodeOptions,
 ) -> Result<Vec<u8>, String> {
+    encode_entry(bytes, format, None, mode, options)
+}
+
+fn encode_entry(
+    bytes: Vec<u8>,
+    format: Option<TextFormat>,
+    original: Option<Vec<u8>>,
+    mode: BatchExportMode,
+    options: EncodeOptions,
+) -> Result<Vec<u8>, String> {
     let source = match format {
-        Some(format) => WorkerDocumentSource::Text {
-            text: String::from_utf8(bytes)
-                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
-            format,
-        },
+        Some(format) => {
+            let text = String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+            match original {
+                Some(original) => WorkerDocumentSource::EditedText {
+                    text,
+                    format,
+                    original,
+                },
+                None => WorkerDocumentSource::Text { text, format },
+            }
+        }
         None => WorkerDocumentSource::RtonBytes(bytes),
     };
+    if mode == BatchExportMode::Rton {
+        return crate::worker_protocol::encode_worker_rton(source, options)
+            .map_err(|error| error.to_string());
+    }
     let doc = decode_worker_document_source(source).map_err(|error| error.to_string())?;
     encode_batch_export_document(&doc, mode, options)
 }
@@ -381,11 +416,88 @@ mod batch_zip_tests {
     }
 
     #[test]
+    fn switching_sizing_and_batching_share_the_client_array_layout() {
+        use crate::{
+            WorkerEditorMode, WorkerModeSwitchRequest, WorkerRtonSizeRequest, WorkerSurface,
+            perform_worker_mode_switch, perform_worker_rton_size, wrap_rton_hex,
+        };
+        let plain = b"RTON\x01\0\0\0\x90\x01k\x86\xfd\x03\x01\xfe\xffDONE";
+        let indexed = serde_rton::transcode_to_indexed(plain).unwrap();
+        assert_eq!(&indexed[22..26], &3u32.to_le_bytes());
+        for encrypted in [false, true] {
+            let encode_options = EncodeOptions {
+                encoding: BinaryEncoding::Indexed,
+                encrypted,
+            };
+            let expected = if encrypted {
+                wrap_rton_hex(&indexed).unwrap()
+            } else {
+                indexed.clone()
+            };
+            let input = if encrypted {
+                wrap_rton_hex(plain).unwrap()
+            } else {
+                plain.to_vec()
+            };
+            let source = WorkerDocumentSource::RtonBytes(input.clone());
+            let switched = perform_worker_mode_switch(WorkerModeSwitchRequest {
+                source: source.clone(),
+                target_mode: WorkerEditorMode::RtonHex,
+                encode_options,
+            })
+            .unwrap();
+            assert_eq!(switched.surface, WorkerSurface::RtonBytes(expected.clone()));
+            let size = perform_worker_rton_size(WorkerRtonSizeRequest {
+                source,
+                encode_options,
+            })
+            .unwrap();
+            assert_eq!(size.byte_len, expected.len());
+            let mut batch = BatchZipBuilder::new(BatchExportMode::Rton, encode_options);
+            batch.push("k.rton", input, None).unwrap();
+            assert_eq!(
+                stored_entries(&batch.finish().unwrap()),
+                vec![("k.rton", expected.as_slice())]
+            );
+        }
+    }
+
+    #[test]
+    fn batch_text_entries_keep_independent_binary_snapshots() {
+        use serde_rton::Value;
+        let object = |n| Value::Object(vec![("n".into(), n)]);
+        let original = serde_rton::to_bytes(&object(Value::Int64(1))).unwrap();
+        let mut batch = BatchZipBuilder::new(BatchExportMode::Rton, EncodeOptions::default());
+        let text = br#"{"n":1}"#;
+        batch
+            .push_with_original(
+                "old.rton",
+                text.to_vec(),
+                Some(TextFormat::Json),
+                Some(original),
+            )
+            .unwrap();
+        batch
+            .push("new.rton", text.to_vec(), Some(TextFormat::Json))
+            .unwrap();
+        let zip = batch.finish().unwrap();
+        let files = stored_entries(&zip);
+        assert_eq!(
+            decode_rton_bytes(files[0].1).unwrap().value,
+            object(Value::Int64(1))
+        );
+        assert_eq!(
+            decode_rton_bytes(files[1].1).unwrap().value,
+            object(Value::Int32(1))
+        );
+    }
+
+    #[test]
     fn batch_zip_keeps_successful_entries_after_an_entry_error() {
         let mut batch = BatchZipBuilder::new(
             BatchExportMode::Rton,
             EncodeOptions {
-                encoding: BinaryEncoding::Compact,
+                encoding: BinaryEncoding::Indexed,
                 encrypted: true,
             },
         );
@@ -427,7 +539,7 @@ mod batch_zip_tests {
                 .all(|(_, bytes)| bytes.starts_with(ENCRYPTED_RTON_PREFIX))
         );
         let doc = decode_rton_bytes(entries[0].1).unwrap();
-        assert_eq!(doc.encoding_source, BinaryEncoding::Compact);
+        assert_eq!(doc.encoding_source, BinaryEncoding::Indexed);
         assert_eq!(
             doc.value,
             crate::parse_text(std::str::from_utf8(input).unwrap(), TextFormat::Json)

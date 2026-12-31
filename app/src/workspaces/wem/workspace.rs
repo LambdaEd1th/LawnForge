@@ -1,13 +1,14 @@
 use super::playback::{Playback, Source};
+use crate::workspaces::diagnostics::task_error;
 use std::sync::Arc;
 
-use lawnforge_handoff::ToolFile;
+use lawnforge_handoff::{EntryFile, ToolFile};
 use nsh_core::{
     element::{Stored, create_root, stored},
     prelude::*,
 };
 use wem_tool::model;
-use wem_tool::processing::{self, AudioInfo, ConvertRequest, ExportTarget, PrepareRequest};
+use wem_tool::processing::{self, AudioInfo, ExportTarget};
 
 use crate::{
     app_logs::push_application_log,
@@ -15,13 +16,12 @@ use crate::{
     platform::files::{Input, SelectedFile},
 };
 
-const ACCEPT: &str = ".wem,.wav,.ogg,.oga,.m4a,.mp4,.aac,audio/*";
+const ACCEPT: &str = ".wem,.wav,.ogg,.oga,.opus,.m4a,.mp4,.aac,audio/*";
 
 pub(super) struct Document {
-    pub name: String,
+    pub file: EntryFile,
     pub info: AudioInfo,
-    pub warning: Option<String>,
-    bytes: Arc<[u8]>,
+    pub warning: Option<wem_tool::codec::AudioWarning>,
 }
 
 #[derive(Clone)]
@@ -82,7 +82,7 @@ impl crate::session::Session for Workspace {
                 let tab = *tab;
                 crate::session::Document::new(
                     tab.id,
-                    tab.document.with(|doc| doc.name.clone()),
+                    tab.document.with(|doc| doc.file.name.clone()),
                     false,
                     move || workspace.activate(tab),
                 )
@@ -130,18 +130,28 @@ impl Workspace {
             let mut errors = Vec::new();
             for file in files {
                 let result: Result<_, String> = async {
-                    let file = file.bytes().await?;
-                    let prepared = processing::prepare_audio(PrepareRequest {
-                        name: file.name.clone(),
-                        data: file.bytes.clone(),
-                    })
-                    .await
-                    .map_err(|error| format!("{}：{error}", file.name))?;
+                    // A WEM document never edits the source. Keep the archive's
+                    // shared allocation, even when its own tab is still open.
+                    let file = EntryFile::from(match file {
+                        Input::Extracted(mut entry) => {
+                            entry.name = entry.leaf_name().to_owned();
+                            entry
+                        }
+                        selected => {
+                            let file = selected.bytes().await?;
+                            ToolFile::new(file.name, file.bytes)
+                        }
+                    });
+                    let prepared = processing::prepare_shared(file.name.clone(), file.clone())
+                        .await
+                        .map_err(task_error)
+                        .map_err(|error| {
+                            nsh_core::t!("common.open-failed", name = file.name, error = error)
+                        })?;
                     let document = Document {
-                        name: file.name,
-                        info: prepared.info.clone(),
-                        warning: prepared.warning.clone(),
-                        bytes: file.bytes.into(),
+                        file,
+                        info: prepared.info,
+                        warning: prepared.warning,
                     };
                     Ok((
                         document,
@@ -156,7 +166,7 @@ impl Workspace {
                             "WEM",
                             "INFO",
                             "OPEN",
-                            format!("Opened {} ({})", document.name, document.info.codec),
+                            format!("Opened {} ({})", document.file.name, document.info.codec),
                         );
                         self.append(document, playback);
                         count += 1;
@@ -253,12 +263,24 @@ impl Workspace {
         }
         tab.output.set(None);
         self.io.task(async move {
-            let result = processing::convert_audio(ConvertRequest {
-                name: document.name.clone(),
-                data: document.bytes.to_vec(),
-                target,
-            })
-            .await;
+            let result = if let Some(name) =
+                wem_tool::codec::wav_preview_name(&document.file.name, &document.info, target)
+                && let Some(data) = tab.playback.preview_wav().await
+            {
+                Ok(processing::ConvertedAudio {
+                    name,
+                    data,
+                    mime: "audio/wav".into(),
+                })
+            } else {
+                processing::convert_shared(
+                    document.file.name.clone(),
+                    document.file.clone(),
+                    target,
+                )
+                .await
+                .map_err(task_error)
+            };
             batch(|| {
                 self.io.busy.set(false);
                 match result {
@@ -269,7 +291,7 @@ impl Workspace {
                             "CONVERT",
                             format!(
                                 "Converted {} -> {} ({} bytes)",
-                                document.name,
+                                document.file.name,
                                 output.name,
                                 output.data.len()
                             ),

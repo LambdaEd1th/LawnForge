@@ -86,10 +86,6 @@ pub async fn build_archive(request: BuildRequest) -> Result<BuiltArchive, String
     }
 }
 
-pub async fn close_archive(session_id: u64) {
-    let _ = run_task(ArchiveTask::Close(session_id)).await;
-}
-
 /// Queue cleanup from a document's Drop without waiting on the UI thread.
 pub fn release_archive(session_id: u64) {
     #[cfg(not(target_arch = "wasm32"))]

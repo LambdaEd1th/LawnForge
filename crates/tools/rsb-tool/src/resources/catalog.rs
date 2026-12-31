@@ -8,7 +8,7 @@ use crate::{
 };
 use postcard::{Error, ser_flavors::Flavor};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{collections::BTreeSet, io::Cursor, mem, vec::IntoIter};
+use std::{mem, vec::IntoIter};
 
 pub const BATCH_ROWS: usize = 2048;
 pub const MAX_WIRE_BYTES: usize = 128 * 1024 * 1024;
@@ -80,24 +80,22 @@ impl CatalogJob {
         }
     }
 
+    /// Save checks share the catalog worker without materializing a logical
+    /// tree, mapping every physical file, or including external imports.
+    pub fn check_manifest(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<super::consistency::ManifestDifference>, String> {
+        let data = resources::parse_manifest(name, bytes)?;
+        Ok(self.manifest.pairs.merge(data.pairs))
+    }
+
     pub fn external_manifest(&mut self, name: &str, bytes: &[u8]) -> Result<usize, String> {
         let data = resources::parse_external_manifest(name, bytes)?;
         let count = data.resources.len();
         self.imported.merge(data);
         Ok(count)
-    }
-
-    pub fn packet(&mut self, index: usize, raw: &[u8], selected: &BTreeSet<String>) {
-        match rsb_archive::unpack_rsg(&mut Cursor::new(raw)) {
-            Ok(files) => {
-                for file in files {
-                    if resources::matches_manifest(&file.path, selected) {
-                        self.manifest(&file.path, &file.data);
-                    }
-                }
-            }
-            Err(error) => self.warning(format!("RSG #{index}：RSG 解压失败：{error}")),
-        }
     }
 
     pub fn warning(&mut self, message: String) {

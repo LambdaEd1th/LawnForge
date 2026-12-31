@@ -29,7 +29,7 @@ async function dropArchive(page, filename, onExplorer = false) {
 async function setup(page) {
   await page.addInitScript(() => {
     const stats = window.rsbReads = { calls: 0, bytes: 0, max: 0, rejected: 0, downloads: [] };
-    const operations = window.rsbWorkerOperations = { definition_apply: 0, repack: 0, external_manifest: 0, save_plan: 0, encode: 0 };
+    const operations = window.rsbWorkerOperations = { definition_apply: 0, repack: 0, external_manifest: 0, check_manifest: 0, save_plan: 0, encode: 0 };
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, ...transfer) {
       const kind = message?.request?.kind;
@@ -103,12 +103,12 @@ function controls(page) {
   return { id, button, tab, dialog, search, ready, row, pick, select, rename, save, download, extractPhysical, rowAction };
 }
 
-async function pauseNextPacket(page) {
-  await page.evaluate(() => {
+async function pauseNextPacket(page, operation) {
+  await page.evaluate(operation => {
     const post = Worker.prototype.postMessage;
     const gate = window.rsbExportGate = { resume: null };
     Worker.prototype.postMessage = function(message, ...transfer) {
-      if (message?.request?.kind === 'unpack' && !gate.resume) {
+      if (message?.request?.kind === operation && !gate.resume) {
         gate.resume = () => {
           Worker.prototype.postMessage = post;
           post.call(this, message, ...transfer);
@@ -117,7 +117,7 @@ async function pauseNextPacket(page) {
       }
       return post.call(this, message, ...transfer);
     };
-  });
+  }, operation);
   return {
     wait: () => page.waitForFunction(() => !!window.rsbExportGate?.resume),
     resume: () => page.evaluate(() => window.rsbExportGate.resume()),

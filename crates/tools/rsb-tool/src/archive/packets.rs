@@ -3,11 +3,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Cursor,
     sync::Arc,
 };
 
-use rsb_archive::{RsbPtxInfo, RsgHeader, UnpackedFile};
+use rsb_archive::{RsbPtxInfo, RsgHeader, RsgProfile, UnpackedFile};
 
 use crate::{
     archive::domain::{ArchiveDocument, PacketDocument, PacketRecord},
@@ -75,8 +74,12 @@ impl PacketEdit {
         let (focus, outcome) = match change {
             PacketChange::Add { name, flags } => {
                 let name = self.check_name(&name, None)?;
-                if !matches!(flags, 0 | 2) {
-                    return Err("空 RSG 只支持 Raw 或 Part 0 · zlib".into());
+                let profile = self.archive.rsg_profile;
+                if !super::domain::compression_options(profile, true)
+                    .iter()
+                    .any(|(value, _)| *value == flags)
+                {
+                    return Err("当前归档不支持此 RSG 压缩方式".into());
                 }
                 self.validate_structure()?;
                 let version = self
@@ -90,26 +93,28 @@ impl PacketEdit {
                     .unwrap_or(4);
                 let index =
                     editing::next_added_packet_index(self.archive.packets.len(), &self.edits);
-                let mut packet =
-                    editing::create_empty_packet(index, name.to_owned(), version, flags)?;
+                let mut packet = editing::create_empty_packet_with_profile(
+                    index,
+                    name.to_owned(),
+                    version,
+                    flags,
+                    profile,
+                )?;
                 packet.record.info.ptx_before_number = self.archive.header.ptx_number;
                 editing::record_addition(&mut self.edits, packet);
                 (Some(index), PacketOutcome::Created(name.to_owned()))
             }
             PacketChange::Change { index, name, flags } => {
                 let name = self.check_name(&name, Some(index))?.to_owned();
-                let original = self.load(index).await?;
-                let header = original
-                    .record
-                    .header
-                    .as_ref()
-                    .ok_or("RSG 包头不可用，无法编辑")?;
+                let record = self.record(index)?;
+                let header = record.header.as_ref().ok_or("RSG 包头不可用，无法编辑")?;
                 let change_flags = flags.is_some();
                 let next_flags = flags.unwrap_or(header.flags);
-                if next_flags > 3 {
-                    return Err("压缩标志必须是 0 到 3".into());
-                }
-                if name == original.record.info.name && next_flags == header.flags {
+                header
+                    .profile
+                    .validate(header.version, next_flags)
+                    .map_err(|error| error.to_string())?;
+                if name == record.info.name && next_flags == header.flags {
                     return Ok(PacketCommit {
                         edit: self,
                         focus: Some(index),
@@ -117,15 +122,39 @@ impl PacketEdit {
                         outcome: PacketOutcome::Unchanged,
                     });
                 }
-                let next = repack(
-                    &original,
-                    name.clone(),
-                    header.version,
-                    next_flags,
-                    original.files.as_ref().clone(),
-                )
-                .await?;
-                editing::record_edit(&mut self.edits, &original, next);
+                if next_flags != header.flags {
+                    let original = self.load(index).await?;
+                    let next = editing::PacketPacker::new(&self.archive)
+                        .repack(
+                            &original,
+                            name.clone(),
+                            header.version,
+                            next_flags,
+                            original.files.as_ref().clone(),
+                        )
+                        .await?;
+                    editing::record_edit(&mut self.edits, &original, next);
+                } else if let Some(edit) = self.edits.get_mut(&index) {
+                    Arc::make_mut(&mut edit.document)
+                        .record
+                        .info
+                        .name
+                        .clone_from(&name);
+                } else {
+                    // A rename only changes RSB metadata. Leave the original RSG on disk.
+                    let archive = Arc::make_mut(&mut self.archive);
+                    let original = archive
+                        .original_names
+                        .entry(index)
+                        .or_insert(record.info.name);
+                    if *original == name {
+                        archive.original_names.remove(&index);
+                    }
+                    Arc::make_mut(&mut archive.packets)[index]
+                        .info
+                        .name
+                        .clone_from(&name);
+                }
                 let outcome = if change_flags {
                     PacketOutcome::Modified(name)
                 } else {
@@ -135,16 +164,27 @@ impl PacketEdit {
             }
             PacketChange::Replace { index, raw } => {
                 let record = self.record(index)?;
-                let header = RsgHeader::read_from(&mut Cursor::new(&raw))
-                    .map_err(|error| error.to_string())?;
+                let profile = self.archive.rsg_profile;
+                let header = import_header(&raw, profile)?;
                 let files = processing::unpack_imported_packet(raw, &header).await?;
                 let range = self.texture_range(&record)?;
                 validate_replacement_textures(&files, &self.ptx[range])?;
                 let original = self.load(index).await?;
                 let name = record.info.name;
                 let count = files.len();
-                let next =
-                    repack(&original, name.clone(), header.version, header.flags, files).await?;
+                // A replacement is decoded with its own convention and
+                // encoded with the destination's. Never copy flag 3 into China.
+                let (version, flags) = match (header.profile, profile) {
+                    (RsgProfile::Standard, RsgProfile::China) => (4, header.flags & 1),
+                    (RsgProfile::China, RsgProfile::Standard) => (
+                        original.header()?.version,
+                        u32::from(header.part1_size != 0),
+                    ),
+                    _ => (header.version, header.flags),
+                };
+                let next = editing::PacketPacker::new(&self.archive)
+                    .repack(&original, name.clone(), version, flags, files)
+                    .await?;
                 editing::record_edit(&mut self.edits, &original, next);
                 (Some(index), PacketOutcome::Replaced { name, files: count })
             }
@@ -222,14 +262,7 @@ impl PacketEdit {
     }
 
     fn validate_structure(&self) -> Result<(), String> {
-        // Match the indexed codec's structural-rebuild layouts. Unlike a
-        // content replacement, adding/removing a packet rewrites all three
-        // tables; opaque records with different widths cannot be preserved.
-        let header = &self.archive.header;
-        if header.rsg_info_each_length == 204
-            && (header.composite_number == 0 || header.composite_info_each_length == 1156)
-            && header.autopool_info_each_length == 152
-        {
+        if self.archive.header.supports_structural_edits() {
             Ok(())
         } else {
             Err("当前归档的 RSG、资源组或 AutoPool 结构不支持新增或删除 RSG".into())
@@ -263,13 +296,8 @@ impl PacketEdit {
         {
             return Err("RSG 名称必须少于 128 字节，且不含路径分隔符或控制字符".into());
         }
-        // Added packets are serialized as simple groups. The group has a
-        // fixed-size name field including the suffix written by the codec.
-        if except.is_none_or(|index| index >= self.archive.packets.len())
-            && name.len() + "_CompositeShell".len() >= 128
-        {
-            return Err("新建 RSG 的名称连同归档组后缀不得超过 127 字节".into());
-        }
+        let simple = except.is_none_or(|i| i >= self.archive.packets.len());
+        rsb_archive::validate_packet_name(name, simple).map_err(|e| e.to_string())?;
         if editing::visible_packet_records(&self.archive, &self.edits, &self.removed)
             .iter()
             .any(|record| {
@@ -289,6 +317,27 @@ impl PacketEdit {
             .ok_or("对应的全局 PTX 范围无效")?;
         Ok(start..end)
     }
+}
+
+fn import_header(raw: &[u8], destination: RsgProfile) -> Result<RsgHeader, String> {
+    let header = RsgHeader::from_packet(raw).map_err(|e| e.to_string())?;
+    // A general-only China RSG has no texture marker. Honor the destination
+    // context unless the packet carries evidence of the old zlib layout.
+    if destination == RsgProfile::China
+        && header.version == 4
+        && header.flags == 2
+        && header.part1_size == 0
+        && header.part0_size == header.part0_zlib
+    {
+        let range = header
+            .section(rsb_archive::RsgPart::General)
+            .stored_range(raw.len())
+            .map_err(|e| e.to_string())?;
+        if !rsb_archive::is_zlib_stream(&raw[range]) {
+            return header.with_profile(destination).map_err(|e| e.to_string());
+        }
+    }
+    Ok(header)
 }
 
 fn validate_replacement_textures(
@@ -313,24 +362,6 @@ fn validate_replacement_textures(
         }
     }
     Ok(())
-}
-
-async fn repack(
-    original: &PacketDocument,
-    name: String,
-    version: u32,
-    flags: u32,
-    files: Vec<UnpackedFile>,
-) -> Result<PacketDocument, String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let raw = editing::pack_files(&files, version, flags)?;
-        editing::repacked_packet(original, name, raw, files)
-    }
-    #[cfg(target_arch = "wasm32")]
-    crate::web::resource_edit::EditWorker::default()
-        .repack_version(original, name, version, flags, files)
-        .await
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -362,6 +393,73 @@ mod tests {
             .find(|packet| packet.info.name == name)
             .unwrap()
             .index
+    }
+
+    #[test]
+    fn rename_reuses_the_original_range_until_content_changes() {
+        let original = fixture();
+        let source = original.archive.clone();
+        let i = index(&source, "Textures_768");
+        let rename = |name: &str| PacketChange::Change {
+            index: i,
+            name: name.to_owned(),
+            flags: None,
+        };
+        let renamed = apply(original, rename("NewTextures")).edit;
+        assert!(renamed.edits.is_empty());
+        assert_eq!(renamed.archive.original_names[&i], "Textures_768");
+        let save = editing::archive_edit(
+            &renamed.archive,
+            &renamed.edits,
+            &renamed.removed,
+            &renamed.ptx,
+        );
+        assert!(save.packed.is_empty());
+        assert!(save.layout.packets[0].payload.is_none());
+        let bytes = editing::rebuild_archive(&renamed.archive, &save).unwrap();
+        let saved = loader::open_memory("renamed.rsb".into(), bytes).unwrap();
+        assert_eq!(index(&saved, "NewTextures"), i);
+        assert_eq!(
+            source.read_packet_raw(i).unwrap().1,
+            saved.read_packet_raw(i).unwrap().1
+        );
+        let restored = apply(renamed, rename("Textures_768")).edit;
+        assert!(restored.archive.original_names.is_empty());
+        let renamed = apply(restored, rename("Renamed")).edit;
+        let flags = renamed.archive.packets[i].header.as_ref().unwrap().flags;
+        let edited = apply(
+            renamed,
+            PacketChange::Change {
+                index: i,
+                name: "Renamed".into(),
+                flags: Some(flags ^ 1),
+            },
+        )
+        .edit;
+        let before = edited.edits[&i].document.raw.clone();
+        let edited = apply(edited, rename("Edited")).edit;
+        let save =
+            editing::archive_edit(&edited.archive, &edited.edits, &edited.removed, &edited.ptx);
+        assert_eq!(save.layout.packets.len(), 1);
+        assert_eq!(save.layout.packets[0].name, "Edited");
+        assert!(Arc::ptr_eq(&before, &save.packed[0]));
+    }
+
+    #[test]
+    fn invalid_names_are_rejected_by_the_transaction() {
+        for name in ["中文".to_owned(), "A".repeat(119)] {
+            let request = PacketChange::Change {
+                index: 0,
+                name,
+                flags: None,
+            };
+            assert!(pollster::block_on(fixture().apply(request)).is_err());
+        }
+        let add = PacketChange::Add {
+            name: "a".repeat(113),
+            flags: 0,
+        };
+        assert!(pollster::block_on(fixture().apply(add)).is_err());
     }
 
     #[test]
@@ -415,13 +513,7 @@ mod tests {
         assert_eq!(edit.ptx[0].width, 1024);
         assert_eq!(edit.archive.packets[old_wide].info.ptx_before_number, 0);
         assert_eq!(edit.edits[&new].document.record.info.ptx_before_number, 1);
-        let change = editing::archive_edit(
-            &edit.edits,
-            &edit.removed,
-            edit.archive.packets.len(),
-            &edit.ptx,
-            &edit.archive.ptx_infos,
-        );
+        let change = editing::archive_edit(&edit.archive, &edit.edits, &edit.removed, &edit.ptx);
         let serialized = save::rebuild_native(&edit.archive, &change).unwrap();
         let saved = loader::open_memory("saved.rsb".into(), serialized).unwrap();
         assert!(
@@ -495,13 +587,7 @@ mod tests {
         );
         assert!(edit.ptx.is_empty());
         assert_eq!(edit.archive.header.ptx_number, 0);
-        let delta = editing::archive_edit(
-            &edit.edits,
-            &edit.removed,
-            edit.archive.packets.len(),
-            &edit.ptx,
-            &edit.archive.ptx_infos,
-        );
+        let delta = editing::archive_edit(&edit.archive, &edit.edits, &edit.removed, &edit.ptx);
         let bytes = save::rebuild_native(&edit.archive, &delta).unwrap();
         let saved = loader::open_memory("remaining.rsb".into(), bytes).unwrap();
         assert!(saved.ptx_infos.is_empty());

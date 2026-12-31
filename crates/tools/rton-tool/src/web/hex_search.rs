@@ -80,9 +80,7 @@ impl HexSearch {
                     "Hex search closed",
                 )?;
                 let bytes = snapshot_bytes(document);
-                let source = Object::new();
-                web::field(&source, "Bytes", &bytes)?;
-                web::field(&request, "source", &source)?;
+                web::field(&request, "source", &bytes)?;
                 transfer.push(&bytes.buffer());
                 self.0.insert(Session {
                     document: document.clone(),

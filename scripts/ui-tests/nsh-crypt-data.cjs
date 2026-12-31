@@ -227,7 +227,7 @@ async function roundTrip(engine, options) {
     await open('选择文件', 'synthetic.bin', raw);
     const pendingMark = workspace.getByTestId('crypt-tab-unsaved');
     assert.equal(await pendingMark.evaluate(node => getComputedStyle(node).backgroundColor),
-      'rgb(240, 189, 85)', 'pending conversion uses the legacy gold in both themes');
+      'rgb(240, 189, 85)', 'pending conversion uses gold in both themes');
     const exportButton = workspace.getByRole('button', { name: '导出结果', exact: true });
     assert.ok(await exportButton.isDisabled());
     await settingsLook(workspace, { phone: false, limit: 256, dirty: true });

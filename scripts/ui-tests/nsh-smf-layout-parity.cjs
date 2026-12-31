@@ -1,12 +1,11 @@
-// LEGACY_UI_TEST_URL adds the Dioxus reference, or runs it on its own.
+// Check SMF layout, scrollable preview and export settings.
 const assert = require('node:assert/strict');
 const { mkdir } = require('node:fs/promises');
 const { join } = require('node:path');
 const { deflateSync } = require('node:zlib');
 const { chromium, webkit } = require('playwright');
 
-const legacyUrl = process.env.LEGACY_UI_TEST_URL;
-const nshUrl = process.env.UI_TEST_URL || (!legacyUrl ? 'http://127.0.0.1:8099/' : undefined);
+const nshUrl = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
 const filename = 'sample.txt.smf';
 const payload = Buffer.from('Example SMF payload\n');
@@ -18,12 +17,12 @@ const file = { name: filename, mimeType: 'application/octet-stream',
 const longPreview = { name: 'preview-300.bin', mimeType: 'application/octet-stream',
   buffer: Buffer.from(Array.from({ length: 300 }, (_, i) => i & 255)) };
 const cases = [
-  { width: 1440, height: 960, card: [24, 144, 1392, 792], tabWidth: 260, columns: 4, metricHeight: 53 },
-  { width: 900, height: 900, card: [12, 144, 876, 732], tabWidth: 198, columns: 4, metricHeight: 53 },
-  { width: 650, height: 900, card: [12, 138, 626, 743], tabWidth: 150, columns: 2, metricHeight: 53 },
-  { width: 390, height: 844, card: [12, 138, 366, 687], tabWidth: 150, columns: 2, metricHeight: 49 },
+  { width: 1440, height: 960, card: [24, 144, 1392, 792], tabWidth: 260 },
+  { width: 900, height: 900, card: [12, 144, 876, 732], tabWidth: 198 },
+  { width: 650, height: 900, card: [12, 138, 626, 743], tabWidth: 150 },
+  { width: 390, height: 844, card: [12, 138, 366, 687], tabWidth: 150 },
 ];
-const clean = value => value.replace(/[\u2066-\u2069]/g, '').trim();
+const clean = value => value.trim();
 const right = box => box.x + box.width;
 const bottom = box => box.y + box.height;
 
@@ -43,32 +42,9 @@ async function box(locator) {
 
 async function settle(page) {
   await page.evaluate(async () => {
-    // Legacy dock collapse can still be in a CSS spring after it closes.
-    for (const animation of document.getAnimations()) {
-      if (animation.playbackRate > 0 && Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
-    }
     await document.fonts.ready;
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
-}
-
-async function referenceShellReady(page) {
-  const wait = async () => {
-    await page.locator('#toolkit-startup').waitFor({ state: 'hidden' });
-    await page.waitForFunction(() => {
-      const appbar = document.querySelector('.tk-appbar')?.getBoundingClientRect();
-      return appbar && Math.abs(appbar.x - 12) < 1 && Math.abs(appbar.y - 12) < 1
-        && Math.abs(appbar.width - (window.innerWidth - 24)) < 2;
-    }, undefined, { timeout: 3500 });
-  };
-  try {
-    await wait();
-  } catch (error) {
-    if (error.name !== 'TimeoutError') throw error;
-    // Retry an unstyled reference startup, not a failing parity assertion.
-    await page.reload();
-    await wait();
-  }
 }
 
 async function studioGeometry(page, ui, spec, name) {
@@ -116,85 +92,6 @@ async function studioGeometry(page, ui, spec, name) {
   assert.ok(await id('restore').isDisabled());
 }
 
-async function geometry(ui, spec, name, webkitReference) {
-  const [card, strip, tab, open, doc, header, title, exports, data, smf, tag, metrics, main, flow, stages, settings, preview] =
-    await Promise.all([ui.card, ui.strip, ui.tab, ui.open, ui.doc, ui.header, ui.title, ui.exports, ui.data, ui.smf,
-      ui.tag, ui.metrics, ui.main, ui.flow, ui.stages, ui.settings, ui.preview].map(box));
-  rect(card, spec.card, `${name}: workspace card`);
-  rect(strip, [card.x, card.y - 44, card.width, 34], `${name}: tab rail`);
-  rect(tab, [strip.x + 8, strip.y, spec.tabWidth, 33], `${name}: selected tab`);
-  rect(open, [right(tab) + 4, strip.y + 1, 30, 30], `${name}: tab Open button`);
-  rect(doc, [card.x + 1, card.y + 1, card.width - 2, card.height - 2], `${name}: scrollable document`);
-
-  const inset = spec.width <= 520 ? 7 : 11;
-  const compact = spec.width <= 720;
-  const headlineHeight = (compact ? 114 : 62) - (webkitReference ? 2 : 0);
-  rect(header, [doc.x + inset, doc.y + inset, doc.width - 2 * inset, headlineHeight], `${name}: document header`);
-  near(title.x, header.x + 4, `${name}: filename left inset`);
-  near(title.y, header.y + 25, `${name}: filename below kicker`, 3);
-  const barWidth = compact ? header.width - 8 : 198.27;
-  rect(exports, [right(header) - barWidth - 4, compact ? bottom(header) - 36 : header.y + (header.height - 34) / 2,
-    barWidth, 34], `${name}: export actions`);
-  const dataWidth = compact ? (barWidth - 46) / 2 : 84;
-  const smfWidth = compact ? dataWidth : 68.27;
-  rect(data, [exports.x, exports.y, dataWidth, 34], `${name}: payload export`);
-  rect(smf, [right(data) + 6, data.y, smfWidth, 34], `${name}: SMF export`);
-  rect(tag, [right(smf) + 6, data.y, 34, 34], `${name}: Tag icon export`);
-
-  const { columns, metricHeight } = spec;
-  const rows = 4 / columns;
-  rect(metrics, [header.x, bottom(header) + 10, header.width, rows * metricHeight + (rows - 1) * 8], `${name}: metrics grid`);
-  const cells = await ui.metric.all();
-  assert.equal(cells.length, 4, `${name}: four metadata tiles`);
-  const cellWidth = (metrics.width - (columns - 1) * 8) / columns;
-  for (const [i, label] of ['原始大小', 'SMF 大小', '压缩率', '头部'].entries()) {
-    const cell = cells[i];
-    rect(await box(cell), [metrics.x + (i % columns) * (cellWidth + 8),
-      metrics.y + Math.floor(i / columns) * (metricHeight + 8), cellWidth, metricHeight], `${name}: metric ${i + 1}`);
-    await cell.getByText(label, { exact: true }).waitFor();
-  }
-  await cells[0].getByText('20 B', { exact: true }).waitFor();
-  await cells[1].getByText(`${file.buffer.length} B`, { exact: true }).waitFor();
-
-  near(main.x, metrics.x, `${name}: main left edge`);
-  near(main.y, bottom(metrics) + 10, `${name}: main follows metrics`);
-  near(main.width, metrics.width, `${name}: main width`);
-  near(flow.x, main.x, `${name}: flow left edge`);
-  near(flow.y, main.y, `${name}: flow on first row`);
-  if (spec.width > 920) {
-    near(flow.width, (main.width - 9) * 1.18 / 2, `${name}: desktop flow column width`);
-    near(settings.x, right(flow) + 9, `${name}: settings beside flow`);
-    near(settings.y, flow.y, `${name}: desktop cards share a row`);
-    near(right(settings), right(main), `${name}: desktop settings reach main edge`);
-  } else {
-    near(flow.width, main.width, `${name}: full-width flow`);
-    near(settings.x, main.x, `${name}: settings left edge`);
-    near(settings.width, main.width, `${name}: full-width settings`);
-    near(settings.y, bottom(flow) + 9, `${name}: settings follow flow`);
-  }
-  near(preview.x, main.x, `${name}: preview starts at main edge`);
-  near(preview.width, main.width, `${name}: preview spans all main lanes`);
-  near(preview.y, Math.max(bottom(flow), bottom(settings)) + 9, `${name}: preview follows information cards`);
-  assert.ok(preview.height >= 219, `${name}: preview retains a usable card`);
-  if (spec.width > 920) near(bottom(preview), bottom(doc) - inset, `${name}: desktop preview fills the remaining grid`, 2);
-
-  const blocks = await Promise.all(ui.stage.map(box));
-  near(stages.x, flow.x + 14, `${name}: flow stage gutter`);
-  for (const [i, block] of blocks.entries()) {
-    near(block.height, 82, `${name}: stage ${i + 1} height`);
-    if (spec.width <= 520) {
-      near(block.x, stages.x, `${name}: vertical stage ${i + 1} left edge`);
-      near(block.width, stages.width, `${name}: vertical stage ${i + 1} width`);
-      if (i) near(block.y, bottom(blocks[i - 1]) + 34, `${name}: vertical arrow slot`);
-    } else {
-      near(block.y, blocks[0].y, `${name}: horizontal stage ${i + 1} alignment`);
-      near(block.width, blocks[0].width, `${name}: horizontal stages have equal widths`);
-      if (i) assert.ok(block.x > right(blocks[i - 1]), `${name}: horizontal arrow separates stages`);
-    }
-  }
-  if (screenshots) console.log(`${name}: ${JSON.stringify({ card, header, exports, metrics, flow, settings, preview })}`);
-}
-
 async function visibleAtCenter(locator, card, label) {
   await locator.scrollIntoViewIfNeeded();
   const [control, workspace] = await Promise.all([box(locator), box(card)]);
@@ -206,7 +103,7 @@ async function visibleAtCenter(locator, card, label) {
   }), `${label} is not clipped`);
 }
 
-async function previewAndSettings(page, ui, spec, name, legacy) {
+async function previewAndSettings(page, ui, spec, name) {
   const lines = await ui.rows.all();
   assert.equal(lines.length, 2, `${name}: fixture renders two hex rows`);
   const hexBytes = bytes => [...bytes].map(v => v.toString(16).padStart(2, '0').toUpperCase()).join(' ');
@@ -221,11 +118,11 @@ async function previewAndSettings(page, ui, spec, name, legacy) {
   const [preview, hex, row, offset, bytes, ascii] = await Promise.all([
     ui.preview, ui.hex, lines[0], ui.offset(lines[0]), ui.bytes(lines[0]), ui.ascii(lines[0]),
   ].map(box));
-  const inset = legacy ? 14 : spec.width <= 520 ? 13 : 18;
+  const inset = spec.width <= 520 ? 13 : 18;
   near(hex.x, preview.x + inset, `${name}: preview inset`);
   near(hex.width, preview.width - 2 * inset, `${name}: preview inner width`);
   assert.ok(hex.height >= 91, `${name}: preview scroller has a usable vertical viewport`);
-  near(row.width, legacy ? Math.max(680, hex.width - 22) : Math.max(634, hex.width - 24), name + ': fixed minimum lane extents');
+  near(row.width, Math.max(634, hex.width - 24), name + ': fixed minimum lane extents');
   assert.ok(row.height >= 20, `${name}: hex row has room for its text`);
   near(offset.x, row.x, `${name}: offset lane starts the row`);
   near(offset.width, 78, `${name}: offset lane width`);
@@ -262,7 +159,7 @@ async function previewAndSettings(page, ui, spec, name, legacy) {
   await visibleAtCenter(ui.rebuild, ui.card, `${name}: rebuild`);
   await visibleAtCenter(ui.layout, ui.card, `${name}: select header layout`);
   await visibleAtCenter(ui.level, ui.card, `${name}: zlib slider`);
-  const level = () => legacy ? ui.level.inputValue() : ui.level.getAttribute('aria-valuenow');
+  const level = () => ui.level.getAttribute('aria-valuenow');
   assert.equal(await level(), '9', `${name}: starts at the loaded compression setting`);
   await ui.level.press('ArrowLeft');
   assert.equal(await level(), '8', `${name}: scrolling preserves slider keyboard operation`);
@@ -270,32 +167,26 @@ async function previewAndSettings(page, ui, spec, name, legacy) {
   assert.ok(await ui.data.isEnabled(), `${name}: raw payload stays exportable`);
 }
 
-async function checkBoundedPreview(page, ui, spec, name, legacy) {
-  if (legacy) await ui.open.locator('input[type="file"]').setInputFiles(longPreview);
-  else {
-    const chooser = page.waitForEvent('filechooser');
-    await ui.open.click();
-    await (await chooser).setFiles(longPreview);
-  }
+async function checkBoundedPreview(page, ui, name) {
+  const chooser = page.waitForEvent('filechooser');
+  await ui.open.click();
+  await (await chooser).setFiles(longPreview);
   await ui.strip.getByRole('tab', { name: longPreview.name, selected: true, exact: true }).waitFor();
-  await ui.preview.getByText(legacy ? '前 256 / 300 字节' : 'First 256 / 300 bytes', { exact: true }).waitFor();
-  const vertical = legacy ? ui.hex : ui.hex.getByTestId('smf-hex-scroll-y');
+  await ui.preview.getByText('First 256 / 300 bytes', { exact: true }).waitFor();
+  const vertical = ui.hex.getByTestId('smf-hex-scroll-y');
   const last = ui.offset(ui.rows.last());
   assert.equal(await ui.rows.count(), 16, `${name}: preview is capped at sixteen rows`);
   assert.equal(clean(await last.textContent()), '000000F0', `${name}: last row starts at byte 0xF0`);
   assert.equal(await ui.hex.getByText('00000100', { exact: true }).count(), 0, `${name}: no row at byte 0x100`);
   const [previewCard, doc] = await Promise.all([box(ui.preview), box(ui.doc)]);
-  if (!legacy) {
-    assert.ok(previewCard.height >= 240 && previewCard.height <= 430, name + ': long preview stays bounded');
-    assert.ok(previewCard.width <= doc.width + 1);
-  } else if (spec.width === 390) near(previewCard.height, 220, `${name}: long preview does not stretch the phone card`);
-  else near(bottom(previewCard), bottom(doc) - 11, `${name}: long preview still fills the desktop grid`, 2);
+  assert.ok(previewCard.height >= 240 && previewCard.height <= 430, name + ': long preview stays bounded');
+  assert.ok(previewCard.width <= doc.width + 1);
   await visibleAtCenter(ui.hex, ui.card, `${name}: long preview`);
   const [hex, initialX, [initialY, scrollable]] = await Promise.all([
     box(ui.hex), ui.hex.evaluate(node => node.scrollLeft),
     vertical.evaluate(node => [node.scrollTop, node.scrollHeight - node.clientHeight]),
   ]);
-  const minScroll = !legacy || spec.width === 390 ? 100 : 80;
+  const minScroll = 100;
   assert.ok(scrollable >= minScroll, `${name}: long preview really overflows vertically, got ${scrollable}px`);
   const scroller = await vertical.elementHandle();
   const outer = await ui.hex.elementHandle();
@@ -316,84 +207,72 @@ async function checkBoundedPreview(page, ui, spec, name, legacy) {
   }
 }
 
-async function run(browser, rawUrl, legacy, spec) {
+async function run(browser, rawUrl, spec) {
   const url = new URL(rawUrl);
-  const name = `${legacy ? 'legacy' : 'nsh'}-${browser.browserType().name()}-${spec.width}`;
+  const name = `nsh-${browser.browserType().name()}-${spec.width}`;
   const context = await browser.newContext({ viewport: { width: spec.width, height: spec.height },
     locale: 'en-US', colorScheme: 'dark', reducedMotion: 'reduce', deviceScaleFactor: 1 });
   try {
     await context.route('**/*', route => new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort());
     await context.addInitScript(() => {
-      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'en-US');
-      localStorage.setItem('ed1ths-pvz-toolkit-appearance', 'dark');
+      localStorage.setItem('lawnforge-locale', 'en-US');
+      localStorage.setItem('lawnforge-appearance', 'dark');
     });
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(13000);
     const id = key => page.getByTestId(key);
-    const sidebar = legacy ? page.locator('#tk-sidebar.tk-sidebar--open') : id('lawnforge-sidebar');
-    const nav = legacy ? page.locator('.tk-appbar .tk-icon-button').first() : id('lawnforge-nav-toggle');
+    const sidebar = id('lawnforge-sidebar');
+    const nav = id('lawnforge-nav-toggle');
     await page.goto(url.href);
-    if (legacy) await referenceShellReady(page);
     await nav.waitFor();
     if (!await sidebar.isVisible()) await nav.click();
     await sidebar.getByRole('button', { name: 'SMF Container', exact: true }).click();
-    if (legacy && await sidebar.isVisible()) await nav.click();
     await sidebar.waitFor({ state: 'hidden' });
-    const workspace = legacy ? page.locator('.smf-page-host') : id('smf-workspace');
-    if (legacy) await workspace.locator('.smf-empty .smf-file-input').setInputFiles(file);
-    else {
-      const chooser = page.waitForEvent('filechooser');
-      await workspace.getByTestId('smf-open').click();
-      await (await chooser).setFiles(file);
-    }
+    const workspace = id('smf-workspace');
+    const chooser = page.waitForEvent('filechooser');
+    await workspace.getByTestId('smf-open').click();
+    await (await chooser).setFiles(file);
 
-    const cell = (old, modern) => legacy ? workspace.locator(old) : workspace.getByTestId(modern);
-    const strip = cell('.smf-tab-strip', 'document-tab-strip');
-    const header = cell('.smf-document-header', 'smf-document-header');
-    const settings = cell('.smf-settings-card', 'smf-settings');
-    const stages = cell('.smf-flow', 'smf-flow-stages');
-    const inner = (row, key) => legacy ? row.locator(`.${key}`) : row.getByTestId(`smf-hex-${key}`);
-    const ui = { strip, header, settings, stages,
-      card: cell('.smf-workspace-card', 'smf-card'), doc: cell('.smf-document', 'smf-document'),
-      tab: cell('.smf-tab', 'document-tab-frame'), open: cell('.smf-tab-add', 'smf-open-tab'),
-      title: cell('.smf-document-header h2', 'smf-file-name'), exports: cell('.smf-header-actions', 'smf-export-actions'),
-      data: legacy ? header.getByRole('button', { name: '原始文件', exact: true }) : id('smf-save-payload'),
-      smf: legacy ? header.getByRole('button', { name: 'SMF', exact: true }) : id('smf-save-container'),
-      tag: legacy ? header.getByRole('button', { name: '导出 Tag', exact: true }) : id('smf-save-tag'),
-      metrics: cell('.smf-summary-grid', 'smf-metrics'), metric: cell('.smf-summary-card', 'smf-metric'),
-      main: cell('.smf-main-grid', 'smf-main'), flow: cell('.smf-flow-card', 'smf-flow'),
-      stage: ['payload', 'zlib', 'container'].map((key, i) => legacy ? stages.locator(':scope > div').nth(i) : stages.getByTestId(`smf-flow-stage-${key}`)),
-      preview: cell('.smf-preview-card', 'smf-preview'), hex: cell('.smf-hex', 'smf-hex-preview'),
-      rows: cell('.smf-hex-line', 'smf-hex-line'), offset: row => inner(row, 'offset'),
+    const cell = testId => workspace.getByTestId(testId);
+    const strip = cell('document-tab-strip');
+    const header = cell('smf-document-header');
+    const settings = cell('smf-settings');
+    const inner = (row, key) => row.getByTestId(`smf-hex-${key}`);
+    const ui = { strip, header, settings,
+      card: cell('smf-card'), doc: cell('smf-document'),
+      tab: cell('document-tab-frame'), open: cell('smf-open-tab'),
+      title: cell('smf-file-name'), exports: cell('smf-export-actions'),
+      data: id('smf-save-payload'),
+      smf: id('smf-save-container'),
+      tag: id('smf-save-tag'),
+      main: cell('smf-main'),
+      preview: cell('smf-preview'), hex: cell('smf-hex-preview'),
+      rows: cell('smf-hex-line'), offset: row => inner(row, 'offset'),
       bytes: row => inner(row, 'bytes'), ascii: row => inner(row, 'ascii'),
-      layout: legacy ? settings.locator('.ui-select-trigger') : settings.getByRole('combobox', { name: 'Header layout', exact: true }),
-      level: legacy ? settings.locator('input[type="range"]') : settings.getByRole('slider', { name: 'zlib level', exact: true }),
-      presets: cell('.smf-presets', 'smf-presets'), rebuild: cell('.smf-rebuild', 'smf-rebuild'),
+      layout: settings.getByRole('combobox', { name: 'Header layout', exact: true }),
+      level: settings.getByRole('slider', { name: 'zlib level', exact: true }),
+      presets: cell('smf-presets'), rebuild: cell('smf-rebuild'),
     };
     await strip.getByRole('tab', { name: filename, selected: true, exact: true }).waitFor();
     assert.equal(clean(await ui.title.textContent()), filename, `${name}: opened the real SMF container`);
-    if (legacy) assert.equal(await ui.open.getAttribute('aria-label'), '添加文件');
-    else assert.ok(await ui.open.and(strip.getByRole('button', { name: 'Open files', exact: true })).isVisible(), `${name}: icon tab action remains named`);
-    for (const [control, label] of [[ui.data, legacy ? '原始文件' : 'Raw file'], [ui.smf, 'SMF'], [ui.tag, legacy ? '导出 Tag' : 'Export tag']]) {
+    assert.ok(await ui.open.and(strip.getByRole('button', { name: 'Open files', exact: true })).isVisible(), `${name}: icon tab action remains named`);
+    for (const [control, label] of [[ui.data, 'Raw file'], [ui.smf, 'SMF'], [ui.tag, 'Export tag']]) {
       assert.ok(await control.and(header.getByRole('button', { name: label, exact: true })).isVisible(), `${name}: export ${label} remains named`);
       assert.ok(await control.isEnabled(), `${name}: uploaded SMF permits ${label} export`);
     }
     await settle(page);
     try {
-      if (!legacy) await studioGeometry(page, ui, spec, name);
-      else await geometry(ui, spec, name, legacy && browser.browserType().name() === 'webkit');
+      await studioGeometry(page, ui, spec, name);
     } finally {
       if (screenshots) await page.screenshot({ path: join(screenshots, `smf-layout-${name}.png`), animations: 'disabled' });
     }
-    await previewAndSettings(page, ui, spec, name, legacy);
-    if (!legacy) {
-      await id('smf-restore').click();
-      assert.equal(await ui.level.getAttribute('aria-valuenow'), '9');
-      assert.ok(await ui.smf.isEnabled() && await ui.tag.isEnabled(), 'restore enables built outputs');
-    }
-    if (spec.width === 1440 || spec.width === 390) await checkBoundedPreview(page, ui, spec, name, legacy);
+    await previewAndSettings(page, ui, spec, name);
+    await id('smf-restore').click();
+    assert.equal(await ui.level.getAttribute('aria-valuenow'), '9');
+    assert.ok(await ui.smf.isEnabled() && await ui.tag.isEnabled(), 'restore enables built outputs');
+    if (spec.width === 1440 || spec.width === 390) await checkBoundedPreview(page, ui, name);
     assert.deepEqual(errors, [], `${name}: no browser exceptions`);
     console.log(`${name}: SMF layout, data lanes, scrolling and settings passed`);
   } catch (error) {
@@ -411,9 +290,7 @@ async function run(browser, rawUrl, legacy, spec) {
     const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
       ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
     try {
-      for (const [url, legacy] of [[legacyUrl, true], [nshUrl, false]]) {
-        if (url) for (const spec of cases) await run(browser, url, legacy, spec);
-      }
+      for (const spec of cases) await run(browser, nshUrl, spec);
     } finally {
       await browser.close();
     }

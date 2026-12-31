@@ -130,10 +130,10 @@ pub(crate) fn action_width(title: &str) -> f32 {
 
 /// Label and icon are kept together so translations with long words can
 /// truncate inside a narrow row without shrinking the pointer target.
-pub(crate) fn action(
+pub(crate) fn action<'a>(
     p: Palette,
     title: impl Into<SharedString>,
-    glyph: &str,
+    glyph: impl Into<Option<&'a str>>,
     primary: bool,
     run: impl Fn() + 'static,
 ) -> View {
@@ -142,11 +142,11 @@ pub(crate) fn action(
 }
 
 /// Use one tooltip even when a short button caption needs more context.
-pub(crate) fn action_with_hint(
+pub(crate) fn action_with_hint<'a>(
     p: Palette,
     title: impl Into<SharedString>,
     hint: impl Into<SharedString>,
-    glyph: &str,
+    glyph: impl Into<Option<&'a str>>,
     primary: bool,
     run: impl Fn() + 'static,
 ) -> View {
@@ -155,11 +155,11 @@ pub(crate) fn action_with_hint(
     action_style(p, control, title, glyph, primary)
 }
 
-pub(crate) fn action_style(
+pub(crate) fn action_style<'a>(
     p: Palette,
     control: View,
     title: SharedString,
-    glyph: &str,
+    glyph: impl Into<Option<&'a str>>,
     primary: bool,
 ) -> View {
     let (bg, fg) = if primary {
@@ -176,7 +176,7 @@ pub(crate) fn action_style(
         .bg(rgb(bg))
         .hover(move |s| s.bg(rgb(mix(bg, fg, 9))))
         .disabled_style(|s| s.opacity(0.4).cursor(Cursor::Default))
-        .child(icon(glyph, fg, ACTION_ICON))
+        .child(glyph.into().map(|mark| icon(mark, fg, ACTION_ICON)))
         .child(
             label(title, 13.0, 620, fg)
                 .flex_shrink_1()

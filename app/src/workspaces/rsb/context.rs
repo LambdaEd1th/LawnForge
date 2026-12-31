@@ -1,6 +1,7 @@
+use lawnforge_archive::preview::PreviewAsset;
 use nsh_base::{ContextMenuElement, ContextMenuEvents};
 use nsh_core::prelude::*;
-use rsb_tool::{archive::domain::RowSelection, preview::PreviewAsset};
+use rsb_tool::archive::domain::RowSelection;
 
 use super::session::{FileDialogMode, RsbTab, RsgEditMode, packet_action};
 use crate::ui::{

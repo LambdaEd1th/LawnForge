@@ -78,13 +78,7 @@ fn virtual_folder_only_becomes_part_of_the_archive_when_it_has_files() {
 
 fn saved(result: &FileEdit) -> ArchiveDocument {
     let archive = &result.archive;
-    let edit = editing::archive_edit(
-        &result.edits,
-        &RemovedPackets::new(),
-        archive.packets.len(),
-        &result.ptx,
-        &archive.ptx_infos,
-    );
+    let edit = editing::archive_edit(archive, &result.edits, &RemovedPackets::new(), &result.ptx);
     open_memory(
         "modified.rsb".into(),
         editing::rebuild_archive(archive, &edit).unwrap(),
@@ -328,14 +322,15 @@ fn edits_physical_files_and_keeps_the_logical_manifest_byte_exact() {
 fn rejects_invalid_texture_replacements_and_updates_the_table_when_deleting() {
     pollster::block_on(async {
         let edit = fixture("Textures_768");
-        assert!(
-            edit.apply(FileChange::Replace {
+        let error = edit
+            .apply(FileChange::Replace {
                 index: 0,
-                data: vec![1]
+                data: vec![1],
             })
             .await
-            .is_err()
-        );
+            .err()
+            .expect("invalid payload must be rejected");
+        assert!(error.starts_with("替换 PTX 与当前尺寸/格式不匹配"));
         let edit = fixture("Textures_768");
         let edit = edit
             .apply(FileChange::Replace {
@@ -358,4 +353,61 @@ fn rejects_invalid_texture_replacements_and_updates_the_table_when_deleting() {
         assert!(archive.ptx_infos.is_empty());
         assert!(loaded(&archive, "Textures_768").files.is_empty());
     });
+}
+
+#[test]
+fn rejects_unrepresentable_file_and_directory_names_without_repacking() {
+    for change in [
+        FileChange::Rename {
+            index: 0,
+            name: "測試.txt".into(),
+        },
+        FileChange::Add {
+            directory: vec![],
+            files: vec![AddedFile {
+                name: "测试.txt".into(),
+                data: vec![1],
+            }],
+        },
+        FileChange::CreateDirectory {
+            parent: vec![],
+            name: "目录".into(),
+        },
+    ] {
+        assert!(pollster::block_on(fixture("Data_Common").apply(change)).is_err());
+    }
+}
+
+#[test]
+fn new_files_keep_display_names_while_the_packet_uses_the_source_key_style() {
+    let mut edit = fixture("Data_Common");
+    let original = Arc::make_mut(&mut edit.archive);
+    for file in Arc::make_mut(&mut original.file_index) {
+        file.name_path = file.name_path.to_ascii_uppercase().replace('/', "\\");
+    }
+    let result = pollster::block_on(edit.apply(FileChange::Add {
+        directory: vec!["data".into()],
+        files: vec![AddedFile {
+            name: "NewName.txt".into(),
+            data: vec![12],
+        }],
+    }))
+    .unwrap();
+    assert_eq!(
+        result.edit.packet.files.last().unwrap().path,
+        "data/NewName.txt"
+    );
+    let (_, directory) = rsb_archive::RsgDirectory::from_packet(&result.edit.packet.raw).unwrap();
+    assert!(
+        directory
+            .entries()
+            .iter()
+            .any(|item| item.path == r"DATA\NEWNAME.TXT")
+    );
+    assert!(
+        directory
+            .entries()
+            .iter()
+            .any(|item| item.path == r"DATA\CONFIG.TXT")
+    );
 }

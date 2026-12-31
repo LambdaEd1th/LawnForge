@@ -1,3 +1,4 @@
+use crate::workspaces::diagnostics::task_error;
 use std::{rc::Rc, sync::Arc};
 
 use lawnforge_handoff::ToolFile;
@@ -221,6 +222,7 @@ impl Workspace {
                         data: file.bytes,
                     })
                     .await
+                    .map_err(task_error)
                 }
                 .await;
                 match result {
@@ -408,7 +410,8 @@ impl Workspace {
                             after: other,
                             mode,
                         })
-                        .await?;
+                        .await
+                        .map_err(task_error)?;
                         self.append(created.summary, created.data, Some(mode));
                         let name = log_file_name(&created.name);
                         push_application_log(LOG, "INFO", action, format!("Created {name}"));
@@ -422,7 +425,8 @@ impl Workspace {
                             patch: other,
                             mode,
                         })
-                        .await?;
+                        .await
+                        .map_err(task_error)?;
                         let saved =
                             save_file(&applied.name, "RSB Archive", &["rsb"], applied.data).await?;
                         if saved {

@@ -10,11 +10,12 @@ use overview::overview;
 use super::workspace::{Tab, Workspace, labels::hierarchy_object_detail};
 use std::{collections::BTreeMap, sync::Arc};
 
-use bnk_archive::{BankChunk, HierarchyKind};
 use bnk_tool::model::*;
 use nsh_base::editor;
 use nsh_core::{element::ImageSrc, keymap::Keystroke, prelude::*};
+use wwise_bnk::{BankChunk, HierarchyKind};
 
+mod links;
 mod records;
 
 use crate::{
@@ -105,7 +106,7 @@ pub(crate) fn page(
         })
         .child(when(
             move || state.active.get().is_some(),
-            move || dynamic(move || tabs(state, palette, width.get())),
+            move || tabs(state, palette, width),
         ))
         .child(
             ui::workspace_card(palette, state.io, "launch.bnk-drop")
@@ -127,10 +128,12 @@ pub(crate) fn page(
     })
 }
 
-fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
+fn tabs(state: Workspace, palette: Palette, width: Memo<f32>) -> View {
+    let tab_layout = crate::ui::document_tabs::Layout::new(width);
     use crate::ui::commands as bar;
     ui::tab_row(
         palette,
+        tab_layout,
         each(
             state.tabs,
             |tab| tab.id,
@@ -139,7 +142,7 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                 dynamic(move || {
                     ui::file_tab(
                         palette,
-                        width,
+                        tab_layout,
                         tab.doc.with(|doc| doc.name.clone()),
                         state.active.get() == Some(tab),
                         tab.dirty.get().then_some(ui::TabChange::Edited),
@@ -410,6 +413,18 @@ fn banner(doc: &BankDocument, p: Palette, compact: bool) -> View {
         )
 }
 
+fn section_label(tab: Tab, section: BrowserSection) -> String {
+    if section == BrowserSection::Media
+        && tab
+            .index
+            .with(|i| i.media.last().is_some_and(MediaSummary::streamed))
+    {
+        nsh_core::t!("bnk.all-media")
+    } else {
+        nsh_core::t!(section.label_key())
+    }
+}
+
 fn section_icon(section: BrowserSection) -> &'static str {
     match section {
         BrowserSection::Overview => BANK,
@@ -443,7 +458,7 @@ fn navigation(tab: Tab, p: Palette, width: Memo<f32>) -> View {
                 });
                 studio::category(
                     p,
-                    nsh_core::t!(section.label_key()),
+                    section_label(tab, section),
                     section_icon(section),
                     count,
                     move || tab.section.get() == section,

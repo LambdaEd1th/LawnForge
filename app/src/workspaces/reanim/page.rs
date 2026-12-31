@@ -337,7 +337,10 @@ fn main_grid(
 }
 
 fn header(state: ReanimWorkspace, tab: ReanimTab, p: Palette) -> View {
-    let narrow = window().width.0 <= 720.0;
+    let width = window().width.0;
+    let narrow = width <= 720.0;
+    let show_icons = width >= 400.0;
+    let inset = if show_icons { 6.0 } else { 4.0 };
     let doc = tab.doc.get();
     let tracks = &doc.animation.tracks;
     let frames = tracks.iter().flat_map(|track| &track.transforms);
@@ -399,15 +402,29 @@ fn header(state: ReanimWorkspace, tab: ReanimTab, p: Palette) -> View {
                     .test_id("reanim-export-xfl"),
                 )
                 .child(
-                    studio::action(p, "JSON", CODE, false, move || state.export(tab, false))
-                        .disabled(disabled)
-                        .when(narrow, |v| v.px(px(6.0)).flex_1())
-                        .test_id("reanim-export-json"),
+                    studio::action(p, "XML", show_icons.then_some(CODE), false, move || {
+                        state.export_xml(tab)
+                    })
+                    .disabled(disabled)
+                    .when(narrow, |v| v.px(px(inset)).flex_1())
+                    .test_id("reanim-export-xml"),
                 )
                 .child(
-                    studio::action(p, "Compiled", DOWNLOAD, true, move || {
-                        state.export(tab, true)
+                    studio::action(p, "JSON", show_icons.then_some(CODE), false, move || {
+                        state.export(tab, false)
                     })
+                    .disabled(disabled)
+                    .when(narrow, |v| v.px(px(inset)).flex_1())
+                    .test_id("reanim-export-json"),
+                )
+                .child(
+                    studio::action(
+                        p,
+                        "Compiled",
+                        show_icons.then_some(DOWNLOAD),
+                        true,
+                        move || state.export(tab, true),
+                    )
                     .disabled(disabled)
                     .when(narrow, |v| v.px(px(7.0)))
                     .test_id("reanim-export-compiled"),

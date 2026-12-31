@@ -4,8 +4,9 @@ use std::{fs, path::PathBuf};
 
 #[test]
 fn write_animation_fixtures_when_requested() {
+    use particle_codec::ParticlesVersion;
     use particle_tool::model::ParticleDocument;
-    use reanim_codec::{ReanimTransform, ReanimVersion};
+    use reanim_codec::{ReanimFormat, ReanimTransform, ReanimVersion};
 
     let Some(dir) = std::env::var_os("NSH_ANIMATION_FIXTURE_DIR").map(PathBuf::from) else {
         return;
@@ -25,12 +26,33 @@ fn write_animation_fixtures_when_requested() {
         i: Some("IMAGE_REANIM_LEAF".into()),
         ..Default::default()
     };
+    let mut console_particle = particle.clone();
+    console_particle.set_version(ParticlesVersion::Console);
+    let mut console_trail = trail.clone();
+    console_trail.set_version(ParticlesVersion::Console);
     let files = [
         ("Snow.particle.compiled", particle.encode().unwrap()),
         ("Smoke.trail.compiled", trail.encode().unwrap()),
         (
             "Walk.reanim.compiled",
             reanim_codec::encode(&reanim, ReanimVersion::Phone64).unwrap(),
+        ),
+        (
+            "SparkTrail.xml.compiled",
+            console_particle.encode().unwrap(),
+        ),
+        ("Ice.trail.compiled", console_trail.encode().unwrap()),
+        (
+            "Jump.reanim.compiled",
+            reanim_codec::encode_with_format(
+                &reanim,
+                &ReanimFormat::new(ReanimVersion::Console).with_compression(true),
+            )
+            .unwrap(),
+        ),
+        (
+            "Source.reanim",
+            reanim_codec::encode_xml(&reanim).unwrap().into_bytes(),
         ),
     ];
     for (name, data) in &files {

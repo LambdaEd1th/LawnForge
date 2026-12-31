@@ -1,0 +1,43 @@
+{
+  "RTON": {
+    "path": "rton/worker/rton-worker-runtime.js",
+    "module": "rton_editor_worker"
+  },
+  "PAM_EXPORT": {
+    "path": "pam/worker/pam-worker.js",
+    "module": "pam_editor_worker"
+  },
+  "IMAGE": {
+    "path": "rsb/worker/rsb-worker.js",
+    "module": "rsb_preview_worker"
+  },
+  "RSB_CATALOG": {
+    "path": "rsb/worker/rsb-catalog-worker.js",
+    "module": "rsb_catalog_worker"
+  },
+  "RSB_ZIP": {
+    "path": "rsb/worker/rsb-zip-worker.js",
+    "module": "rsb_catalog_worker"
+  },
+  "RSB_PATCH": {
+    "path": "rsb-patch/worker/rsb-patch-worker.js",
+    "module": "rsb_patch_worker"
+  },
+  "SMF": {
+    "path": "smf/worker/smf-worker.js",
+    "module": "smf_worker"
+  },
+  "COMPILED_TEXT": {
+    "path": "compiled-text/worker/compiled-text-worker.js",
+    "module": "compiled_text_worker"
+  },
+  "WEM": {
+    "path": "wem/worker/wem-worker.js",
+    "module": "wem_audio_worker"
+  },
+  "ARCHIVE": {
+    "path": "archive/worker/archive-worker.js",
+    "module": "archive_worker",
+    "source": "runtime/archive/worker/archive-worker.js"
+  }
+}

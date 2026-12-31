@@ -1,31 +1,43 @@
 // Run against an NSH Web bundle served at UI_TEST_URL.
 const assert = require('node:assert/strict');
+const { basename, resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
-const { dropFiles } = require('./parity-loaded-fixtures.cjs');
+const { dropFiles } = require('./loaded-fixtures.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
+const audioDir = process.env.NSH_AUDIO_FIXTURE_DIR || resolve(__dirname, '../../target/nsh-audio-fixtures');
 
 async function documentErrors(browser) {
-  for (const [locale, parse, xml] of [
-    ['en-US', 'Could not parse', 'Unrecognized XML'],
-    ['fr-FR', 'Analyse de', 'XML non reconnu'],
-    ['es-ES', 'No se pudo analizar', 'XML no reconocido'],
-    ['ru-RU', 'Ошибка чтения', 'Формат XML не распознан'],
-    ['zh-CN', '无法解析', '无法识别此 XML'],
-    ['zh-TW', '無法解析', '無法辨識此 XML'],
+  for (const [locale, parse, xml, signature, audio] of [
+    ['en-US', 'Could not parse', 'Unrecognized XML', 'invalid SMF signature', 'Unrecognized audio format'],
+    ['fr-FR', 'Analyse de', 'XML non reconnu', 'signature SMF du fichier', 'Format audio non reconnu'],
+    ['es-ES', 'No se pudo analizar', 'XML no reconocido', 'firma SMF válida', 'Formato de audio no reconocido'],
+    ['ru-RU', 'Ошибка чтения', 'Формат XML не распознан', 'Неверная сигнатура SMF', 'Неизвестный аудиоформат'],
+    ['zh-CN', '无法解析', '无法识别此 XML', '有效的 SMF 文件头', '无法识别该音频格式'],
+    ['zh-TW', '無法解析', '無法辨識此 XML', '有效的 SMF 檔頭', '無法辨識此音訊格式'],
   ]) {
     const page = await browser.newPage({ locale, viewport: { width: 1440, height: 960 }, reducedMotion: 'reduce' });
     const id = name => page.getByTestId(name);
     try {
       await page.goto(url);
       await id('lawnforge-welcome').waitFor();
-      for (const slug of ['newton', 'particle', 'reanim']) {
+      for (const slug of ['newton', 'particle', 'reanim', 'smf', 'wem']) {
         const nav = id('lawnforge-nav-toggle');
         if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
         await id('lawnforge-nav-' + slug).click();
         await id('lawnforge-sidebar').waitFor({ state: 'hidden' });
         const workspace = id(slug + '-workspace');
         await workspace.getByTestId('workspace-launch').filter({ visible: true }).waitFor();
+        if (slug === 'smf' || slug === 'wem') {
+          const valid = slug === 'smf'
+            ? resolve(__dirname, '../../app/nsh.json')
+            : resolve(audioDir, 'fixture.wav');
+          await dropFiles(page, workspace, [resolve(__dirname, 'fixtures/invalid.smf'), valid]);
+          const notice = id(slug + '-status').filter({ hasText: 'invalid.smf', visible: true });
+          await notice.filter({ hasText: slug === 'smf' ? signature : audio }).waitFor();
+          await workspace.getByText(basename(valid), { exact: true }).filter({ visible: true }).first().waitFor();
+          continue;
+        }
         const particle = slug === 'particle';
         const name = particle ? 'sample.particle.xml' : 'sample.json';
         const buffer = Buffer.from(particle ? '<Sample />' : '{"groups":');
@@ -98,12 +110,9 @@ async function check(engine) {
     await page.getByRole('button', { name: 'LawnForge', exact: true }).waitFor();
     // Only canonical codes saved by LawnForge override the device language.
     await page.evaluate(() => {
-      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'es-ES');
-      localStorage.setItem('ed1ths-pvz-toolkit-appearance', 'light');
+      localStorage.setItem('lawnforge-appearance', 'light');
+      localStorage.setItem('lawnforge-locale', 'zh');
     });
-    await page.reload();
-    await checkFooter('Bibliothèques', 'À propos');
-    await page.evaluate(() => localStorage.setItem('lawnforge-locale', 'zh'));
     await page.reload();
     await checkFooter('Bibliothèques', 'À propos');
     await choose('Español', 'Ajustes');
@@ -196,9 +205,7 @@ async function check(engine) {
     assert.deepEqual(await page.evaluate(() => [
       localStorage.getItem('lawnforge-locale'),
       localStorage.getItem('lawnforge-appearance'),
-      localStorage.getItem('ed1ths-pvz-toolkit-locale'),
-      localStorage.getItem('ed1ths-pvz-toolkit-appearance'),
-    ]), ['fr-FR', 'dark', 'es-ES', 'light'], 'new settings leave the previous profile untouched');
+    ]), ['fr-FR', 'dark'], 'language and appearance are persisted independently');
     await page.reload();
     await checkFooter('Bibliothèques', 'À propos');
     await page.waitForFunction(light => {

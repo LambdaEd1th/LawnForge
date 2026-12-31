@@ -1,3 +1,4 @@
+pub(crate) use rsb_tool::archive::companions::{Companion, CompanionReader, CompanionSource};
 use std::collections::VecDeque;
 
 use lawnforge_handoff::{ToolFile, ToolKind};
@@ -7,9 +8,24 @@ use nsh_core::{
 };
 
 #[derive(Clone)]
-pub(crate) struct Request {
-    pub kind: ToolKind,
-    pub files: Vec<ToolFile>,
+pub(crate) enum Request {
+    Files {
+        kind: ToolKind,
+        files: Vec<ToolFile>,
+    },
+    Bank {
+        file: ToolFile,
+        source: CompanionSource,
+    },
+}
+
+impl Request {
+    pub(crate) fn kind(&self) -> ToolKind {
+        match self {
+            Self::Files { kind, .. } => *kind,
+            Self::Bank { .. } => ToolKind::Bnk,
+        }
+    }
 }
 
 /// Retained at shell level, so the handoff survives unmounting the source page.
@@ -22,15 +38,19 @@ impl OpenInTool {
     }
 
     pub fn enqueue(self, kind: ToolKind, files: Vec<ToolFile>) {
-        if !kind.is_archive() && !files.is_empty() {
+        if kind.can_open_from_archive() && !files.is_empty() {
             self.0
-                .update(|requests| requests.push_back(Request { kind, files }));
+                .update(|requests| requests.push_back(Request::Files { kind, files }));
         }
     }
 
-    pub fn next(self) -> Option<ToolKind> {
+    pub(crate) fn enqueue_bank(self, file: ToolFile, source: CompanionSource) {
         self.0
-            .with(|requests| requests.front().map(|request| request.kind))
+            .update(|requests| requests.push_back(Request::Bank { file, source }));
+    }
+
+    pub fn next(self) -> Option<ToolKind> {
+        self.0.with(|requests| requests.front().map(Request::kind))
     }
 
     pub fn take(self) -> Option<Request> {

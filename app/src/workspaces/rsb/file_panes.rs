@@ -21,7 +21,7 @@ use rsb_tool::{
         packet_record, packet_record_ref, visible_packet_count, visible_packet_records,
     },
     archive::view_model::{PacketTreeRow, PacketTreeSource},
-    preview::{ArchiveChannelOrderInference as Inference, detect_archive_channel_order},
+    preview::{ArchiveChannelOrderInference as Inference, archive_channel_order_detection},
 };
 
 use super::{
@@ -45,7 +45,7 @@ use crate::workspaces::archive_browser as browser;
 
 const SEARCH: &str = "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-1.5 4.5L21 21";
 
-pub(super) fn address(tab: RsbTab, palette: Palette, host_width: f32) -> View {
+pub(super) fn address(tab: RsbTab, palette: Palette, layout: super::page::BrowserLayout) -> View {
     view()
         .flex_row()
         .items_center()
@@ -138,19 +138,25 @@ pub(super) fn address(tab: RsbTab, palette: Palette, host_width: f32) -> View {
                     trail
                 })),
         )
-        .child((host_width > 700.0).then(|| {
+        .child(layout.folders.then(|| {
             search_box(
                 tab,
                 palette,
-                if host_width > 1220.0 { 230.0 } else { 166.0 },
+                move || {
+                    if layout.width.get() > 1220.0 {
+                        230.0
+                    } else {
+                        166.0
+                    }
+                },
                 element_ref(),
             )
         }))
-        .child((host_width <= 700.0).then(|| {
+        .child((!layout.folders).then(|| {
             compact_search(
                 tab,
                 palette,
-                host_width,
+                layout.width,
                 studio::icon_action(palette, nsh_core::t!("archive-search-here"), SEARCH, || {})
                     .test_id("rsb-file-search-open")
                     .style_when(
@@ -161,7 +167,12 @@ pub(super) fn address(tab: RsbTab, palette: Palette, host_width: f32) -> View {
         }))
 }
 
-fn search_box(tab: RsbTab, palette: Palette, width: f32, focus: ElementRef) -> View {
+fn search_box(
+    tab: RsbTab,
+    palette: Palette,
+    width: impl Fn() -> f32 + 'static,
+    focus: ElementRef,
+) -> View {
     browser::search(
         palette,
         nsh_core::t!("archive-search-here"),
@@ -170,13 +181,13 @@ fn search_box(tab: RsbTab, palette: Palette, width: f32, focus: ElementRef) -> V
         focus,
         |field| field.test_id("rsb-file-search"),
     )
-    .w(px(width))
+    .w(move || px(width()))
 }
 
 fn compact_search(
     tab: RsbTab,
     palette: Palette,
-    host_width: f32,
+    host_width: Memo<f32>,
     trigger: View,
 ) -> impl IntoElement {
     let focus = element_ref();
@@ -189,7 +200,7 @@ fn compact_search(
         .child(search_box(
             tab,
             palette,
-            (host_width - 30.0).clamp(130.0, 280.0),
+            move || (host_width.get() - 30.0).clamp(130.0, 280.0),
             focus,
         ))
         .on_open(move || focus.focus())

@@ -11,5 +11,10 @@ description = "Internal WEM audio workspace for LawnForge"
 path = "src/lib.rs"
 
 [dependencies]
-wem_audio_worker.workspace = true
+hound.workspace = true
+ogg.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+thiserror.workspace = true
+wwise-wem.workspace = true
 lawnforge-worker.workspace = true

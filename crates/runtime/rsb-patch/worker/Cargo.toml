@@ -13,13 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false
 
-[dependencies]
-rsb-patch.workspace = true
-serde.workspace = true
-serde_bytes.workspace = true
-thiserror.workspace = true
-
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-console_error_panic_hook.workspace = true
-serde-wasm-bindgen.workspace = true
+lawnforge-worker.workspace = true
+rsb-patch-tool.workspace = true
 wasm-bindgen.workspace = true

@@ -23,7 +23,7 @@ struct Gesture {
 pub(crate) struct TabOrder<T: Copy + 'static> {
     tabs: Signal<Vec<T>>,
     id: fn(T) -> u64,
-    width: f32,
+    width: Memo<f32>,
     gap: f32,
     viewport: ElementRef,
     scroll_x: Signal<f32>,
@@ -33,7 +33,7 @@ pub(crate) struct TabOrder<T: Copy + 'static> {
 }
 
 impl<T: Copy + 'static> TabOrder<T> {
-    pub(crate) fn new(tabs: Signal<Vec<T>>, id: fn(T) -> u64, width: f32, gap: f32) -> Self {
+    pub(crate) fn new(tabs: Signal<Vec<T>>, id: fn(T) -> u64, width: Memo<f32>, gap: f32) -> Self {
         Self {
             tabs,
             id,
@@ -174,7 +174,7 @@ impl<T: Copy + 'static> TabOrder<T> {
         {
             return None;
         }
-        let (index, after) = hit(x + self.scroll_x.get(), self.width, self.gap)?;
+        let (index, after) = hit(x + self.scroll_x.get(), self.width.get(), self.gap)?;
         self.tabs.with(|tabs| {
             let id = (self.id)(*tabs.get(index)?);
             (id != drag.source).then_some(Insertion { id, after })

@@ -1,4 +1,4 @@
-use rsb_archive::{RsbHeader, RsbPtxInfo, RsgHeader, RsgInfo, UnpackedFile};
+use rsb_archive::{RsbHeader, RsbPtxInfo, RsgHeader, RsgInfo, RsgProfile, UnpackedFile};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -17,14 +17,20 @@ pub struct ArchiveDocument {
     pub display_name: String,
     pub byte_len: u64,
     pub header: RsbHeader,
+    pub rsg_profile: RsgProfile,
+    pub profile_ambiguous: bool,
     pub resource_count: usize,
     pub file_index: Arc<Vec<rsb_archive::FileListInfo>>,
     pub packets: Arc<Vec<PacketRecord>>,
     pub ptx_infos: Arc<Vec<RsbPtxInfo>>,
     pub warnings: Arc<Vec<String>>,
     pub channel_order_mode: ArchiveChannelOrderMode,
+    /// Keep the original bundle context across Save As and in-memory reopen.
+    pub(crate) ios_source: bool,
     /// Edited embedded resource description, with the original packet offsets.
     pub metadata_override: Option<Arc<Vec<u8>>>,
+    /// Source names for metadata-only changes. Packet records show the current names.
+    pub(crate) original_names: std::collections::BTreeMap<usize, String>,
     pub(crate) source: ArchiveSource,
 }
 
@@ -32,8 +38,11 @@ impl PartialEq for ArchiveDocument {
     fn eq(&self, other: &Self) -> bool {
         self.display_name == other.display_name
             && self.byte_len == other.byte_len
+            && self.rsg_profile == other.rsg_profile
+            && self.profile_ambiguous == other.profile_ambiguous
             && Arc::ptr_eq(&self.packets, &other.packets)
             && Arc::ptr_eq(&self.ptx_infos, &other.ptx_infos)
+            && self.ios_source == other.ios_source
             && self.channel_order_mode == other.channel_order_mode
             && self.metadata_override.as_ref().map(Arc::as_ptr)
                 == other.metadata_override.as_ref().map(Arc::as_ptr)
@@ -58,31 +67,26 @@ impl PartialEq for PacketRecord {
             && self.info.ptx_number == other.info.ptx_number
             && self.info.ptx_before_number == other.info.ptx_before_number
             && self.info.packet_head_info == other.info.packet_head_info
-            && self.header.as_ref().map(packet_header_identity)
-                == other.header.as_ref().map(packet_header_identity)
+            && self.header == other.header
             && self.error == other.error
     }
 }
 
-fn packet_header_identity(
-    header: &RsgHeader,
-) -> (u32, u32, u32, u32, u32, u32, u32, u32, u32, u32, u32) {
-    (
-        header.version,
-        header.flags,
-        header.file_offset,
-        header.part0_offset,
-        header.part0_zlib,
-        header.part0_size,
-        header.part1_offset,
-        header.part1_zlib,
-        header.part1_size,
-        header.file_list_length,
-        header.file_list_offset,
-    )
-}
-
 impl Eq for PacketRecord {}
+
+/// The dialog and the inspector use the same names for the on-disk modes.
+pub fn compression_options(profile: RsgProfile, adding: bool) -> &'static [(u32, &'static str)] {
+    match profile {
+        RsgProfile::China => &[(0, "Raw"), (1, "Part 1 · zlib"), (2, "Part 1 · Zstandard")],
+        RsgProfile::Standard if adding => &[(0, "Raw"), (2, "Part 0 · zlib")],
+        RsgProfile::Standard => &[
+            (0, "Raw"),
+            (1, "Part 1 · zlib"),
+            (2, "Part 0 · zlib"),
+            (3, "Part 0 + Part 1 · zlib"),
+        ],
+    }
+}
 
 impl PacketRecord {
     pub fn stored_data_size(&self) -> u64 {
@@ -100,13 +104,16 @@ impl PacketRecord {
     }
 
     pub fn compression_label(&self) -> &'static str {
-        match self.header.as_ref().map(|header| header.flags) {
-            Some(0) => "Raw",
-            Some(1) => "Part 1 · zlib",
-            Some(2) => "Part 0 · zlib",
-            Some(3) => "Part 0 + Part 1 · zlib",
-            _ => "Unknown",
+        let Some(header) = &self.header else {
+            return "Unknown";
+        };
+        if header.profile == RsgProfile::China && header.part1_size == 0 {
+            return "Raw";
         }
+        compression_options(header.profile, false)
+            .iter()
+            .find_map(|&(flags, name)| (flags == header.flags).then_some(name))
+            .unwrap_or("Unknown")
     }
 
     pub fn ratio_label(&self) -> String {
@@ -137,6 +144,13 @@ impl PartialEq for PacketDocument {
 }
 
 impl PacketDocument {
+    pub(crate) fn header(&self) -> Result<&RsgHeader, String> {
+        self.record
+            .header
+            .as_ref()
+            .ok_or_else(|| "RSG 包头不可用，无法编辑".to_string())
+    }
+
     pub fn new(record: PacketRecord, raw: Vec<u8>, files: Vec<UnpackedFile>) -> Self {
         let directory_index = Arc::new(PacketDirectoryIndex::build(&files));
         Self {
@@ -157,6 +171,44 @@ pub struct TextureMetadata {
 }
 
 impl ArchiveDocument {
+    pub(crate) fn set_detection(&mut self, profile: Option<RsgProfile>) {
+        self.profile_ambiguous = profile.is_none();
+        self.rsg_profile = profile.unwrap_or_default();
+    }
+
+    /// A profile choice changes how existing bytes are read. It never rewrites
+    /// the bundle, and cannot overrule a verified compression marker.
+    pub fn choose_profile(&mut self, profile: RsgProfile) -> Result<(), String> {
+        if self.rsg_profile == profile {
+            return Ok(());
+        }
+        if !self.profile_ambiguous {
+            return Err("已识别 RSG 压缩方式".into());
+        }
+        let mut records = self.packets.as_ref().clone();
+        for record in &mut records {
+            if let Some(header) = record.header.take() {
+                record.header = Some(
+                    header
+                        .with_profile(profile)
+                        .map_err(|err| err.to_string())?,
+                );
+            }
+        }
+        self.rsg_profile = profile;
+        self.packets = Arc::new(records);
+        Ok(())
+    }
+
+    pub fn inherit_settings(&mut self, original: &Self) -> Result<(), String> {
+        if self.profile_ambiguous {
+            self.choose_profile(original.rsg_profile)?;
+        }
+        self.channel_order_mode = original.channel_order_mode;
+        self.ios_source |= original.ios_source;
+        Ok(())
+    }
+
     pub fn identity(&self) -> usize {
         self.source.identity()
     }
@@ -166,15 +218,20 @@ impl ArchiveDocument {
         packet: &PacketRecord,
         file: &UnpackedFile,
     ) -> Option<TextureMetadata> {
-        let local_index = usize::try_from(file.part1_info.as_ref()?.id).ok()?;
+        self.texture_for_entry(packet, file.part1_info.as_ref()?)
+    }
+
+    pub(crate) fn texture_for_entry(
+        &self,
+        packet: &PacketRecord,
+        texture: &rsb_archive::Part1Extra,
+    ) -> Option<TextureMetadata> {
+        let local_index = usize::try_from(texture.id).ok()?;
         let global_index = usize::try_from(packet.info.ptx_before_number)
             .ok()?
             .checked_add(local_index)?;
         let info = self.ptx_infos.get(global_index)?.clone();
-        let packet_dimensions = file
-            .part1_info
-            .as_ref()
-            .filter(|value| value.width > 0 && value.height > 0);
+        let packet_dimensions = (texture.width > 0 && texture.height > 0).then_some(texture);
         let width = packet_dimensions
             .map(|value| value.width)
             .or_else(|| u32::try_from(info.width).ok())
@@ -419,24 +476,7 @@ pub fn file_kind(path: &str, is_part1: bool) -> &'static str {
     }
 }
 
-pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else if value >= 100.0 {
-        format!("{value:.0} {}", UNITS[unit])
-    } else if value >= 10.0 {
-        format!("{value:.1} {}", UNITS[unit])
-    } else {
-        format!("{value:.2} {}", UNITS[unit])
-    }
-}
+pub use lawnforge_browser::format_bytes;
 
 #[cfg(test)]
 mod tests {

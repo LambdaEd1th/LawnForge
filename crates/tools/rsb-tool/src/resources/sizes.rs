@@ -7,10 +7,8 @@
 use crate::archive::domain::ArchiveDocument;
 use crate::archive::editing::{PacketEdits, RemovedPackets};
 use crate::resources::{FileSizeMap, ResourceLocation, normalize_path, physical_files};
-use rsb_archive::rsg::RsgPayload;
-use rsb_archive::schema::file_list::read_file_list;
+use rsb_archive::RsgDirectory;
 use std::collections::BTreeSet;
-use std::io::Cursor;
 use std::sync::Arc;
 
 const MAX_FILE_LIST_BYTES: usize = 16 * 1024 * 1024;
@@ -44,42 +42,109 @@ pub(crate) async fn load_sizes_for(
             }
             continue;
         }
-        let Some(packet) = archive.packets.get(packet_index) else {
+        let Some(files) = packet_list(archive, packet_index).await else {
             continue;
         };
-        let Some(header) = packet.header.as_ref() else {
-            continue;
-        };
-        let length = header.file_list_length as usize;
-        if length == 0 || length > MAX_FILE_LIST_BYTES {
-            continue;
-        }
-        let offset = u64::from(packet.info.rsg_offset) + u64::from(header.file_list_offset);
-        #[cfg(target_arch = "wasm32")]
-        let bytes = archive.source.read_range_async(offset, length).await;
-        #[cfg(not(target_arch = "wasm32"))]
-        let bytes = archive.source.read_range(offset, length);
-        let Ok(bytes) = bytes else {
-            continue;
-        };
-        let mut cursor = Cursor::new(bytes.as_slice());
-        let Ok(files) = read_file_list::<RsgPayload, _>(&mut cursor, 0, length as u64) else {
-            continue;
-        };
-        for (path, payload) in files {
-            let size = match payload {
-                RsgPayload::Part0(info) => u64::from(info.size),
-                RsgPayload::Part1(info) => u64::from(info.size),
-            };
-            sizes.insert((packet_index, normalize_path(&path)), size);
+        for item in files.entries() {
+            sizes.insert(
+                (packet_index, normalize_path(&item.path)),
+                u64::from(item.size),
+            );
         }
     }
     sizes
 }
 
+async fn packet_list(archive: &ArchiveDocument, packet_index: usize) -> Option<RsgDirectory> {
+    let length = archive
+        .packets
+        .get(packet_index)?
+        .header
+        .as_ref()?
+        .file_list_length as usize;
+    if length == 0 || length > MAX_FILE_LIST_BYTES {
+        return None;
+    }
+    crate::processing::read_directory(archive, packet_index)
+        .await
+        .ok()
+}
+
+/// Use the bundle index when available. Older/stripped bundles may have
+/// only packet file lists. Read those lists without decompressing audio.
+pub async fn linked_files(
+    archive: &ArchiveDocument,
+    edits: &PacketEdits,
+    removed: &RemovedPackets,
+) -> Vec<ResourceLocation> {
+    let mut files = physical_files(archive, edits, removed);
+    let indexed = files
+        .iter()
+        .map(|loc| loc.packet_index)
+        .collect::<BTreeSet<_>>();
+    let before = files.len();
+    for record in archive.packets.iter() {
+        let index = record.index;
+        if indexed.contains(&index) || edits.contains_key(&index) || removed.contains(&index) {
+            continue;
+        }
+        let Some(list) = packet_list(archive, index).await else {
+            continue;
+        };
+        files.extend(
+            list.into_entries()
+                .into_iter()
+                .map(|entry| ResourceLocation {
+                    packet_index: index,
+                    packet_name: record.info.name.clone(),
+                    path: entry.path,
+                }),
+        );
+    }
+    if files.len() != before {
+        files.sort();
+        files.dedup();
+    }
+    files
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_files_recover_an_unindexed_packet_without_reviving_removals() {
+        let mut archive = (*crate::edit_fixture::archive()).clone();
+        let packet = archive
+            .packets
+            .iter()
+            .find(|p| p.info.name == "Data_Common")
+            .unwrap();
+        let index = packet.index;
+        let pool = packet.info.pool_index;
+        Arc::make_mut(&mut archive.file_index).retain(|entry| entry.pool_index != pool);
+        let files = pollster::block_on(linked_files(
+            &archive,
+            &PacketEdits::new(),
+            &RemovedPackets::new(),
+        ));
+        assert_eq!(
+            files
+                .iter()
+                .filter(|loc| loc.packet_index == index
+                    && normalize_path(&loc.path) == "DATA/CONFIG.TXT")
+                .count(),
+            1
+        );
+        archive.file_index = Arc::default();
+        let files = pollster::block_on(linked_files(
+            &archive,
+            &PacketEdits::new(),
+            &RemovedPackets::from([index]),
+        ));
+        assert!(!files.is_empty());
+        assert!(files.iter().all(|loc| loc.packet_index != index));
+    }
 
     #[test]
     fn reads_unpacked_sizes_from_rsg_file_lists() {

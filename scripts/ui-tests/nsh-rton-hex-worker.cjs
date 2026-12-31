@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
-const { dropFiles } = require('./parity-loaded-fixtures.cjs');
+const { dropFiles } = require('./loaded-fixtures.cjs');
 const { hexByteSelector } = require('./rton-hex-selectors.cjs');
 const { openRtonFile } = require('./rton-mode.cjs');
 
@@ -24,7 +24,7 @@ async function observeSearches(page) {
           this.trace = { sizes: [], closed: false };
           window.searches.push(this.trace);
         }
-        const bytes = message.request.source?.Bytes;
+        const bytes = message.request.source;
         const size = bytes?.byteLength ?? 0;
         const owned = bytes && transfer?.includes(bytes.buffer);
         super.postMessage(message, transfer);

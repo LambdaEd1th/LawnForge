@@ -37,9 +37,10 @@ const MANIFEST_RECORDS: &str = "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.0
 const WARNING: &str = "M12 3 2 21h20L12 3Zm0 6v5m0 3h.01";
 pub(super) const TRASH: &str = "M4 6h16m-13 0 1 14h8l1-14m-8 0V3h6v3";
 
-pub(crate) fn page(state: Workspace, palette: Palette, width: Memo<f32>) -> View {
+pub(crate) fn page(state: Workspace, palette: Palette, area: panels::Frame) -> View {
+    let width = area.width;
     let inset = move || px(if width.get() <= 720.0 { 6.0 } else { 10.0 });
-    let layout = computed(move || BoardLayout::new(width.get()));
+    let layout = computed(move || BoardLayout::new(area.widest()));
     let loaded = computed(move || state.active.get().is_some());
     let frame = ui::frame()
         .pt(px(4.0))
@@ -74,7 +75,7 @@ pub(crate) fn page(state: Workspace, palette: Palette, width: Memo<f32>) -> View
         })
         .child(when(
             move || state.active.get().is_some(),
-            move || dynamic(move || tabs(state, palette, width.get())),
+            move || tabs(state, palette, width),
         ))
         .child(
             ui::workspace_card(palette, state.io, "launch.newton-drop")
@@ -83,7 +84,7 @@ pub(crate) fn page(state: Workspace, palette: Palette, width: Memo<f32>) -> View
                 .rounded(px(0.0))
                 .child(dynamic(move || {
                     if loaded.get() {
-                        document(state, palette, layout.get(), width)
+                        document(state, palette, layout.get(), area)
                     } else {
                         empty(state, palette)
                     }
@@ -101,10 +102,12 @@ pub(crate) fn page(state: Workspace, palette: Palette, width: Memo<f32>) -> View
     })
 }
 
-fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
+fn tabs(state: Workspace, palette: Palette, width: Memo<f32>) -> View {
+    let tab_layout = crate::ui::document_tabs::Layout::new(width);
     use crate::ui::commands as bar;
     ui::tab_row(
         palette,
+        tab_layout,
         each(
             state.tabs,
             |tab| tab.id,
@@ -114,7 +117,7 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                 dynamic(move || {
                     ui::file_tab(
                         palette,
-                        width,
+                        tab_layout,
                         name.clone(),
                         state.active.get() == Some(tab),
                         tab.modified().then_some(ui::TabChange::Edited),
@@ -211,8 +214,9 @@ impl BoardLayout {
     }
 }
 
-fn document(state: Workspace, p: Palette, layout: BoardLayout, width: Memo<f32>) -> View {
-    let available = move || width.get() - 20.0;
+fn document(state: Workspace, p: Palette, layout: BoardLayout, area: panels::Frame) -> View {
+    let inset = || 10.0;
+    let board = move |w| BoardLayout::new(w + 2.0 * inset());
     let wide = layout == BoardLayout::Wide;
     let groups = dynamic(move || state.active.get().map(|tab| group_panel(state, tab, p)));
     let records = dynamic(move || {
@@ -227,41 +231,71 @@ fn document(state: Workspace, p: Palette, layout: BoardLayout, width: Memo<f32>)
     let mode = move || state.phone_pane.get();
     let nav = panels::Panel::new("panels/newton-groups-width", 234.0, 480.0);
     let info = panels::Panel::new("panels/newton-details-width", 298.0, 580.0);
-    let panes = panels::Layout::new(
-        available,
-        if wide { 330.0 } else { 290.0 },
-        move || {
-            let shown = (wide && state.show_groups.get()) || (split && mode() == Pane::Navigation);
-            shown.then(|| {
-                nav.request(if wide {
-                    (available() * 0.24).min(360.0)
-                } else {
-                    available() * 0.38
-                })
-            })
+    let panes = area.padded(inset).layout(
+        move |w| {
+            if board(w) == BoardLayout::Wide {
+                330.0
+            } else {
+                290.0
+            }
         },
-        move || {
-            let shown = (wide && state.show_details.get()) || (split && mode() == Pane::Inspector);
-            shown.then(|| {
-                info.request(if wide {
-                    (available() * 0.29).min(410.0)
-                } else {
-                    available() * 0.45
-                })
-            })
+        move |w| match board(w) {
+            BoardLayout::Wide if state.show_groups.get() => {
+                Some(nav.request((w * 0.24).min(360.0)))
+            }
+            BoardLayout::Split if mode() == Pane::Navigation => Some(nav.request(w * 0.38)),
+            _ => None,
+        },
+        move |w| match board(w) {
+            BoardLayout::Wide if state.show_details.get() => {
+                Some(info.request((w * 0.29).min(410.0)))
+            }
+            BoardLayout::Split if mode() == Pane::Inspector => Some(info.request(w * 0.45)),
+            _ => None,
         },
     );
     let left = panes.left(nav);
     let right = panes.right(info);
+    let selector = move || {
+        pane_selector(
+            p,
+            state.phone_pane,
+            [
+                (Pane::Navigation, "newton-view-groups", "desk-groups"),
+                (Pane::Content, "newton-view-records", "desk-records"),
+                (Pane::Inspector, "newton-view-properties", "desk-details"),
+                (Pane::All, "newton-view-all", "tools-all"),
+            ],
+        )
+    };
     if wide {
+        // Make room for the split selector (42px rail plus 9px gap).
+        const SELECTOR_SPACE: f32 = 42.0 + 9.0;
+        let reveal = area.reveal(|w| BoardLayout::new(w) == BoardLayout::Split);
         return body
-            .test_id("newton-board")
-            .flex_row()
-            .child(left.dock(groups))
-            .child(left.divider(p, "newton-groups-splitter"))
-            .child(records)
-            .child(right.divider(p, "newton-inspector-splitter"))
-            .child(right.dock(inspector));
+            .child(when(
+                move || reveal.get() > 0.0,
+                move || {
+                    view()
+                        .h(move || px((SELECTOR_SPACE * reveal.get()).round()))
+                        .overflow_hidden()
+                        .flex_shrink_0()
+                        .child(selector())
+                },
+            ))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .min_w(px(0.0))
+                    .test_id("newton-board")
+                    .flex_row()
+                    .child(left.dock(groups))
+                    .child(left.divider(p, "newton-groups-splitter"))
+                    .child(records)
+                    .child(right.divider(p, "newton-inspector-splitter"))
+                    .child(right.dock(inspector)),
+            );
     }
 
     // A phone shows a single step. At tablet widths, retain the records
@@ -285,51 +319,40 @@ fn document(state: Workspace, p: Palette, layout: BoardLayout, width: Memo<f32>)
                 }
             })
     };
-    body.gap(px(9.0))
-        .child(pane_selector(
-            p,
-            state.phone_pane,
-            [
-                (Pane::Navigation, "newton-view-groups", "desk-groups"),
-                (Pane::Content, "newton-view-records", "desk-records"),
-                (Pane::Inspector, "newton-view-properties", "desk-details"),
-                (Pane::All, "newton-view-all", "tools-all"),
-            ],
-        ))
-        .child(
-            scroll()
-                .test_id("newton-board-scroll")
-                .flex_1()
-                .min_w(px(0.0))
-                .min_h(px(0.0))
-                .on_layout(move |bounds: &Bounds<Points>| area.set(bounds.size))
-                .child(
-                    view()
-                        .test_id("newton-board")
-                        .w_full()
-                        .gap(px(9.0))
-                        .style_when(move || split && !all(), |s| s.flex_row().gap(px(0.0)))
-                        .child(
-                            lane(Pane::Navigation)
-                                .w(move || px(left.width()))
-                                .style_when(move || !split || all(), |s| s.w_full())
-                                .child(groups),
-                        )
-                        .child(split.then(|| left.divider(p, "newton-groups-splitter")))
-                        .child(
-                            lane(Pane::Content)
-                                .style_when(move || split && !all(), |s| s.flex_1())
-                                .child(records),
-                        )
-                        .child(split.then(|| right.divider(p, "newton-inspector-splitter")))
-                        .child(
-                            lane(Pane::Inspector)
-                                .w(move || px(right.width()))
-                                .style_when(move || !split || all(), |s| s.w_full())
-                                .child(inspector),
-                        ),
-                ),
-        )
+    body.gap(px(9.0)).child(selector()).child(
+        scroll()
+            .test_id("newton-board-scroll")
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .on_layout(move |bounds: &Bounds<Points>| area.set(bounds.size))
+            .child(
+                view()
+                    .test_id("newton-board")
+                    .w_full()
+                    .gap(px(9.0))
+                    .style_when(move || split && !all(), |s| s.flex_row().gap(px(0.0)))
+                    .child(
+                        lane(Pane::Navigation)
+                            .w(move || px(left.width()))
+                            .style_when(move || !split || all(), |s| s.w_full())
+                            .child(groups),
+                    )
+                    .child(split.then(|| left.divider(p, "newton-groups-splitter")))
+                    .child(
+                        lane(Pane::Content)
+                            .style_when(move || split && !all(), |s| s.flex_1())
+                            .child(records),
+                    )
+                    .child(split.then(|| right.divider(p, "newton-inspector-splitter")))
+                    .child(
+                        lane(Pane::Inspector)
+                            .w(move || px(right.width()))
+                            .style_when(move || !split || all(), |s| s.w_full())
+                            .child(inspector),
+                    ),
+            ),
+    )
 }
 
 pub(super) fn pane(p: Palette) -> View {

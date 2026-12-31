@@ -147,9 +147,11 @@ async function controls(page) {
   const modifier = await page.evaluate(() => /Mac/.test(navigator.platform) ? 'Meta' : 'Control');
   return {
     editor, expectHex, load, write, inspectSizes, selectTagFromInspector,
-    assertOptions: async (compact, encrypted) => {
+    assertOptions: async (indexed, encrypted) => {
       await id('rton-export-menu').click();
-      assert.equal(await id('rton-download-compact').getAttribute('aria-checked'), String(compact));
+      const encoding = id('rton-download-indexed');
+      assert.equal(await encoding.getAttribute('aria-label'), 'Indexed');
+      assert.equal(await encoding.getAttribute('aria-checked'), String(indexed));
       assert.equal(await id('rton-download-encrypted').getAttribute('aria-checked'), String(encrypted));
       await closeOptions();
     },
@@ -158,7 +160,7 @@ async function controls(page) {
       await page.keyboard.press(`${modifier}+z`);
     },
     mode: mode => selectRtonMode(page, mode),
-    compact: () => press('rton-download-compact'),
+    indexed: () => press('rton-download-indexed'),
     encrypted: () => press('rton-download-encrypted'),
     save: name => download('rton-quick-save', name),
     failSave: async message => {
@@ -202,23 +204,23 @@ async function fixtures(h) {
   await h.encrypted();
   standard.wrapped = await h.exportBinary(name);
   await h.encrypted();
-  await h.compact();
-  const compact = { name: 'compact', plain: await h.exportBinary(name) };
+  await h.indexed();
+  const indexed = { name: 'indexed', plain: await h.exportBinary(name) };
   await h.encrypted();
-  compact.wrapped = await h.exportBinary(name);
-  for (const fixture of [standard, compact]) {
+  indexed.wrapped = await h.exportBinary(name);
+  for (const fixture of [standard, indexed]) {
     assertWrapped(fixture.wrapped);
     assert.equal(fixture.plain.toString('ascii', 0, 4), 'RTON');
-    assert.equal(fixture.plain.readUInt32LE(4), fixture.name === 'compact' ? 0x00010001 : 1);
+    assert.equal(fixture.plain.readUInt32LE(4), fixture.name === 'indexed' ? 0x00010001 : 1);
     fixture.payload = fixture.plain.indexOf(ascii(marker));
     assert.ok(fixture.payload >= 8, 'export includes the full marker value');
-    // The generated unique Latin-1 value uses a one-byte length in standard
-    // RTON, a four-byte length and terminator in Compact RTON.
-    fixture.tag = fixture.payload - (fixture.name === 'compact' ? 5 : 2);
-    assert.equal(fixture.plain[fixture.tag], fixture.name === 'compact' ? 0xb0 : 0x90);
+    // The generated unique Latin-1 value uses a one-byte length in Standard
+    // RTON, a four-byte length and terminator in Indexed RTON.
+    fixture.tag = fixture.payload - (fixture.name === 'indexed' ? 5 : 2);
+    assert.equal(fixture.plain[fixture.tag], fixture.name === 'indexed' ? 0xb0 : 0x90);
   }
   assert.deepEqual(standard.wrapped, oracle.padded.subarray(0, -24), 'semantic Export uses the known standard RTON wire format');
-  return [standard, compact];
+  return [standard, indexed];
 }
 
 async function exercise(h, fixture) {
@@ -227,8 +229,8 @@ async function exercise(h, fixture) {
   const original = fixture.name === 'standard' ? oracle.padded : fixture.wrapped;
   await h.load(name, original);
   await h.expectHex(fixture.plain, `${fixture.name}: the editor displays exactly the decrypted RTON byte sequence`);
-  await h.assertOptions(fixture.name === 'compact', true);
-  await h.inspectSizes(fixture.plain.length, fixture.wrapped.length, fixture.name === 'compact' ? 'Compact' : 'Standard');
+  await h.assertOptions(fixture.name === 'indexed', true);
+  await h.inspectSizes(fixture.plain.length, fixture.wrapped.length, fixture.name === 'indexed' ? 'Indexed' : 'Standard');
   assert.deepEqual(await h.exportBinary(name), fixture.wrapped, 'semantic Export recreates the canonical wrapper without the imported extra padding');
   await h.encrypted();
   assert.deepEqual(await h.exportBinary(name), fixture.plain, 'turning encryption off changes semantic Export only');
@@ -284,17 +286,17 @@ async function run(engine) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     const h = await controls(page);
-    const [standard, compact] = await fixtures(h);
-    for (const fixture of [standard, compact]) await exercise(h, fixture);
+    const [standard, indexed] = await fixtures(h);
+    for (const fixture of [standard, indexed]) await exercise(h, fixture);
 
     await h.load('format-options.rton', standard.wrapped);
     await h.expectHex(standard.plain, 'the new binary tab derives standard mode from its own source');
-    await h.compact();
-    await h.expectHex(compact.plain, 'choosing Compact updates the clear Hex representation, not the wrapper bytes');
-    assert.deepEqual(await h.exportBinary('format-options.rton'), compact.wrapped);
+    await h.indexed();
+    await h.expectHex(indexed.plain, 'choosing Indexed updates the clear Hex representation, not the wrapper bytes');
+    assert.deepEqual(await h.exportBinary('format-options.rton'), indexed.wrapped);
     await h.encrypted();
-    assert.deepEqual(await h.exportBinary('format-options.rton'), compact.plain);
-    assert.deepEqual(await h.save('format-options.rton'), compact.wrapped, 'direct Save keeps the source envelope after an explicit encoding change');
+    assert.deepEqual(await h.exportBinary('format-options.rton'), indexed.plain);
+    assert.deepEqual(await h.save('format-options.rton'), indexed.wrapped, 'direct Save keeps the source envelope after an explicit encoding change');
 
     for (const [name, malformed] of [
       ['opaque-nonaligned.rton', Buffer.concat([wrappedPrefix, ascii('not-aligned')])],
@@ -323,7 +325,7 @@ async function run(engine) {
     assert.equal(logs.filter(line => line.endsWith('[WARN] [STATUS] Opened opaque encrypted RTON as bytes')).length, 2);
     assert.doesNotMatch(logs.join('\n'), /plaintext_fixture_marker|\/private\/rton-test|opaque-header\.rton|from-pak\.rton/i);
     assert.deepEqual(errors, []);
-    console.log(`${engine.name()} RTON encrypted: standard/Compact hex and Inspector, mode/undo, edited/invalid wrap, opaque fallback, independent export, PAK handoff, and redacted logs passed`);
+    console.log(`${engine.name()} RTON encrypted: Standard/Indexed hex and Inspector, mode/undo, edited/invalid wrap, opaque fallback, independent export, PAK handoff, and redacted logs passed`);
   } finally {
     await browser.close();
   }

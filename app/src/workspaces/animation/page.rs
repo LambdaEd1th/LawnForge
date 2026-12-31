@@ -18,10 +18,11 @@ pub(in crate::workspaces) const DOWNLOAD: &str = "M12 3v12M7 10l5 5 5-5M5 20h14"
 const CHECK: &str = "m4 12 5 5 11-11";
 pub(in crate::workspaces) const NEXT: &str = "m9 6 6 6-6 6";
 pub(in crate::workspaces) const PREV: &str = "m15 6-6 6 6 6";
-pub(in crate::workspaces) const VERSIONS: [(&str, &str); 3] = [
+pub(in crate::workspaces) const VERSIONS: [(&str, &str); 4] = [
     ("pc", "PC · 32-bit"),
     ("phone32", "Mobile · 32-bit"),
     ("phone64", "Mobile · 64-bit"),
+    ("console", "PS3 / Xbox 360"),
 ];
 
 pub(in crate::workspaces) struct Page<D: Model, F> {
@@ -136,7 +137,7 @@ pub(in crate::workspaces) fn page_in_frame<
             move || !state.tabs.with(|tabs| tabs.is_empty()),
             move || {
                 dynamic(move || {
-                    tabs(state, Palette::current(), width.get())
+                    tabs(state, Palette::current(), width)
                         .child(sections.animation(Palette::current()))
                 })
             },
@@ -158,9 +159,11 @@ pub(in crate::workspaces) fn page_in_frame<
     })
 }
 
-fn tabs<D: Model>(state: Workspace<D>, palette: Palette, width: f32) -> View {
+fn tabs<D: Model>(state: Workspace<D>, palette: Palette, width: Memo<f32>) -> View {
+    let tab_layout = crate::ui::document_tabs::Layout::new(width);
     ui::tab_row(
         palette,
+        tab_layout,
         each(
             state.tabs,
             |tab| tab.id,
@@ -170,7 +173,7 @@ fn tabs<D: Model>(state: Workspace<D>, palette: Palette, width: f32) -> View {
                 dynamic(move || {
                     ui::file_tab(
                         palette,
-                        width,
+                        tab_layout,
                         name.clone(),
                         state.active.get() == Some(tab),
                         tab.unsaved().then_some(ui::TabChange::Pending),

@@ -1,10 +1,10 @@
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage, imageops};
+use image::{RgbaImage, imageops};
+use lawnforge_archive::{preview::PreviewPng, raster::decode_raster};
 use serde::{Deserialize, Serialize};
-use std::io::Cursor;
 
 use super::{
     PreviewSpec, PreviewWorkerError, Result, TextureEncodeRequest, TextureEncodeResponse,
-    TextureEncoding, decode_ptx, encode_png, encode_texture_image, validate_source_dimensions,
+    TextureEncoding, decode_ptx, encode_png, encode_texture_image,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,17 +51,9 @@ pub struct ResourceImageReplaceRequest<B> {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct ResourcePng {
-    #[serde(with = "serde_bytes")]
-    pub bytes: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "image", rename_all = "snake_case")]
 pub enum ResourceImageReplacement {
-    Png(ResourcePng),
+    Png(PreviewPng),
     Ptx(TextureEncodeResponse),
 }
 
@@ -76,7 +68,7 @@ impl ResourceImageCache {
     pub fn render(
         &mut self,
         request: ResourceImageRequest<impl AsRef<[u8]>>,
-    ) -> Result<ResourcePng> {
+    ) -> Result<PreviewPng> {
         if let Some(source) = request.source {
             self.atlas = None;
             self.atlas = Some(decode_source(&source)?);
@@ -93,61 +85,18 @@ impl ResourceImageCache {
     }
 }
 
-fn png(image: &RgbaImage) -> Result<ResourcePng> {
-    Ok(ResourcePng {
+fn png(image: &RgbaImage) -> Result<PreviewPng> {
+    Ok(PreviewPng {
         bytes: encode_png(image)?,
         width: image.width(),
         height: image.height(),
     })
 }
 
-fn decode_raster(bytes: &[u8]) -> Result<RgbaImage> {
-    decode_raster_with_limits(bytes, Limits::default(), false)
-}
-
-pub(super) fn decode_texture_raster(bytes: &[u8]) -> Result<RgbaImage> {
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    decode_raster_with_limits(bytes, limits, true)
-}
-
-fn decode_raster_with_limits(bytes: &[u8], mut limits: Limits, texture: bool) -> Result<RgbaImage> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| PreviewWorkerError::Image(error.to_string()))?;
-    reader.limits(limits.clone());
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|error| PreviewWorkerError::Image(error.to_string()))?;
-    let (width, height) = decoder.dimensions();
-    if texture {
-        validate_source_dimensions(width, height)?;
-    }
-    // Preserve ImageReader::decode's default allocation guard, but apply it
-    // before decoding and also account for conversion to 8-bit RGBA. A thin
-    // PNG need not obey PTX encoder edge limits just to show/crop it.
-    let rgba_bytes = u64::from(width)
-        .saturating_mul(u64::from(height))
-        .saturating_mul(4);
-    if limits.max_alloc.is_some_and(|limit| rgba_bytes > limit) {
-        return Err(PreviewWorkerError::RasterTooLarge);
-    }
-    limits
-        .reserve(decoder.total_bytes())
-        .map_err(|_| PreviewWorkerError::RasterTooLarge)?;
-    decoder
-        .set_limits(limits)
-        .map_err(|error| PreviewWorkerError::Image(error.to_string()))?;
-    let image = DynamicImage::from_decoder(decoder)
-        .map_err(|error| PreviewWorkerError::Image(error.to_string()))?;
-    Ok(image.into_rgba8())
-}
-
 fn decode_source(source: &AtlasSource<impl AsRef<[u8]>>) -> Result<RgbaImage> {
     match &source.ptx {
         Some(spec) => decode_ptx(source.data.as_ref(), spec),
-        None => decode_raster(source.data.as_ref()),
+        None => Ok(decode_raster(source.data.as_ref())?),
     }
 }
 
@@ -251,6 +200,13 @@ mod web {
     }
 
     #[wasm_bindgen]
+    pub fn render_raster_png(bytes: &[u8]) -> std::result::Result<JsValue, JsValue> {
+        console_error_panic_hook::set_once();
+        let png = lawnforge_archive::raster::render(bytes).map_err(as_js_error)?;
+        serde_wasm_bindgen::to_value(&png).map_err(as_js_error)
+    }
+
+    #[wasm_bindgen]
     pub fn render_resource_png(request: JsValue) -> std::result::Result<JsValue, JsValue> {
         console_error_panic_hook::set_once();
         let request = serde_wasm_bindgen::from_value::<ResourceImageRequest<Vec<u8>>>(request)
@@ -289,14 +245,6 @@ mod tests {
             width: 2,
             height: 1,
         }
-    }
-
-    #[test]
-    fn plain_rasters_keep_their_codec_bounds_without_ptx_edge_limits() {
-        let strip = RgbaImage::from_pixel(20_000, 2, Rgba([128, 45, 211, 255]));
-        let bytes = encode_png(&strip).unwrap();
-        assert_eq!(decode_raster(&bytes).unwrap(), strip);
-        assert!(decode_texture_raster(&bytes).is_err());
     }
 
     #[test]

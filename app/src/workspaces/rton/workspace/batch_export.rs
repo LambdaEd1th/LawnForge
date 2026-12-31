@@ -34,7 +34,12 @@ impl JobSource {
         }
     }
 
-    fn materialize(self, workspace: RtonWorkspace, i18n: I18n) -> Result<BatchSource, String> {
+    fn materialize(
+        self,
+        workspace: RtonWorkspace,
+        mode: BatchExportMode,
+        i18n: I18n,
+    ) -> Result<BatchSource, String> {
         match self {
             Self::Ready(source) => Ok(source),
             Self::TextTab { tab_id, revision } => {
@@ -50,7 +55,15 @@ impl JobSource {
                 };
                 let format = tab.surface.with_untracked(Surface::mode).text_format();
                 match (format, tab.editor.api::<EditorApi>()) {
-                    (Some(format), Some(editor)) => Ok(BatchSource::Text(editor.value(), format)),
+                    (Some(format), Some(editor)) => Ok(BatchSource::Text {
+                        text: editor.value(),
+                        format,
+                        original: if mode == BatchExportMode::Rton {
+                            tab.original_document()
+                        } else {
+                            None
+                        },
+                    }),
                     _ => Err(i18n.t("status-no-export-value")),
                 }
             }
@@ -197,18 +210,19 @@ impl RtonWorkspace {
         let mut first_error = None;
         for (index, job) in jobs.into_iter().enumerate() {
             let entry = paths.next_path(&job.path, mode);
-            let result =
-                match entry.and_then(|path| Ok((path, job.source.materialize(self, i18n)?))) {
-                    Ok((path, source)) => match archive.push(path.clone(), source).await {
-                        Ok(()) => {
-                            paths.record(&path);
-                            Ok(())
-                        }
-                        Err(BatchPushError::Entry(error)) => Err(error),
-                        Err(BatchPushError::Session(error)) => return Err(error),
-                    },
-                    Err(error) => Err(error),
-                };
+            let result = match entry
+                .and_then(|path| Ok((path, job.source.materialize(self, mode, i18n)?)))
+            {
+                Ok((path, source)) => match archive.push(path.clone(), source).await {
+                    Ok(()) => {
+                        paths.record(&path);
+                        Ok(())
+                    }
+                    Err(BatchPushError::Entry(error)) => Err(error),
+                    Err(BatchPushError::Session(error)) => return Err(error),
+                },
+                Err(error) => Err(error),
+            };
             if let Err(error) = result {
                 first_error.get_or_insert_with(|| {
                     i18n.t_args("status-file-error", &[("name", job.path), ("error", error)])

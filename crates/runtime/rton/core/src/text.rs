@@ -1,6 +1,8 @@
-use serde_rton::{BinaryBlob, Rtid, Value};
+use serde_rton::Value;
 use std::io::{self, Write};
-use std::str::FromStr;
+mod reconcile;
+#[cfg(test)]
+mod tests;
 
 use crate::{CoreError, DecodedDocument, Result, TextFormat};
 
@@ -11,14 +13,45 @@ pub struct TextRender {
 }
 
 pub fn parse_text(text: &str, format: TextFormat) -> Result<DecodedDocument> {
-    let mut value = match format {
-        TextFormat::Json => parse_editor_json(text)?,
-        TextFormat::Yaml if is_empty_yaml_document(text) => Value::Object(Vec::new()),
-        TextFormat::Yaml => yaml_serde::from_str::<Value>(text)?,
-        TextFormat::Toml => toml::from_str::<Value>(text)?,
+    parse_text_with_original(text, format, None)
+}
+
+/// Parse text with the client’s value rules. Keep the types of unchanged
+/// fields when editing a projection of an open binary document.
+pub fn parse_text_with_original(
+    text: &str,
+    format: TextFormat,
+    original: Option<&Value>,
+) -> Result<DecodedDocument> {
+    parse_projection(text, format, original).map(|(doc, _)| doc)
+}
+
+pub(crate) fn parse_projection(
+    text: &str,
+    format: TextFormat,
+    original: Option<&Value>,
+) -> Result<(DecodedDocument, Option<serde_rton::china::Issue>)> {
+    use serde_rton::china::{Issue, Text};
+
+    let Text {
+        mut value,
+        has_runtime_handle_syntax,
+    } = match format {
+        TextFormat::Json => serde_json::from_str::<Text>(text)?,
+        TextFormat::Yaml if is_empty_yaml_document(text) => Text {
+            value: Value::Object(Vec::new()),
+            has_runtime_handle_syntax: false,
+        },
+        TextFormat::Yaml => yaml_serde::from_str::<Text>(text)?,
+        TextFormat::Toml => toml::from_str::<Text>(text)?,
     };
-    normalize_editor_value(&mut value);
-    Ok(DecodedDocument::new(value, false, None))
+    if let Some(before) = original {
+        reconcile::restore(&mut value, before);
+    }
+    Ok((
+        DecodedDocument::new(value, false, None),
+        has_runtime_handle_syntax.then_some(Issue::RuntimeHandleSyntax),
+    ))
 }
 
 pub fn value_to_text(value: &Value, format: TextFormat) -> Result<String> {
@@ -155,82 +188,6 @@ impl Write for LimitedStringWriter {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
-    }
-}
-
-fn parse_editor_json(json: &str) -> Result<Value> {
-    match serde_json::from_str::<Value>(json) {
-        Ok(mut value) => {
-            normalize_editor_value(&mut value);
-            Ok(value)
-        }
-        Err(primary_error) => {
-            let json_value = serde_json::from_str::<serde_json::Value>(json)
-                .map_err(|_| CoreError::Json(primary_error))?;
-            json_value_to_rton(json_value).map_err(CoreError::Rton)
-        }
-    }
-}
-
-fn json_value_to_rton(value: serde_json::Value) -> std::result::Result<Value, String> {
-    match value {
-        serde_json::Value::Null => Ok(Value::Rtid(Rtid::Null)),
-        serde_json::Value::Bool(value) => Ok(Value::Bool(value)),
-        serde_json::Value::Number(number) => {
-            if let Some(value) = number.as_i64() {
-                Ok(Value::new_int(value))
-            } else if let Some(value) = number.as_u64() {
-                Ok(Value::new_uint(value))
-            } else if let Some(value) = number.as_f64() {
-                Ok(Value::Double(value))
-            } else {
-                Err(format!("Unsupported JSON number: {number}"))
-            }
-        }
-        serde_json::Value::String(text) => {
-            if text.starts_with("RTID(") {
-                Rtid::from_str(&text)
-                    .map(Value::Rtid)
-                    .map_err(|error| error.to_string())
-            } else if text.starts_with("$BINARY(") {
-                BinaryBlob::from_str(&text)
-                    .map(Value::Binary)
-                    .map_err(|error| error.to_string())
-            } else {
-                Ok(Value::String(text))
-            }
-        }
-        serde_json::Value::Array(items) => items
-            .into_iter()
-            .map(json_value_to_rton)
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map(Value::Array),
-        serde_json::Value::Object(map) => map
-            .into_iter()
-            .map(|(key, value)| json_value_to_rton(value).map(|value| (key, value)))
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map(Value::Object),
-    }
-}
-
-fn normalize_editor_value(value: &mut Value) {
-    match value {
-        Value::String(text) if text.starts_with("$BINARY(") => {
-            if let Ok(blob) = BinaryBlob::from_str(text) {
-                *value = Value::Binary(blob);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                normalize_editor_value(item);
-            }
-        }
-        Value::Object(entries) => {
-            for (_, item) in entries {
-                normalize_editor_value(item);
-            }
-        }
-        _ => {}
     }
 }
 

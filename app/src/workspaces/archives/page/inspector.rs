@@ -1,5 +1,6 @@
 //! Archive, selection and entry properties.
 use super::*;
+use crate::ui::expressive::{self, Edge};
 use lawnforge_handoff::EntryAction;
 
 fn open_action(
@@ -115,15 +116,11 @@ fn inspector_body(
                     Data::Pak(archive) => {
                         if let Some(entry) = archive.entry_at(id as usize) {
                             let path = model::normalized(&entry.path().to_string_lossy());
-                            let open = if entry.kind() == PakEntryKind::File {
-                                open_action(state, tab, &target, &path, palette)
-                            } else {
-                                None
-                            };
+                            let open = open_action(state, tab, &target, &path, palette);
                             let mut details = body
                                 .child(browser::hero(
                                     palette,
-                                    entry_icon(entry.kind()),
+                                    FILE,
                                     leaf(&path),
                                     nsh_core::t!("archive.entry", id = id),
                                 ))
@@ -131,7 +128,7 @@ fn inspector_body(
                                 .child(ui::fact(
                                     palette,
                                     nsh_core::t!("archive-type"),
-                                    entry_kind(entry.kind()),
+                                    nsh_core::t!("desk-file"),
                                 ))
                                 .child(ui::fact(
                                     palette,
@@ -143,26 +140,21 @@ fn inspector_body(
                                     nsh_core::t!("archive.time"),
                                     pak::timestamp_label(entry.timestamp()),
                                 ));
-                            if let Some(zip) = entry.zip_metadata() {
-                                details = details
-                                    .child(ui::fact(
-                                        palette,
-                                        nsh_core::t!("archive-packed"),
-                                        pak::zip_compression_label(zip.compression()).into(),
-                                    ))
-                                    .child(ui::fact(
-                                        palette,
-                                        nsh_core::t!("archive.permissions"),
-                                        pak::unix_mode_label(zip.unix_mode()),
-                                    ));
+                            if pak::ps3_default(archive.options().format).is_some()
+                                && let Some(method) = archive.entry_flat_compression(id as usize)
+                            {
+                                details = details.child(ps3_storage(
+                                    state,
+                                    tab,
+                                    palette,
+                                    id as usize,
+                                    method,
+                                    entry.data().is_empty(),
+                                ));
                             }
-                            return details.child(open).child(edit_actions(
-                                state,
-                                tab,
-                                target,
-                                palette,
-                                entry.kind() != PakEntryKind::Directory,
-                            ));
+                            return details
+                                .child(open)
+                                .child(edit_actions(state, tab, target, palette, true));
                         }
                     }
                     Data::Dzip(_) => unreachable!("DZip uses its own inspector layout"),
@@ -374,6 +366,45 @@ fn dzip_inspector_body(
         ))
 }
 
+fn ps3_storage(
+    state: Workspace,
+    tab: Tab,
+    palette: Palette,
+    id: usize,
+    method: PakCompression,
+    empty: bool,
+) -> View {
+    let title = nsh_core::t!("archive-packed");
+    if empty {
+        return ui::fact(palette, title, pak::storage_label(method).into());
+    }
+    let modes = [PakCompression::None, PakCompression::Zlib];
+    view()
+        .test_id("pak-ps3-storage")
+        .gap(px(6.0))
+        .child(label(title.clone(), 12.0, 550, palette.muted))
+        .child(
+            expressive::connected()
+                .role(AccessibilityRole::Group)
+                .label(title)
+                .children(modes.into_iter().enumerate().map(move |(index, value)| {
+                    expressive::choice(
+                        palette,
+                        pak::storage_label(value),
+                        Edge::at(index, modes.len()),
+                        move || method == value,
+                        move || {
+                            if method != value {
+                                state.pak_storage(tab, id, value);
+                            }
+                        },
+                    )
+                    .flex_1()
+                    .disabled(move || state.io.busy.get())
+                })),
+        )
+}
+
 fn pak_overview(palette: Palette, title: &str, archive: &PakArchive) -> View {
     let options = archive.options();
     let separator = match options.path_separator {
@@ -381,15 +412,19 @@ fn pak_overview(palette: Palette, title: &str, archive: &PakArchive) -> View {
         PathSeparator::ForwardSlash => "/".into(),
         PathSeparator::Backslash => "\\".into(),
     };
+    let ps3_default = pak::ps3_default(options.format);
     let compressed = matches!(
         options.format,
-        PakFormat::Flat {
-            compression: PakCompression::Zlib,
-            ..
-        } | PakFormat::TvZip {
-            compression: ZipCompression::Deflated
-        }
-    );
+        PakFormat::Xbox360Xctd
+            | PakFormat::Flat {
+                compression: PakCompression::Zlib,
+                ..
+            }
+    ) || (ps3_default.is_some()
+        && archive
+            .entries()
+            .iter()
+            .any(|e| e.ps3_compression() == Some(PakCompression::Zlib)));
     let header = view()
         .items_center()
         .gap(px(5.0))
@@ -407,7 +442,11 @@ fn pak_overview(palette: Palette, title: &str, archive: &PakArchive) -> View {
                 .map_or_else(|| nsh_core::t!("launch.new-archive"), str::to_owned),
         ))
         .child(
-            (archive.source_info().map(|info| info.format) != Some(options.format)).then(|| {
+            (archive
+                .source_info()
+                .map(|info| pak::format_code(info.format))
+                != Some(pak::format_code(options.format)))
+            .then(|| {
                 ui::fact(
                     palette,
                     nsh_core::t!("common.output-format"),
@@ -420,6 +459,13 @@ fn pak_overview(palette: Palette, title: &str, archive: &PakArchive) -> View {
             nsh_core::t!("archive.separator"),
             separator,
         ))
+        .child(ps3_default.map(|method| {
+            ui::fact(
+                palette,
+                nsh_core::t!("archive.default-compression"),
+                pak::storage_label(method).into(),
+            )
+        }))
         .child(compressed.then(|| {
             let level = match options.compression_level {
                 CompressionLevel::Fast => nsh_core::t!("common.fast"),

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use lawnforge_handoff::EntryAction;
 use nsh_core::{
     LiveRegion,
     element::{LinkedSignal, linked_signal},
@@ -11,10 +12,14 @@ use super::{
     IMAGE, PreviewState, Viewer, Viewport, ZOOM_STEP, geometry::MAX_ZOOM, preview_spinner,
     resolution,
 };
-use crate::ui::{
-    Palette, button,
-    expressive::{self, Edge},
-    icon, icons, label, mix, studio, tooltip, workspace,
+use crate::{
+    tool_registry::ToolDescriptor,
+    ui::{
+        Palette, button,
+        expressive::{self, Edge},
+        icon, icons, label, mix, studio, tooltip, workspace,
+    },
+    workspaces::archive_browser::entry,
 };
 
 const MINUS: &str = "M4 12h16";
@@ -99,6 +104,7 @@ pub(super) fn header(viewer: Viewer, p: Palette, narrow: Memo<bool>) -> View {
                     )
                 })),
         )
+        .child(dynamic(move || open_tool_button(viewer, p, compact)))
         .child(dynamic(move || {
             let file = viewer.preview.with(|state| match state.as_ref()? {
                 PreviewState::File(_) => Some(true),
@@ -125,6 +131,34 @@ pub(super) fn format_badge(format: String, p: Palette) -> Text {
         .min_w(px(0.0))
         .truncate()
         .tooltip(tooltip(format))
+}
+
+fn open_tool_button(viewer: Viewer, p: Palette, compact: Memo<bool>) -> Option<View> {
+    let kind = viewer.preview.with(|state| match state.as_ref()? {
+        PreviewState::File(file) => file.target.map(|(kind, _)| kind),
+        _ => None,
+    })?;
+    let (title, glyph) = entry::command(EntryAction::Tool(kind))?;
+    let open = move || viewer.open_target();
+    let action = if compact.get() {
+        studio::icon_action(p, title, glyph, open).size(px(42.0))
+    } else {
+        studio::action_with_hint(
+            p,
+            ToolDescriptor::for_kind(kind).label,
+            title.clone(),
+            glyph,
+            false,
+            open,
+        )
+        .label(title)
+    };
+    Some(
+        action
+            .test_id("archive-preview-open-tool")
+            .disabled(move || viewer.busy())
+            .flex_shrink_0(),
+    )
 }
 
 fn export_button(viewer: Viewer, p: Palette, compact: bool, file: bool) -> View {

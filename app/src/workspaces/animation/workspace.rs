@@ -418,8 +418,29 @@ impl<D: Model> Workspace<D> {
     }
 
     pub fn export(self, tab: Tab<D>, compiled: bool) {
+        let kind = if compiled { "compiled" } else { D::FORMAT };
+        let file = tab
+            .name
+            .with(|name| tab.doc.with(|doc| doc.output_name(name, compiled)));
+        let source = tab.applied.get_untracked();
+        self.export_file(tab, kind, file, move |model| {
+            if compiled {
+                model.encode()
+            } else {
+                Ok(source.as_bytes().to_vec())
+            }
+        });
+    }
+
+    pub(in crate::workspaces) fn export_file(
+        self,
+        tab: Tab<D>,
+        kind: &'static str,
+        file: String,
+        write: impl FnOnce(&D) -> Result<Vec<u8>, String> + Send + 'static,
+    ) {
         if !self.can_export(tab)
-            || !self.io.begin(if compiled {
+            || !self.io.begin(if kind == "compiled" {
                 nsh_core::t!("animation.encoding")
             } else {
                 nsh_core::t!("animation.saving")
@@ -428,33 +449,18 @@ impl<D: Model> Workspace<D> {
             return;
         }
         let model = tab.doc.get_untracked();
-        let kind = if compiled { "compiled" } else { D::FORMAT };
-        let file = tab.name.with(|name| model.output_name(name, compiled));
-        let source = tab.applied.get_untracked();
         let filter = format!("{} {kind}", D::TITLE);
-        let extensions: &[&str] = if compiled {
-            &["compiled"]
-        } else if D::FORMAT == "XML" {
-            &["xml"]
-        } else {
-            &["json"]
-        };
         self.io.task(async move {
             let result = async {
-                let encode = move || {
-                    if compiled {
-                        model.encode()
-                    } else {
-                        Ok(source.as_bytes().to_vec())
-                    }
-                };
+                let encode = move || write(&model);
                 #[cfg(not(target_arch = "wasm32"))]
                 let bytes = blocking(encode).await.map_err(|error| error.to_string())?;
                 #[cfg(target_arch = "wasm32")]
                 let bytes = encode();
                 let bytes =
                     bytes.map_err(|error| nsh_core::t!("animation.failed", error = error))?;
-                let saved = save_file(&file, &filter, extensions, bytes).await?;
+                let extension = file.rsplit('.').next().unwrap_or(kind);
+                let saved = save_file(&file, &filter, &[extension], bytes).await?;
                 Ok(saved.then(|| {
                     tab.dirty.set(false);
                     Self::log(Tone::Normal, "EXPORT", &file);

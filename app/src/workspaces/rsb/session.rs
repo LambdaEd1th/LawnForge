@@ -9,17 +9,17 @@ use nsh_core::{
     element::{SignalEquals, create_root, signal_with},
     prelude::*,
 };
+pub(super) use rsb_tool::archive::snapshot::ArchiveSnapshot;
 use rsb_tool::{
     archive::domain::{
         ArchiveDocument, BrowserLocation, PacketDocument, RowSelection, archive_path_components,
     },
-    archive::editing::{self, AddedFile, PacketEdits, RemovedPackets},
+    archive::editing::AddedFile,
     archive::packet_edit::VirtualDirectories,
     archive::save,
     archive::view_model::BrowserSort,
     preview::PtxPreviewState,
     processing,
-    resources::actions::ResourceReader,
     resources::browser::{BrowserSelection, BrowserTarget, DirectoryIndex, NavigationHistory},
     resources::edit::ResourceDraft,
     resources::{ResourceCatalog, ResourceLocation, normalize_path},
@@ -30,11 +30,8 @@ use super::{
     file_navigation::{Bookmark, FileSelection, History, SavedTarget, Visit},
     texture_dialog::{AttributeForm, AttributesDialog, ImportDraft},
 };
+use crate::workspaces::archive_browser::{Clicks, preview::Viewer};
 use crate::{app_logs::push_application_log, file_io::Tone, open_in_tool::OpenInTool};
-use crate::{
-    platform::files::save_small_file,
-    workspaces::archive_browser::{Clicks, preview::Viewer},
-};
 
 mod extraction;
 mod files;
@@ -69,56 +66,6 @@ pub(super) fn packet_action(file: &rsb_archive::UnpackedFile) -> EntryAction {
         EntryAction::Image
     } else {
         action
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct ArchiveSnapshot {
-    pub document: Arc<ArchiveDocument>,
-    pub edits: PacketEdits,
-    pub removed: RemovedPackets,
-    pub(super) ptx: Vec<rsb_archive::RsbPtxInfo>,
-}
-
-impl ArchiveSnapshot {
-    pub(super) fn new(document: ArchiveDocument) -> Self {
-        Self {
-            ptx: document.ptx_infos.as_ref().clone(),
-            document: Arc::new(document),
-            edits: PacketEdits::new(),
-            removed: RemovedPackets::new(),
-        }
-    }
-
-    pub fn dirty(&self) -> bool {
-        !self.edits.is_empty()
-            || !self.removed.is_empty()
-            || self.document.metadata_override.is_some()
-            || self.ptx != *self.document.ptx_infos
-    }
-
-    fn archive_edit(&self) -> rsb_archive::RsbArchiveEdit {
-        editing::archive_edit(
-            &self.edits,
-            &self.removed,
-            self.document.packets.len(),
-            &self.ptx,
-            &self.document.ptx_infos,
-        )
-    }
-
-    pub(super) fn presentation_archive(&self) -> Arc<ArchiveDocument> {
-        let mut document = self.document.as_ref().clone();
-        document.ptx_infos = Arc::new(self.ptx.clone());
-        Arc::new(document)
-    }
-
-    pub(super) fn reader(&self) -> ResourceReader {
-        ResourceReader::new(
-            self.presentation_archive(),
-            self.edits.clone(),
-            self.removed.clone(),
-        )
     }
 }
 
@@ -204,6 +151,7 @@ pub(crate) struct RsbTab {
     pub(super) file_route_revision: Signal<u64>,
     pub(super) file_list: ElementRef,
     pub(super) show_file_properties: Signal<bool>,
+    pub(super) save_review: Signal<Option<(bool, Vec<String>)>>,
     pub(super) file_preview: Signal<Option<PtxPreviewState>>,
     file_preview_epoch: Signal<u64>,
     pub(super) physical_deletion: Signal<Option<PhysicalDeletion>>,
@@ -247,7 +195,9 @@ impl RsbTab {
     }
 
     fn begin(self, operation: impl Into<String>) -> bool {
-        if self.operation.get_untracked().is_some() {
+        if self.operation.get_untracked().is_some()
+            || self.save_review.with_untracked(Option::is_some)
+        {
             return false;
         }
         batch(|| {
@@ -257,8 +207,48 @@ impl RsbTab {
         true
     }
 
+    fn install_document(self, document: ArchiveDocument) {
+        self.viewer.close();
+        self.data.set(ArchiveSnapshot::new(document));
+        self.packet.set(None);
+        self.packet_dir.set(Vec::new());
+        self.file_directories.set(BTreeMap::new());
+        self.packet_query.set(String::new());
+        self.file_kind.set("all".into());
+        self.file_selection.set(FileSelection::default());
+        self.file_clicks.set(Clicks::default());
+        self.file_history.set(History::default());
+        self.file_scroll_y.set(Some(0.0));
+        self.file_route_revision
+            .update(|revision| *revision = revision.wrapping_add(1));
+        self.invalidate_file_preview();
+    }
+
+    pub(super) fn choose_profile(self, profile: rsb_archive::RsgProfile) {
+        let snapshot = self.data.get_untracked();
+        if self.busy()
+            || snapshot.dirty()
+            || !snapshot.document.profile_ambiguous
+            || snapshot.document.rsg_profile == profile
+        {
+            return;
+        }
+        let mut document = snapshot.document.as_ref().clone();
+        if let Err(error) = document.choose_profile(profile) {
+            self.status(error, true);
+            return;
+        }
+        batch(|| {
+            self.install_document(document);
+            self.notice.set(None);
+            if !self.scan.with_untracked(|scan| matches!(scan, Scan::Idle)) {
+                self.refresh(None);
+            }
+        });
+    }
+
     pub fn busy(self) -> bool {
-        self.operation.get().is_some()
+        self.operation.get().is_some() || self.save_review.with(Option::is_some)
     }
 }
 
@@ -317,10 +307,6 @@ impl crate::session::Session for RsbWorkspace {
 
 impl RsbWorkspace {
     pub fn new(handoff: OpenInTool) -> Self {
-        #[cfg(target_arch = "wasm32")]
-        processing::set_worker_url(
-            "./assets/rsb/worker/rsb-worker.js?v=20261119-resource-image-v2",
-        );
         let tabs = signal(Vec::<RsbTab>::new());
         cleanup(move || {
             for tab in tabs.get_untracked() {
@@ -382,6 +368,7 @@ impl RsbWorkspace {
                     file_route_revision: signal(0),
                     file_list: element_ref(),
                     show_file_properties: signal(false),
+                    save_review: signal(None),
                     file_preview: signal(None),
                     file_preview_epoch: signal(0),
                     physical_deletion: signal_with(None, SignalEquals::Never),
@@ -631,6 +618,17 @@ impl RsbWorkspace {
     }
 
     pub fn save(self, tab: RsbTab, save_as: bool) {
+        self.save_checked(tab, save_as, false);
+    }
+
+    pub(super) fn accept_save(self, tab: RsbTab) {
+        if let Some((save_as, _)) = tab.save_review.get_untracked() {
+            tab.save_review.set(None);
+            self.save_checked(tab, save_as, true);
+        }
+    }
+
+    fn save_checked(self, tab: RsbTab, save_as: bool, accepted: bool) {
         let snapshot = tab.data.get_untracked();
         let dirty = snapshot.dirty();
         if (!dirty && !save_as) || !tab.begin(nsh_core::t!("rsb.saving")) {
@@ -638,6 +636,32 @@ impl RsbWorkspace {
         }
         let selection = tab.selected_resource().map(|row| row.entry);
         tab.task(async move {
+            if dirty && !accepted {
+                #[cfg(not(target_arch = "wasm32"))]
+                let issues = {
+                    let pending = snapshot.clone();
+                    blocking(move || pollster::block_on(pending.save_issues()))
+                        .await
+                        .unwrap_or_else(|error| {
+                            vec![rsb_tool::archive::checks::SaveIssue::Unchecked(
+                                error.to_string(),
+                            )]
+                        })
+                };
+                #[cfg(target_arch = "wasm32")]
+                let issues = snapshot.save_issues().await;
+                if !tab.owner.is_live() {
+                    return;
+                }
+                if !issues.is_empty() {
+                    let messages = issues.into_iter().map(super::notices::save_issue).collect();
+                    batch(|| {
+                        tab.operation.set(None);
+                        tab.save_review.set(Some((save_as, messages)));
+                    });
+                    return;
+                }
+            }
             // Remember the view running against the original path while the
             // save dialog and streaming write are in flight.
             let edit = dirty.then(|| snapshot.archive_edit());
@@ -652,20 +676,7 @@ impl RsbWorkspace {
                 tab.operation.set(None);
                 match result {
                     Ok(SaveResult::Saved(document)) => {
-                        tab.viewer.close();
-                        tab.data.set(ArchiveSnapshot::new(*document));
-                        tab.packet.set(None);
-                        tab.packet_dir.set(Vec::new());
-                        tab.file_directories.set(BTreeMap::new());
-                        tab.packet_query.set(String::new());
-                        tab.file_kind.set("all".into());
-                        tab.file_selection.set(FileSelection::default());
-                        tab.file_clicks.set(Clicks::default());
-                        tab.file_history.set(History::default());
-                        tab.file_scroll_y.set(Some(0.0));
-                        tab.file_route_revision
-                            .update(|revision| *revision = revision.wrapping_add(1));
-                        tab.invalidate_file_preview();
+                        tab.install_document(*document);
                         if self.explorer.get_untracked()
                             || !tab.scan.with_untracked(|scan| matches!(scan, Scan::Idle))
                         {
@@ -695,7 +706,7 @@ impl RsbWorkspace {
         self,
         tab: RsbTab,
         snapshot: ArchiveSnapshot,
-        edit: Option<rsb_archive::RsbArchiveEdit>,
+        edit: Option<rsb_tool::archive::save::SaveEdit>,
         save_as: bool,
     ) -> Result<SaveResult, String> {
         let path = if let Some(path) = snapshot.document.source_path().filter(|_| !save_as) {
@@ -765,7 +776,7 @@ enum SaveResult {
 #[cfg(target_arch = "wasm32")]
 async fn save_browser(
     snapshot: ArchiveSnapshot,
-    edit: Option<rsb_archive::RsbArchiveEdit>,
+    edit: Option<rsb_tool::archive::save::SaveEdit>,
 ) -> Result<SaveResult, String> {
     let document = snapshot.document;
     let name = &document.display_name;
@@ -775,10 +786,10 @@ async fn save_browser(
         crate::platform::files::web::download_blob(name, file)?;
         return Ok(SaveResult::Original);
     }
-    let file = save::browser_file(document.clone(), &edit.unwrap_or_default()).await?;
-    let mut saved = rsb_tool::web::file::open_browser(file.clone()).await?;
-    saved.channel_order_mode = document.channel_order_mode;
-    crate::platform::files::web::download_blob(name, &file)?;
+    let mut saved = save::rebuild_browser(document.clone(), &edit.unwrap_or_default()).await?;
+    saved.inherit_settings(&document)?;
+    let file = saved.browser_file().ok_or("浏览器归档文件不可用")?;
+    crate::platform::files::web::download_blob(name, file)?;
     Ok(SaveResult::Saved(Box::new(saved)))
 }
 

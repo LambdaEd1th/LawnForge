@@ -4,6 +4,7 @@ const path = require('node:path');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const fixture = process.env.RSB_EDIT_FIXTURE_PATH || path.join(__dirname, '../../../target/resource-edit.rsb');
+const chinaFixture = process.env.RSB_CHINA_FIXTURE_PATH || path.join(__dirname, '../../../target/rsb-china.rsb');
 const navigationFixture = process.env.RSB_NAVIGATION_FIXTURE_PATH || path.join(__dirname, '../../../target/rsb-long-navigation.rsb');
 const widePtxFixture = process.env.RSB_PTX_PREVIEW_FIXTURE_PATH || path.join(__dirname, '../../../target/rsb-ptx-preview.rsb');
 const atlasFixture = process.env.RSB_IMAGE_WORKER_FIXTURE_PATH || path.join(__dirname, '../../../target/rsb-large-atlas.rsb');
@@ -48,6 +49,7 @@ function sparseArchive(output, byteLength) {
 
 module.exports = {
   atlasFixture,
+  chinaFixture,
   fixture,
   navigationFixture,
   replacementRsg,

@@ -11,15 +11,32 @@ pub(crate) const GAP: f32 = 1.0;
 const PLUS: &str = "M12 5v14m-7-7h14";
 const CLOSE: &str = "m6 6 12 12M18 6 6 18";
 
-pub(crate) fn width(viewport: f32) -> f32 {
-    let minimum = if is_desktop() {
-        (viewport - 210.0).clamp(108.0, 150.0)
-    } else {
-        // Four pinned actions, the strip insets and a glimpse of the next
-        // document for starting a horizontal swipe on a phone.
-        (viewport - 4.0 * super::TOUCH_TARGET - 64.0).clamp(104.0, 150.0)
-    };
-    (viewport * 0.22).clamp(minimum, 260.0)
+/// Each strip shares one tab width with drag hit testing. Its scroll
+/// viewport can shrink even when tabs are already at their maximum width.
+#[derive(Clone, Copy)]
+pub(crate) struct Layout {
+    pub width: Memo<f32>,
+    viewport: Signal<f32>,
+}
+
+impl Layout {
+    pub fn new(available: Memo<f32>) -> Self {
+        let width = computed(move || {
+            let viewport = available.get();
+            let minimum = if is_desktop() {
+                (viewport - 210.0).clamp(108.0, 150.0)
+            } else {
+                // Four pinned actions, the strip insets and a glimpse of the next
+                // document for starting a horizontal swipe on a phone.
+                (viewport - 4.0 * super::TOUCH_TARGET - 64.0).clamp(104.0, 150.0)
+            };
+            (viewport * 0.22).clamp(minimum, 260.0)
+        });
+        Self {
+            width,
+            viewport: signal(0.0),
+        }
+    }
 }
 
 pub(crate) fn strip(palette: Palette) -> View {
@@ -50,7 +67,12 @@ pub(crate) fn scroll(label: impl Into<SharedString>) -> Scroll {
 /// Keep file actions adjacent to the last tab while they fit, then pin
 /// them outside the scrolling viewport. The measured row handles different
 /// tab widths without an independent estimate of how much space to reserve.
-pub(crate) fn with_actions(scroller: Scroll, list: View, actions: impl IntoElement) -> View {
+pub(crate) fn with_actions(
+    layout: Layout,
+    scroller: Scroll,
+    list: View,
+    actions: impl IntoElement,
+) -> View {
     let width = signal(None);
     view()
         .test_id("document-tab-lane")
@@ -62,6 +84,12 @@ pub(crate) fn with_actions(scroller: Scroll, list: View, actions: impl IntoEleme
         .gap(px(GAP))
         .child(
             scroller
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    let viewport = bounds.size.width.0;
+                    if layout.viewport.get_untracked() != viewport {
+                        layout.viewport.set(viewport);
+                    }
+                })
                 .max_w(move || px(width.get().unwrap_or_else(|| window().width.0)))
                 .child(
                     list.flex_shrink_0()
@@ -171,16 +199,17 @@ pub(crate) fn close_button(
 
 pub(crate) fn tab(
     palette: Palette,
-    width: f32,
+    layout: Layout,
     selected: impl Fn() -> bool + Copy + 'static,
     label: View,
     close: View,
 ) -> View {
-    // Reveal the whole tab, including Close, when the session chooses a
-    // document outside the viewport. Do not take focus from its editor.
+    // Reveal the whole selected tab, including Close, after either size
+    // changes. Leave focus with the editor and allow manual scrolling.
     let frame = element_ref();
     effect(move || {
-        if selected() {
+        if selected() && layout.viewport.get() > 0.0 {
+            layout.width.get();
             after_answer(move || {
                 frame.reveal(
                     RevealOptions::default()
@@ -213,7 +242,7 @@ pub(crate) fn tab(
         .group()
         .relative()
         .min_w(px(0.0))
-        .w(px(width))
+        .w(move || px(layout.width.get()))
         .h(px(target_size(33.0)))
         .rounded(px(12.0))
         .flex_shrink_0()

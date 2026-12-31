@@ -10,7 +10,7 @@ use web_sys::{ErrorEvent, MessageEvent, Worker};
 
 use lawnforge_worker::{js_error_string as js_error, module_worker};
 
-pub(super) const WORKER_URL: &str = "./assets/rton/worker/rton-worker-runtime.js";
+pub(super) const WORKER_URL: &str = lawnforge_worker::assets::RTON;
 
 #[derive(Deserialize)]
 struct Reply<T> {

@@ -4,7 +4,7 @@ use rton_editor_core::{
 };
 
 #[cfg(not(target_arch = "wasm32"))]
-use rton_editor_core::BatchZipBuilder;
+use rton_editor_core::{BatchZipBuilder, WorkerBatchZipEntry};
 #[cfg(target_arch = "wasm32")]
 use rton_editor_core::{WorkerBatchZipEntryResponse, WorkerBatchZipStart};
 
@@ -23,7 +23,11 @@ pub struct BatchProgress {
 
 pub enum BatchSource {
     Bytes(ByteDocument),
-    Text(String, TextFormat),
+    Text {
+        text: String,
+        format: TextFormat,
+        original: Option<ByteDocument>,
+    },
     #[cfg(not(target_arch = "wasm32"))]
     Path(std::path::PathBuf, Option<TextFormat>),
     #[cfg(target_arch = "wasm32")]
@@ -77,8 +81,15 @@ impl BatchExport {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn push(&mut self, path: String, source: BatchSource) -> Result<(), BatchPushError> {
-        native_input(source)
-            .and_then(|(bytes, format)| self.archive.push(&path, bytes, format))
+        native_input(path, source)
+            .and_then(|entry| {
+                self.archive.push_with_original(
+                    &entry.path,
+                    entry.bytes,
+                    entry.format,
+                    entry.original,
+                )
+            })
             .map_err(BatchPushError::Entry)
     }
 
@@ -112,6 +123,18 @@ impl BatchExport {
             web::field(&message, key, value).map_err(BatchPushError::Session)
         };
         field("path", &JsValue::from_str(&path))?;
+        let transfer = Array::new();
+        let snapshot = |document: ByteDocument| -> Result<Uint8Array, BatchPushError> {
+            check_source_size(document.len() as u64).map_err(BatchPushError::Entry)?;
+            let buffer = Uint8Array::new_with_length(document.len() as u32);
+            let mut start = 0;
+            for slice in document.byte_slices() {
+                let end = start + slice.len() as u32;
+                buffer.subarray(start, end).copy_from(slice);
+                start = end;
+            }
+            Ok(buffer)
+        };
         let (format, bytes) = match source {
             // Structured-clone only the File handle. All reads happen after
             // the Worker checks its size and before that entry is encoded.
@@ -119,19 +142,18 @@ impl BatchExport {
                 field("file", file.as_ref())?;
                 (format, None)
             }
-            BatchSource::Bytes(document) => {
-                check_source_size(document.len() as u64).map_err(BatchPushError::Entry)?;
-                let buffer = Uint8Array::new_with_length(document.len() as u32);
-                let mut start = 0;
-                for slice in document.byte_slices() {
-                    let end = start + slice.len() as u32;
-                    buffer.subarray(start, end).copy_from(slice);
-                    start = end;
-                }
-                (None, Some(buffer))
-            }
-            BatchSource::Text(text, format) => {
+            BatchSource::Bytes(document) => (None, Some(snapshot(document)?)),
+            BatchSource::Text {
+                text,
+                format,
+                original,
+            } => {
                 check_source_size(text.len() as u64).map_err(BatchPushError::Entry)?;
+                if let Some(original) = original {
+                    let buffer = snapshot(original)?;
+                    field("original", buffer.as_ref())?;
+                    transfer.push(buffer.buffer().as_ref());
+                }
                 (Some(format), Some(Uint8Array::from(text.as_bytes())))
             }
         };
@@ -142,7 +164,8 @@ impl BatchExport {
             // Transfer just the new JavaScript buffer, never the backing
             // store of the original editable snapshot or its undo history.
             field("bytes", bytes.as_ref())?;
-            Some(Array::of1(bytes.buffer().as_ref()))
+            transfer.push(bytes.buffer().as_ref());
+            Some(transfer)
         } else {
             None
         };
@@ -171,17 +194,34 @@ fn check_source_size(size: u64) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn native_input(source: BatchSource) -> Result<(Vec<u8>, Option<TextFormat>), String> {
+fn native_input(entry_path: String, source: BatchSource) -> Result<WorkerBatchZipEntry, String> {
     use std::io::Read;
 
     match source {
         BatchSource::Bytes(document) => {
             check_source_size(document.len() as u64)?;
-            Ok((document.to_vec(), None))
+            Ok(WorkerBatchZipEntry {
+                path: entry_path,
+                bytes: document.to_vec(),
+                format: None,
+                original: None,
+            })
         }
-        BatchSource::Text(text, format) => {
+        BatchSource::Text {
+            text,
+            format,
+            original,
+        } => {
             check_source_size(text.len() as u64)?;
-            Ok((text.into_bytes(), Some(format)))
+            if let Some(snapshot) = &original {
+                check_source_size(snapshot.len() as u64)?;
+            }
+            Ok(WorkerBatchZipEntry {
+                path: entry_path,
+                bytes: text.into_bytes(),
+                format: Some(format),
+                original: original.map(|bytes| bytes.to_vec()),
+            })
         }
         BatchSource::Path(path, format) => {
             let info = std::fs::metadata(&path).map_err(|error| error.to_string())?;
@@ -196,7 +236,12 @@ fn native_input(source: BatchSource) -> Result<(Vec<u8>, Option<TextFormat>), St
                 .read_to_end(&mut bytes)
                 .map_err(|error| error.to_string())?;
             check_source_size(bytes.len() as u64)?;
-            Ok((bytes, format))
+            Ok(WorkerBatchZipEntry {
+                path: entry_path,
+                bytes,
+                format,
+                original: None,
+            })
         }
     }
 }
@@ -224,7 +269,11 @@ mod tests {
         ));
         assert_eq!(paths.exported(), 0);
         assert_eq!(paths.next_path("data/plant.toml", mode).unwrap(), path);
-        let input = BatchSource::Text(r#"{"seed": 42}"#.into(), TextFormat::Json);
+        let input = BatchSource::Text {
+            text: r#"{"seed": 42}"#.into(),
+            format: TextFormat::Json,
+            original: None,
+        };
         archive.push(path.clone(), input).unwrap();
         paths.record(&path);
         assert_eq!(paths.exported(), 1);

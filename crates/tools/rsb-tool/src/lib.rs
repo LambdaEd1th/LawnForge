@@ -1,6 +1,6 @@
 //! RSB editing, resource mapping and preview services for both hosts.
 pub mod archive;
-pub mod platform;
+pub mod export;
 pub mod preview;
 pub mod processing;
 pub mod resources;

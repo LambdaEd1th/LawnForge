@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
-const { dropFiles, loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
+const { dropFiles, loadedFixtures, openLoadedFixture } = require('./loaded-fixtures.cjs');
 const { closeRtonFiles } = require('./rton-mode.cjs');
 const { assertInputContrast } = require('./input-contrast.cjs');
 
@@ -193,7 +193,7 @@ async function views(page) {
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await id('lawnforge-nav-' + slug).click();
     const input = fixtures.get(slug);
-    await openLoadedFixture(page, false, slug, input);
+    await openLoadedFixture(page, slug, input);
     const workspace = id(input.testId);
     const gear = await id('lawnforge-settings-open').boundingBox();
     assert.ok(gear.x + gear.width <= 320, slug + ' keeps settings on screen');

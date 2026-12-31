@@ -5,10 +5,8 @@ const { chromiumGpuOptions } = require('./web-test-config.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const currentKey = 'lawnforge.pam-playback.v1';
-const previousKey = 'ed1ths-pvz-toolkit.pam-playback.v1';
-const legacyKey = 'pam-editor-settings-v2';
-const legacy = {
-  locale: 'ZhCn', theme: 'light', loop_playback: false, reverse: true,
+const initial = {
+  loop_playback: false, reverse: true,
   autoplay: false, keep_speed: true, boundary: false, speed_fps: 7,
 };
 const frameCount = 144;
@@ -286,19 +284,9 @@ async function exercise(page) {
     const rect = document.querySelector('[data-testid="pam-timeline-card"]')?.getBoundingClientRect();
     return rect && Math.abs(rect.height - height) <= 2;
   }, expected);
-  const stored = () => page.evaluate(([key, oldKey]) => [
-    JSON.parse(localStorage.getItem(key)), JSON.parse(localStorage.getItem(oldKey)),
-    localStorage.getItem('lawnforge-locale'),
-  ], [currentKey, legacyKey]);
-
-  await page.addInitScript(([key, source]) => {
-    if (!sessionStorage.getItem('pam-legacy-fixture')) {
-      localStorage.setItem(key, JSON.stringify(source));
-      localStorage.setItem('lawnforge-locale', 'en-US');
-      sessionStorage.setItem('pam-legacy-fixture', '1');
-    }
-  }, [legacyKey, legacy]);
-  await page.goto(url);
+  const stored = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), currentKey);
+  await page.evaluate(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [currentKey, initial]);
+  await page.reload();
   await ready();
   const filename = 'long-timeline.pam.json';
   await load(filename);
@@ -323,7 +311,7 @@ async function exercise(page) {
   await checked('pam-keep-speed-toggle', true);
   await checked('pam-stage-boundary-toggle', false);
   assert.equal(await fps.inputValue(), '7');
-  assert.deepEqual(await stored(), [null, legacy, 'en-US'], 'loading old settings does not rewrite them');
+  assert.deepEqual(await stored(), initial, 'opening a file preserves playback settings');
   await closeOptions();
 
   await pressTimeline('Home');
@@ -391,7 +379,7 @@ async function exercise(page) {
   await checked('pam-autoplay-toggle', true);
   await page.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.speed_fps === 9, currentKey);
   const edited = { loop_playback: true, reverse: true, autoplay: true, keep_speed: true, boundary: true, speed_fps: 9 };
-  assert.deepEqual(await stored(), [edited, legacy, 'en-US']);
+  assert.deepEqual(await stored(), edited);
 
   await page.reload();
   await ready();
@@ -440,25 +428,28 @@ async function exercise(page) {
   assert.equal(await fps.inputValue(), '9');
   await toggle('pam-keep-speed-toggle').click();
   await checked('pam-keep-speed-toggle', false);
-  assert.deepEqual(await stored(), [{ ...edited, keep_speed: false, speed_fps: null }, legacy, 'en-US']);
+  assert.deepEqual(await stored(), { ...edited, keep_speed: false, speed_fps: null });
   await closeOptions();
 
-  // The previous app takes priority over the standalone editor's 7 fps.
-  const previous = { ...edited, speed_fps: 24 };
-  await page.evaluate(([current, old, value]) => {
-    localStorage.removeItem(current);
-    localStorage.setItem(old, JSON.stringify(value));
-  }, [currentKey, previousKey, previous]);
+  // Malformed storage must not prevent opening a tab or saving valid preferences.
+  await page.evaluate(key => localStorage.setItem(key, '{'), currentKey);
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.reload();
   await ready();
   await id('pam-new').click();
   await openOptions();
-  assert.equal(await fps.inputValue(), '24');
-  assert.deepEqual(await stored(), [null, legacy, 'en-US']);
+  await checked('pam-loop-toggle', true);
+  await checked('pam-reverse-toggle', false);
+  await checked('pam-autoplay-toggle', false);
+  await checked('pam-keep-speed-toggle', false);
+  await checked('pam-stage-boundary-toggle', true);
+  await toggle('pam-keep-speed-toggle').click();
   await setNumber(fps, 15);
   await page.waitForFunction(key => JSON.parse(localStorage.getItem(key))?.speed_fps === 15, currentKey);
-  assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), previousKey), previous);
+  assert.deepEqual(await stored(), {
+    loop_playback: true, reverse: false, autoplay: false, keep_speed: true, boundary: true, speed_fps: 15,
+  });
+  assert.equal(await page.evaluate(() => localStorage.getItem('lawnforge-locale')), 'en-US');
 }
 
 (async () => {
@@ -473,7 +464,7 @@ async function exercise(page) {
       await emptyLayout(page);
       await exercise(page);
       assert.deepEqual(errors, []);
-      console.log(`${engine.name()}: PAM responsive launch screen, virtual timeline, tab drag and keyboard order, playback options and legacy preferences passed`);
+      console.log(`${engine.name()}: PAM responsive launch screen, virtual timeline, tab drag and keyboard order, playback options and persisted preferences passed`);
       await page.close();
       await checkTransportChrome(browser, 1440, 'dark');
       await checkTransportChrome(browser, 390, 'light');

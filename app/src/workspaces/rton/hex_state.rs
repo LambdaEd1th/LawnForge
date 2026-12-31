@@ -12,7 +12,7 @@ struct History {
 }
 
 pub(crate) struct HexSnapshot {
-    current: Option<ByteDocument>,
+    pub(super) current: Option<ByteDocument>,
     saved: Option<ByteDocument>,
     history: History,
 }

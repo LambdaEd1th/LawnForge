@@ -1,21 +1,5 @@
 use rton_editor_core::TextFormat;
 
-pub fn file_list_file_key(id: usize) -> String {
-    format!("file:{id}")
-}
-
-pub fn file_list_tab_key(id: usize) -> String {
-    format!("tab:{id}")
-}
-
-pub fn parse_file_list_file_key(key: &str) -> Option<usize> {
-    key.strip_prefix("file:")?.parse().ok()
-}
-
-pub fn parse_file_list_tab_key(key: &str) -> Option<usize> {
-    key.strip_prefix("tab:")?.parse().ok()
-}
-
 pub fn loadable_file_kind_label(name: &str) -> String {
     match name
         .rsplit('.')

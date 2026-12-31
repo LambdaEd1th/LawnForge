@@ -4,29 +4,28 @@ use super::*;
 pub(super) fn address_bar(
     tab: RsbTab,
     palette: Palette,
-    host_width: f32,
-    height: Memo<f32>,
+    host_width: Memo<f32>,
+    stacked: Memo<bool>,
 ) -> View {
-    let stacked = move || stacked_address(host_width, height.get());
-    let tiny = host_width <= 460.0;
+    let tiny = computed(move || host_width.get() <= 460.0);
     studio::surface(palette)
         .test_id("rsb-resource-address")
-        .h(move || px(if stacked() { 96.0 } else { 56.0 }))
+        .h(move || px(if stacked.get() { 96.0 } else { 56.0 }))
         .flex_shrink_0()
         .px(px(14.0))
         .py(px(8.0))
-        .gap(move || px(if stacked() { 6.0 } else { 10.0 }))
-        .style_when(move || !stacked(), |s| s.flex_row().items_center())
+        .gap(move || px(if stacked.get() { 6.0 } else { 10.0 }))
+        .style_when(move || !stacked.get(), |s| s.flex_row().items_center())
         .child(
             view()
                 .min_w(px(0.0))
                 .h(px(34.0))
-                .style_when(move || !stacked(), |s| s.flex_1())
+                .style_when(move || !stacked.get(), |s| s.flex_1())
                 .child(dynamic(move || {
                     let Scan::Ready(ready) = tab.scan.get() else {
                         return view();
                     };
-                    breadcrumbs(tab, palette, ready, stacked(), tiny)
+                    breadcrumbs(tab, palette, ready, stacked.get(), tiny.get())
                 })),
         )
         .child(
@@ -60,15 +59,17 @@ pub(super) fn address_bar(
                 },
             )
             .style_when(
-                move || !stacked(),
+                move || !stacked.get(),
                 move |s| {
-                    s.w(px(if tiny {
-                        112.0
-                    } else if host_width > 1100.0 {
-                        290.0
-                    } else {
-                        200.0
-                    }))
+                    s.w(move || {
+                        px(if tiny.get() {
+                            112.0
+                        } else if host_width.get() > 1100.0 {
+                            290.0
+                        } else {
+                            200.0
+                        })
+                    })
                 },
             )
             .flex_shrink_0(),

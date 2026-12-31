@@ -19,7 +19,7 @@ use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue};
 
-pub(crate) const WORKER: &str = "./assets/rsb/worker/rsb-catalog-worker.js?v=7";
+pub(crate) const WORKER: &str = lawnforge_worker::assets::RSB_CATALOG;
 
 /// Keep an immutable browser-owned copy of each selected manifest, not a
 /// potentially stale path and not another copy in the UI's Wasm heap.
@@ -56,6 +56,16 @@ impl PreparedScan {
             stage.add_import(file).await?;
         }
         Ok(stage)
+    }
+
+    pub(crate) async fn check_manifest(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<resources::consistency::ManifestDifference>, String> {
+        check_read_size(bytes.len())?;
+        let args = Array::of2(&JsValue::from_str(name), Uint8Array::from(bytes).as_ref());
+        receive(&mut self.0, "check_manifest", args.into()).await
     }
 
     pub async fn add_import(&mut self, file: &ExternalManifest) -> Result<usize, String> {
@@ -119,35 +129,36 @@ async fn scan(
     let file_count = files.len();
     let candidates = resources::manifest_candidates(&archive, &files, &removed);
     for (index, selected) in candidates {
-        if let Some(edit) = edits.get(&index) {
-            for file in edit.document.files.iter() {
-                if resources::matches_manifest(&file.path, &selected) {
-                    check_read_size(file.data.len())?;
+        let mut reader =
+            match crate::processing::PacketReader::open(&archive, index, edits.get(&index)).await {
+                Ok(reader) => reader,
+                Err(error) => {
+                    dispatch(
+                        &mut worker,
+                        "warning",
+                        JsValue::from_str(&format!("RSG #{index}：{error}")),
+                    )
+                    .await?;
+                    continue;
+                }
+            };
+        for (i, path) in reader.matching(|path| resources::matches_manifest(path, &selected)) {
+            match reader.read_at(&archive, i).await {
+                Ok(input) => {
+                    check_read_size(input.file.bytes().len())?;
                     let args = Array::new();
-                    args.push(&JsValue::from_str(&file.path));
-                    args.push(Uint8Array::from(file.data.as_slice()).as_ref());
+                    args.push(&JsValue::from_str(&path));
+                    args.push(Uint8Array::from(input.file.bytes()).as_ref());
                     dispatch(&mut worker, "manifest", args.into()).await?;
                 }
-            }
-            continue;
-        }
-        match read_packet(&archive, index).await {
-            Ok(data) => {
-                let args = Array::new();
-                args.push(&JsValue::from_f64(index as f64));
-                args.push(data.as_ref());
-                args.push(
-                    &serde_wasm_bindgen::to_value(&selected).map_err(|error| error.to_string())?,
-                );
-                dispatch(&mut worker, "packet", args.into()).await?;
-            }
-            Err(error) => {
-                dispatch(
-                    &mut worker,
-                    "warning",
-                    JsValue::from_str(&format!("RSG #{index}：{error}")),
-                )
-                .await?;
+                Err(error) => {
+                    dispatch(
+                        &mut worker,
+                        "warning",
+                        JsValue::from_str(&format!("{path}：{error}")),
+                    )
+                    .await?;
+                }
             }
         }
     }
@@ -186,20 +197,6 @@ async fn scan(
         header.data.tree.paths.append(&mut next.paths);
     }
     Ok((header.data, file_count))
-}
-
-async fn read_packet(archive: &ArchiveDocument, index: usize) -> Result<Uint8Array, String> {
-    let record = archive.packets.get(index).ok_or("RSG 包索引已失效")?;
-    let offset = u64::from(record.info.rsg_offset);
-    let length = record.info.rsg_length as usize;
-    if let Some(file) = archive.browser_file() {
-        // Do not copy the packed manifest into the UI's Wasm heap.
-        read_slice(file, offset, length).await
-    } else {
-        check_read_size(length)?;
-        let bytes = archive.source.read_range(offset, length)?;
-        Ok(Uint8Array::from(bytes.as_slice()))
-    }
 }
 
 async fn dispatch(worker: &mut Connection, kind: &str, input: JsValue) -> Result<JsValue, String> {

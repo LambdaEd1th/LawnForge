@@ -30,8 +30,13 @@ pub fn bytes() -> Vec<u8> {
     build_fixture(Fixture::Basic)
 }
 
+pub fn china_bytes() -> Vec<u8> {
+    build_fixture(Fixture::China)
+}
+
 enum Fixture {
     Basic,
+    China,
     Pam,
     Atlas,
     SplitZip,
@@ -39,6 +44,11 @@ enum Fixture {
 
 fn build_fixture(fixture: Fixture) -> Vec<u8> {
     let large_atlas = matches!(fixture, Fixture::Atlas);
+    let profile = if matches!(fixture, Fixture::China) {
+        rsb_archive::RsgProfile::China
+    } else {
+        rsb_archive::RsgProfile::Standard
+    };
     let header = RsbHeader {
         magic: rsb_archive::RSB_MAGIC,
         version: 4,
@@ -137,7 +147,9 @@ fn build_fixture(fixture: Fixture) -> Vec<u8> {
     let packet = |name: &str, files, group: &str, res: &str| RsgPacketAddition {
         name: name.into(),
         version: 4,
-        compression_flags: if large_atlas && name == "Textures_768" {
+        compression_flags: if profile == rsb_archive::RsgProfile::China {
+            2
+        } else if large_atlas && name == "Textures_768" {
             0
         } else {
             3
@@ -149,7 +161,7 @@ fn build_fixture(fixture: Fixture) -> Vec<u8> {
             category: [res.into(), String::new()],
         }),
     };
-    rsb_archive::rebuild_rsb(
+    rsb_archive::rebuild_rsb_with_profile(
         source.get_ref(),
         &RsbArchiveEdit {
             added_packets: vec![
@@ -182,6 +194,7 @@ fn build_fixture(fixture: Fixture) -> Vec<u8> {
             }]),
             ..Default::default()
         },
+        profile,
     )
     .unwrap()
 }
@@ -229,6 +242,9 @@ pub fn archive() -> std::sync::Arc<crate::archive::domain::ArchiveDocument> {
 
 #[test]
 fn write_browser_fixture_when_requested() {
+    if let Some(path) = std::env::var_os("RSB_CHINA_FIXTURE_PATH") {
+        std::fs::write(path, china_bytes()).unwrap();
+    }
     if let Ok(path) = std::env::var("RSB_EDIT_FIXTURE_PATH") {
         std::fs::write(path, bytes()).unwrap();
     }
@@ -335,6 +351,7 @@ pub fn replacement_packet_bytes() -> Vec<u8> {
         &[file("packet/new.txt", b"imported packet content".to_vec())],
         4,
         2,
+        rsb_archive::RsgProfile::Standard,
     )
     .unwrap()
 }
@@ -359,7 +376,7 @@ fn write_tool_open_fixture_when_requested() {
 #[test]
 fn write_patch_fixtures_when_requested() {
     use rsb_archive::{Rsb, RsgPacketEdit};
-    use rsb_patch_worker::{CreateRequest, PatchMode};
+    use rsb_patch::{ArchiveEncodeOptions, RsbPatch};
 
     let Some(dir) = std::env::var_os("RSB_PATCH_FIXTURE_DIR") else {
         return;
@@ -389,19 +406,14 @@ fn write_patch_fixtures_when_requested() {
         },
     )
     .unwrap();
-    let create = |mode| {
-        rsb_patch_worker::create(CreateRequest {
-            before_name: "before.rsb".into(),
-            before: before.clone(),
-            after_name: "after.rsb".into(),
-            after: after.clone(),
-            mode,
-        })
-        .unwrap()
-        .data
+    let create = |options| {
+        RsbPatch::create(&before, &after, options)
+            .unwrap()
+            .to_bytes()
+            .unwrap()
     };
-    let stored = create(PatchMode::Stored);
-    let raw = create(PatchMode::Raw);
+    let stored = create(ArchiveEncodeOptions::stored());
+    let raw = create(ArchiveEncodeOptions::raw());
     std::fs::create_dir_all(&dir).unwrap();
     for (name, bytes) in [
         ("before.rsb", before),

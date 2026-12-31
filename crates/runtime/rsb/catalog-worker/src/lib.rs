@@ -7,7 +7,7 @@ use rsb_tool::{
     web_resource_edit::{pack_wire_files, plan_wire},
     zip_plan::{ZipPiece, ZipPlan},
 };
-use std::{collections::BTreeSet, mem, vec::IntoIter};
+use std::{mem, vec::IntoIter};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
@@ -73,15 +73,12 @@ impl Scanner {
         self.job.manifest(name, bytes);
     }
 
-    pub fn external_manifest(&mut self, name: &str, bytes: &[u8]) -> Result<usize, JsValue> {
-        Ok(self.job.external_manifest(name, bytes)?)
+    pub fn check_manifest(&mut self, name: &str, bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+        Ok(catalog::encode(&self.job.check_manifest(name, bytes)?)?)
     }
 
-    pub fn packet(&mut self, index: usize, raw: &[u8], selected: JsValue) -> Result<(), JsValue> {
-        let selected: BTreeSet<String> =
-            serde_wasm_bindgen::from_value(selected).map_err(|error| error.to_string())?;
-        self.job.packet(index, raw, &selected);
-        Ok(())
+    pub fn external_manifest(&mut self, name: &str, bytes: &[u8]) -> Result<usize, JsValue> {
+        Ok(self.job.external_manifest(name, bytes)?)
     }
 
     pub fn warning(&mut self, message: String) {
@@ -131,16 +128,22 @@ impl Scanner {
         Ok(message)
     }
 
-    pub fn repack(&self, version: u32, flags: u32, files: JsValue) -> Result<Vec<u8>, JsValue> {
-        Ok(pack_wire_files(version, flags, files)?)
+    pub fn repack(
+        &self,
+        version: u32,
+        flags: u32,
+        profile: JsValue,
+        files: JsValue,
+    ) -> Result<Vec<u8>, JsValue> {
+        Ok(pack_wire_files(version, flags, profile, files)?)
     }
 
     pub fn save_plan(
         &self,
         metadata: Vec<u8>,
-        headers: Array,
+        source_len: f64,
         edit: JsValue,
     ) -> Result<Array, JsValue> {
-        Ok(plan_wire(metadata, headers, edit)?)
+        Ok(plan_wire(metadata, source_len, edit)?)
     }
 }

@@ -1,4 +1,4 @@
-pub use serde_rton::Value as RtonValue;
+pub use serde_rton::{Value as RtonValue, china::Issue as RtonCompatibilityIssue};
 
 mod batch_export;
 mod byte_document;
@@ -32,17 +32,18 @@ pub use rton::{
     hex_to_bytes, open_encrypted_rton_hex, wrap_rton_hex,
 };
 pub use rton_inspector::{
-    RtonAsciiRun, RtonPayloadInfo, RtonStringInfo, RtonStringInspection, RtonStringMode,
-    RtonStringTableIndex, RtonStringTables, RtonTagInfo, RtonVarintInfo, format_inspector_offset,
-    inspect_ascii_run, inspect_rton_payload, inspect_rton_string_info, inspect_special_region,
-    locate_rton_value_offset, maybe_collect_string_tables, read_rton_varint, rton_tag_info,
+    RtonAsciiRun, RtonPayloadInfo, RtonStringInfo, RtonStringInspection, RtonStringLocation,
+    RtonStringMode, RtonStringTableIndex, RtonTagInfo, RtonVarintInfo, format_inspector_offset,
+    inspect_ascii_run, inspect_rton_payload, inspect_special_region, locate_rton_value_offset,
+    read_rton_varint, rton_tag_info,
 };
 pub use scalar_edit::{edit_value_at_path, parse_scalar_edit, scalar_edit_text};
 pub use surface_search::{
-    HexSearchMatch, HexSearchResult, SURFACE_SEARCH_MATCH_LIMIT, TextSearchMatch, TextSearchResult,
-    find_hex_search_result, find_text_search_result,
+    HexSearchMatch, HexSearchResult, SURFACE_SEARCH_MATCH_LIMIT, find_hex_search_result,
 };
-pub use text::{TextRender, parse_text, value_to_text, value_to_text_limited};
+pub use text::{
+    TextRender, parse_text, parse_text_with_original, value_to_text, value_to_text_limited,
+};
 pub use text_locator::{TextPosition, locate_value_path_in_text, offset_to_text_position};
 pub use value_path::{
     ValuePathSegment, parse_value_path_segments, replace_value_at_path, value_at_path,
@@ -53,24 +54,16 @@ pub use value_tree::{
 };
 pub use worker_protocol::{
     INSPECTOR_EXPANDED_PATH_LIMIT, INSPECTOR_PATH_LIMIT, INSPECTOR_QUERY_LIMIT,
-    INSPECTOR_SOURCE_LIMIT, WEB_RTON_CRYPTO_LIMIT, WorkerBatchItemResponse, WorkerBatchJob,
-    WorkerBatchRequest, WorkerBatchResponse, WorkerBatchSource, WorkerBatchZipEntry,
+    INSPECTOR_SOURCE_LIMIT, WEB_RTON_CRYPTO_LIMIT, WorkerBatchZipEntry,
     WorkerBatchZipEntryResponse, WorkerBatchZipResponse, WorkerBatchZipStart, WorkerDocumentSource,
     WorkerEditorMode, WorkerHexSearchRequest, WorkerHexSearchResponse, WorkerInspectRequest,
-    WorkerInspectResponse, WorkerInspectorPosition, WorkerLocateTextRequest,
-    WorkerLocateTextResponse, WorkerModeSwitchOutcome, WorkerModeSwitchRequest,
-    WorkerModeSwitchResponse, WorkerOpenTextOutcome, WorkerOpenTextRequest, WorkerOpenTextResponse,
-    WorkerParseOutcome, WorkerParseRequest, WorkerParseResponse, WorkerReleaseDocumentRequest,
-    WorkerReleaseDocumentResponse, WorkerRtonCryptoOperation, WorkerRtonCryptoRequest,
-    WorkerRtonCryptoResponse, WorkerRtonSizeRequest, WorkerRtonSizeResponse, WorkerSurface,
-    WorkerSurfaceSearchSource, WorkerTextSearchRequest, WorkerTextSearchResponse,
-    WorkerTextSurfaceRequest, WorkerTextSurfaceResponse, WorkerTreeRequest, WorkerTreeResponse,
-    WorkerValueSearchRequest, WorkerValueSearchResponse, check_web_rton_crypto_size,
-    decode_worker_document_source, perform_worker_hex_search, perform_worker_inspect,
-    perform_worker_locate_text, perform_worker_mode_switch,
-    perform_worker_mode_switch_for_document, perform_worker_open_text, perform_worker_parse,
-    perform_worker_parse_for_document, perform_worker_rton_crypto, perform_worker_rton_size,
-    perform_worker_rton_size_for_document, perform_worker_text_search, perform_worker_text_surface,
+    WorkerInspectResponse, WorkerInspectorPosition, WorkerModeSwitchRequest,
+    WorkerModeSwitchResponse, WorkerParseRequest, WorkerParseResponse, WorkerRtonCryptoOperation,
+    WorkerRtonCryptoRequest, WorkerRtonCryptoResponse, WorkerRtonSizeRequest,
+    WorkerRtonSizeResponse, WorkerSurface, WorkerTextSurfaceRequest, WorkerTextSurfaceResponse,
+    check_web_rton_crypto_size, decode_worker_document_source, perform_worker_hex_search,
+    perform_worker_inspect, perform_worker_mode_switch, perform_worker_parse,
+    perform_worker_rton_crypto, perform_worker_rton_size, perform_worker_text_surface,
 };
 
 #[cfg(test)]

@@ -1,6 +1,24 @@
 import { expect, open, test } from "nsh/test";
 import { createRtonDocument, launchEditor, openEditorMenu } from "./test-utils/editors";
 
+test("restores the resized desktop window on the next launch", async () => {
+  const first = await open(".", { platform: "macos", width: 1100, height: 760 });
+  const initial = await first.storage();
+  await first.setViewport(940, 680);
+  await first.waitUntil(() => {
+    const shell = first.layout("id:lawnforge-shell");
+    return shell?.width === 940 && shell.height === 680;
+  });
+
+  const storage = await first.storage();
+  expect(storage).not.toEqual(initial);
+  const next = await open(".", { platform: "macos", storage });
+  await next.waitFor("id:lawnforge-shell");
+  const restored = next.layout("id:lawnforge-shell");
+  expect(restored.width).toBe(940);
+  expect(restored.height).toBe(680);
+});
+
 test("lays out the home sunflower at its display size on the native desktop", async () => {
   const app = await open(".");
   for (const [width, height, hero] of [
@@ -21,6 +39,42 @@ test("lays out the home sunflower at its display size on the native desktop", as
         && near(image.y + image.height / 2, stage.y + stage.height / 2);
     });
   }
+});
+
+test("keeps Quick Access aligned when reversing the desktop drawer", async () => {
+  const app = await open(".", { platform: "macos", width: 1440, height: 900, clock: {} });
+  const customize = "id:lawnforge-customize";
+  const toggle = "id:lawnforge-nav-toggle";
+  await app.waitFor(customize);
+  app.clock!.pause();
+  const position = () => {
+    const { x, width } = app.layout("id:lawnforge-content");
+    const button = app.layout(customize);
+    // The board is centered up to 1312px wide, with a 16px card inset.
+    const right = x + (width + Math.min(width - 40, 1312)) / 2 - 16;
+    expect(Math.abs(button.x + button.width - right)).toBeLessThan(1);
+    expect(x + width).toBe(1440 - 12);
+    return x;
+  };
+  expect(position()).toBe(280);
+  await app.press(toggle);
+  await app.clock!.runFor(52);
+  const closing = position();
+  expect(closing).toBeLessThan(280);
+  await app.clock!.runFor(72);
+  const turning = position();
+  expect(turning > 12 && turning < closing).toBe(true);
+
+  await app.press(toggle);
+  await app.clock!.runFor(52);
+  const opening = position();
+  expect(opening > turning && opening < 280).toBe(true);
+  await app.clock!.runFor(430);
+  expect(position()).toBe(280);
+  expect(app.shows("id:lawnforge-sidebar")).toBe(true);
+  await app.press(toggle);
+  await app.clock!.runFor(460);
+  expect(position()).toBe(12);
 });
 
 test("selects Traditional Chinese for a Hong Kong system locale", async () => {

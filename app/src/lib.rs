@@ -62,6 +62,7 @@ pub fn App() -> impl IntoElement {
             .id("main")
             .title(APP_NAME)
             .default_size(size(px(1440.0), px(900.0)))
+            .restore_bounds(true)
             .content(shell::shell)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

@@ -14,7 +14,7 @@ impl RtonWorkspace {
             .then(|| tab.hex.current.get_untracked())
             .flatten();
         let source = if binary_baseline.is_none() {
-            match tab.source() {
+            match tab.conversion_source(mode) {
                 Ok(source) => Some(source),
                 Err(error) => {
                     self.notice(error, true);
@@ -47,6 +47,7 @@ impl RtonWorkspace {
         let options = self.options();
         self.busy.set(true);
         self.task(async move {
+            let mut compatibility = None;
             let payload = match (binary_baseline.clone(), source, export_as.is_none()) {
                 (Some(bytes), _, true) => encoded::hex_save_bytes(cipher_origin, bytes)
                     .await
@@ -56,14 +57,13 @@ impl RtonWorkspace {
                     Ok((SaveBytes::Owned(text.into_bytes()), Some(baseline)))
                 }
                 (_, Some(source), false) => processing::convert(WorkerModeSwitchRequest {
-                    previous_document_id: None,
-                    source: Some(source),
+                    source,
                     target_mode: mode,
                     encode_options: options,
-                    search_query: String::new(),
                 })
                 .await
                 .map(|output| {
+                    compatibility = output.compatibility;
                     let bytes = match output.surface {
                         WorkerSurface::RtonBytes(bytes) => bytes,
                         WorkerSurface::Text { text, .. } => text.into_bytes(),
@@ -91,9 +91,10 @@ impl RtonWorkspace {
                                 "Saved document"
                             },
                         );
-                        self.notice(
+                        self.conversion_notice(
+                            i18n,
                             i18n.t_args("status-exported-file", &[("name", name)]),
-                            false,
+                            compatibility,
                         );
                     }
                     Ok((false, _)) => self.notice(i18n.t("status-export-cancelled"), false),

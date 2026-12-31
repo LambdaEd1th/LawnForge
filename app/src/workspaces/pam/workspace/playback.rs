@@ -100,7 +100,7 @@ impl PamWorkspace {
             tab.model.update(|tab| tab.speed_fps = value);
             if self.keep_speed.get_untracked() && self.speed_fps.get_untracked() != Some(value) {
                 self.speed_fps.set(Some(value));
-                self.playback_preferences().save();
+                preferences::save(self.preferences());
             }
         }
     }

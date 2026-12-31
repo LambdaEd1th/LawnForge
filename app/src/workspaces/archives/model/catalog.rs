@@ -1,10 +1,8 @@
 //! Immutable catalog shared by PAK and DZip. Search never reorders storage.
 use super::{
-    Data, EntryRow, Kind, Row, RowDetail, Scope, Selection, Target, contains_path, leaf,
-    normalized, parent,
+    Data, EntryRow, Kind, Row, RowDetail, Scope, Selection, Target, leaf, normalized, parent,
 };
 use lawnforge_browser::{BrowserSort, BrowserSortKey, compare_text};
-use pak_archive::PakEntryKind;
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -29,26 +27,15 @@ impl Catalog {
                 .iter()
                 .enumerate()
                 .map(|(id, entry)| {
-                    let path = normalized(&entry.path().to_string_lossy());
                     Arc::new(EntryRow {
-                        // Explicit TV ZIP directories have the same identity in searches
-                        // and in their parent's listing.
-                        target: if entry.kind() == PakEntryKind::Directory {
-                            Target::Directory(path.clone())
-                        } else {
-                            Target::Entry(id as u64)
-                        },
-                        path,
-                        kind: entry.kind(),
+                        target: Target::Entry(id as u64),
+                        path: normalized(&entry.path().to_string_lossy()),
                         size: entry.data().len() as u64,
                         packed: None,
                         compression: None,
                         volume: None,
                         // Format timestamps only for rows in the viewport.
-                        detail: match entry.zip_metadata() {
-                            Some(meta) => RowDetail::Zip(meta.compression()),
-                            None => RowDetail::Pak(entry.timestamp()),
-                        },
+                        detail: RowDetail::Pak(entry.timestamp()),
                     })
                 })
                 .collect(),
@@ -59,7 +46,6 @@ impl Catalog {
                     Arc::new(EntryRow {
                         target: Target::Entry(entry.id),
                         path: normalized(&entry.path),
-                        kind: PakEntryKind::File,
                         size: entry.size,
                         packed: entry.packed_size,
                         compression: Some(entry.compression),
@@ -82,18 +68,14 @@ impl Catalog {
         let mut size = 0_u64;
         let mut packed = Some(0_u64);
         for row in &entries {
-            if row.kind == PakEntryKind::Directory {
-                aggregates.entry(row.path.clone()).or_default();
-            } else {
-                size = size.saturating_add(row.size);
-                packed = packed
-                    .zip(row.packed)
-                    .map(|(total, next)| total.saturating_add(next));
-                folders
-                    .entry(parent(&row.path).to_owned())
-                    .or_default()
-                    .push(row.clone());
-            }
+            size = size.saturating_add(row.size);
+            packed = packed
+                .zip(row.packed)
+                .map(|(total, next)| total.saturating_add(next));
+            folders
+                .entry(parent(&row.path).to_owned())
+                .or_default()
+                .push(row.clone());
             let mut folder = parent(&row.path);
             while !folder.is_empty() {
                 let info = aggregates
@@ -123,7 +105,6 @@ impl Catalog {
                 .push(Arc::new(EntryRow {
                     target: Target::Directory(path.clone()),
                     path,
-                    kind: PakEntryKind::Directory,
                     size: info.size,
                     packed: info.packed,
                     compression: None,
@@ -195,15 +176,21 @@ impl Catalog {
     }
 
     pub fn entries_in(&self, directory: &str) -> usize {
-        self.entries
-            .iter()
-            .filter(|row| contains_path(directory, &row.path))
-            .count()
+        // Count children of this folder, never a sibling file with the same name.
+        self.folders
+            .get(directory)
+            .into_iter()
+            .flatten()
+            .map(|row| match row.detail {
+                RowDetail::Folder(count) => count,
+                RowDetail::Pak(_) | RowDetail::Dzip => 1,
+            })
+            .sum()
     }
 
     /// Entries mirror the archive's storage order, unlike filtered or sorted rows.
     /// Walking the parents of each path includes descendants exactly once, even
-    /// when a search result contains both an explicit directory and its children.
+    /// when both a folder and its descendants are selected.
     pub fn selected_indices(&self, selection: &Selection) -> Vec<usize> {
         let folders: HashSet<_> = selection
             .targets
@@ -221,7 +208,7 @@ impl Catalog {
                     return Some(i);
                 }
                 if !folders.is_empty() {
-                    let mut path = row.path.as_str();
+                    let mut path = parent(&row.path);
                     while !path.is_empty() {
                         if folders.contains(path) {
                             return Some(i);
@@ -238,15 +225,14 @@ impl Catalog {
 impl Scope {
     fn includes(self, row: &EntryRow) -> bool {
         match self {
-            Self::Directory => true,
-            Self::Files => row.kind != PakEntryKind::Directory,
+            Self::Directory | Self::Files => true,
             Self::Volume(v) => row.volume == Some(v),
         }
     }
 }
 
 fn directories_first(a: &EntryRow, b: &EntryRow) -> Ordering {
-    (b.kind == PakEntryKind::Directory).cmp(&(a.kind == PakEntryKind::Directory))
+    b.is_folder().cmp(&a.is_folder())
 }
 
 fn sort_rows(rows: &mut [Row], sort: BrowserSort) {
@@ -296,20 +282,17 @@ impl SearchIndex {
             indices.sort_by(|&i, &j| {
                 let (a, b) = (&entries[i], &entries[j]);
                 let (first, second) = (&self.paths[i], &self.paths[j]);
-                // Reverse only the primary column. Folders remain first and
-                // duplicate display names keep a stable ascending path order.
-                directories_first(a, b).then_with(|| {
-                    let primary = match sort.key {
-                        BrowserSortKey::Name => leaf(first)
-                            .cmp(leaf(second))
-                            .then_with(|| a.name().cmp(b.name())),
-                        BrowserSortKey::Type => compare_text(a.type_name(), b.type_name()),
-                        BrowserSortKey::Size => a.size.cmp(&b.size),
-                    };
-                    sort.apply(primary)
-                        .then_with(|| first.cmp(second))
-                        .then_with(|| a.path.cmp(&b.path))
-                })
+                // Only files are indexed. Keep a stable ascending path order for ties.
+                let primary = match sort.key {
+                    BrowserSortKey::Name => leaf(first)
+                        .cmp(leaf(second))
+                        .then_with(|| a.name().cmp(b.name())),
+                    BrowserSortKey::Type => compare_text(a.type_name(), b.type_name()),
+                    BrowserSortKey::Size => a.size.cmp(&b.size),
+                };
+                sort.apply(primary)
+                    .then_with(|| first.cmp(second))
+                    .then_with(|| a.path.cmp(&b.path))
             });
             indices
         });

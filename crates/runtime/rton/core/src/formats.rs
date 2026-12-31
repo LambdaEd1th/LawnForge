@@ -54,14 +54,14 @@ impl SourceFormat {
 pub enum BinaryEncoding {
     #[default]
     Standard,
-    Compact,
+    Indexed,
 }
 
 impl BinaryEncoding {
     pub fn label(self) -> &'static str {
         match self {
             BinaryEncoding::Standard => "Standard RTON",
-            BinaryEncoding::Compact => "Compact RTON",
+            BinaryEncoding::Indexed => "Indexed RTON",
         }
     }
 }

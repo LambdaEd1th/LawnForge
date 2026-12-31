@@ -13,6 +13,8 @@ use nsh_core::{
 
 #[cfg(target_os = "linux")]
 mod linux;
+mod media;
+use media::Media;
 mod spectrum;
 mod waveform;
 use spectrum::Spectrum;
@@ -29,7 +31,7 @@ fn create_player(source: &Source) -> Result<Player, String> {
     let settings = PlayerSettings::default();
     #[cfg(target_os = "linux")]
     {
-        Player::new(&source.uri, source._file.clone(), settings)
+        Player::new(&source.uri, source.media.file.clone(), settings)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -47,10 +49,7 @@ const RATES: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 pub(super) struct Source {
     uri: String,
     waveform: Option<Spectrum>,
-    #[cfg(target_os = "linux")]
-    _file: std::sync::Arc<tempfile::TempPath>,
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "linux")))]
-    _file: tempfile::TempPath,
+    media: Media,
 }
 
 impl Source {
@@ -72,8 +71,12 @@ impl Source {
                 .map_err(crate::platform::js_error)?;
             let uri = web_sys::Url::create_object_url_with_blob(&blob)
                 .map_err(crate::platform::js_error)?;
-            let waveform = Spectrum::from_blob(data.as_ref(), blob);
-            Ok(Self { uri, waveform })
+            let waveform = Spectrum::from_blob(data.as_ref(), blob.clone());
+            Ok(Self {
+                uri,
+                waveform,
+                media: Media { blob },
+            })
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -138,10 +141,10 @@ fn local_source(
     Ok(Source {
         uri,
         waveform,
-        #[cfg(target_os = "linux")]
-        _file: std::sync::Arc::new(path),
-        #[cfg(not(target_os = "linux"))]
-        _file: path,
+        media: Media::new(
+            path,
+            (mime == "audio/wav" && pcm.is_none()).then_some(bytes),
+        ),
     })
 }
 
@@ -376,6 +379,13 @@ pub(super) struct Playback {
 }
 
 impl Playback {
+    pub async fn preview_wav(self) -> Option<Vec<u8>> {
+        let media = self
+            .engine
+            .with(|engine| engine.as_ref().map(|e| e.source.media.clone()))?;
+        media.read_wav().await
+    }
+
     pub fn new(source: Result<Source, String>) -> Self {
         let (engine, error) =
             match source.and_then(|source| create_player(&source).map(|player| (source, player))) {

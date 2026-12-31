@@ -25,33 +25,10 @@ if [[ $# == 1 ]]; then
 fi
 bundle="$out/$name"
 
-# Build the Workers used by NSH. PAM's live stage already ships in the NSH Web
-# runtime, but renders its exports in a separate Worker. Stage the loaders
-# next to the wasm-bindgen modules so URLs work below a Pages path.
-build_worker() {
-  local tool="$1" entry="$2" module="$3"
-  local crate="${4:-$tool/worker}"
-  local output="$work/assets/$tool/worker"
-  local source="${5:-$repo_root/crates/tools/$tool-tool/assets/$tool/worker}"
-  "${WASM_PACK:-wasm-pack}" build "$repo_root/crates/runtime/$crate" \
-    --target web --release --out-dir "$work/$module" --out-name "$module" --locked
-  install -d "$output/pkg"
-  install -m 644 "$source/$entry.js" "$output/"
-  install -m 644 "$work/$module/$module.js" "$work/$module/${module}_bg.wasm" "$output/pkg/"
-}
-
-install -d "$work/assets"
-install -m 644 "$repo_root/crates/runtime/worker/worker-runtime.js" "$work/assets/"
-build_worker rton rton-worker-runtime rton_editor_worker
-build_worker pam pam-worker pam_editor_worker
-build_worker rsb rsb-worker rsb_preview_worker
-build_worker rsb rsb-catalog-worker rsb_catalog_worker rsb/catalog-worker
-install -m 644 "$repo_root/crates/tools/rsb-tool/assets/rsb/worker/rsb-zip-worker.js" "$work/assets/rsb/worker/"
-build_worker rsb-patch rsb-patch-worker rsb_patch_worker
-build_worker smf smf-worker smf_worker
-build_worker compiled-text compiled-text-worker compiled_text_worker
-build_worker wem wem-worker wem_audio_worker
-build_worker archive archive-worker archive_worker archive/worker "$repo_root/crates/runtime/archive/worker"
+# Stamp the Rust entry URLs with the same content revision as the staged
+# loaders, shared runtime and Wasm modules. NSH still owns the host build.
+LAWNFORGE_WORKER_VERSION="$(python3 "$repo_root/scripts/stage-nsh-workers.py" "$work")"
+export LAWNFORGE_WORKER_VERSION
 
 args=(--target web --out "$out")
 if [[ -n ${NSH_WEB_VERSION:-} ]]; then args+=(--app-version "$NSH_WEB_VERSION"); fi

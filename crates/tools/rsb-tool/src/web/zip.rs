@@ -21,7 +21,7 @@ pub struct ZipClient {
 impl ZipClient {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
-            worker: open_worker("./assets/rsb/worker/rsb-zip-worker.js?v=7")?,
+            worker: open_worker(lawnforge_worker::assets::RSB_ZIP)?,
             scratch: Scratch::new(),
             opened: false,
         })

@@ -9,10 +9,7 @@ use nsh_base::{
     ContextMenuElement, ContextMenuEvents, SelectItem, SelectValue, TreeEntry, TreeItem, tree,
 };
 use nsh_core::{LiveRegion, keymap::Keystroke, prelude::*};
-use pak_archive::{
-    CompressionLevel, PakArchive, PakCompression, PakEntryKind, PakFormat, PathSeparator,
-    ZipCompression,
-};
+use pak_archive::{CompressionLevel, PakArchive, PakCompression, PakFormat, PathSeparator};
 use pak_tool::model as pak;
 
 use crate::{
@@ -37,7 +34,7 @@ use super::{
         self, Data, Document, Kind, Row, RowDetail, Scope, Selection, Target, compression_label,
         leaf, parent, parse_compression,
     },
-    workspace::{Dialog, Tab, Workspace},
+    workspace::{Tab, Workspace},
 };
 
 mod toolbar;
@@ -55,8 +52,6 @@ const NEW: &str = "M12 5v14M5 12h14";
 const REPLACE: &str = "M4 7h16l-4-4m4 14H4l4 4";
 const PENCIL: &str = "m4 16 11-11 4 4L8 20H4v-4Zm9-9 4 4";
 const DELETE: &str = "M4 6h16m-13 0 1 14h8l1-14m-8 0V3h6v3";
-const LINK: &str =
-    "M10 14l4-4m-6 6-2 2a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0m2 6a3 3 0 0 0 4 0l5-5a3 3 0 0 0-4-4l-2 2";
 const SEARCH: &str = "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 4 6 6";
 const ARCHIVE_MONO: &str = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const WARNING: &str = "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0ZM12 9v4m0 4h.01";
@@ -64,15 +59,17 @@ const WARNING: &str = "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71
 pub(crate) fn page(
     state: Workspace,
     palette: Palette,
-    width: Memo<f32>,
+    area: crate::ui::panels::Frame,
     viewport: Memo<f32>,
 ) -> View {
+    let width = area.width;
     let drop_hint = move || match state.kind {
         Kind::Pak => "launch.pak-drop",
         Kind::Dzip if state.active.get().is_some() => "launch.dzip-drop-add",
         Kind::Dzip => "launch.dzip-drop",
     };
-    let page = ui::document_frame(viewport)
+    let (frame, available) = ui::document_frame(width, viewport);
+    let page = frame
         .style_when(
             move || state.active.get().is_none(),
             crate::ui::launch::frame,
@@ -101,7 +98,7 @@ pub(crate) fn page(
         })
         .child(when(
             move || state.active.get().is_some(),
-            move || dynamic(move || tabs(state, palette, width.get())),
+            move || tabs(state, palette, width),
         ))
         .child(
             ui::document_card(palette, state.io, drop_hint)
@@ -110,7 +107,7 @@ pub(crate) fn page(
                 .rounded(px(0.0))
                 .bg(rgb(palette.background))
                 .child(dynamic(move || match state.active.get() {
-                    Some(tab) => document(state, tab, palette),
+                    Some(tab) => document(state, tab, palette, area.with_width(available)),
                     None => empty(state, palette),
                 }))
                 .child(archive_notice(state, palette))
@@ -216,7 +213,8 @@ fn emphasize_save(tab: Tab) -> bool {
     tab.doc.with(|doc| doc.dirty && doc.can_save())
 }
 
-fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
+fn tabs(state: Workspace, palette: Palette, width: Memo<f32>) -> View {
+    let tab_layout = crate::ui::document_tabs::Layout::new(width);
     use crate::ui::commands as bar;
     use crate::ui::document_tabs;
     let entries = document_tabs::list().child(each(
@@ -228,7 +226,7 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                 tab.doc.with(|doc| {
                     ui::file_tab(
                         palette,
-                        width,
+                        tab_layout,
                         doc.name.clone(),
                         state.active.get() == Some(tab),
                         doc.dirty.then_some(ui::TabChange::Edited),
@@ -246,6 +244,7 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
     ));
     document_tabs::strip(palette)
         .child(document_tabs::with_actions(
+            tab_layout,
             document_tabs::scroll(nsh_core::t!("desk-documents")),
             entries,
             ui::add_tab(palette, move || state.choose())
@@ -374,9 +373,10 @@ impl ArchiveRows {
     }
 }
 
-fn document(state: Workspace, tab: Tab, palette: Palette) -> View {
-    let width = signal(untracked(window).width.0);
-    let compact = computed(move || width.get() < 820.0);
+fn document(state: Workspace, tab: Tab, palette: Palette, area: crate::ui::panels::Frame) -> View {
+    let width = area.width;
+    let is_compact = |w: f32| w < 820.0;
+    let compact = computed(move || is_compact(width.get()));
     let show_tree = move || {
         if compact.get() {
             tab.pane.get() == Pane::Navigation
@@ -397,10 +397,10 @@ fn document(state: Workspace, tab: Tab, palette: Palette) -> View {
     };
     let panes = browser::Panes::new(
         keys,
-        move || width.get(),
-        334.0,
-        move || !compact.get() && state.tree.get(),
-        move || !compact.get() && state.inspector.get(),
+        area,
+        |_| 334.0,
+        move |w| !is_compact(w) && state.tree.get(),
+        move |w| !is_compact(w) && state.inspector.get(),
     );
     let settings_focus = element_ref();
     let rows = ArchiveRows::new(tab);
@@ -413,7 +413,6 @@ fn document(state: Workspace, tab: Tab, palette: Palette) -> View {
         .min_h(px(0.0))
         .min_w(px(0.0))
         .gap(px(9.0))
-        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width.0))
         .child(toolbar::summary(
             state,
             tab,
@@ -471,7 +470,7 @@ fn document(state: Workspace, tab: Tab, palette: Palette) -> View {
                             })
                             .flex_shrink_0()
                     }),
-                    file_table(state, tab, palette, rows).style_when(
+                    file_table(state, tab, palette, rows, panes).style_when(
                         move || compact.get() && tab.pane.get() != Pane::Content,
                         |s| s.hidden(),
                     ),
@@ -558,20 +557,4 @@ fn breadcrumb(state: Workspace, tab: Tab, palette: Palette) -> Scroll {
                         )
                 }))
         }))
-}
-
-fn entry_kind(kind: PakEntryKind) -> String {
-    match kind {
-        PakEntryKind::Directory => nsh_core::t!("archive-folder"),
-        PakEntryKind::File => nsh_core::t!("desk-file"),
-        PakEntryKind::Symlink => nsh_core::t!("archive-symlink"),
-    }
-}
-
-fn entry_icon(kind: PakEntryKind) -> &'static str {
-    match kind {
-        PakEntryKind::Directory => FOLDER,
-        PakEntryKind::File => FILE,
-        PakEntryKind::Symlink => LINK,
-    }
 }

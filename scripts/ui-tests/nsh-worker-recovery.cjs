@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
-const { dropFiles, loadedFixtures } = require('./parity-loaded-fixtures.cjs');
+const { dropFiles, loadedFixtures } = require('./loaded-fixtures.cjs');
 
 const tools = [
   ['smf', 'smf_worker'],
@@ -22,12 +22,13 @@ async function check(browser, slug, moduleName, fixture) {
   try {
     const entry = `/${slug}/worker/${slug}-worker.js`;
     await page.addInitScript(entry => {
-      const trace = window.recovery = { starts: 0, sent: 0, replies: [] };
+      const trace = window.recovery = { starts: 0, sent: 0, replies: [], versions: [] };
       window.Worker = class extends Worker {
         constructor(url, options) {
           super(url, options);
           this.observed = new URL(url, document.baseURI).pathname.endsWith(entry);
           if (!this.observed) return;
+          trace.versions.push(new URL(url, document.baseURI).searchParams.get('v'));
           trace.starts++;
           this.addEventListener('message', event => trace.replies.push(event.data.ok));
           this.addEventListener('error', () => trace.replies.push('load'));
@@ -41,6 +42,15 @@ async function check(browser, slug, moduleName, fixture) {
     // Each failure must settle one operation. Only the next user action may
     // retry. A rejected import and a failed outer Worker are different paths.
     const failures = [`**/pkg/${moduleName}.js*`, `**/pkg/${moduleName}_bg.wasm*`];
+    const requested = new Set();
+    const revisions = [];
+    page.context().on('request', request => {
+      const url = new URL(request.url());
+      if (url.pathname.endsWith('/' + moduleName + '.js') || url.pathname.endsWith('/' + moduleName + '_bg.wasm')) {
+        requested.add(url.pathname.split('/').pop());
+        revisions.push(url.searchParams.get('v'));
+      }
+    });
     const checkEntry = slug === 'rsb' || slug === 'smf';
     if (checkEntry) failures.unshift(`**${entry}*`);
     for (const pattern of failures) {
@@ -79,6 +89,21 @@ async function check(browser, slug, moduleName, fixture) {
     else if (slug !== 'compiled-text') {
       await target.getByText(fixture.name, { exact: true }).filter({ visible: true }).first().waitFor();
     }
+    if (slug === 'smf' || slug === 'wem') {
+      // A rejected file is a successful round trip, not a broken connection.
+      const name = slug === 'smf' ? 'invalid.smf' : 'invalid.bin';
+      const detail = slug === 'smf' ? /invalid SMF signature/ : /Unrecognized audio format/;
+      await dropFiles(page, target, [{ name, mimeType: 'application/octet-stream', buffer: Buffer.from('invalid') }]);
+      await target.getByText(detail).first().waitFor();
+      await target.getByText(fixture.name, { exact: true }).filter({ visible: true }).first().waitFor();
+      const trace = await page.evaluate(() => window.recovery);
+      assert.deepEqual(trace.replies, [...expected, true]);
+      assert.equal(trace.starts, checkEntry ? 2 : 1);
+    }
+    const versions = await page.evaluate(() => window.recovery.versions);
+    assert.match(versions[0], /^[0-9a-f]{16}$/);
+    assert.deepEqual(requested, new Set([moduleName + '.js', moduleName + '_bg.wasm']));
+    assert.deepEqual([...new Set([...versions, ...revisions])], [versions[0]]);
     assert.deepEqual(errors, []);
     console.log(browser.browserType().name(), slug, 'Worker recovery OK');
   } finally {

@@ -6,7 +6,7 @@ use nsh_core::{keymap::Keystroke, prelude::*};
 
 use super::{CLOSE, I18n, Palette, RtonWorkspace, button, label};
 use crate::{
-    sheet_motion::LEGACY_SPRING,
+    sheet_motion::SHEET_SPRING,
     ui::{
         dialog::{self, Action},
         icon_with_stroke,
@@ -80,7 +80,7 @@ pub(super) fn dialog(
     let closing = signal(false);
     let fade = animated_value(1.0);
     let entrance = motion().entering(
-        MotionSpec::new(KeyframeTiming::new(ENTER_MS).easing(LEGACY_SPRING))
+        MotionSpec::new(KeyframeTiming::new(ENTER_MS).easing(SHEET_SPRING))
             .values(MotionChannel::Opacity, [0.0, 1.0])
             .values(MotionChannel::TranslateY, [14.0, 0.0])
             .values(MotionChannel::Scale, [0.975, 1.0]),

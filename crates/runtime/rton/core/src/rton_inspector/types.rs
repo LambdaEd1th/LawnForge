@@ -30,26 +30,25 @@ pub enum RtonStringMode {
     Reference,
 }
 
+/// Standard stores a table ordinal. Indexed addresses the first data byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RtonStringLocation {
+    TableIndex(u128),
+    DataOffset(usize),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RtonStringInfo {
     pub mode: RtonStringMode,
     pub encoding: &'static str,
     pub table: Option<&'static str>,
-    pub index: Option<String>,
+    pub location: Option<RtonStringLocation>,
     pub length: Option<String>,
     pub byte_length: Option<String>,
     pub text: Option<String>,
     pub resolved_text: Option<String>,
     pub scan_limited: bool,
     pub scan_error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RtonStringTables {
-    pub ascii: Vec<String>,
-    pub utf8: Vec<String>,
-    pub limited: bool,
-    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

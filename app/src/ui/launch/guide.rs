@@ -13,7 +13,7 @@ fn topics(kind: ToolKind) -> [&'static str; 2] {
     match kind {
         Rsb => ["RSG", "PTX"],
         RsbPatch => ["RSBP", "RSG"],
-        Pak => ["PAK", "TV ZIP"],
+        Pak => ["PAK", "XCTD"],
         Dzip => [".dz", ".001"],
         Smf => ["SMF", "MD5 Tag"],
         CompiledText => ["Seed", "SMF"],
@@ -22,7 +22,7 @@ fn topics(kind: ToolKind) -> [&'static str; 2] {
         Pam => ["PAM + PNG", "APNG / WebP"],
         Particle => ["Particle", "Trail"],
         Reanim => ["REANIM", "XFL"],
-        Wem => ["WEM", "WAV / Ogg"],
+        Wem => ["WEM", "WAV / Ogg / Opus"],
         Bnk => ["HIRC", "WEM"],
         Newton => ["NEWTON", "RSB"],
     }

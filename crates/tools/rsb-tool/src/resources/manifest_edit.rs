@@ -1,10 +1,10 @@
 //! Loss-conscious resource-definition edits. Unknown JSON/RTON fields and
 //! untouched RTON values are retained; slots are stable across renames/deletes.
 use crate::resources::{ResourceEntry, normalize_path};
-use rsb_archive::{Rsb, RsbWriter};
+use rsb_archive::Rsb;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::{Cursor, Seek, SeekFrom};
+use std::io::Cursor;
 
 pub(crate) const MAX_MANIFEST_BYTES: usize = 128 * 1024 * 1024;
 
@@ -14,10 +14,7 @@ mod tests;
 enum Encoding {
     Json,
     Newton,
-    Rton {
-        compact: bool,
-        original: serde_rton::Value,
-    },
+    Rton(Box<serde_rton::Frame>),
 }
 
 pub struct ManifestDocument {
@@ -105,7 +102,7 @@ fn apply_embedded(
     slot: u32,
 ) -> Result<Option<Vec<u8>>, String> {
     let mut reader = Rsb::open(Cursor::new(metadata)).map_err(|error| error.to_string())?;
-    let mut header = reader.header.clone();
+    let header = reader.header.clone();
     if header.part1_begin_offset == 0 {
         return Ok(None);
     }
@@ -130,20 +127,10 @@ fn apply_embedded(
         return Ok(None);
     }
     let description = serde_json::from_value(document.value).map_err(|error| error.to_string())?;
-    let mut output = Cursor::new(metadata.to_vec());
-    output
-        .seek(SeekFrom::End(0))
-        .map_err(|error| error.to_string())?;
-    RsbWriter::new(&mut output)
-        .write_resources_description(&description, &mut header)
-        .map_err(|error| error.to_string())?;
-    header.information_section_size =
-        u32::try_from(output.get_ref().len()).map_err(|_| "资源描述过大")?;
-    output.set_position(0);
-    RsbWriter::new(&mut output)
-        .write_header(&header)
-        .map_err(|error| error.to_string())?;
-    Ok(Some(output.into_inner()))
+    header
+        .replace_resources_description(metadata, &description)
+        .map(Some)
+        .map_err(|error| error.to_string())
 }
 
 impl ManifestDocument {
@@ -152,13 +139,8 @@ impl ManifestDocument {
             return Err("资源清单超过 128 MiB".into());
         }
         let (value, encoding) = if bytes.starts_with(b"RTON") {
-            let original: serde_rton::Value =
-                serde_rton::from_bytes(bytes).map_err(|e| e.to_string())?;
-            let value = serde_json::to_value(&original).map_err(|e| e.to_string())?;
-            let compact = bytes.get(4..8)
-                == Some(&serde_rton::tags::COMPACT_FILE_VERSION.to_le_bytes())
-                || bytes.get(8) == Some(&(serde_rton::tags::RtonTag::CompactObjectBegin as u8));
-            (value, Encoding::Rton { compact, original })
+            let (original, value) = super::manifest::decode_rton(bytes)?;
+            (value, Encoding::Rton(Box::new(original)))
         } else if name.to_ascii_lowercase().ends_with(".newton") {
             let value = newton_manifest::from_bytes(bytes).map_err(|e| e.to_string())?;
             (
@@ -185,15 +167,13 @@ impl ManifestDocument {
                     .map_err(|e| format!("NEWTON 字段无效：{e}"))?;
                 newton_manifest::to_bytes(&value).map_err(|e| e.to_string())
             }
-            Encoding::Rton { compact, original } => {
+            Encoding::Rton(frame) => {
+                let original = frame.value();
                 let old = serde_json::to_value(original).map_err(|e| e.to_string())?;
                 let value = reconcile_rton(original, &old, &self.value);
-                if *compact {
-                    serde_rton::to_compact_bytes(&value)
-                } else {
-                    serde_rton::to_bytes(&value)
-                }
-                .map_err(|e| e.to_string())
+                frame
+                    .encode_edited(&value, frame.version())
+                    .map_err(|e| e.to_string())
             }
         }
     }
@@ -634,19 +614,11 @@ fn new_rton(value: &Value) -> serde_rton::Value {
         Value::String(s) => R::String(s.clone()),
         Value::Number(n) => {
             if let Some(n) = n.as_u64() {
-                if let Ok(n) = u32::try_from(n) {
-                    R::UInt32(n)
-                } else {
-                    R::UInt64(n)
-                }
+                R::from_text_u64(n)
             } else if let Some(n) = n.as_i64() {
-                if let Ok(n) = i32::try_from(n) {
-                    R::Int32(n)
-                } else {
-                    R::Int64(n)
-                }
+                R::from_text_i64(n)
             } else {
-                R::Double(n.as_f64().unwrap_or(0.0))
+                R::from_text_f64(n.as_f64().unwrap_or(0.0))
             }
         }
         Value::Array(items) => R::Array(items.iter().map(new_rton).collect()),

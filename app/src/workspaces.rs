@@ -6,6 +6,7 @@ pub(crate) mod archives;
 pub(crate) mod bnk;
 pub(crate) mod compiled_text;
 pub(crate) mod crypt_data;
+mod diagnostics;
 pub(crate) mod newton;
 pub(crate) mod pam;
 pub(crate) mod particle;

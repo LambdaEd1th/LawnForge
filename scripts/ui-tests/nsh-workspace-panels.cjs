@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
 const { chromiumGpuOptions } = require('./web-test-config.cjs');
 const { assertInputContrast } = require('./input-contrast.cjs');
-const { loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
+const { loadedFixtures, openLoadedFixture } = require('./loaded-fixtures.cjs');
 
 const archives = ['archive-file-table',
   ['archive-toggle-folders', 'archive-folders-splitter', 'archive-directories'],
@@ -93,10 +93,24 @@ async function check(engine, fixtures) {
       console.log(engine.name(), slug);
       await id('lawnforge-nav-' + slug).click();
       await id('lawnforge-sidebar').waitFor({ state: 'hidden' });
-      await openLoadedFixture(page, false, slug, fixtures.get(slug));
+      await openLoadedFixture(page, slug, fixtures.get(slug));
       for (const key of searches[slug] || []) await assertInputContrast(id(key).locator('input'));
       const canvas = id('pam-stage').locator('canvas[data-renderer="pam-wgpu"]');
       const renderer = slug === 'pam' && await canvas.elementHandle();
+      if (slug === 'rsb') {
+        // Exercise the physical browser before any manual splitter changes.
+        // Docking at 1201px leaves room for the tree but not the inspector.
+        const drawer = id('lawnforge-nav-toggle');
+        await drawer.click();
+        await waitWidth('lawnforge-content', 1148);
+        await page.setViewportSize({ ...viewport, width: 1201 });
+        await id(right[1]).waitFor({ state: 'hidden' });
+        await id(left[1]).waitFor();
+        await drawer.click();
+        await id(right[1]).waitFor();
+        await page.setViewportSize(viewport);
+        await waitWidth('lawnforge-content', 1416);
+      }
       if (left) await exercise(center, left, 1);
       await exercise(center, right, -1);
       if (slug === 'pam') {

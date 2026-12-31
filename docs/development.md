@@ -42,7 +42,7 @@ in the Web build command.
 | [app/src](../app/src) | Navigation, file routing, preferences, session state and logs |
 | [app/src/ui](../app/src/ui) | NSH controls shared by desktop and Web |
 | [app/src/workspaces](../app/src/workspaces) | NSH pages, tab state and actions for all 14 tools |
-| [app/src/platform](../app/src/platform) | Native file dialogs, Web pickers, drag-and-drop and downloads |
+| [app/src/platform](../app/src/platform) | Native file dialogs, Web pickers, drag-and-drop, downloads and image clipboard access |
 | [app/src/test_support](../app/src/test_support) | Test-only fixture builders |
 | [crates/formats](../crates/formats) | Source checkouts for format library development and [test fixtures](testing.md#rust-and-native-ui) |
 | [crates/runtime](../crates/runtime) | Editor cores, rendering, file handoff, Web Workers and their clients |
@@ -80,8 +80,11 @@ and Web downloads. Native single-file saves stage data beside the target
 and replace it after flushing and syncing. Use
 [`write_verified`](../crates/runtime/archive/src/export/native.rs) to verify
 a streamed archive before replacement. Resolve a user-selected file link
-with `document_target`. Reject links during archive extraction. DZip commits
-each volume separately.
+with `document_target`. Use [Directory](../crates/runtime/archive/src/export/directory.rs)
+for extraction. PAK and DZip reject links and atomically replace writable
+files after checking for duplicate names. DZip commits each volume
+separately. RSB folder extraction refuses existing files and only follows
+intermediate directories that resolve inside the selected root.
 
 - `lawnforge-browser` provides sorting and selection by stable row identity.
   PAK and DZip share a catalog of immutable rows. Replace the catalog on
@@ -90,30 +93,55 @@ each volume separately.
   and [dzip-tool](../crates/tools/dzip-tool/src/draft.rs) for volume drafts.
 - The [archive runtime](../crates/runtime/archive) shares path handling and
   atomic saves. Its Web Worker serves PAK, DZip, BNK and ZIP exports.
-  MessagePack preserves raw paths and 64-bit timestamps. Flat PAK catalogs
-  use positional fields. ZIP timestamps require named fields. The last
-  DZip draft snapshot releases the source volumes.
+  MessagePack preserves raw paths and 64-bit timestamps. PAK catalogs use
+  positional fields. The last DZip draft snapshot releases the source volumes.
+- [PAK processing](../crates/tools/pak-tool/src/processing.rs) preflights edits
+  before publication. Desktop saves reopen the selected original on demand.
+  The Web Worker caches up to eight compressed originals within 128 MiB.
+  A session ID travels in the task name, keeping the archive payload in
+  one transferable buffer. Closing the last snapshot releases its cache entry.
+  A missing source always permits a full rebuild. The format library checks
+  decoded bytes before reusing zlib entries or Xbox 360 XCTD groups.
 - [EntryAction](../crates/runtime/lawnforge-handoff/src/entry.rs) classifies
   archive entries. Use the path for menu labels and resolve the header on
-  activation before handing bytes to another tool. Reject nested archives
-  even when a manifest or filename suggests another format. The
+  activation before handing bytes to another tool. PAK, DZip and RSB can
+  hand a SoundBank to BNK Studio. Its DIDX entries can open in WEM Audio.
+  Keep recursive banks and nested file archives blocked even if a manifest
+  or filename suggests another format. The
   [shared browser](../app/src/workspaces/archive_browser) owns row gestures
   and the preview modal. Route file menus through `entry::menu` so manual
-  preview choices obey the same archive checks. Each archive supplies the
-  current entry bytes for display and lossless export. Reuse
-  the NSH text editor, read-only byte grid and WEM playback controls in
-  previews. Keep player handles and decoder tasks scoped to the preview.
+  preview choices obey the same archive checks. Pass an
+  [EntryFile](../crates/runtime/lawnforge-handoff/src/entry_file.rs) to the
+  viewer or exporter. It can hold a shared buffer or a view into a packet.
+  Convert to `ToolFile` when the destination needs editable bytes. Reuse the
+  NSH text editor, byte grid and WEM player. Keep object URLs, playback
+  handles and decoder tasks scoped to the preview.
+- The [handoff queue](../app/src/open_in_tool.rs) carries ordinary file
+  batches or one bank with a [companion source](../crates/tools/rsb-tool/src/archive/companions.rs).
+  Keep that snapshot with the bank group. Use one reader per scan so adjacent
+  banks share packet decompression. Edits and closing the RSB tab must leave
+  the handed-off revision readable.
 - [rsb-tool](../crates/tools/rsb-tool/src) groups packets under `archive/`,
   manifests and logical edits under `resources/`, texture edits under
   `preview/` and browser adapters under `web/`. The catalog Worker has
   separate build and import paths. Rebuild the directory index when the
   catalog changes. Large queries reuse its name order and one additional
   sort order. Small results are sorted directly.
-- Use the tool's `processing` API for converters. The
-  [worker runtime](../crates/runtime/worker) provides separate native pools
-  and Web connections. [Shared Worker initialization](../crates/runtime/worker/worker-runtime.js)
-  retries failed loads on the next request. Never replay a failed command
-  automatically. RSB cancels obsolete previews. PAM owns GPU export cancellation.
+- [RSB exports](../crates/tools/rsb-tool/src/export.rs) own the selection,
+  grouping, skipped-entry report and ZIP writer. Desktop exports stream to
+  a temporary file. The browser splits batches at 512 MiB of payload.
+  PAK and DZip require the entire Web download to fit in this budget.
+- For SMF, WEM, Compiled Text and RSB Patch, keep conversion and job types
+  in the tool's `codec` module. Use `processing` from the app. The
+  [worker runtime](../crates/runtime/worker) preserves typed job errors
+  across native pools and Web Workers. Translate them in
+  [diagnostics.rs](../app/src/workspaces/diagnostics.rs) when the job
+  completes. Keep transport failures separate. Retry a failed load on the
+  next request without replaying the previous command.
+- The [PAM stage](../app/src/workspaces/pam/stage.rs) passes its scene directly
+  to the renderer. Each [Web export](../app/src/workspaces/pam/export_web.rs)
+  runs in a dedicated Worker that consumes one document snapshot. Cancelling
+  the export terminates its Worker without affecting the live preview.
 - RTON starts a Worker per ordinary request and holds one for each
   [ZIP batch](../crates/tools/rton-tool/src/batch.rs). The active
   [Hex search](../crates/tools/rton-tool/src/web/hex_search.rs) transfers
@@ -139,7 +167,6 @@ Choose the crates you need in your own `Cargo.toml`. Enable the optional
 
 ```toml
 [dependencies]
-bnk-archive = { git = "https://github.com/LambdaEd1th/bnk-archive.git" }
 compiled-text = { git = "https://github.com/LambdaEd1th/compiled-text.git" }
 crypt-data = { git = "https://github.com/LambdaEd1th/crypt-data.git" }
 dzip = { git = "https://github.com/LambdaEd1th/dzip-archive.git" }
@@ -152,7 +179,8 @@ rsb-archive = { git = "https://github.com/LambdaEd1th/rsb-archive.git" }
 rsb-patch = { git = "https://github.com/LambdaEd1th/rsb-patch.git" }
 serde-rton = { git = "https://github.com/LambdaEd1th/serde-rton.git" }
 smf-container = { git = "https://github.com/LambdaEd1th/smf-container.git" }
-wem-audio = { git = "https://github.com/LambdaEd1th/wem-audio.git" }
+wwise-bnk = { git = "https://github.com/LambdaEd1th/wwise-bnk.git" }
+wwise-wem = { git = "https://github.com/LambdaEd1th/wwise-wem.git" }
 ```
 
 ## Localization and preferences
@@ -175,14 +203,15 @@ in order, then defaults to English. For Chinese, `Hans` and `Hant` take
 precedence over the region. `CN`, `SG` and `MY` select Simplified Chinese.
 `TW`, `HK` and `MO` select Traditional Chinese.
 
-Appearance and PAM/RTON settings can still come from a previous PvZ
-Toolkit profile. Browser settings are limited to the same origin.
-Changes go to LawnForge's own storage.
+LawnForge reads and writes settings only in its own profile. On the Web,
+settings are scoped to the current origin.
 
-Use an absolute `LAWNFORGE_CONFIG_DIR` to isolate all desktop preferences.
-The language setting reads only from this directory or the default
-LawnForge profile. Other preferences also support `PVZ_TOOLKIT_CONFIG_DIR`
-when `LAWNFORGE_CONFIG_DIR` is unset.
+NSH saves the desktop window's size, position and mode under the `main`
+window ID. A fresh profile starts at 1440 × 900. Keep the window ID stable
+so NSH can restore the saved placement before showing the window.
+
+Set `LAWNFORGE_CONFIG_DIR` to an absolute directory to isolate desktop
+preferences. A relative or empty override disables preference reads and writes.
 
 ## Releases
 
@@ -217,10 +246,16 @@ to the directory containing NSH's original `.deb`, `.app` or portable ZIP.
 - On **Windows**, the portable ZIP comes directly from NSH. Extract the entire
   folder so `LawnForge.exe` can find its sibling `nsh` directory. CI checks
   the PE architecture, app ID and version, then starts the extracted app.
-- For the **Web**, [the site script](../scripts/package-nsh-web.sh) builds the
-  Workers, runs `nsh package --target web`, applies a retry for failed loader
-  prefetches and stages the assets at relative URLs. The Web ZIP and Pages
-  use the same site directory. Set `NSH_WEB_VERSION=0.2.0` to override the
-  version without the tag's `v` prefix.
+- For the **Web**, register each Worker in
+  [assets.json](../crates/runtime/worker/assets.json) and use
+  `lawnforge_worker::assets` in Rust. Loader templates import the shared
+  runtime and use `./pkg/__MODULE__.js`. The
+  [staging script](../scripts/stage-nsh-workers.py) builds each module once,
+  including the module shared by RSB catalog and ZIP. It computes one
+  content version for the entry URLs, imports and Wasm files.
+  [The site script](../scripts/package-nsh-web.sh) passes the version to
+  `nsh package --target web`, patches failed loader prefetches and stages
+  relative URLs for both Pages and the Web ZIP. Set `NSH_WEB_VERSION=0.2.0`
+  to override the app version without the tag's `v` prefix.
 
 See [Testing](testing.md) for local checks.

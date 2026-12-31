@@ -31,19 +31,15 @@ const CREDITS: [(&str, &str, &str); 3] = [
     ),
 ];
 
-pub(crate) fn page(shell: Shell, p: Palette, lang: I18n, host_width: f32) -> View {
-    let phone = host_width <= 720.0;
-    let width = (host_width - if phone { 24.0 } else { 40.0 }).clamp(0.0, 1040.0);
-    let narrow = width < 600.0;
-    let columns = if narrow {
-        1u16
-    } else if width < 840.0 {
-        2
-    } else {
-        3
-    };
+pub(crate) fn page(shell: Shell, p: Palette, lang: I18n, layout: portal::Layout) -> View {
+    let portal::Layout {
+        width,
+        phone,
+        columns,
+    } = layout;
+    let narrow = columns == 1;
     let content = view()
-        .w(px(width))
+        .w(move || px(width.get().min(1040.0)))
         .test_id("lawnforge-about-content")
         .gap(px(16.0))
         .child(

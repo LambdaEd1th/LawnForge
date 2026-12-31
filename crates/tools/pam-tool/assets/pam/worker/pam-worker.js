@@ -1,7 +1,7 @@
-const runtime = import("./pkg/pam_editor_worker.js").then(async (module) => {
-  await module.default();
-  return module;
-});
+import { loadWorker } from "../../worker-runtime.js";
+
+const url = new URL("./pkg/__MODULE__.js", import.meta.url);
+const runtime = loadWorker(url).then(module => new module.ExportSession());
 // Initialization can fail before the first request reaches the worker. The
 // request still observes the original failure by awaiting this same promise.
 runtime.catch(() => {});

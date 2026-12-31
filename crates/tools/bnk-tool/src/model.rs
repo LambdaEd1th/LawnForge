@@ -1,11 +1,13 @@
 //! Framework-independent SoundBank indexes and browser presentation data.
 
+pub use crate::media::{MediaKey, MediaSummary};
 use lawnforge_browser::compare_text;
 pub use lawnforge_browser::{BrowserSort, BrowserSortDirection, BrowserSortKey};
-use lawnforge_handoff::EntryAction;
+use lawnforge_handoff::{EntryAction, ToolKind};
 use std::{collections::BTreeMap, sync::Arc};
+use wwise_bnk::media::BankLinks;
 
-use bnk_archive::{BankChunk, ChunkId, HierarchyBody, HierarchyKind, HierarchyObject, SoundBank};
+use wwise_bnk::{BankChunk, ChunkId, HierarchyBody, HierarchyKind, HierarchyObject, SoundBank};
 
 pub const ROW_PAGE_SIZE: usize = 160;
 
@@ -63,10 +65,7 @@ pub enum BankSelection {
         chunk_index: usize,
         object_index: usize,
     },
-    Media {
-        index_chunk: usize,
-        entry_index: usize,
-    },
+    Media(MediaKey),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,26 +82,13 @@ pub struct ChunkSummary {
 pub struct HierarchySummary {
     pub chunk_index: usize,
     pub object_index: usize,
+    pub id: u32,
     pub type_code: u8,
     pub kind: HierarchyKind,
     pub title: String,
     pub detail: String,
     pub search: String,
     pub size: u64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MediaSummary {
-    pub index_chunk: usize,
-    pub entry_index: usize,
-    pub id: u32,
-    pub offset: u32,
-    pub size: u32,
-    pub data_chunk: Option<usize>,
-    pub action: EntryAction,
-    pub extension: &'static str,
-    pub title: String,
-    pub search: String,
 }
 
 #[derive(Clone, Debug)]
@@ -112,12 +98,12 @@ pub struct BankDocument {
     pub bank: Arc<SoundBank>,
     pub parse_mode: ParseMode,
     pub strict_error: Option<String>,
+    pub links: Arc<BankLinks>,
     sizes: SerializedSizeIndex,
 }
 
 #[derive(Debug, PartialEq)]
 pub struct BankIndex {
-    media_label: String,
     pub chunks: Vec<ChunkSummary>,
     pub hierarchy: Vec<HierarchySummary>,
     pub media: Vec<MediaSummary>,
@@ -142,6 +128,7 @@ impl BankDocument {
         strict_error: Option<String>,
     ) -> Self {
         Self {
+            links: Arc::new(BankLinks::new(&bank)),
             sizes: SerializedSizeIndex::from_source(&source_bytes, &bank),
             name,
             source_bytes,
@@ -155,29 +142,19 @@ impl BankDocument {
     pub fn index(
         &self,
         describe_chunk: fn(&BankChunk) -> (String, String),
-        describe_object: fn(&HierarchyObject, bnk_archive::BankVersion) -> String,
-        media_label: String,
+        describe_object: fn(&HierarchyObject, wwise_bnk::BankVersion) -> String,
+        describe_media: fn(&MediaSummary) -> String,
     ) -> BankIndex {
         BankIndex {
             chunks: summarize_chunks(&self.bank, &self.sizes, describe_chunk),
             hierarchy: summarize_hierarchy(&self.bank, &self.sizes, describe_object),
-            media: summarize_media(&self.bank),
-            media_label,
+            media: crate::media::summarize(&self.bank, &self.links, describe_media),
         }
-    }
-
-    pub fn with_bank(&self, bank: SoundBank) -> Self {
-        Self::new(
-            self.name.clone(),
-            self.source_bytes.clone(),
-            bank,
-            self.parse_mode,
-            self.strict_error.clone(),
-        )
     }
 
     pub fn with_saved_bytes(&self, bytes: Arc<[u8]>) -> Self {
         Self {
+            links: self.links.clone(),
             sizes: SerializedSizeIndex::from_source(&bytes, &self.bank),
             name: self.name.clone(),
             source_bytes: bytes,
@@ -335,11 +312,15 @@ fn summarize_chunks(
                 title,
                 detail,
                 type_label,
-                size: sizes
-                    .chunk_sizes
-                    .get(index)
-                    .copied()
-                    .unwrap_or_else(|| chunk_size_hint(chunk)),
+                size: if matches!(chunk, BankChunk::MediaData(_) | BankChunk::MediaIndex(_)) {
+                    chunk_size_hint(chunk)
+                } else {
+                    sizes
+                        .chunk_sizes
+                        .get(index)
+                        .copied()
+                        .unwrap_or_else(|| chunk_size_hint(chunk))
+                },
             }
         })
         .collect()
@@ -348,7 +329,7 @@ fn summarize_chunks(
 fn summarize_hierarchy(
     bank: &SoundBank,
     sizes: &SerializedSizeIndex,
-    describe: fn(&HierarchyObject, bnk_archive::BankVersion) -> String,
+    describe: fn(&HierarchyObject, wwise_bnk::BankVersion) -> String,
 ) -> Vec<HierarchySummary> {
     let mut summaries = Vec::new();
     for (chunk_index, chunk) in bank.chunks.iter().enumerate() {
@@ -362,10 +343,11 @@ fn summarize_hierarchy(
             summaries.push(HierarchySummary {
                 chunk_index,
                 object_index,
+                id: object.id,
                 type_code: object.type_code,
                 kind: object.kind,
                 search: format!(
-                    "{} {} {:02x} {}",
+                    "{} #{} {:02x} {}",
                     kind.to_lowercase(),
                     object.id,
                     object.type_code,
@@ -384,43 +366,16 @@ fn summarize_hierarchy(
     summaries
 }
 
-fn summarize_media(bank: &SoundBank) -> Vec<MediaSummary> {
-    let mut summaries = Vec::new();
-    for (index_chunk, chunk) in bank.chunks.iter().enumerate() {
-        let BankChunk::MediaIndex(entries) = chunk else {
-            continue;
-        };
-        let data = match bank.chunks.get(index_chunk + 1) {
-            Some(BankChunk::MediaData(data)) => Some(data.as_slice()),
-            _ => None,
-        };
-        for (entry_index, entry) in entries.iter().enumerate() {
-            let (action, extension) = data
-                .and_then(|data| media_slice(data, entry.offset, entry.size).ok())
-                .filter(|bytes| !bytes.is_empty())
-                .map_or((EntryAction::Unknown, "wem"), |bytes| {
-                    // DIDX identifies PCM WEMs even when the bytes are also valid WAV.
-                    if looks_like_wem(bytes) {
-                        (EntryAction::Tool(lawnforge_handoff::ToolKind::Wem), "wem")
-                    } else {
-                        EntryAction::identify(bytes)
-                    }
-                });
-            summaries.push(MediaSummary {
-                index_chunk,
-                entry_index,
-                id: entry.id,
-                offset: entry.offset,
-                size: entry.size,
-                data_chunk: data.map(|_| index_chunk + 1),
-                action,
-                extension,
-                title: format!("{}.{extension}", entry.id),
-                search: format!("{} {extension} {:08x}", entry.id, entry.id),
-            });
-        }
+pub(crate) fn media_format(bytes: &[u8]) -> (EntryAction, &'static str) {
+    // DIDX identifies PCM WEMs even when the bytes are also valid WAV.
+    if looks_like_wem(bytes) {
+        return (EntryAction::Tool(ToolKind::Wem), "wem");
     }
-    summaries
+    match EntryAction::identify(bytes) {
+        // A bank can open from a file archive, but not recursively from DIDX.
+        (EntryAction::Tool(ToolKind::Bnk), ext) => (EntryAction::Archive, ext),
+        other => other,
+    }
 }
 
 pub fn hierarchy_kind_label(kind: HierarchyKind) -> &'static str {
@@ -471,7 +426,7 @@ impl RowCandidate<'_> {
         match self {
             Self::Chunk(summary) => &summary.type_label,
             Self::Hierarchy(summary) => hierarchy_kind_label(summary.kind),
-            Self::Media(_) => "WEM",
+            Self::Media(summary) => &summary.type_label,
         }
     }
 
@@ -483,7 +438,7 @@ impl RowCandidate<'_> {
         }
     }
 
-    fn into_model(self, media_label: &str) -> RowModel {
+    fn into_model(self) -> RowModel {
         match self {
             Self::Chunk(summary) => RowModel {
                 key: format!("chunk-{}", summary.index),
@@ -507,20 +462,21 @@ impl RowCandidate<'_> {
                 meta: format_bytes(summary.size as usize),
             },
             Self::Media(summary) => RowModel {
-                key: format!("media-{}-{}", summary.index_chunk, summary.entry_index),
-                selection: BankSelection::Media {
-                    index_chunk: summary.index_chunk,
-                    entry_index: summary.entry_index,
-                },
+                key: format!("media-{:?}", summary.key),
+                selection: BankSelection::Media(summary.key),
                 glyph: "audio",
                 title: summary.title.clone(),
-                detail: format!("DATA + {}", summary.offset),
-                type_label: if summary.extension == "wem" {
-                    media_label.to_owned()
+                detail: if summary.streamed() {
+                    String::from("WEM")
                 } else {
-                    summary.extension.to_ascii_uppercase()
+                    format!("DATA + {}", summary.offset)
                 },
-                meta: format_bytes(summary.size as usize),
+                type_label: summary.type_label.clone(),
+                meta: if summary.streamed() {
+                    String::new()
+                } else {
+                    format_bytes(summary.size as usize)
+                },
             },
         }
     }
@@ -534,6 +490,12 @@ pub fn visible_rows(
     page: usize,
 ) -> (Vec<RowModel>, usize) {
     let query = query.trim().to_lowercase();
+    // A link is an exact decimal ID. Substring filtering alone could hide
+    // the destination several pages behind longer IDs with the same digits.
+    let exact = query
+        .strip_prefix('#')
+        .and_then(|id| id.parse::<u32>().ok());
+    let matches = |id: u32, text: &str| exact.map_or_else(|| text.contains(&query), |n| n == id);
     let mut candidates = match section {
         BrowserSection::Overview => Vec::new(),
         BrowserSection::Chunks => index
@@ -545,13 +507,13 @@ pub fn visible_rows(
         BrowserSection::Hierarchy => index
             .hierarchy
             .iter()
-            .filter(|summary| query.is_empty() || summary.search.contains(&query))
+            .filter(|summary| matches(summary.id, &summary.search))
             .map(RowCandidate::Hierarchy)
             .collect::<Vec<_>>(),
         BrowserSection::Media => index
             .media
             .iter()
-            .filter(|summary| query.is_empty() || summary.search.contains(&query))
+            .filter(|summary| matches(summary.id, &summary.search))
             .map(RowCandidate::Media)
             .collect::<Vec<_>>(),
     };
@@ -571,7 +533,7 @@ pub fn visible_rows(
         .into_iter()
         .skip(start)
         .take(ROW_PAGE_SIZE)
-        .map(|row| row.into_model(&index.media_label))
+        .map(RowCandidate::into_model)
         .collect();
     (rows, total)
 }
@@ -585,47 +547,6 @@ pub fn hierarchy_object(
         return None;
     };
     objects.get(object_index)
-}
-
-pub fn media_bytes<'a>(
-    document: &'a BankDocument,
-    media: &MediaSummary,
-) -> Result<&'a [u8], String> {
-    let BankChunk::MediaIndex(entries) = document
-        .bank
-        .chunks
-        .get(media.index_chunk)
-        .ok_or_else(|| "DIDX 块已经不存在".to_string())?
-    else {
-        return Err("所选块不再是 DIDX".to_string());
-    };
-    let entry = entries
-        .get(media.entry_index)
-        .ok_or_else(|| "媒体索引已经不存在".to_string())?;
-    if entry.id == 0 && entry.offset == 1 && entry.size == 0 {
-        return Ok(&[]);
-    }
-    let data_chunk = media
-        .data_chunk
-        .ok_or_else(|| "DIDX 后没有相邻 DATA 块".to_string())?;
-    let BankChunk::MediaData(data) = document
-        .bank
-        .chunks
-        .get(data_chunk)
-        .ok_or_else(|| "DATA 块已经不存在".to_string())?
-    else {
-        return Err("所选数据块不再是 DATA".to_string());
-    };
-    media_slice(data, entry.offset, entry.size)
-}
-
-fn media_slice(data: &[u8], offset: u32, size: u32) -> Result<&[u8], String> {
-    let begin = offset as usize;
-    let end = begin
-        .checked_add(size as usize)
-        .ok_or_else(|| "媒体范围溢出".to_string())?;
-    data.get(begin..end)
-        .ok_or_else(|| "媒体范围超出 DATA 块".to_string())
 }
 
 pub fn looks_like_wem(bytes: &[u8]) -> bool {
@@ -686,5 +607,20 @@ pub fn format_bytes(bytes: usize) -> String {
         format!("{:.1} KiB", value / KIB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn didx_routes_pcm_and_big_endian_wems_without_opening_nested_banks() {
+        let wem = (EntryAction::Tool(ToolKind::Wem), "wem");
+        assert_eq!(media_format(b"RIFF....WAVEfmt ....\x01\0"), wem);
+        assert_eq!(media_format(b"RIFX....WAVEfmt "), wem);
+        assert_eq!(media_format(b"BKHD"), (EntryAction::Archive, "bnk"));
+        assert_eq!(media_format(b"RIFF....WEBP"), (EntryAction::Image, "webp"));
+        assert_eq!(media_format(b"unrecognized"), (EntryAction::Unknown, "bin"));
     }
 }

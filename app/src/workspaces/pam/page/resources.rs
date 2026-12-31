@@ -297,8 +297,7 @@ fn sheet(
             view()
                 .absolute()
                 .left(move || px(crate::shell::workspace_origin(window().width.0, width.get())[0]))
-                // Below the shell's docked-sidebar breakpoint, the legacy
-                // tool slot extends to the right edge even for side sheets.
+                // Below the docked-sidebar breakpoint the sheet reaches the right edge.
                 .right(px(if viewport_width > 1200.0 { 12.0 } else { 0.0 }))
                 .top(px(top))
                 .bottom(px(if compact { 7.0 } else { 12.0 }))

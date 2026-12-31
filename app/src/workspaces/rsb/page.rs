@@ -46,10 +46,20 @@ const FOLDER_BADGE: &str = "M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2h6.5A2.5 2.5 0 0 1 
 const IMAGE_BADGE: &str = "M4 4h16v16H4V4Zm0 12 5-5 4 4 2-2 5 5M15.5 8.5h.01";
 const OPEN_ARCHIVE: &str = "M3 6.75A2.75 2.75 0 0 1 5.75 4h4l2 2h6.5A2.75 2.75 0 0 1 21 8.75v8.5A2.75 2.75 0 0 1 18.25 20H5.75A2.75 2.75 0 0 1 3 17.25V6.75Zm0 3.25h18";
 
+/// Keep the browser mounted across resizes within a pane arrangement.
+/// The splitters, column widths and search fields follow the live width.
+#[derive(Clone, Copy)]
+pub(super) struct BrowserLayout {
+    pub panes: browser::Panes,
+    pub width: Memo<f32>,
+    pub folders: bool,
+    pub details: bool,
+}
+
 pub(crate) fn rsb_page(
     state: RsbWorkspace,
     palette: Palette,
-    width: Memo<f32>,
+    frame: panels::Frame,
     narrow: Memo<bool>,
     height: Memo<f32>,
 ) -> View {
@@ -57,6 +67,10 @@ pub(crate) fn rsb_page(
     watch_drops(state);
     let shallow = computed(move || height.get() < 685.0);
     let inset = move || if narrow.get() { 6.0 } else { 10.0 };
+    let area = frame.padded(inset);
+    let available = area.width;
+    let layout = browser_layout(state, area);
+    let stacked = computed(move || resources::stacked_address(available.get(), height.get()));
     let page = view()
         .test_id("rsb-workspace")
         .flex_1()
@@ -97,7 +111,7 @@ pub(crate) fn rsb_page(
         })
         .child(when(
             move || state.active.get().is_some(),
-            move || dynamic(move || archive_tabs(state, palette, width.get())),
+            move || archive_tabs(state, palette, frame.width),
         ))
         .child(
             view()
@@ -110,12 +124,12 @@ pub(crate) fn rsb_page(
                     let Some(tab) = state.active.get() else {
                         return empty_stage(state, palette);
                     };
-                    let available = width.get() - 2.0 * inset();
+                    let layout = layout();
                     let resources = state.explorer.get();
                     let body = if resources {
-                        resources::explorer(state, tab, palette, available, height)
+                        resources::explorer(state, tab, palette, layout, stacked)
                     } else {
-                        file_browser(state, tab, palette, available)
+                        file_browser(state, tab, palette, layout)
                     };
                     // A short landscape window must still have room for a
                     // selectable row when filters or export controls expand.
@@ -124,7 +138,7 @@ pub(crate) fn rsb_page(
                         // two-line status. The desktop heading is 14 points taller.
                         let min_height = if !resources {
                             315.0
-                        } else if resources::stacked_address(available, height.get()) {
+                        } else if stacked.get() {
                             472.0 + 40.0
                         } else if narrow.get() {
                             472.0
@@ -177,6 +191,14 @@ pub(crate) fn rsb_page(
                 .pending_close
                 .get()
                 .map(|tab| discard_dialog(state, tab, palette))
+        }))
+        .child(dynamic(move || {
+            let tab = state.active.get()?;
+            tab.save_review.with(|review| {
+                review
+                    .as_ref()
+                    .map(|(_, messages)| dialogs::save_review(state, tab, palette, messages))
+            })
         }))
         .child(dynamic(move || {
             let tab = state.active.get()?;
@@ -340,29 +362,44 @@ fn status_bar(state: RsbWorkspace, palette: Palette) -> View {
 
 // Physical files and logical resources share their column widths. Each
 // view retains its own choice of whether to show the details pane.
-pub(super) fn browser_panes(
-    state: RsbWorkspace,
-    details: Signal<bool>,
-    width: f32,
-) -> browser::Panes {
-    browser::Panes::new(
+// The pane widths belong to the workspace. Either browser can be replaced
+// at a breakpoint while its splitters are still processing the same resize.
+fn browser_layout(state: RsbWorkspace, area: panels::Frame) -> impl Fn() -> BrowserLayout + Copy {
+    let width = area.width;
+    let folders = computed(move || width.get() > 700.0);
+    let can_inspect = |w: f32| w > 920.0;
+    let details = computed(move || can_inspect(area.widest()));
+    let panes = browser::Panes::new(
         ["panels/rsb-folders-width", "panels/rsb-details-width"],
-        move || width,
-        if width > 1220.0 { 470.0 } else { 420.0 },
-        move || width > 700.0 && state.folders.get(),
-        move || width > 920.0 && details.get(),
-    )
+        area,
+        |w| if w > 1220.0 { 470.0 } else { 420.0 },
+        move |_| folders.get() && state.folders.get(),
+        move |w| {
+            can_inspect(w)
+                && if state.explorer.get() {
+                    state.active.get().is_some_and(|tab| tab.details.get())
+                } else {
+                    state.file_details.get()
+                }
+        },
+    );
+    move || BrowserLayout {
+        width,
+        folders: folders.get(),
+        details: details.get(),
+        panes,
+    }
 }
 
 pub(super) fn browser_heading(
     state: RsbWorkspace,
     tab: RsbTab,
     p: Palette,
-    host_width: f32,
+    layout: BrowserLayout,
 ) -> View {
     let resources = state.explorer.get_untracked();
     let action_size = crate::ui::target_size(40.0);
-    let wide = host_width > 700.0;
+    let wide = layout.folders;
     let mut heading = browser::heading(
         p,
         if resources {
@@ -449,7 +486,7 @@ pub(super) fn browser_heading(
                         crate::ui::commands::LIST,
                         state.folders,
                     );
-                    if host_width <= 920.0 {
+                    if !layout.details {
                         return tree;
                     }
                     let (id, flag) = if resources {

@@ -1,18 +1,18 @@
 //! Each export owns its Worker and result. The live preview never waits for
 //! an animation to render or for a file to encode there.
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use futures_channel::oneshot;
 use futures_util::{future::Either, future::select, pin_mut};
 use js_sys::{Array, Object, Reflect, Uint8Array};
+use lawnforge_worker::{Connection, response};
 use nsh_core::prelude::timer;
 use pam_editor_core::{
     CompiledAnimation, ExportKind, ExportRequest, PamDocument, PamInfo, Rect, WorkerRequest,
     WorkerResponse,
 };
-use serde::{Deserialize, Serialize};
-use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{ErrorEvent, MessageEvent, Worker, WorkerOptions, WorkerType};
+use serde::Serialize;
+use wasm_bindgen::JsValue;
 
 use crate::platform::js_error;
 
@@ -31,22 +31,25 @@ pub(super) async fn export(
         }
     };
     let run = async move {
-        let (register, transfers) =
-            register_document(&document, request.document_id, rendered).await?;
-        let job = WorkerGuard::new()?;
-        match job.request(1, &register, Some(&transfers), 60).await? {
-            WorkerResponse::Registered => {}
-            WorkerResponse::Error { message } => return Err(message),
-            _ => return Err("PAM Worker did not register the animation".into()),
+        let (register, transfers) = register_document(&document, rendered).await?;
+        // A cancelled or timed-out export drops the connection and terminates
+        // its Worker, releasing the document, GPU state and any remaining buffers.
+        let mut worker = Connection::open(
+            lawnforge_worker::assets::PAM_EXPORT,
+            "PAM Worker could not run",
+            "PAM export closed",
+        )?;
+        if !matches!(
+            send(&mut worker, register, transfers, 60).await?,
+            WorkerResponse::Registered
+        ) {
+            return Err("PAM Worker did not register the animation".into());
         }
         let wire = encode(&WorkerRequest::Export(request))?;
-        match job.request(2, &wire, None, 300).await? {
+        match send(&mut worker, wire, Array::new(), 300).await? {
             WorkerResponse::Exported { bytes } => Ok(bytes),
-            WorkerResponse::Error { message } => Err(message),
-            _ => Err("PAM Worker returned no rendered image".into()),
+            WorkerResponse::Registered => Err("PAM Worker returned no output".into()),
         }
-        // Dropping the Worker releases the registration, GPU state and any
-        // remaining buffers, including on error or cancellation.
     };
     pin_mut!(run, cancellation);
     match select(cancellation, run).await {
@@ -61,7 +64,6 @@ pub(super) async fn export(
 struct RegisterDocument<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
-    document_id: u64,
     document: RegisteredScene<'a>,
 }
 
@@ -77,7 +79,6 @@ struct RegisteredScene<'a> {
 
 async fn register_document(
     document: &PamDocument,
-    document_id: u64,
     rendered: bool,
 ) -> Result<(JsValue, Array), String> {
     let images = Array::new();
@@ -111,13 +112,11 @@ async fn register_document(
         set(&asset, "width", &JsValue::from(image.width))?;
         set(&asset, "height", &JsValue::from(image.height))?;
         set(&asset, "rgba", &pixels)?;
-        set(&asset, "encoded", &Uint8Array::new_with_length(0))?;
         images.push(&asset);
     }
     let empty_timeline = CompiledAnimation::default();
     let wire = encode(&RegisterDocument {
         kind: "register_document",
-        document_id,
         document: RegisteredScene {
             source_name: &document.source_name,
             pam: &document.pam,
@@ -146,111 +145,24 @@ fn set(object: &Object, field: &str, value: &JsValue) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct Reply {
-    id: u32,
-    ok: bool,
-    response: Option<WorkerResponse>,
-    error: Option<String>,
-}
-
-struct WorkerGuard(Worker);
-
-impl WorkerGuard {
-    fn new() -> Result<Self, String> {
-        let options = WorkerOptions::new();
-        options.set_type(WorkerType::Module);
-        Worker::new_with_options("./assets/pam/worker/pam-worker.js", &options)
-            .map(Self)
-            .map_err(js_error)
-    }
-
-    async fn request(
-        &self,
-        id: u32,
-        request: &JsValue,
-        transfer: Option<&Array>,
-        timeout_secs: u64,
-    ) -> Result<WorkerResponse, String> {
-        let envelope = Object::new();
-        set(&envelope, "id", &JsValue::from(id))?;
-        set(&envelope, "request", request)?;
-
-        let (send, receive) = oneshot::channel();
-        let send = Rc::new(RefCell::new(Some(send)));
-        let on_message = Closure::<dyn FnMut(MessageEvent)>::new({
-            let send = send.clone();
-            move |event: MessageEvent| {
-                if let Some(send) = send.borrow_mut().take() {
-                    let _ = send.send(Ok(event.data()));
-                }
-            }
-        });
-        let on_error = Closure::<dyn FnMut(ErrorEvent)>::new({
-            let send = send.clone();
-            move |event: ErrorEvent| {
-                if let Some(send) = send.borrow_mut().take() {
-                    let message = event.message();
-                    let _ = send.send(Err(if message.is_empty() {
-                        "PAM Worker could not run".to_owned()
-                    } else {
-                        message
-                    }));
-                }
-            }
-        });
-        let on_message_error = Closure::<dyn FnMut(MessageEvent)>::new(move |_: MessageEvent| {
-            if let Some(send) = send.borrow_mut().take() {
-                let _ = send.send(Err("PAM Worker response could not be decoded".to_owned()));
-            }
-        });
-        let _listeners = Listeners(&self.0);
-        self.0
-            .set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-        self.0.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-        self.0
-            .set_onmessageerror(Some(on_message_error.as_ref().unchecked_ref()));
-        if let Some(transfer) = transfer {
-            self.0
-                .post_message_with_transfer(&envelope, transfer)
-                .map_err(js_error)?;
-        } else {
-            self.0.post_message(&envelope).map_err(js_error)?;
+async fn send(
+    worker: &mut Connection,
+    request: JsValue,
+    transfers: Array,
+    timeout_secs: u64,
+) -> Result<WorkerResponse, String> {
+    let envelope = Object::new();
+    set(&envelope, "request", &request)?;
+    let reply = response(
+        worker.post(envelope, transfers)?,
+        "PAM Worker returned no output",
+    );
+    let timeout = timer(Duration::from_secs(timeout_secs));
+    pin_mut!(reply, timeout);
+    match select(reply, timeout).await {
+        Either::Left((value, _)) => {
+            serde_wasm_bindgen::from_value(value?).map_err(|error| error.to_string())
         }
-        let timeout = timer(Duration::from_secs(timeout_secs));
-        pin_mut!(receive, timeout);
-        let value = match select(receive, timeout).await {
-            Either::Left((value, _)) => value.map_err(|_| "PAM Worker did not respond")??,
-            Either::Right(_) => return Err("PAM Worker did not finish in time".into()),
-        };
-        let reply: Reply =
-            serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())?;
-        if reply.id != id {
-            return Err("PAM Worker returned an unexpected response".into());
-        }
-        if reply.ok
-            && let Some(response) = reply.response
-        {
-            return Ok(response);
-        }
-        Err(reply
-            .error
-            .unwrap_or_else(|| "PAM Worker returned no output".to_owned()))
-    }
-}
-
-struct Listeners<'a>(&'a Worker);
-
-impl Drop for Listeners<'_> {
-    fn drop(&mut self) {
-        self.0.set_onmessage(None);
-        self.0.set_onerror(None);
-        self.0.set_onmessageerror(None);
-    }
-}
-
-impl Drop for WorkerGuard {
-    fn drop(&mut self) {
-        self.0.terminate();
+        Either::Right(_) => Err("PAM Worker did not finish in time".into()),
     }
 }

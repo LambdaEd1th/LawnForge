@@ -51,8 +51,7 @@ pub(crate) fn crypt_page(state: CryptWorkspace, palette: Palette, width: Memo<f3
             move || !state.tabs.with(Vec::is_empty),
             move || {
                 dynamic(move || {
-                    tab_strip(state, palette, width.get())
-                        .child(sections.converter(Palette::current()))
+                    tab_strip(state, palette, width).child(sections.converter(Palette::current()))
                 })
             },
         ))
@@ -170,9 +169,10 @@ fn busy_notice(palette: Palette) -> View {
         )
 }
 
-fn tab_strip(state: CryptWorkspace, palette: Palette, width: f32) -> View {
-    let width = tabs::width(width);
+fn tab_strip(state: CryptWorkspace, palette: Palette, width: Memo<f32>) -> View {
+    let layout = tabs::Layout::new(width);
     tabs::strip(palette).child(tabs::with_actions(
+        layout,
         tabs::scroll(nsh_core::t!("converter.crypt-files")),
         tabs::list().child(each(
             state.tabs,
@@ -186,7 +186,7 @@ fn tab_strip(state: CryptWorkspace, palette: Palette, width: f32) -> View {
                 let dirty = move || tab.with(CryptTab::dirty);
                 tabs::tab(
                     palette,
-                    width,
+                    layout,
                     selected,
                     tabs::tab_label(
                         palette,

@@ -195,7 +195,7 @@ impl EditMenu {
         dynamic(move || {
             let palette = Palette::current();
             let i18n = I18n::new(locale.get());
-            let item = |id, title, glyph, command, needs_selection| {
+            let item = |id, title, glyph, command, needs_selection: bool| {
                 file_menu::item(palette, i18n.t(title), glyph, move || {
                     if let Some(api) = self.editor.api::<EditorApi>()
                         && (!needs_selection || has_text_selection(&api.selections()))

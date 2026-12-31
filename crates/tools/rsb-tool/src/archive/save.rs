@@ -1,12 +1,32 @@
-//! Reuse the codec's validated rebuild with tiny stand-ins for unchanged packets.
-//! The resulting plan combines new metadata/packets with ranges of the original
-//! file. No unedited payload enters WASM memory, even for multi-gigabyte archives.
-use rsb_archive::{Rsb, RsbArchiveEdit, RsbWriter};
-use std::{io::Cursor, sync::Arc};
+//! Save original file ranges and already packed edits using the codec's layout.
+//! Only the index and packet descriptors travel to the Web planning worker.
+#[cfg(any(test, target_arch = "wasm32"))]
+use rsb_archive::RsbPacketSource as PacketSource;
+use rsb_archive::RsbPlanEdit;
+#[cfg(not(target_arch = "wasm32"))]
+use rsb_archive::RsbSavePlan;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Cursor;
+use std::sync::Arc;
+
+#[derive(Clone, Default)]
+pub struct SaveEdit {
+    pub layout: RsbPlanEdit,
+    pub packed: Vec<Arc<Vec<u8>>>,
+}
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use rsb_archive::RsbArchiveEdit;
+
+    fn prepared(edit: &RsbArchiveEdit) -> SaveEdit {
+        let (layout, bytes) = edit.prepare().unwrap();
+        SaveEdit {
+            layout,
+            packed: bytes.into_iter().map(Arc::new).collect(),
+        }
+    }
 
     #[test]
     fn composed_save_matches_full_rebuild_for_edits_and_structural_changes() {
@@ -48,7 +68,7 @@ mod tests {
             },
         ] {
             let expected = rsb_archive::rebuild_rsb(&source, &change).unwrap();
-            let actual = rebuild_native(&archive, &change).unwrap();
+            let actual = rebuild_native(&archive, &prepared(&change)).unwrap();
             let differences = actual
                 .iter()
                 .zip(&expected)
@@ -75,20 +95,10 @@ mod tests {
         let offset = archive.header.rsg_info_begin_offset as usize
             + last.index * archive.header.rsg_info_each_length as usize
             + 132;
-        put_u32(&mut metadata, offset, length).unwrap();
-        let headers = archive
-            .packets
-            .iter()
-            .map(|p| {
-                archive
-                    .source
-                    .read_range(p.info.rsg_offset.into(), 80)
-                    .unwrap()
-            })
-            .collect::<Vec<_>>();
-        let plan = plan(metadata, &headers, &RsbArchiveEdit::default()).unwrap();
+        metadata[offset..offset + 4].copy_from_slice(&(length as u32).to_le_bytes());
+        let plan = RsbSavePlan::build(metadata, u32::MAX.into(), &Default::default()).unwrap();
         assert!(plan.byte_len > length);
-        assert!(plan.rebuilt.len() < 1024 * 1024);
+        assert!(plan.metadata.len() < 1024 * 1024);
         assert!(matches!(
             plan.packets.last(),
             Some(PacketSource::Original {
@@ -122,7 +132,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let saved = write_native(&copy, Some(&edit), destination.clone()).unwrap();
+        let saved = write_native(&copy, Some(&prepared(&edit)), destination.clone()).unwrap();
         assert_eq!(saved.source_path(), copy.source_path());
         assert_eq!(
             saved.source_bytes().unwrap(),
@@ -155,152 +165,23 @@ mod tests {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
-pub enum PacketSource {
-    Original { offset: u64, length: usize },
-    Rebuilt { offset: usize, length: usize },
-}
-
-pub struct SavePlan {
-    pub metadata: Vec<u8>,
-    pub rebuilt: Arc<Vec<u8>>,
-    pub packets: Vec<PacketSource>,
-    pub byte_len: u64,
-}
-
-fn put_u32(bytes: &mut [u8], offset: usize, value: u64) -> Result<(), String> {
-    let value = u32::try_from(value).map_err(|_| "RSB 偏移或区段超过 4 GiB".to_string())?;
-    bytes
-        .get_mut(offset..offset + 4)
-        .ok_or("RSB 索引记录越界")?
-        .copy_from_slice(&value.to_le_bytes());
-    Ok(())
-}
-
-pub fn plan(
-    metadata: Vec<u8>,
-    packet_headers: &[Vec<u8>],
-    edit: &RsbArchiveEdit,
-) -> Result<SavePlan, String> {
-    let mut reader = Rsb::open(Cursor::new(&metadata)).map_err(|e| e.to_string())?;
-    let mut header = reader.header.clone();
-    let original_table = (header.rsg_info_begin_offset, header.rsg_info_each_length);
-    let original = reader.read_rsg_info().map_err(|e| e.to_string())?;
-    if packet_headers.len() != original.len() {
-        return Err("RSG 包头数量不匹配".into());
-    }
-    let mut compact = metadata;
-    compact.resize(compact.len().next_multiple_of(4096), 0);
-    header.information_section_size = u32::try_from(compact.len()).map_err(|_| "RSB 索引过大")?;
-    for (index, bytes) in packet_headers.iter().enumerate() {
-        if bytes.len() != 80 {
-            return Err("RSG 固定头部长度无效".into());
-        }
-        let offset = compact.len();
-        let record =
-            header.rsg_info_begin_offset as usize + index * header.rsg_info_each_length as usize;
-        put_u32(&mut compact, record + 128, offset as u64)?;
-        put_u32(&mut compact, record + 132, 4096)?;
-        compact.extend_from_slice(bytes);
-        compact.resize(offset + 4096, 0);
-    }
-    RsbWriter::new(Cursor::new(&mut compact))
-        .write_header(&header)
-        .map_err(|e| e.to_string())?;
-    let rebuilt = rsb_archive::rebuild_rsb(&compact, edit).map_err(|e| e.to_string())?;
-    drop(compact);
-    let mut reader = Rsb::open(Cursor::new(&rebuilt)).map_err(|e| e.to_string())?;
-    let header = reader.header.clone();
-    let infos = reader.read_rsg_info().map_err(|e| e.to_string())?;
-    let mut metadata = rebuilt
-        .get(..header.information_section_size as usize)
-        .ok_or("重建后的 RSB 索引越界")?
-        .to_vec();
-    // Structural rebuilds append a new table and preserve the old one as opaque
-    // metadata. Restore the stand-in offsets in that now-unreferenced table.
-    if header.rsg_info_begin_offset != original_table.0 {
-        for (index, info) in original.iter().enumerate() {
-            let record = original_table.0 as usize + index * original_table.1 as usize;
-            put_u32(&mut metadata, record + 128, info.rsg_offset.into())?;
-            put_u32(&mut metadata, record + 132, info.rsg_length.into())?;
-        }
-    }
-    let mut packets = Vec::new();
-    let mut position = metadata.len() as u64;
-    let mut old_indices = (0..original.len()).filter(|i| !edit.removed_packets.contains(i));
-    for (index, info) in infos.iter().enumerate() {
-        let old = old_indices.next();
-        let source = match old {
-            Some(old) if !edit.packets.iter().any(|e| e.packet_index == old) => {
-                PacketSource::Original {
-                    offset: original[old].rsg_offset.into(),
-                    length: original[old].rsg_length as usize,
-                }
-            }
-            _ => PacketSource::Rebuilt {
-                offset: info.rsg_offset as usize,
-                length: info.rsg_length as usize,
-            },
-        };
-        let length = match source {
-            PacketSource::Original { length, .. } | PacketSource::Rebuilt { length, .. } => length,
-        };
-        let padded = length.next_multiple_of(4096);
-        let record =
-            header.rsg_info_begin_offset as usize + index * header.rsg_info_each_length as usize;
-        put_u32(&mut metadata, record + 128, position)?;
-        put_u32(&mut metadata, record + 132, padded as u64)?;
-        position = position.checked_add(padded as u64).ok_or("RSB 长度溢出")?;
-        if position > u64::from(u32::MAX) {
-            return Err("重建后的 RSB 超过 4 GiB 格式上限".into());
-        }
-        packets.push(source);
-    }
-    Ok(SavePlan {
-        metadata,
-        rebuilt: Arc::new(rebuilt),
-        packets,
-        byte_len: position,
-    })
-}
-
 #[cfg(target_arch = "wasm32")]
-pub async fn prepare(
+pub async fn rebuild_browser(
     archive: Arc<crate::archive::domain::ArchiveDocument>,
-    edit: &RsbArchiveEdit,
-) -> Result<SavePlan, String> {
-    let metadata = archive.metadata_bytes()?;
-    let mut reader = Rsb::open(Cursor::new(&metadata)).map_err(|e| e.to_string())?;
-    let infos = reader.read_rsg_info().map_err(|e| e.to_string())?;
-    let mut headers = Vec::with_capacity(infos.len());
-    for info in infos {
-        if info.rsg_length < 80
-            || u64::from(info.rsg_offset) + u64::from(info.rsg_length) > archive.byte_len
-        {
-            return Err("RSG 包范围无效，不能安全保存".into());
-        }
-        let bytes = archive
-            .source
-            .read_range_async(info.rsg_offset.into(), 80)
-            .await?;
-        headers.push(bytes);
-    }
-    crate::web::resource_edit::EditWorker::default()
-        .save_plan(metadata, headers, edit)
-        .await
-}
-
-#[cfg(target_arch = "wasm32")]
-pub async fn browser_file(
-    archive: Arc<crate::archive::domain::ArchiveDocument>,
-    edit: &RsbArchiveEdit,
-) -> Result<web_sys::File, String> {
+    edit: &SaveEdit,
+) -> Result<crate::archive::domain::ArchiveDocument, String> {
     use crate::archive::loader::ArchiveSource;
-    let plan = prepare(archive.clone(), edit).await?;
+    use crate::web::file::{ManifestCache, open_browser};
+    let plan = crate::web::resource_edit::EditWorker::default()
+        .save_plan(archive.metadata_bytes()?, archive.byte_len, &edit.layout)
+        .await?;
     let parts = js_sys::Array::new();
     parts.push(&js_sys::Uint8Array::from(plan.metadata.as_slice()));
+    let manifest_slot = ManifestCache::edited_slot(&edit.layout);
+    let mut cached = None;
+    let mut position = plan.metadata.len() as u64;
     for part in &plan.packets {
-        let length = match *part {
+        match *part {
             PacketSource::Original { offset, length } => {
                 if offset
                     .checked_add(length as u64)
@@ -321,18 +202,22 @@ pub async fn browser_file(
                         ));
                     }
                 }
-                length
             }
-            PacketSource::Rebuilt { offset, length } => {
-                let bytes = plan
-                    .rebuilt
-                    .get(offset..offset + length)
-                    .ok_or("重建后的 RSG 越界")?;
-                parts.push(&js_sys::Uint8Array::from(bytes));
-                length
+            PacketSource::Packed { slot, length } => {
+                let bytes = edit
+                    .packed
+                    .get(slot)
+                    .filter(|data| data.len() == length)
+                    .ok_or("重建后的 RSG 长度不匹配")?;
+                let array = js_sys::Uint8Array::from(bytes.as_slice());
+                parts.push(&array);
+                if manifest_slot == Some(slot) {
+                    cached = Some((position, array));
+                }
             }
-        };
-        let padding = length.next_multiple_of(4096) - length;
+        }
+        let padding = part.padding();
+        position += (part.length() + padding) as u64;
         if padding != 0 {
             parts.push(&js_sys::Uint8Array::new_with_length(padding as u32));
         }
@@ -342,20 +227,28 @@ pub async fn browser_file(
     if file.size() as u64 != plan.byte_len {
         return Err("重建后的归档长度校验失败".into());
     }
-    Ok(file)
+    let document = open_browser(file).await?;
+    if let Some((start, data)) = cached
+        && let ArchiveSource::WebFile { manifest, .. } = &document.source
+    {
+        manifest.store(start, data);
+    }
+    Ok(document)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn rebuild_native(
     archive: &crate::archive::domain::ArchiveDocument,
-    edit: &RsbArchiveEdit,
+    edit: &SaveEdit,
 ) -> Result<Vec<u8>, String> {
     let plan = prepare_native(archive, edit)?;
     let mut output = Vec::new();
     output
         .try_reserve_exact(plan.byte_len as usize)
         .map_err(|_| "内存不足，无法重建归档")?;
-    with_source(archive, |source| write_plan(source, plan, &mut output))?;
+    with_source(archive, |source| {
+        write_plan(source, &plan, edit, &mut output)
+    })?;
     Ok(output)
 }
 
@@ -380,19 +273,25 @@ pub fn target_in_use(path: &std::path::Path, open: &[std::path::PathBuf]) -> boo
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_native(
     archive: &crate::archive::domain::ArchiveDocument,
-    edit: Option<&RsbArchiveEdit>,
+    edit: Option<&SaveEdit>,
     path: std::path::PathBuf,
 ) -> Result<crate::archive::domain::ArchiveDocument, String> {
-    let plan = edit.map(|edit| prepare_native(archive, edit)).transpose()?;
+    let plan = edit
+        .map(|change| prepare_native(archive, change).map(|plan| (plan, change)))
+        .transpose()?;
     let mut saved = lawnforge_archive::export::write_verified(
         &lawnforge_archive::export::document_target(&path)?,
         |writer| {
             with_source(archive, |source| match plan {
-                Some(plan) => write_plan(source, plan, writer),
+                Some((plan, change)) => write_plan(source, &plan, change, writer),
                 None => copy_exact(source, 0, archive.byte_len, writer),
             })
         },
-        |temp| crate::archive::loader::open_native(temp.to_owned()),
+        |temp| {
+            let mut saved = crate::archive::loader::open_native(temp.to_owned())?;
+            saved.inherit_settings(archive)?;
+            Ok(saved)
+        },
     )?;
     saved.display_name = path
         .file_name()
@@ -400,7 +299,6 @@ pub fn write_native(
         .to_string_lossy()
         .into_owned();
     saved.source = crate::archive::loader::ArchiveSource::Native(Arc::new(path));
-    saved.channel_order_mode = archive.channel_order_mode;
     Ok(saved)
 }
 
@@ -445,46 +343,24 @@ fn copy_exact(
 #[cfg(not(target_arch = "wasm32"))]
 fn write_plan(
     source: &mut dyn ReadSeek,
-    plan: SavePlan,
+    plan: &RsbSavePlan,
+    change: &SaveEdit,
     output: &mut impl std::io::Write,
 ) -> Result<(), String> {
-    output
-        .write_all(&plan.metadata)
-        .map_err(|e| e.to_string())?;
-    let zeros = [0; 4096];
-    for part in plan.packets {
-        let length = match part {
-            PacketSource::Original { offset, length } => {
-                copy_exact(source, offset, length as u64, output)?;
-                length
-            }
-            PacketSource::Rebuilt { offset, length } => {
-                let bytes = plan
-                    .rebuilt
-                    .get(offset..offset + length)
-                    .ok_or("重建后的 RSG 越界")?;
-                output.write_all(bytes).map_err(|e| e.to_string())?;
-                length
-            }
-        };
-        output
-            .write_all(&zeros[..length.next_multiple_of(4096) - length])
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    let packed: Vec<_> = change
+        .packed
+        .iter()
+        .map(|packet| packet.as_slice())
+        .collect();
+    plan.write_to(source, &packed, output)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn prepare_native(
     archive: &crate::archive::domain::ArchiveDocument,
-    edit: &RsbArchiveEdit,
-) -> Result<SavePlan, String> {
-    let metadata = archive.metadata_bytes()?;
-    let mut reader = Rsb::open(Cursor::new(&metadata)).map_err(|e| e.to_string())?;
-    let infos = reader.read_rsg_info().map_err(|e| e.to_string())?;
-    let headers = infos
-        .iter()
-        .map(|i| archive.source.read_range(i.rsg_offset.into(), 80))
-        .collect::<Result<Vec<_>, _>>()?;
-    plan(metadata, &headers, edit)
+    edit: &SaveEdit,
+) -> Result<RsbSavePlan, String> {
+    RsbSavePlan::build(archive.metadata_bytes()?, archive.byte_len, &edit.layout)
+        .map_err(|error| error.to_string())
 }

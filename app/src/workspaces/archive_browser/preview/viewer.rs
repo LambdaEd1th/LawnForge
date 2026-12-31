@@ -2,22 +2,24 @@
 //! archive list. Closing the viewer cancels its decoder, including a Web Worker.
 use std::{future::Future, rc::Rc};
 
-use lawnforge_handoff::{EntryAction, ToolFile};
+use crate::platform::image;
+use lawnforge_archive::{
+    export::safe_path,
+    preview::{PreviewAsset, PreviewPng},
+};
+use lawnforge_browser::format_bytes;
+use lawnforge_handoff::EntryFile;
+use lawnforge_handoff::{EntryAction, ToolFile, ToolKind};
 use nsh_core::{
     element::{SignalEquals, signal_with},
     prelude::*,
-};
-use rsb_tool::{
-    archive::domain::format_bytes,
-    preview::PreviewAsset,
-    resources::actions::{ResourceExport, ResourcePng, safe_path},
 };
 
 use super::{
     file::{Content, FilePreview},
     geometry::Viewport,
 };
-use crate::{app_logs::push_application_log, platform::files::save_file};
+use crate::{app_logs::push_application_log, open_in_tool::OpenInTool, platform::files::save_file};
 
 #[derive(Clone)]
 pub(crate) struct PreviewImage {
@@ -51,7 +53,7 @@ pub(super) enum PreviewState {
         kind: PreviewKind,
         name: String,
         message: String,
-        raw: Option<ResourceExport>,
+        raw: Option<EntryFile>,
     },
 }
 
@@ -135,7 +137,16 @@ impl Viewer {
         self.preview.set(None);
     }
 
-    pub(crate) fn open(self, action: EntryAction, file: impl Into<ResourceExport>) {
+    pub(crate) fn open(self, action: EntryAction, file: impl Into<EntryFile>) {
+        self.open_with_target(action, file, None);
+    }
+
+    pub(crate) fn open_with_target(
+        self,
+        action: EntryAction,
+        file: impl Into<EntryFile>,
+        target: Option<(ToolKind, OpenInTool)>,
+    ) {
         let source = file.into();
         let content = match action {
             EntryAction::Audio(format) => Content::Audio(format),
@@ -146,7 +157,22 @@ impl Viewer {
             EntryAction::Image => return self.show_raster(source),
             EntryAction::Archive | EntryAction::Tool(_) => return,
         };
-        self.show_file(FilePreview { source, content });
+        self.show_file(FilePreview {
+            source,
+            content,
+            target,
+        });
+    }
+
+    pub(super) fn open_target(self) {
+        let Some(PreviewState::File(file)) = self.preview.get_untracked() else {
+            return;
+        };
+        if let Some((kind, handoff)) = file.target {
+            // Release the modal player and send its original, unconverted bytes.
+            self.close();
+            handoff.enqueue(kind, vec![file.source.into_file()]);
+        }
     }
 
     fn show_file(self, file: FilePreview) {
@@ -157,13 +183,16 @@ impl Viewer {
     }
 
     pub(super) fn fallback(self) {
-        let source = self.preview.with_untracked(|state| match state {
-            Some(PreviewState::Failed { raw, .. }) => raw.clone(),
-            Some(PreviewState::File(file)) => Some(file.source.clone()),
+        let fallback = self.preview.with_untracked(|state| match state {
+            Some(PreviewState::Failed { raw, .. }) => raw.clone().map(FilePreview::fallback),
+            Some(PreviewState::File(file)) => Some(FilePreview {
+                content: Content::Hex { failed: true },
+                ..file.clone()
+            }),
             _ => None,
         });
-        if let Some(source) = source {
-            self.show_file(FilePreview::fallback(source));
+        if let Some(file) = fallback {
+            self.show_file(file);
         }
     }
 
@@ -172,7 +201,7 @@ impl Viewer {
         kind: PreviewKind,
         name: String,
         thumbnail: Option<PreviewImage>,
-        load: impl Future<Output = Result<PreviewImage, (String, Option<ResourceExport>)>> + 'static,
+        load: impl Future<Output = Result<PreviewImage, (String, Option<EntryFile>)>> + 'static,
     ) {
         batch(|| {
             self.close();
@@ -226,7 +255,7 @@ impl Viewer {
         self.load_task.replace(Some(task));
     }
 
-    fn show_raster(self, file: ResourceExport) {
+    fn show_raster(self, file: EntryFile) {
         let (_, ext) = EntryAction::identify(file.bytes());
         let format = match ext {
             "webp" => "WebP".to_owned(),
@@ -235,8 +264,7 @@ impl Viewer {
         };
         let original = (format, file.bytes().len());
         self.show_png(file.name.clone(), Some(original), async move {
-            file.clone()
-                .raster_png()
+            image::render(file.clone())
                 .await
                 .map_err(|error| (error, Some(file)))
         });
@@ -246,7 +274,7 @@ impl Viewer {
         self,
         name: String,
         original: Option<(String, usize)>,
-        load: impl Future<Output = Result<ResourcePng, (String, Option<ResourceExport>)>> + 'static,
+        load: impl Future<Output = Result<PreviewPng, (String, Option<EntryFile>)>> + 'static,
     ) {
         self.show(PreviewKind::Resource, name.clone(), None, async move {
             let png = load.await?;
@@ -254,7 +282,7 @@ impl Viewer {
             let leaf = name.rsplit(['/', '\\']).next().unwrap_or(&name);
             let stem = leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem);
             let output = format!("{stem}.png");
-            let file = ResourceExport::from(ToolFile::new(output, png.bytes));
+            let file = EntryFile::from(ToolFile::new(output, png.bytes));
             let (format, length) = original.unwrap_or_else(|| ("PNG".into(), file.bytes().len()));
             Ok(PreviewImage {
                 asset: PreviewAsset::from_png(file.bytes()).map_err(|error| (error, None))?,
@@ -269,7 +297,7 @@ impl Viewer {
         });
     }
 
-    fn export_file(self, file: ResourceExport, title: String) {
+    fn export_file(self, file: EntryFile, title: String) {
         if !self.begin(title.clone()) {
             return;
         }
@@ -303,15 +331,13 @@ impl Viewer {
             return;
         }
         #[cfg(target_arch = "wasm32")]
-        let copy = rsb_tool::platform::begin_copy_preview_image(&asset.url());
+        let copy = image::begin_copy_preview_image(&asset.url());
         self.task(async move {
             #[cfg(not(target_arch = "wasm32"))]
-            let result = blocking(move || {
-                pollster::block_on(rsb_tool::platform::copy_preview_image(&asset.url()))
-            })
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|result| result);
+            let result = blocking(move || image::copy_preview_image(&asset.url()))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(crate::i18n::Message::resolve));
             #[cfg(target_arch = "wasm32")]
             let result = {
                 let result = match copy {

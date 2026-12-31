@@ -1,8 +1,8 @@
 //! Framework-independent Particle/Trail workspace model.
 
 use particle_codec::{
-    Particles, ParticlesEmitter, ParticlesTrackNode, ParticlesVersion, decode_pc, decode_phone32,
-    decode_phone64, encode, trail, trail::Trail, xml,
+    Particles, ParticlesEmitter, ParticlesFormat, ParticlesTrackNode, ParticlesVersion,
+    decode_with_format, encode_with_format, trail, trail::Trail, xml,
 };
 
 #[derive(Debug)]
@@ -15,12 +15,42 @@ pub enum DocumentError {
 }
 
 #[derive(Clone)]
+pub struct Layout {
+    source: ParticlesFormat,
+    target: ParticlesVersion,
+}
+
+impl Layout {
+    fn new(source: ParticlesFormat) -> Self {
+        Self {
+            target: source.version(),
+            source,
+        }
+    }
+
+    fn pc() -> Self {
+        Self::new(ParticlesFormat::new(ParticlesVersion::PC))
+    }
+
+    fn output(&self) -> ParticlesFormat {
+        if self.target == self.source.version() {
+            self.source.clone()
+        } else {
+            ParticlesFormat::new(self.target)
+        }
+    }
+}
+
+#[derive(Clone)]
 pub enum ParticleDocument {
     Particle {
         particles: Particles,
-        version: ParticlesVersion,
+        layout: Layout,
     },
-    Trail(Trail),
+    Trail {
+        trail: Trail,
+        layout: Layout,
+    },
 }
 
 impl ParticleDocument {
@@ -32,42 +62,74 @@ impl ParticleDocument {
                     ..Default::default()
                 }],
             },
-            version: ParticlesVersion::PC,
+            layout: Layout::pc(),
         }
     }
 
     pub fn blank_trail() -> Self {
-        Self::Trail(Trail {
-            max_points: 20,
-            min_point_distance: 1.0,
-            trail_flags: 0,
-            image: None,
-            width_over_length: None,
-            width_over_life: None,
-            alpha_over_length: None,
-            alpha_over_life: None,
-        })
+        Self::Trail {
+            trail: Trail {
+                max_points: 20,
+                min_point_distance: 1.0,
+                ..Default::default()
+            },
+            layout: Layout::pc(),
+        }
+    }
+
+    fn layout(&self) -> &Layout {
+        match self {
+            Self::Particle { layout, .. } | Self::Trail { layout, .. } => layout,
+        }
+    }
+
+    pub fn version(&self) -> ParticlesVersion {
+        self.layout().target
+    }
+
+    pub fn source_version(&self) -> ParticlesVersion {
+        self.layout().source.version()
+    }
+
+    pub fn set_version(&mut self, version: ParticlesVersion) -> bool {
+        let layout = match self {
+            Self::Trail { .. }
+                if !matches!(version, ParticlesVersion::PC | ParticlesVersion::Console) =>
+            {
+                return false;
+            }
+            Self::Particle { layout, .. } | Self::Trail { layout, .. } => layout,
+        };
+        if layout.target == version {
+            return false;
+        }
+        layout.target = version;
+        true
     }
 
     pub fn parse_edit(&self, source: &str) -> Result<Self, DocumentError> {
+        let version = self.source_version();
         match self {
-            Self::Particle { version, .. } => {
+            Self::Particle { layout, .. } => {
                 if !source.trim().is_empty() && !source.contains("<Emitter") {
                     return Err(DocumentError::MissingEmitter);
                 }
-                xml::parse_particles_xml(source)
+                xml::parse_particles_xml_for_version(source, version)
                     .map(|particles| Self::Particle {
                         particles,
-                        version: *version,
+                        layout: layout.clone(),
                     })
                     .map_err(|error| DocumentError::Codec(error.to_string()))
             }
-            Self::Trail(_) => {
+            Self::Trail { layout, .. } => {
                 if !looks_like_trail_xml(source) {
                     return Err(DocumentError::MissingTrailProperties);
                 }
-                xml::parse_trail_xml(source)
-                    .map(Self::Trail)
+                xml::parse_trail_xml_for_version(source, version)
+                    .map(|trail| Self::Trail {
+                        trail,
+                        layout: layout.clone(),
+                    })
                     .map_err(|error| DocumentError::Codec(error.to_string()))
             }
         }
@@ -75,38 +137,54 @@ impl ParticleDocument {
 
     pub fn output_name(&self, source_name: &str, compiled: bool) -> String {
         let stem = document_stem(source_name);
-        let kind = if matches!(self, Self::Trail(_)) {
-            "trail"
-        } else {
-            "particle"
+        let console = self.version() == ParticlesVersion::Console;
+        let lower = source_name.to_ascii_lowercase();
+        let suffix = match (self, compiled) {
+            (Self::Trail { .. }, true) => "trail.compiled",
+            (Self::Trail { .. }, false) if console || lower.ends_with(".trail") => "trail",
+            (Self::Trail { .. }, false) => "trail.xml",
+            (Self::Particle { .. }, true) if console || lower.ends_with(".xml.compiled") => {
+                "xml.compiled"
+            }
+            (Self::Particle { .. }, true) => "particle.compiled",
+            (Self::Particle { .. }, false) if console || lower.ends_with(".xml.compiled") => "xml",
+            (Self::Particle { .. }, false) => "particle.xml",
         };
-        let extension = if compiled { "compiled" } else { "xml" };
-        format!("{stem}.{kind}.{extension}")
-    }
-
-    pub const fn kind_label(&self) -> &'static str {
-        match self {
-            Self::Particle { .. } => "PARTICLE",
-            Self::Trail(_) => "TRAIL",
-        }
+        format!("{stem}.{suffix}")
     }
 
     pub fn normalized_xml(&self) -> Result<String, String> {
+        let version = self.source_version();
         match self {
             Self::Particle { particles, .. } => {
-                xml::format_particles_xml(particles).map_err(|error| error.to_string())
+                xml::format_particles_xml_for_version(particles, version)
             }
-            Self::Trail(trail) => xml::format_trail_xml(trail).map_err(|error| error.to_string()),
+            Self::Trail { trail, .. } => xml::format_trail_xml_for_version(trail, version),
         }
+        .map_err(|error| error.to_string())
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let format = self.layout().output();
+        // Numeric enum values differ across platforms. Translate through the
+        // symbolic source only when crossing that boundary, never on normal saves.
+        let convert = (self.source_version() == ParticlesVersion::Console)
+            != (format.version() == ParticlesVersion::Console);
         match self {
-            Self::Particle { particles, version } => {
-                encode(particles, *version).map_err(|error| error.to_string())
+            Self::Particle { particles, .. } if !convert => encode_with_format(particles, &format),
+            Self::Trail { trail, .. } if !convert => {
+                trail::encode_trail_with_format(trail, &format)
             }
-            Self::Trail(trail) => trail::encode_trail(trail).map_err(|error| error.to_string()),
+            Self::Particle { .. } => {
+                xml::parse_particles_xml_for_version(&self.normalized_xml()?, format.version())
+                    .and_then(|particles| encode_with_format(&particles, &format))
+            }
+            Self::Trail { .. } => {
+                xml::parse_trail_xml_for_version(&self.normalized_xml()?, format.version())
+                    .and_then(|trail| trail::encode_trail_with_format(&trail, &format))
+            }
         }
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -121,7 +199,7 @@ pub struct DocumentSummary {
 
 pub fn document_summary(document: &ParticleDocument) -> DocumentSummary {
     match document {
-        ParticleDocument::Particle { particles, version } => DocumentSummary {
+        ParticleDocument::Particle { particles, .. } => DocumentSummary {
             subtitle_key: "animation.emitter-count",
             count: particles.emitters.len(),
             track_nodes: particles
@@ -134,14 +212,14 @@ pub fn document_summary(document: &ParticleDocument) -> DocumentSummary {
                 .iter()
                 .filter(|emitter| emitter.image.is_some() || emitter.image_path.is_some())
                 .count(),
-            format_label: version_label(*version).to_string(),
+            format_label: version_label(document.version()).to_string(),
         },
-        ParticleDocument::Trail(trail) => DocumentSummary {
+        ParticleDocument::Trail { trail, .. } => DocumentSummary {
             subtitle_key: "animation.max-points",
             count: trail.max_points.max(0) as usize,
             track_nodes: trail_track_node_count(trail),
             images: usize::from(trail.image.is_some()),
-            format_label: "Trail".to_string(),
+            format_label: format!("Trail · {}", version_label(document.version())),
         },
     }
 }
@@ -151,7 +229,6 @@ pub struct TrackSummary<'a> {
     pub points: &'a [ParticlesTrackNode],
     pub name: &'static str,
     pub nodes: usize,
-    pub preview: String,
 }
 
 fn track_summary<'a>(
@@ -166,7 +243,6 @@ fn track_summary<'a>(
         points: nodes,
         name,
         nodes: nodes.len(),
-        preview: xml::format_track_nodes(nodes),
     });
 }
 
@@ -267,71 +343,55 @@ pub fn trail_track_node_count(trail: &Trail) -> usize {
 
 pub fn decode_document(name: &str, bytes: &[u8]) -> Result<ParticleDocument, DocumentError> {
     let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".particle.xml")
-        && std::str::from_utf8(bytes)
-            .is_ok_and(|text| text.trim_start_matches('\u{feff}').trim().is_empty())
-    {
-        return Ok(ParticleDocument::Particle {
-            particles: Particles {
-                emitters: Vec::new(),
-            },
-            version: ParticlesVersion::PC,
-        });
-    }
-    if let Ok(text) = std::str::from_utf8(bytes)
-        && looks_like_xml(text)
-    {
-        if text.contains("<Emitter") {
-            return xml::parse_particles_xml(text)
-                .map(|particles| ParticleDocument::Particle {
-                    particles,
-                    version: ParticlesVersion::PC,
-                })
-                .map_err(|error| DocumentError::Codec(error.to_string()));
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        let text = text.trim_start_matches('\u{feff}');
+        if lower.ends_with(".particle.xml") && text.trim().is_empty() {
+            return ParticleDocument::blank_particle().parse_edit("");
         }
-        if lower.contains("trail") || looks_like_trail_xml(text) {
-            return xml::parse_trail_xml(text)
-                .map(ParticleDocument::Trail)
-                .map_err(|error| DocumentError::Codec(error.to_string()));
+        if looks_like_xml(text) {
+            if text.contains("<Emitter") {
+                return ParticleDocument::blank_particle().parse_edit(text);
+            }
+            if is_trail_path(&lower) || looks_like_trail_xml(text) {
+                return xml::parse_trail_xml(text)
+                    .map(|trail| ParticleDocument::Trail {
+                        trail,
+                        layout: Layout::pc(),
+                    })
+                    .map_err(|e| DocumentError::Codec(e.to_string()));
+            }
+            return Err(DocumentError::UnknownXml);
         }
-        return Err(DocumentError::UnknownXml);
     }
-
-    if lower.contains("trail") {
-        return trail::decode_trail(bytes)
-            .map(ParticleDocument::Trail)
-            .map_err(|error| DocumentError::Codec(error.to_string()));
+    let read_trail = || {
+        trail::decode_trail_with_format(bytes).map(|(trail, format)| ParticleDocument::Trail {
+            trail,
+            layout: Layout::new(format),
+        })
+    };
+    if is_trail_path(&lower) {
+        return read_trail().map_err(|error| DocumentError::Codec(error.to_string()));
     }
-
-    decode_particle_binary(bytes).or_else(|particle_error| {
-        trail::decode_trail(bytes)
-            .map(ParticleDocument::Trail)
-            .map_err(|trail_error| DocumentError::InvalidBinary {
-                particle: particle_error,
+    decode_with_format(bytes)
+        .map(|(particles, format)| ParticleDocument::Particle {
+            particles,
+            layout: Layout::new(format),
+        })
+        .or_else(|particle_error| {
+            if lower.ends_with(".xml.compiled") || lower.ends_with(".particle.compiled") {
+                return Err(DocumentError::Codec(particle_error.to_string()));
+            }
+            read_trail().map_err(|trail_error| DocumentError::InvalidBinary {
+                particle: particle_error.to_string(),
                 trail: trail_error.to_string(),
             })
-    })
+        })
 }
 
-fn decode_particle_binary(bytes: &[u8]) -> Result<ParticleDocument, String> {
-    if let Ok(particles) = decode_pc(bytes) {
-        return Ok(ParticleDocument::Particle {
-            particles,
-            version: ParticlesVersion::PC,
-        });
-    }
-    if let Ok(particles) = decode_phone32(bytes) {
-        return Ok(ParticleDocument::Particle {
-            particles,
-            version: ParticlesVersion::Phone32,
-        });
-    }
-    decode_phone64(bytes)
-        .map(|particles| ParticleDocument::Particle {
-            particles,
-            version: ParticlesVersion::Phone64,
-        })
-        .map_err(|error| error.to_string())
+fn is_trail_path(lower: &str) -> bool {
+    [".trail", ".trail.xml", ".trail.compiled"]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
 }
 
 fn looks_like_xml(text: &str) -> bool {
@@ -343,7 +403,7 @@ fn looks_like_xml(text: &str) -> bool {
 pub fn is_particle_xml(name: &str, text: &str) -> bool {
     looks_like_xml(text)
         && (text.contains("<Emitter")
-            || name.to_ascii_lowercase().contains("trail")
+            || is_trail_path(&name.to_ascii_lowercase())
             || looks_like_trail_xml(text))
 }
 
@@ -363,11 +423,14 @@ fn looks_like_trail_xml(text: &str) -> bool {
 pub fn document_stem(name: &str) -> String {
     let mut stem = name.to_string();
     for suffix in [
+        ".xml.compiled",
         ".particle.compiled",
         ".trail.compiled",
         ".particle.xml",
         ".trail.xml",
         ".compiled",
+        ".particle",
+        ".trail",
         ".xml",
     ] {
         if stem.to_ascii_lowercase().ends_with(suffix) {
@@ -387,6 +450,7 @@ pub const fn version_code(version: ParticlesVersion) -> &'static str {
         ParticlesVersion::PC => "pc",
         ParticlesVersion::Phone32 => "phone32",
         ParticlesVersion::Phone64 => "phone64",
+        ParticlesVersion::Console => "console",
     }
 }
 
@@ -394,6 +458,7 @@ pub fn parse_version(value: &str) -> ParticlesVersion {
     match value {
         "phone32" => ParticlesVersion::Phone32,
         "phone64" => ParticlesVersion::Phone64,
+        "console" => ParticlesVersion::Console,
         _ => ParticlesVersion::PC,
     }
 }
@@ -403,6 +468,7 @@ pub const fn version_label(version: ParticlesVersion) -> &'static str {
         ParticlesVersion::PC => "PC · 32-bit",
         ParticlesVersion::Phone32 => "Mobile · 32-bit",
         ParticlesVersion::Phone64 => "Mobile · 64-bit",
+        ParticlesVersion::Console => "PS3 / Xbox 360",
     }
 }
 
@@ -424,7 +490,7 @@ mod tests {
         assert!(matches!(particle, ParticleDocument::Particle { .. }));
 
         let trail = decode_document("test.trail.xml", b"<MaxPoints>20</MaxPoints>").unwrap();
-        assert!(matches!(trail, ParticleDocument::Trail(_)));
+        assert!(matches!(trail, ParticleDocument::Trail { .. }));
 
         assert!(matches!(
             decode_document("unknown.xml", b"<Unknown />"),
@@ -470,13 +536,14 @@ mod tests {
             ParticlesVersion::PC,
             ParticlesVersion::Phone32,
             ParticlesVersion::Phone64,
+            ParticlesVersion::Console,
         ] {
-            let bytes = encode(&particles, expected).unwrap();
+            let bytes = particle_codec::encode(&particles, expected).unwrap();
             let decoded = decode_document("test.compiled", &bytes).unwrap();
-            let ParticleDocument::Particle { version, .. } = decoded else {
+            let ParticleDocument::Particle { .. } = decoded else {
                 panic!("expected Particle document");
             };
-            assert_eq!(version, expected);
+            assert_eq!(decoded.version(), expected);
         }
     }
 
@@ -500,5 +567,87 @@ mod tests {
         )
         .unwrap();
         assert_eq!(document_summary(&reopened).count, 0);
+    }
+
+    #[test]
+    fn trail_in_a_particle_filename_does_not_override_the_compiled_suffix() {
+        let xml = concat!(
+            "<Emitter><Name>Snow</Name><EmitterType>Circle</EmitterType>",
+            "<FullScreen>1</FullScreen><SpawnRate>1 Bounce 5,80</SpawnRate></Emitter>"
+        );
+        let mut source = decode_document("SnowPeaTrail.xml", xml.as_bytes()).unwrap();
+        assert!(source.set_version(ParticlesVersion::Console));
+        let bytes = source.encode().unwrap();
+        let direct = xml::parse_particles_xml_for_version(xml, ParticlesVersion::Console).unwrap();
+        assert_eq!(
+            bytes,
+            particle_codec::encode(&direct, ParticlesVersion::Console).unwrap()
+        );
+        let console = particle_codec::decode_console(&bytes).unwrap();
+        assert_eq!(console.emitters[0].emitter_type, Some(0));
+        assert_eq!(console.emitters[0].particle_flags, 512);
+        assert_eq!(
+            console.emitters[0].spawn_rate.as_ref().unwrap()[0].curve_type,
+            Some(9)
+        );
+        for path in [
+            "SnowPeaTrail.xml.compiled",
+            "Fireball_Trail.xml.compiled",
+            "trail/Effect.xml.compiled",
+            "TRAILS.PARTICLE.COMPILED",
+        ] {
+            let decoded = decode_document(path, &bytes).unwrap();
+            assert!(matches!(decoded, ParticleDocument::Particle { .. }));
+            assert_eq!(decoded.version(), ParticlesVersion::Console);
+            let changed = decoded
+                .parse_edit(&decoded.normalized_xml().unwrap().replace("Snow", "Rain"))
+                .unwrap();
+            let out = changed.encode().unwrap();
+            assert_eq!(
+                particle_codec::decode_console(&out).unwrap().emitters[0]
+                    .name
+                    .as_deref(),
+                Some("Rain")
+            );
+        }
+        assert!(!is_particle_xml("TrailDescription.xml", "<Other/>"));
+        assert_eq!(
+            source.output_name("SnowPeaTrail.xml.compiled", true),
+            "SnowPeaTrail.xml.compiled"
+        );
+        assert_eq!(
+            source.output_name("SnowPeaTrail.xml", true),
+            "SnowPeaTrail.xml.compiled"
+        );
+        assert_eq!(
+            source.output_name("SnowPeaTrail.xml.compiled", false),
+            "SnowPeaTrail.xml"
+        );
+    }
+
+    #[test]
+    fn keeps_the_source_wrapper_when_returning_to_a_console_trail() {
+        let format = ParticlesFormat::new(ParticlesVersion::Console).with_compression(true);
+        let trail = Trail {
+            max_points: 20,
+            min_point_distance: 3.0,
+            ..Trail::default()
+        };
+        let input = trail::encode_trail_with_format(&trail, &format).unwrap();
+        let mut doc = decode_document("Ice.trail.compiled", &input).unwrap();
+        assert_eq!(doc.version(), ParticlesVersion::Console);
+        assert!(!doc.set_version(ParticlesVersion::Phone64));
+        assert!(doc.set_version(ParticlesVersion::PC));
+        assert_eq!(&doc.encode().unwrap()[..4], &[0xd4, 0xfe, 0xad, 0xde]);
+        doc.set_version(ParticlesVersion::Console);
+        let changed = doc
+            .parse_edit("<MaxPoints>32</MaxPoints><WidthOverLength>10 2</WidthOverLength>")
+            .unwrap();
+        let (output, format) = trail::decode_trail_with_format(&changed.encode().unwrap()).unwrap();
+        assert_eq!(output.max_points, 32);
+        assert_eq!(format.version(), ParticlesVersion::Console);
+        assert!(format.is_compressed());
+        assert_eq!(doc.output_name("Ice.trail", true), "Ice.trail.compiled");
+        assert_eq!(doc.output_name("Ice.trail.compiled", false), "Ice.trail");
     }
 }

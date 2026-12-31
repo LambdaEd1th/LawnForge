@@ -8,12 +8,6 @@ pub(super) fn emitter_list(state: ParticleWorkspace, tab: DocumentTab, palette: 
             _ => 0,
         })
     });
-    let version = computed(move || {
-        tab.doc.with(|doc| match doc.as_ref() {
-            ParticleDocument::Particle { version, .. } => *version,
-            ParticleDocument::Trail(_) => model::parse_version("pc"),
-        })
-    });
     panel(palette)
         .test_id("particle-emitters")
         .child(
@@ -169,51 +163,5 @@ pub(super) fn emitter_list(state: ParticleWorkspace, tab: DocumentTab, palette: 
                 .mb(px(9.0))
             },
         ))
-        .child(
-            view()
-                .test_id("particle-version")
-                .gap(px(6.0))
-                .flex_shrink_0()
-                .child(
-                    label(nsh_core::t!("animation.layout"), 11.0, 650, palette.muted)
-                        .line_height(px(14.0)),
-                )
-                .child(
-                    select_control(palette)
-                        .accessibility_label(nsh_core::t!("animation.layout"))
-                        .items(
-                            VERSIONS
-                                .into_iter()
-                                .map(|(id, label)| SelectItem::new(id, label))
-                                .collect::<Vec<_>>(),
-                        )
-                        .value(move || SelectValue::from(model::version_code(version.get())))
-                        .disabled(blocked)
-                        .trigger(select_trigger(palette, SelectAppearance::Form, move || {
-                            model::version_label(version.get()).into()
-                        }))
-                        .on_change(move |value: &Option<SharedString>| {
-                            let Some(code) = value else { return };
-                            let next = model::parse_version(code);
-                            if state.edit(tab, false, false, |doc, _| {
-                                if let ParticleDocument::Particle { version, .. } = doc
-                                    && *version != next
-                                {
-                                    *version = next;
-                                    true
-                                } else {
-                                    false
-                                }
-                            }) {
-                                state.io.notice(
-                                    nsh_core::t!(
-                                        "animation.changed",
-                                        layout = model::version_label(next)
-                                    ),
-                                    Tone::Normal,
-                                );
-                            }
-                        }),
-                ),
-        )
+        .child(layout_selector(state, tab, palette, false))
 }

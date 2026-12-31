@@ -14,7 +14,10 @@ pub(super) fn empty(state: Workspace, palette: Palette) -> View {
                 palette,
                 nsh_core::t!("launch.wem-intro"),
             ))
-            .child(ui::formats(palette, ["WEM", "WAV", "OGG", "M4A / AAC"]))
+            .child(ui::formats(
+                palette,
+                ["WEM", "WAV", "OGG", "OPUS", "M4A / AAC"],
+            ))
             .child(
                 launch::action(
                     palette,

@@ -2,10 +2,7 @@ use super::{file, rebuild};
 use std::{fs, path::PathBuf};
 
 use dzip::{ArchiveBuilder, Compression, EntryOptions, MemoryVolumeSink, PackOptions};
-use pak_archive::{
-    EncodeOptions, PakArchive, PakCompression, PakEntry, PakFormat, ZipCompression,
-    ZipEntryMetadata,
-};
+use pak_archive::{EncodeOptions, PakArchive, PakCompression, PakEntry, PakFormat};
 
 pub(crate) fn flat() -> PakArchive {
     let config = serde_json::json!({"test": "PAK → RTON", "value": 42});
@@ -24,28 +21,64 @@ pub(crate) fn flat() -> PakArchive {
     .unwrap()
 }
 
-pub(crate) fn tv() -> PakArchive {
-    let mut meta = ZipEntryMetadata::new(ZipCompression::Stored);
-    meta.set_comment("keep this entry comment");
-    meta.set_unix_mode(Some(0o644));
-    let mut archive = PakArchive::new(
+pub(crate) fn ps3() -> PakArchive {
+    // A 3x2 red image occupying one complete DXT5 block.
+    let mut dds = vec![0; 144];
+    dds[..4].copy_from_slice(b"DDS ");
+    for (offset, value) in [
+        (4, 124u32),
+        (8, 0x81007),
+        (12, 2),
+        (16, 3),
+        (20, 16),
+        (76, 32),
+        (80, 4),
+        (108, 0x1000),
+    ] {
+        dds[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    dds[84..88].copy_from_slice(b"DXT5");
+    dds[128] = 255;
+    dds[136..138].copy_from_slice(&0xf800u16.to_le_bytes());
+    PakArchive::new(
         EncodeOptions {
-            format: PakFormat::TvZip {
-                compression: ZipCompression::Stored,
-            },
+            format: PakFormat::ps3(PakCompression::Zlib),
             ..Default::default()
         },
         vec![
-            PakEntry::directory("empty"),
-            PakEntry::new("stored.txt", b"TV metadata".to_vec())
-                .with_zip_metadata(Some((43_219, 0)), meta),
+            PakEntry::new("raw.txt", b"raw contents")
+                .with_ps3_compression(PakCompression::None)
+                .with_popcap_time(116_444_736_000_000_001),
+            PakEntry::new("packed.txt", b"packed contents"),
+            PakEntry::new("empty", []),
+            PakEntry::new(r"images\edge.ptx", dds),
         ],
     )
-    .unwrap();
-    archive
-        .set_zip_comment(b"keep the archive comment".to_vec())
-        .unwrap();
-    archive
+    .unwrap()
+}
+
+pub(crate) fn xbox360() -> PakArchive {
+    // Two block rows with padding and a partial edge in both directions.
+    let mut ptx = vec![0xcd; 10 * 128];
+    for (offset, color) in [(0, 0xf800u16), (16, 0x07e0), (512, 0x001f), (528, 0xffe0)] {
+        ptx[offset..offset + 16].fill(0);
+        ptx[offset + 1] = 255;
+        ptx[offset + 8..offset + 10].copy_from_slice(&color.to_be_bytes());
+    }
+    for field in [5u32, 6, 512, 0x5400_201a] {
+        ptx.extend_from_slice(&field.to_be_bytes());
+    }
+    PakArchive::new(
+        EncodeOptions {
+            format: PakFormat::xbox360_xctd(),
+            ..Default::default()
+        },
+        vec![
+            PakEntry::new("notes.txt", b"sample").with_popcap_time(42),
+            PakEntry::new(r"images\grid.ptx", ptx),
+        ],
+    )
+    .unwrap()
 }
 
 pub(crate) fn dz(volumes: &[&str]) -> Vec<Vec<u8>> {
@@ -87,6 +120,12 @@ fn write_archive_fixtures_when_requested() {
     fs::create_dir_all(&dir).unwrap();
     let flat = pak_archive::to_bytes(&flat()).unwrap();
     fs::write(dir.join("sample.pak"), &flat).unwrap();
+    fs::write(dir.join("ps3.pak"), pak_archive::to_bytes(&ps3()).unwrap()).unwrap();
+    fs::write(
+        dir.join("xbox360.pak"),
+        pak_archive::to_bytes(&xbox360()).unwrap(),
+    )
+    .unwrap();
     if std::env::var_os("NSH_ARCHIVE_BENCH").is_some() {
         // A fixed permutation prevents the input from being pre-sorted.
         let entries = (0..50_000)
@@ -107,11 +146,6 @@ fn write_archive_fixtures_when_requested() {
         )
         .unwrap();
     }
-    fs::write(
-        dir.join("tvsample.zip"),
-        pak_archive::to_bytes(&tv()).unwrap(),
-    )
-    .unwrap();
     let names = ["split.dz", "split.001"];
     for (name, bytes) in names.into_iter().zip(dz(&names)) {
         fs::write(dir.join(name), bytes).unwrap();
@@ -230,6 +264,7 @@ fn write_entry_samples(dir: &std::path::Path, base: &[u8], patch: &[u8], smf: &[
     .unwrap()
     .data;
     let wave = crate::test_support::change_pitch_wav(70400);
+    let wem = super::audio::pcm_wem(wave.clone());
     let files = [
         ("sample.json", br#"{"value":"archive test"}"#.to_vec()),
         ("sample.yaml", b"value: archive test".to_vec()),
@@ -257,8 +292,9 @@ fn write_entry_samples(dir: &std::path::Path, base: &[u8], patch: &[u8], smf: &[
         ("companion.png", png.clone()),
         ("no-extension", png),
         ("malformed.png", b"bad image".to_vec()),
-        ("sample.wav", wave.clone()),
-        ("sample.wem", wave),
+        ("sample.wav", wave),
+        ("sample.bnk", super::audio::bank_with_wem(&wem)),
+        ("sample.wem", wem),
         ("broken.ogg", b"OggSbad".to_vec()),
         (
             "sample.xml",
@@ -277,6 +313,7 @@ fn write_entry_samples(dir: &std::path::Path, base: &[u8], patch: &[u8], smf: &[
         ("sample.rsbp", patch.to_vec()),
         ("inner.rsb", base.to_vec()),
         ("hidden.json", base.to_vec()),
+        ("hidden.bnk", base.to_vec()),
         ("hidden.png", base.to_vec()),
         ("hidden.ptx", base.to_vec()),
         ("unknown.bin", vec![0, 2, 7, 255]),

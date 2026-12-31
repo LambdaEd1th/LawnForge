@@ -109,7 +109,7 @@ fn loaded(
     let height = signal(0.0);
     let trail = computed(move || {
         tab.doc
-            .with(|doc| matches!(doc.as_ref(), ParticleDocument::Trail(_)))
+            .with(|doc| matches!(doc.as_ref(), ParticleDocument::Trail { .. }))
     });
     let split = computed(move || width.get() >= 955.0 && sections.all());
     let vertical = computed(move || split.get() || width.get() < 650.0);
@@ -196,13 +196,17 @@ fn loaded(
                             if trail.get() {
                                 grid.child(dynamic(move || {
                                     tab.doc.with(|doc| match doc.as_ref() {
-                                        ParticleDocument::Trail(t) => Some(trail_overview(t, p)),
+                                        ParticleDocument::Trail { trail, .. } => {
+                                            Some(trail_overview(trail, p).child(
+                                                layout_selector(state, tab, p, true).mt(px(10.0)),
+                                            ))
+                                        }
                                         _ => None,
                                     })
                                 }))
                                 .child(dynamic(move || {
                                     tab.doc.with(|doc| match doc.as_ref() {
-                                        ParticleDocument::Trail(t) => {
+                                        ParticleDocument::Trail { trail: t, .. } => {
                                             Some(curves(p, tab, sections, t))
                                         }
                                         _ => None,
@@ -275,6 +279,49 @@ fn header(state: ParticleWorkspace, tab: DocumentTab, p: Palette) -> View {
                     .when(narrow, |v| v.flex_1())
                     .test_id("particle-export-compiled"),
                 ),
+        )
+}
+
+fn layout_selector(
+    state: ParticleWorkspace,
+    tab: DocumentTab,
+    palette: Palette,
+    trail: bool,
+) -> View {
+    let blocked = move || state.blocked(tab);
+    let version = computed(move || tab.doc.with(|doc| doc.version()));
+    view()
+        .test_id("particle-version")
+        .gap(px(6.0))
+        .flex_shrink_0()
+        .child(
+            label(nsh_core::t!("animation.layout"), 11.0, 650, palette.muted).line_height(px(14.0)),
+        )
+        .child(
+            select_control(palette)
+                .accessibility_label(nsh_core::t!("animation.layout"))
+                .items(
+                    VERSIONS
+                        .into_iter()
+                        .filter(|(id, _)| !trail || matches!(*id, "pc" | "console"))
+                        .map(|(id, label)| SelectItem::new(id, label))
+                        .collect::<Vec<_>>(),
+                )
+                .value(move || SelectValue::from(model::version_code(version.get())))
+                .disabled(blocked)
+                .trigger(select_trigger(palette, SelectAppearance::Form, move || {
+                    model::version_label(version.get()).into()
+                }))
+                .on_change(move |value: &Option<SharedString>| {
+                    let Some(code) = value else { return };
+                    let next = model::parse_version(code);
+                    if state.edit(tab, false, false, |doc, _| doc.set_version(next)) {
+                        state.io.notice(
+                            nsh_core::t!("animation.changed", layout = model::version_label(next)),
+                            Tone::Normal,
+                        );
+                    }
+                }),
         )
 }
 

@@ -46,7 +46,7 @@ impl Presentation {
 
 #[cfg(target_arch = "wasm32")]
 mod platform {
-    use pam_editor_renderer::RendererHandle;
+    use pam_editor_renderer::WebStageRenderer;
     use wasm_bindgen::JsCast;
     use web_sys::{HtmlCanvasElement, HtmlElement};
 
@@ -56,18 +56,22 @@ mod platform {
     pub(super) type CanvasCache = Stored<Option<CanvasSurface>>;
 
     pub(super) struct CanvasSurface {
-        renderer: RendererHandle,
-        canvas: HtmlCanvasElement,
+        renderer: WebStageRenderer,
+        mount: MountedCanvas,
     }
 
-    impl Drop for CanvasSurface {
+    // Also remove an unfinished canvas if initialization fails or is cancelled.
+    struct MountedCanvas {
+        element: HtmlCanvasElement,
+    }
+
+    impl Drop for MountedCanvas {
         fn drop(&mut self) {
-            self.renderer.destroy();
-            self.canvas.remove();
+            self.element.remove();
         }
     }
 
-    impl CanvasSurface {
+    impl MountedCanvas {
         fn new(host: &HtmlElement) -> Result<Self, String> {
             let canvas = host
                 .owner_document()
@@ -86,9 +90,16 @@ mod platform {
                 .set_attribute("data-renderer", "pam-wgpu")
                 .map_err(js_error)?;
             host.append_child(&canvas).map_err(js_error)?;
-            Ok(Self {
-                renderer: RendererHandle::new(),
-                canvas,
+            Ok(Self { element: canvas })
+        }
+
+        async fn start(self, size: [u32; 2], allow_webgpu: bool) -> Result<CanvasSurface, String> {
+            let renderer = WebStageRenderer::new(self.element.clone(), size, allow_webgpu)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(CanvasSurface {
+                renderer,
+                mount: self,
             })
         }
     }
@@ -125,19 +136,16 @@ mod platform {
             let Some(host) = host.get() else { return };
             runtime.with(|runtime| {
                 if let Some(surface) = runtime {
-                    let (logical, [width, height], scale) = metrics(&host);
+                    let (logical, physical, scale) = metrics(&host);
                     if logical[0] <= 0.0 || logical[1] <= 0.0 {
                         return;
                     }
-                    surface.renderer.resize(width, height, scale);
-                    let result = surface
-                        .renderer
-                        .sync_scene(scene(logical))
-                        .and_then(|()| surface.renderer.frame());
-                    status.set(match result {
-                        Ok(()) => Status::Ready,
-                        Err(error) => Status::Failed(js_error(error)),
-                    });
+                    status.set(
+                        match surface.renderer.frame(scene(logical), physical, scale) {
+                            Ok(()) => Status::Ready,
+                            Err(error) => Status::Failed(error.to_string()),
+                        },
+                    );
                 }
             });
         });
@@ -160,34 +168,20 @@ mod platform {
                 .and_then(|element| element.dyn_into::<HtmlElement>().ok())
                 .filter(|host| host.client_width() > 0 && host.client_height() > 0)
             {
-                // Theme, language and responsive layout rebuild the NSH host.
-                // Move the live canvas rather than requesting another browser GPU
-                // context; this also keeps the stage textures across those changes.
-                if let Some(canvas) = runtime.with(|slot| slot.as_ref().map(|s| s.canvas.clone())) {
+                // Reuse the GPU context and textures when NSH rebuilds the host.
+                if let Some(canvas) =
+                    runtime.with(|slot| slot.as_ref().map(|s| s.mount.element.clone()))
+                {
                     host.append_child(&canvas).map_err(js_error)?;
                     return Ok(host);
                 }
-                let surface = CanvasSurface::new(&host)?;
-                let (_, [width, height], scale) = metrics(&host);
-                if surface
-                    .renderer
-                    .start(surface.canvas.clone(), width, height, scale)
-                    .await
-                    .is_ok()
-                {
-                    runtime.replace(Some(surface));
-                    return Ok(host);
-                }
-                // Once a browser canvas has acquired a context, it cannot
-                // switch context types. Retry WebGL on a fresh canvas.
-                drop(surface);
-                let fallback = CanvasSurface::new(&host)?;
-                fallback
-                    .renderer
-                    .start_webgl(fallback.canvas.clone(), width, height, scale)
-                    .await
-                    .map_err(js_error)?;
-                runtime.replace(Some(fallback));
+                let (_, size, _) = metrics(&host);
+                let surface = match MountedCanvas::new(&host)?.start(size, true).await {
+                    Ok(surface) => surface,
+                    // A canvas with a context cannot change backend. Retry WebGL on a fresh one.
+                    Err(_) => MountedCanvas::new(&host)?.start(size, false).await?,
+                };
+                runtime.replace(Some(surface));
                 return Ok(host);
             }
         }
@@ -197,7 +191,7 @@ mod platform {
     pub(super) fn park(runtime: CanvasCache) {
         runtime.with(|slot| {
             if let Some(surface) = slot {
-                surface.canvas.remove();
+                surface.mount.element.remove();
                 surface.renderer.park();
             }
         });

@@ -63,16 +63,13 @@ fn empty_documents_round_trip_across_every_worker_mode() {
     for source in sources {
         for (target_mode, expected_text) in targets {
             let outcome = perform_worker_mode_switch(WorkerModeSwitchRequest {
-                previous_document_id: None,
-                source: Some(source.clone()),
+                source: source.clone(),
                 target_mode,
-                search_query: String::new(),
                 encode_options: EncodeOptions::default(),
             })
             .expect("empty document switches mode");
-            assert_eq!(outcome.document.value, empty);
 
-            match (outcome.response.surface, expected_text) {
+            match (outcome.surface, expected_text) {
                 (WorkerSurface::RtonBytes(bytes), None) => {
                     assert_eq!(
                         decode_rton_bytes(&bytes).expect("empty RTON decodes").value,
@@ -280,9 +277,8 @@ fn inspector_worker_metadata_caps_rows_without_changing_statistics_or_search() {
         .map(|index| format!(r#""needle{index}":{index}"#))
         .collect::<Vec<_>>()
         .join(",");
-    let text = format!("{{{fields}}}");
     let source = WorkerDocumentSource::Text {
-        text: text.clone(),
+        text: format!("{{{fields}}}"),
         format: TextFormat::Json,
     };
     let WorkerInspectResponse::Index { stats, rows } =
@@ -297,64 +293,38 @@ fn inspector_worker_metadata_caps_rows_without_changing_statistics_or_search() {
     assert_eq!(rows.rows.len(), TREE_ROW_LIMIT);
     assert!(rows.truncated);
 
-    let query = " needle ".to_owned();
-    let check = |response_stats: &ValueStats,
-                 response_rows: &TreeRows,
-                 search: Option<&ValueSearchResult>| {
-        assert_eq!(response_stats, &stats);
-        assert_eq!(response_rows, &rows);
-        let search = search.unwrap();
-        assert_eq!(search.query, "needle");
-        assert_eq!(search.matches.len(), count);
-        assert_eq!(
-            search.matches.last().unwrap().path,
-            format!("$.needle{}#{}", count - 1, count - 1)
-        );
-        assert!(search.done);
-        assert!(!search.capped);
-    };
     let parsed = perform_worker_parse(WorkerParseRequest {
-        previous_document_id: None,
-        source: Some(source.clone()),
-        search_query: query.clone(),
+        source: source.clone(),
     })
-    .unwrap()
-    .response;
-    check(
-        &parsed.stats,
-        &parsed.tree_rows,
-        parsed.search_result.as_ref(),
-    );
-
+    .unwrap();
+    assert_eq!(parsed.stats, stats);
+    assert_eq!(parsed.tree_rows, rows);
     for target_mode in [WorkerEditorMode::Yaml, WorkerEditorMode::RtonHex] {
         let converted = perform_worker_mode_switch(WorkerModeSwitchRequest {
-            previous_document_id: None,
-            source: Some(source.clone()),
+            source: source.clone(),
             target_mode,
-            search_query: query.clone(),
             encode_options: EncodeOptions::default(),
         })
-        .unwrap()
-        .response;
-        check(
-            &converted.stats,
-            &converted.tree_rows,
-            converted.search_result.as_ref(),
-        );
+        .unwrap();
+        assert_eq!(converted.stats, stats);
+        assert_eq!(converted.tree_rows, rows);
     }
 
-    let opened = perform_worker_open_text(WorkerOpenTextRequest {
-        bytes: text.into_bytes(),
-        format: TextFormat::Json,
-        search_query: query,
-    })
-    .unwrap()
-    .response;
-    check(
-        opened.stats.as_ref().unwrap(),
-        &opened.tree_rows,
-        opened.search_result.as_ref(),
-    );
+    // Inspector search can locate fields beyond the initial visible tree.
+    let query = format!("needle{}", count - 1);
+    let WorkerInspectResponse::Search(search) =
+        perform_worker_inspect(WorkerInspectRequest::Search {
+            source,
+            query: query.clone(),
+        })
+        .unwrap()
+    else {
+        panic!("expected inspector search result");
+    };
+    assert_eq!(search.matches.len(), 1);
+    assert_eq!(search.matches[0].path, format!("$.{query}#{}", count - 1));
+    assert!(search.done);
+    assert!(!search.capped);
 }
 
 fn inspector_tree(source: WorkerDocumentSource, expanded_paths: &[&str]) -> TreeRows {
@@ -395,7 +365,7 @@ fn inspector_tree_projects_canonical_duplicate_and_escaped_paths_in_order() {
             encode_rton_bytes(
                 &doc.value,
                 EncodeOptions {
-                    encoding: BinaryEncoding::Compact,
+                    encoding: BinaryEncoding::Indexed,
                     encrypted: false,
                 },
             )
@@ -564,13 +534,13 @@ fn inspector_locates_nested_hex_values_and_duplicate_keys() {
 }
 
 #[test]
-fn inspector_uses_compact_offsets_without_projecting_them_onto_ciphertext() {
+fn inspector_uses_indexed_offsets_without_projecting_them_onto_ciphertext() {
     let value = Value::Object(vec![(
         "items".into(),
         Value::Array(vec![Value::Bool(false), Value::UInt8(0xd5)]),
     )]);
     let options = EncodeOptions {
-        encoding: BinaryEncoding::Compact,
+        encoding: BinaryEncoding::Indexed,
         encrypted: false,
     };
     let mut plain = encode_rton_bytes(&value, options).unwrap();
@@ -674,38 +644,59 @@ fn round_trips_encrypted_rton_bytes() {
 }
 
 #[test]
-fn decodes_compact_rton_source_encoding() {
+fn worker_encoding_names_match_the_selected_rton_layout() {
+    assert_eq!(EncodeOptions::default().encoding, BinaryEncoding::Standard);
+    for (encoding, name) in [
+        (BinaryEncoding::Standard, "Standard"),
+        (BinaryEncoding::Indexed, "Indexed"),
+    ] {
+        let options = EncodeOptions {
+            encoding,
+            encrypted: false,
+        };
+        let message = serde_json::json!({"encoding": name, "encrypted": false});
+        assert_eq!(serde_json::to_value(options).unwrap(), message);
+        assert_eq!(
+            serde_json::from_value::<EncodeOptions>(message).unwrap(),
+            options
+        );
+        assert_eq!(encoding.label(), format!("{name} RTON"));
+    }
+}
+
+#[test]
+fn decodes_indexed_rton_source_encoding() {
     let doc = parse_text(SAMPLE, TextFormat::Json).expect("json parses");
     let bytes = encode_rton_bytes(
         &doc.value,
         EncodeOptions {
-            encoding: BinaryEncoding::Compact,
+            encoding: BinaryEncoding::Indexed,
             encrypted: false,
         },
     )
-    .expect("compact rton encodes");
+    .expect("indexed rton encodes");
 
-    let decoded = decode_rton_bytes(&bytes).expect("compact rton decodes");
+    let decoded = decode_rton_bytes(&bytes).expect("indexed rton decodes");
     assert!(!decoded.encrypted_source);
-    assert_eq!(decoded.encoding_source, BinaryEncoding::Compact);
+    assert_eq!(decoded.encoding_source, BinaryEncoding::Indexed);
     assert_eq!(decoded.value, doc.value);
 }
 
 #[test]
-fn decodes_encrypted_compact_rton_source_encoding() {
+fn decodes_encrypted_indexed_rton_source_encoding() {
     let doc = parse_text(SAMPLE, TextFormat::Json).expect("json parses");
     let bytes = encode_rton_bytes(
         &doc.value,
         EncodeOptions {
-            encoding: BinaryEncoding::Compact,
+            encoding: BinaryEncoding::Indexed,
             encrypted: true,
         },
     )
-    .expect("encrypted compact rton encodes");
+    .expect("encrypted indexed rton encodes");
 
-    let decoded = decode_rton_bytes(&bytes).expect("encrypted compact rton decodes");
+    let decoded = decode_rton_bytes(&bytes).expect("encrypted indexed rton decodes");
     assert!(decoded.encrypted_source);
-    assert_eq!(decoded.encoding_source, BinaryEncoding::Compact);
+    assert_eq!(decoded.encoding_source, BinaryEncoding::Indexed);
     assert_eq!(decoded.value, doc.value);
 }
 
@@ -744,13 +735,13 @@ fn worker_crypto(operation: WorkerRtonCryptoOperation, bytes: Vec<u8>) -> Option
 }
 
 #[test]
-fn encrypted_hex_returns_the_exact_standard_and_compact_frames() {
+fn encrypted_hex_returns_the_exact_standard_and_indexed_frames() {
     let doc = parse_text(SAMPLE, TextFormat::Json).unwrap();
     let value = Value::Object(vec![(
         "nested".into(),
         Value::Array(vec![doc.value, Value::String("DONE".into())]),
     )]);
-    for encoding in [BinaryEncoding::Standard, BinaryEncoding::Compact] {
+    for encoding in [BinaryEncoding::Standard, BinaryEncoding::Indexed] {
         let plain = encode_rton_bytes(
             &value,
             EncodeOptions {
@@ -828,33 +819,21 @@ fn worker_mode_switch_decodes_rton_and_returns_text_surface() {
     let bytes = encode_rton_bytes(&doc.value, EncodeOptions::default()).expect("rton encodes");
 
     let response = perform_worker_mode_switch(WorkerModeSwitchRequest {
-        previous_document_id: None,
-        source: Some(WorkerDocumentSource::RtonBytes(bytes)),
+        source: WorkerDocumentSource::RtonBytes(bytes),
         target_mode: WorkerEditorMode::Json,
-        search_query: "Peashooter".to_string(),
         encode_options: EncodeOptions::default(),
     })
     .expect("worker mode switch succeeds");
 
-    assert_eq!(response.document.value, doc.value);
-    assert!(!response.response.tree_rows.rows.is_empty());
-    assert_eq!(
-        response
-            .response
-            .search_result
-            .as_ref()
-            .expect("search result")
-            .matches
-            .len(),
-        1
-    );
+    assert_eq!(response.stats, doc.stats);
+    assert!(!response.tree_rows.rows.is_empty());
 
     let WorkerSurface::Text {
         text,
         byte_count,
         line_count,
         format,
-    } = response.response.surface
+    } = response.surface
     else {
         panic!("expected text surface");
     };
@@ -870,82 +849,36 @@ fn worker_parse_decodes_source_and_returns_index_payload() {
     let bytes = encode_rton_bytes(&doc.value, EncodeOptions::default()).expect("rton encodes");
 
     let response = perform_worker_parse(WorkerParseRequest {
-        previous_document_id: None,
-        source: Some(WorkerDocumentSource::RtonBytes(bytes)),
-        search_query: "cost".to_string(),
+        source: WorkerDocumentSource::RtonBytes(bytes),
     })
     .expect("worker parse succeeds");
 
-    assert_eq!(response.document.value, doc.value);
-    assert!(!response.response.tree_rows.rows.is_empty());
-    assert_eq!(
-        response
-            .response
-            .search_result
-            .as_ref()
-            .expect("search result")
-            .matches
-            .len(),
-        1
-    );
-    assert_eq!(response.response.search_query, "cost");
+    assert_eq!(response.stats, doc.stats);
+    assert!(!response.tree_rows.rows.is_empty());
 }
 
 #[test]
-fn worker_open_text_returns_surface_and_index_for_valid_text() {
-    let doc = parse_text(SAMPLE, TextFormat::Json).expect("json parses");
-
-    let response = perform_worker_open_text(WorkerOpenTextRequest {
-        bytes: SAMPLE.as_bytes().to_vec(),
-        format: TextFormat::Json,
-        search_query: "cost".to_string(),
-    })
-    .expect("worker open text succeeds");
-
-    assert_eq!(response.document.as_ref().expect("doc").value, doc.value);
-    assert!(!response.response.tree_rows.rows.is_empty());
-    assert_eq!(
-        response
-            .response
-            .search_result
-            .as_ref()
-            .expect("search result")
-            .matches
-            .len(),
-        1
-    );
-
-    let WorkerSurface::Text {
-        text,
-        byte_count,
-        line_count,
-        format,
-    } = response.response.surface
-    else {
-        panic!("expected text surface");
-    };
-    assert_eq!(format, TextFormat::Json);
-    assert_eq!(text, SAMPLE);
-    assert_eq!(byte_count, text.len());
-    assert_eq!(line_count, text.lines().count());
-}
-
-#[test]
-fn worker_open_text_keeps_surface_for_invalid_text() {
-    let response = perform_worker_open_text(WorkerOpenTextRequest {
-        bytes: b"{ invalid".to_vec(),
-        format: TextFormat::Json,
-        search_query: "invalid".to_string(),
-    })
-    .expect("worker open text keeps editable surface");
-
-    assert!(response.document.is_none());
-    assert!(response.response.tree_rows.rows.is_empty());
-    assert!(response.response.search_result.is_none());
-    let WorkerSurface::Text { text, .. } = response.response.surface else {
-        panic!("expected text surface");
-    };
-    assert_eq!(text, "{ invalid");
+fn text_surface_preserves_editable_input_even_if_incomplete() {
+    for input in [SAMPLE, "{ invalid", "一\n二\n"] {
+        let response = perform_worker_text_surface(WorkerTextSurfaceRequest {
+            bytes: input.as_bytes().to_vec(),
+            format: TextFormat::Json,
+        })
+        .unwrap();
+        let WorkerSurface::Text {
+            text,
+            byte_count,
+            line_count,
+            format,
+        } = response.surface
+        else {
+            panic!("expected text surface");
+        };
+        assert_eq!(format, TextFormat::Json);
+        assert_eq!(text, input);
+        assert_eq!(byte_count, input.len());
+        assert_eq!(line_count, input.lines().count());
+    }
 }
 
 #[test]
@@ -953,13 +886,12 @@ fn worker_rton_size_returns_target_encoded_length() {
     let doc = parse_text(SAMPLE, TextFormat::Json).expect("json parses");
     let bytes = encode_rton_bytes(&doc.value, EncodeOptions::default()).expect("rton encodes");
     let encode_options = EncodeOptions {
-        encoding: BinaryEncoding::Compact,
+        encoding: BinaryEncoding::Indexed,
         encrypted: true,
     };
 
     let response = perform_worker_rton_size(WorkerRtonSizeRequest {
-        document_id: None,
-        source: Some(WorkerDocumentSource::RtonBytes(bytes)),
+        source: WorkerDocumentSource::RtonBytes(bytes),
         encode_options,
     })
     .expect("worker rton size succeeds");
@@ -969,49 +901,10 @@ fn worker_rton_size_returns_target_encoded_length() {
 }
 
 #[test]
-fn worker_document_operations_support_borrowed_cache_entries() {
-    let doc = parse_text(SAMPLE, TextFormat::Json).expect("json parses");
-    let response = perform_worker_mode_switch_for_document(
-        &doc,
-        WorkerEditorMode::Yaml,
-        EncodeOptions::default(),
-        "Peashooter".to_string(),
-    )
-    .expect("borrowed mode switch succeeds");
-    assert_eq!(response.stats, doc.stats);
-    assert_eq!(
-        response.search_result.expect("search result").matches.len(),
-        1
-    );
-    assert!(matches!(
-        response.surface,
-        WorkerSurface::Text {
-            format: TextFormat::Yaml,
-            ..
-        }
-    ));
-
-    let parsed = perform_worker_parse_for_document(&doc, "cost".to_string());
-    assert_eq!(parsed.stats, doc.stats);
-    assert_eq!(
-        parsed.search_result.expect("search result").matches.len(),
-        1
-    );
-
-    let size = perform_worker_rton_size_for_document(&doc, EncodeOptions::default())
-        .expect("borrowed size calculation succeeds");
-    assert!(size.byte_len > 0);
-}
-
-#[test]
-fn worker_owned_operations_reject_missing_fallback_sources() {
-    let error = perform_worker_parse(WorkerParseRequest {
-        previous_document_id: Some(7),
-        source: None,
-        search_query: String::new(),
-    })
-    .expect_err("core cannot resolve a worker-local cache id");
-    assert!(matches!(error, CoreError::InvalidWorkerRequest(_)));
+fn worker_requests_require_a_source_snapshot() {
+    for message in [r#"{}"#, r#"{"source":null}"#] {
+        assert!(serde_json::from_str::<WorkerParseRequest>(message).is_err());
+    }
 }
 
 #[test]
@@ -1019,21 +912,18 @@ fn worker_mode_switch_parses_text_and_returns_rton_surface() {
     let doc = parse_text(SAMPLE, TextFormat::Json).expect("json parses");
 
     let response = perform_worker_mode_switch(WorkerModeSwitchRequest {
-        previous_document_id: None,
-        source: Some(WorkerDocumentSource::Text {
+        source: WorkerDocumentSource::Text {
             text: SAMPLE.to_string(),
             format: TextFormat::Json,
-        }),
+        },
         target_mode: WorkerEditorMode::RtonHex,
-        search_query: String::new(),
         encode_options: EncodeOptions::default(),
     })
     .expect("worker mode switch succeeds");
 
-    assert_eq!(response.document.value, doc.value);
-    assert!(response.response.search_result.is_none());
+    assert_eq!(response.stats, doc.stats);
 
-    let WorkerSurface::RtonBytes(bytes) = response.response.surface else {
+    let WorkerSurface::RtonBytes(bytes) = response.surface else {
         panic!("expected rton byte surface");
     };
     let decoded = decode_rton_bytes(&bytes).expect("worker rton decodes");
@@ -1045,46 +935,40 @@ fn worker_mode_switch_uses_rton_encode_options() {
     let doc = parse_text(SAMPLE, TextFormat::Json).expect("json parses");
 
     let response = perform_worker_mode_switch(WorkerModeSwitchRequest {
-        previous_document_id: None,
-        source: Some(WorkerDocumentSource::Text {
+        source: WorkerDocumentSource::Text {
             text: SAMPLE.to_string(),
             format: TextFormat::Json,
-        }),
+        },
         target_mode: WorkerEditorMode::RtonHex,
-        search_query: String::new(),
         encode_options: EncodeOptions {
-            encoding: BinaryEncoding::Compact,
+            encoding: BinaryEncoding::Indexed,
             encrypted: false,
         },
     })
     .expect("worker mode switch succeeds");
 
-    let WorkerSurface::RtonBytes(bytes) = response.response.surface else {
+    let WorkerSurface::RtonBytes(bytes) = response.surface else {
         panic!("expected rton byte surface");
     };
-    let compact = encode_rton_bytes(
+    let indexed = encode_rton_bytes(
         &doc.value,
         EncodeOptions {
-            encoding: BinaryEncoding::Compact,
+            encoding: BinaryEncoding::Indexed,
             encrypted: false,
         },
     )
-    .expect("compact rton encodes");
-    assert_eq!(bytes, compact);
+    .expect("indexed rton encodes");
+    assert_eq!(bytes, indexed);
 }
 
 #[test]
-fn surface_text_search_preserves_utf8_boundaries_and_caps_results() {
-    let text = format!("{}世界{}", "Alpha ".repeat(3_000), " alpha".repeat(3_000));
-    let result = find_text_search_result(&text, "alpha", false);
-
+fn surface_hex_search_caps_matches_only_when_a_later_match_exists() {
+    let mut bytes = vec![0xff; SURFACE_SEARCH_MATCH_LIMIT];
+    assert!(!find_hex_search_result(&bytes, &[0xff], false).capped);
+    bytes.push(0xff);
+    let result = find_hex_search_result(&bytes, &[0xff], false);
     assert_eq!(result.matches.len(), SURFACE_SEARCH_MATCH_LIMIT);
     assert!(result.capped);
-    assert!(result.matches.iter().all(|match_| {
-        text.is_char_boundary(match_.start)
-            && text.is_char_boundary(match_.end)
-            && text[match_.start..match_.end].eq_ignore_ascii_case("alpha")
-    }));
 }
 
 #[test]
@@ -1114,4 +998,34 @@ fn surface_hex_search_returns_non_overlapping_matches() {
         ]
     );
     assert!(!result.capped);
+}
+
+#[test]
+fn indexed_reader_detects_short_headers_at_the_current_stream_position() {
+    use std::io::{Cursor, Read, Seek, SeekFrom};
+
+    struct Chunks(Cursor<Vec<u8>>);
+    impl Read for Chunks {
+        fn read(&mut self, data: &mut [u8]) -> std::io::Result<usize> {
+            let size = data.len().min(3);
+            self.0.read(&mut data[..size])
+        }
+    }
+    impl Seek for Chunks {
+        fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(from)
+        }
+    }
+    let value = Value::Object(vec![(
+        "key".into(),
+        Value::Array(vec![Value::String("雪".into()), Value::String("雪".into())]),
+    )]);
+    let frame = serde_rton::to_indexed_bytes(&value).unwrap();
+    let mut reader = Chunks(Cursor::new([&b"prefix"[..], &frame].concat()));
+    reader.seek(SeekFrom::Start(6)).unwrap();
+    let doc = decode_rton_reader(&mut reader).unwrap();
+    assert_eq!(doc.value, value);
+    assert_eq!(doc.encoding_source, BinaryEncoding::Indexed);
+    assert_eq!(doc.byte_len, Some(frame.len()));
+    assert_eq!(reader.stream_position().unwrap(), (frame.len() + 6) as u64);
 }

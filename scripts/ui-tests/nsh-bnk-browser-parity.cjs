@@ -39,7 +39,7 @@ async function exercise(browser, width) {
     const toggle = id('lawnforge-nav-toggle');
     await toggle.waitFor();
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-    await id('lawnforge-sidebar').getByRole('button',{name:'BNK Archive',exact:true}).click();
+    await id('lawnforge-sidebar').getByRole('button',{name:'BNK Studio',exact:true}).click();
     const chooser = page.waitForEvent('filechooser');
     await id('bnk-open').click();
     await (await chooser).setFiles({ name:'records.bnk', mimeType:'application/octet-stream',

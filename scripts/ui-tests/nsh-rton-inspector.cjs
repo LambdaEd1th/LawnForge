@@ -151,7 +151,7 @@ async function run(engine) {
     const position = documentText.lastIndexOf('"dup"');
     assert.equal(await save('inspected.json'), documentText.slice(0, position) + ' ' + documentText.slice(position),
       'caret lands at the second duplicate key, after the non-BMP character');
-    assert.ok(workers.some(url => url.endsWith('/assets/rton/worker/rton-worker-runtime.js')));
+    assert.ok(workers.some(url => new URL(url).pathname.endsWith('/assets/rton/worker/rton-worker-runtime.js')));
     assert.deepEqual(errors, []);
     console.log(`${engine.name()} RTON Inspector: structured/path search, bounded results, per-tab state and compact UTF-16 jump passed`);
   } finally {

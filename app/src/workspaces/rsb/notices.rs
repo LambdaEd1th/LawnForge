@@ -58,3 +58,26 @@ pub(super) fn file(outcome: FileOutcome, packed: bool) -> String {
         message
     }
 }
+
+pub(super) fn save_issue(issue: rsb_tool::archive::checks::SaveIssue) -> String {
+    use rsb_tool::archive::checks::SaveIssue;
+    match issue {
+        SaveIssue::AmbiguousProfile(profile) => {
+            let name = match profile {
+                rsb_archive::RsgProfile::Standard => t!("rsb-profile-standard"),
+                rsb_archive::RsgProfile::China => t!("rsb-profile-china"),
+            };
+            t!("rsb-check-profile", name = name)
+        }
+        SaveIssue::Manifest(diff) => t!(
+            "rsb-check-pair",
+            name = diff.stem,
+            rton = diff.rton_only,
+            newton = diff.newton_only,
+            slots = diff.changed_slots,
+            example = diff.example
+        ),
+        SaveIssue::MissingManifest(name) => t!("rsb-check-missing", name = name),
+        SaveIssue::Unchecked(error) => t!("rsb-check-error", error = error),
+    }
+}

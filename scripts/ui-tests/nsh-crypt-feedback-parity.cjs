@@ -1,12 +1,11 @@
-// Set LEGACY_UI_TEST_URL to also exercise the same states in Dioxus.
+// Verify Crypt-Data progress and result feedback with deterministic file reads.
 const assert = require('node:assert/strict');
 const { mkdir } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
-const { loadedFixtures } = require('./parity-loaded-fixtures.cjs');
+const { loadedFixtures } = require('./loaded-fixtures.cjs');
 
-const legacyUrl = process.env.LEGACY_UI_TEST_URL;
-const nshUrl = process.env.UI_TEST_URL || (!legacyUrl ? 'http://127.0.0.1:8099/' : undefined);
+const nshUrl = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
 const raw = Buffer.from(Array.from({ length: 600 }, (_, i) => (i * 17 + 3) % 256));
 const file = (name, buffer = raw) => ({ name, buffer, mimeType: 'application/octet-stream' });
@@ -27,8 +26,7 @@ const near = (actual, expected, label, tolerance = 1.5) => {
 };
 
 function pauseFileRead() {
-  // Both apps still execute the real file reader; only this one synthetic
-  // file is held so a capture never races the browser's file IO timing.
+  // Pause just the synthetic file so loading feedback can be checked deterministically.
   const match = blob => blob.name === 'held.bin';
   const gate = window.__cryptFeedbackRead = { entered: false, release: null };
   const hold = () => {
@@ -55,7 +53,7 @@ async function measure(locator) {
     const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     let captionStyle = css;
     for (let glyph = text.nextNode(); glyph; glyph = text.nextNode()) {
-      if (glyph.data.replace(/[\u2066-\u2069]/g, '').trim()) {
+      if (glyph.data.trim()) {
         captionStyle = getComputedStyle(glyph.parentElement);
         break;
       }
@@ -73,54 +71,35 @@ async function settle(page) {
   });
 }
 
-async function mount(page, url, legacy) {
+async function mount(page, url) {
   await page.goto(url);
-  const nav = legacy ? page.locator('.tk-appbar-start button') : page.getByTestId('lawnforge-nav-toggle');
-  const sidebar = legacy ? page.locator('#tk-sidebar') : page.getByTestId('lawnforge-sidebar');
-  const selectTool = async () => {
-    await nav.waitFor();
-    if (await nav.getAttribute('aria-expanded') !== 'true') await nav.click();
-    await sidebar.getByRole('button', { name: 'Crypt-Data', exact: true }).click();
-  };
-  await selectTool();
-  const root = legacy ? page.locator('.tk-tool-slot--active .crypt-page-host') : page.getByTestId('crypt-workspace');
-  if (legacy) {
-    const stylesReady = () => page.waitForFunction(() => {
-      const card = document.querySelector('.tk-tool-slot--active .crypt-workspace-card');
-      return card && getComputedStyle(card).position === 'relative' && getComputedStyle(card).borderTopLeftRadius === '24px';
-    }, null, { timeout: 4500 });
-    try {
-      await stylesReady();
-    } catch {
-      await page.reload();
-      await selectTool();
-      await stylesReady();
-    }
-  }
-  const part = (id, css) => legacy ? root.locator(css) : root.getByTestId(`crypt-${id}`);
+  const nav = page.getByTestId('lawnforge-nav-toggle');
+  const sidebar = page.getByTestId('lawnforge-sidebar');
+  await nav.waitFor();
+  if (await nav.getAttribute('aria-expanded') !== 'true') await nav.click();
+  await sidebar.getByRole('button', { name: 'Crypt-Data', exact: true }).click();
+  const root = page.getByTestId('crypt-workspace');
+  const part = id => root.getByTestId(`crypt-${id}`);
   const button = name => root.getByRole('button', { name, exact: true });
-  const busy = part('busy', '.crypt-busy');
+  const busy = part('busy');
   async function pick(payload, loaded = true) {
-    if (legacy) await root.locator('input[type=file]').first().setInputFiles(payload);
-    else {
-      const pending = page.waitForEvent('filechooser');
-      await button(loaded ? '添加文件' : '选择文件').click();
-      const chooser = await pending;
-      assert.equal(await busy.isVisible(), false, 'waiting at the system file picker is not a running read');
-      await chooser.setFiles(payload);
-    }
+    const pending = page.waitForEvent('filechooser');
+    await button(loaded ? '添加文件' : '选择文件').click();
+    const chooser = await pending;
+    assert.equal(await busy.isVisible(), false, 'waiting at the system file picker is not a running read');
+    await chooser.setFiles(payload);
   }
   const tab = name => root.getByRole('tab', { name, exact: true });
-  return { root, busy, pick, tab, button, card: part('card', '.crypt-workspace-card'),
-    doc: part('document', '.crypt-document'), status: part('status', '.crypt-status'),
-    spinner: part('busy-spinner', '.crypt-busy span'),
-    preview: part('preview', '.crypt-preview-card'), grid: part('preview-grid', '.crypt-preview-grid') };
+  return { root, busy, pick, tab, button, card: part('card'),
+    doc: part('document'), status: part('status'),
+    spinner: part('busy-spinner'),
+    preview: part('preview'), grid: part('preview-grid') };
 }
 
-async function check(engine, browser, url, legacy, spec, sample) {
+async function check(engine, browser, url, spec, sample) {
   const { width, height, theme, reducedMotion } = spec;
   const dark = theme === 'dark';
-  const name = `${engine}-${legacy ? 'Dioxus' : 'NSH'}-crypt-feedback-${width}-${theme}`;
+  const name = `${engine}-NSH-crypt-feedback-${width}-${theme}`;
   const page = await browser.newPage({ viewport: { width, height }, locale: 'zh-CN', colorScheme: theme, reducedMotion });
   page.setDefaultTimeout(12000);
   const errors = [];
@@ -128,10 +107,10 @@ async function check(engine, browser, url, legacy, spec, sample) {
   try {
     await page.addInitScript(pauseFileRead);
     await page.addInitScript(theme => {
-      localStorage.setItem('ed1ths-pvz-toolkit-locale', 'zh-CN');
-      localStorage.setItem('ed1ths-pvz-toolkit-appearance', theme);
+      localStorage.setItem('lawnforge-locale', 'zh-CN');
+      localStorage.setItem('lawnforge-appearance', theme);
     }, theme);
-    const ui = await mount(page, url, legacy);
+    const ui = await mount(page, url);
     const ink = dark ? 'rgb(165, 168, 173)' : 'rgb(90, 94, 100)';
     const capture = async stage => {
       if (screenshots) await page.screenshot({ path: resolve(screenshots, `${name}-${stage}.png`) });
@@ -141,34 +120,16 @@ async function check(engine, browser, url, legacy, spec, sample) {
       await settle(page);
       const [card, doc, status, preview, grid] = await Promise.all([ui.card, ui.doc, ui.status, ui.preview, ui.grid].map(measure));
       near(card.height, width === 390 ? 687 : 792, `${name}: work area height`);
-      if (!legacy) {
-        near(right(card), right(status), name + ': status fits viewport');
-        near(bottom(card), bottom(status), name + ': status anchored to bottom');
-        near(status.y - bottom(doc), 7, name + ': status never covers a field');
-        assert.ok(status.height >= 32 && status.height < 80);
-        assert.equal(status.font, 12);
-        assert.equal(status.weight, 500);
-        assert.equal(status.color, color);
-        near(bottom(preview) - bottom(grid), width === 390 ? 13 : 18, name + ': panel padding');
-        if (checkFullGrid) assert.ok(grid.height >= 380, name + ': compare both lanes');
-        if (width === 1440) assert.ok(bottom(grid) < status.y, name + ': status clear of both previews');
-        return;
-      }
-      near(doc.height, card.height - 2, `${name}: status never shrinks the document viewport`);
-      near(right(card) - right(status), 15, `${name}: status right inset`);
-      near(bottom(card) - bottom(status), 12, `${name}: status bottom inset`);
-      near(status.height, 30, `${name}: lightweight single-line status`);
-      assert.equal(status.font, 11);
-      assert.equal(status.weight, 400);
+      near(right(card), right(status), name + ': status fits viewport');
+      near(bottom(card), bottom(status), name + ': status anchored to bottom');
+      near(status.y - bottom(doc), 7, name + ': status never covers a field');
+      assert.ok(status.height >= 32 && status.height < 80);
+      assert.equal(status.font, 12);
+      assert.equal(status.weight, 500);
       assert.equal(status.color, color);
-      assert.equal(status.fill, 'rgba(0, 0, 0, 0)');
-      if (width === 1440) {
-        near(bottom(card) - bottom(preview), 12, `${name}: preview fills remaining space to the status line`);
-        near(bottom(preview), bottom(status), `${name}: status remains inside the preview's visual bottom edge`);
-        if (checkFullGrid) near(grid.height, 191, `${name}: two-lane preview retains its own height`);
-        assert.ok(bottom(grid) < status.y, `${name}: status does not overlap the hex grid`);
-
-      }
+      near(bottom(preview) - bottom(grid), width === 390 ? 13 : 18, name + ': panel padding');
+      if (checkFullGrid) assert.ok(grid.height >= 380, name + ': compare both lanes');
+      if (width === 1440) assert.ok(bottom(grid) < status.y, name + ': status clear of both previews');
     };
 
     await ui.root.getByText('加密或解密 PopCap Crypt-Data', { exact: true }).waitFor();
@@ -191,12 +152,12 @@ async function check(engine, browser, url, legacy, spec, sample) {
     const [card, busy] = await Promise.all([ui.card, ui.busy].map(measure));
     near(busy.y - card.y, 13, `${name}: busy top inset`);
     near(right(card) - right(busy), 15, `${name}: busy right inset`);
-    near(busy.width, legacy ? 127 : 157, `${name}: busy width`, 4);
-    near(busy.height, legacy ? 29 : 32, `${name}: busy height`);
+    near(busy.width, 157, `${name}: busy width`, 4);
+    near(busy.height, 32, `${name}: busy height`);
     near(busy.radius, 12, `${name}: busy radius`);
     assert.equal(busy.fill, dark ? 'rgb(31, 32, 35)' : 'rgb(255, 255, 255)');
     assert.equal(busy.line, dark ? 'rgb(48, 50, 53)' : 'rgb(221, 223, 226)');
-    assert.equal(busy.font, legacy ? 8 : 11);
+    assert.equal(busy.font, 11);
     assert.equal(busy.weight, 400);
     const spin = await ui.spinner.evaluate(node => {
       const css = getComputedStyle(node);
@@ -208,7 +169,6 @@ async function check(engine, browser, url, legacy, spec, sample) {
     });
     assert.deepEqual(spin.size, [10, 10], `${name}: spinner untransformed diameter`);
     if (reducedMotion === 'reduce') {
-      // Dioxus's shell overrides the tool spinner with a 0.01ms animation.
       // NSH leaves the same ring visible without continuously rotating it.
       assert.ok(!spin.duration || spin.duration < 1, `${name}: no continuous reduced-motion spin`);
       const rotation = value => value === 'matrix(1, 0, 0, 1, 0, 0)' ? 'none' : value;
@@ -242,7 +202,7 @@ async function check(engine, browser, url, legacy, spec, sample) {
     await notice('解密失败：', dark ? 'rgb(255, 137, 125)' : 'rgb(186, 26, 26)', false);
     await ui.busy.waitFor({ state: 'hidden' });
     assert.equal(await ui.button('导出结果').isDisabled(), true);
-    if (!legacy) assert.equal(await ui.status.getAttribute('role'), 'alert');
+    assert.equal(await ui.status.getAttribute('role'), 'alert');
     await capture('error');
     assert.deepEqual(errors, []);
     console.log(`${name}: held read, anchored spinner/status, successful and rejected processing passed`);
@@ -262,9 +222,7 @@ async function check(engine, browser, url, legacy, spec, sample) {
     const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
       ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
     try {
-      for (const [url, old] of [[legacyUrl, true], [nshUrl, false]]) {
-        if (url) for (const screen of screens) await check(engine.name(), browser, url, old, screen, sample);
-      }
+      for (const screen of screens) await check(engine.name(), browser, nshUrl, screen, sample);
     } finally {
       await browser.close();
     }

@@ -1,4 +1,6 @@
 import { expect, open, test } from "nsh/test";
+import { resolve } from "path";
+import { pathToFileURL } from "url";
 import { launchEditor } from "./test-utils/editors";
 
 test("edits Particle and REANIM documents on the native desktop", async () => {
@@ -65,7 +67,7 @@ test("mounts the WEM and BNK workspaces in the desktop shell", async () => {
   await app.waitFor("id:wem-open");
   expect(app.texts()).toContain("打开音频，立即播放或转换");
   await app.press("id:lawnforge-nav-toggle");
-  await app.press("BNK Archive");
+  await app.press("BNK Studio");
   await app.waitFor("id:bnk-open");
   expect(app.texts()).toContain("打开 Wwise BNK");
   expect(app.shows("id:tool-drawer-handle")).toBe(false);
@@ -127,3 +129,27 @@ test("opens the SMF and Compiled Text workspaces in the desktop shell", async ()
   await app.press("取消");
   expect(app.texts()).toContain("编译测试");
 });
+
+for (const [locale, signature, audio] of [
+  ["en-US", "invalid SMF signature", "Unrecognized audio format"],
+  ["zh-TW", "有效的 SMF 檔頭", "無法辨識此音訊格式"],
+]) {
+  test(`localizes conversion errors without losing valid files in ${locale}`, async () => {
+    const app = await open(".", { locale, localeSettings: { languages: [locale] } });
+    await app.setViewport(1440, 960);
+    await app.press("id:lawnforge-nav-smf");
+    await app.waitFor("id:smf-open");
+    const invalid = pathToFileURL(resolve("../scripts/ui-tests/fixtures/invalid.smf")).href;
+    const valid = pathToFileURL(resolve("nsh.json")).href;
+    await app.dropFiles("id:smf-workspace", [invalid, valid]);
+    await app.waitFor("id:smf-hex-preview");
+    await app.waitUntil(() => app.texts().some(text => text.includes("invalid.smf") && text.includes(signature)));
+    expect(app.texts().some(text => text.includes("nsh.json"))).toBe(true);
+
+    await app.press("id:lawnforge-nav-toggle");
+    await app.press("id:lawnforge-nav-wem");
+    await app.waitFor("id:wem-open");
+    await app.dropFiles("id:wem-workspace", [invalid]);
+    await app.waitUntil(() => app.texts().some(text => text.includes("invalid.smf") && text.includes(audio)));
+  });
+}

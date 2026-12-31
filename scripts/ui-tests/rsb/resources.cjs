@@ -153,9 +153,9 @@ async function interactions(page, engine) {
   assert.equal(entries.get('data/config.txt').toString(), 'original config');
   assert.deepEqual(await alpha(page, entries.get('images/leaf.png')), [255, 255, 255, 255]);
 
-  // Freeze only the next packet request, so cancellation is a visible UI
+  // Freeze the next section decode, so cancellation is a visible UI
   // action during a real read. Resume it and prove no second ZIP downloads.
-  const pendingExport = await pauseNextPacket(page);
+  const pendingExport = await pauseNextPacket(page, 'decode_section');
   const cancelledDownloads = [];
   page.on('download', file => cancelledDownloads.push(file.suggestedFilename()));
   await batchButton(2).click();
@@ -195,7 +195,7 @@ async function interactions(page, engine) {
   // A background locate must never jump to the physical view of another
   // tab. The original tab's close button re-enables when the job completes.
   const sourceName = path.basename(fixture);
-  const pendingLocate = await pauseNextPacket(page);
+  const pendingLocate = await pauseNextPacket(page, 'unpack');
   await details.getByTestId('rsb-locate-file').click();
   await pendingLocate.wait();
   const sourceBusy = button(`关闭 ${sourceName}`).and(page.locator('[aria-disabled="true"], [disabled]'));

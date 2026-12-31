@@ -16,7 +16,7 @@ fn main() -> impl std::process::Termination {
     #[cfg(target_os = "windows")]
     platform::set_components(lawnforge::__nsh_native_components_windows);
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<lawnforge::App>()),
+        platform::AppSource::Rust(platform::Root::of::<lawnforge::App>().app_id(lawnforge::APP_ID)),
         platform::AppOptions {
             title: lawnforge::APP_NAME.to_owned(),
             app_id: lawnforge::APP_ID.to_owned(),

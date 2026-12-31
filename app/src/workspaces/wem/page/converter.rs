@@ -7,13 +7,18 @@ fn target_label(target: ExportTarget, source: SourceFormat) -> String {
             SourceFormat::Wem => "wem.auto",
             SourceFormat::Wav => "wem.auto-pcm",
             SourceFormat::Ogg => "wem.auto-vorbis",
+            SourceFormat::Opus => "wem.auto-opus",
             SourceFormat::Aac => "wem.auto-aac",
+            SourceFormat::Mp4 => "processing.audio-preview-only",
         }),
         Wav => nsh_core::t!("wem.wav"),
         Ogg => "Ogg Vorbis".into(),
+        Opus => "Ogg Opus (.opus)".into(),
         Aac => "M4A / AAC".into(),
         PcmWem => "PCM WEM".into(),
-        AdpcmWem => "ADPCM WEM".into(),
+        PtAdpcmWem => "PTADPCM WEM".into(),
+        ImaAdpcmWem => "IMA ADPCM WEM".into(),
+        OpusWem => "Opus WEM".into(),
         VorbisWem => "Vorbis WEM".into(),
         AacWem => "AAC WEM".into(),
     }
@@ -23,10 +28,15 @@ fn target_detail(target: ExportTarget, source: SourceFormat) -> String {
     use ExportTarget::*;
     nsh_core::t!(match (target, source) {
         (Automatic, SourceFormat::Wem) => "wem.choose",
+        (Automatic, SourceFormat::Mp4) => "processing.audio-preview-only",
         (Wav, _) => "wem.decode",
         (Ogg, _) => "wem.vorbis",
+        (Opus, _) => "wem.opus",
         (Aac, _) => "wem.aac",
-        (AdpcmWem, _) => "wem.adpcm",
+        (PtAdpcmWem, _) => "wem.ptadpcm",
+        (ImaAdpcmWem, _) => "wem.ima-adpcm",
+        (OpusWem, SourceFormat::Wav) => "wem.opus-encode",
+        (OpusWem, _) | (Automatic, SourceFormat::Opus) => "wem.opus-wem",
         (PcmWem, _) | (Automatic, SourceFormat::Wav) => "wem.pcm-wem",
         (VorbisWem, _) | (Automatic, SourceFormat::Ogg) => "wem.vorbis-wem",
         (AacWem, _) | (Automatic, SourceFormat::Aac) => "wem.aac-wem",
@@ -36,6 +46,12 @@ fn target_detail(target: ExportTarget, source: SourceFormat) -> String {
 pub(super) fn converter(state: Workspace, tab: Tab, doc: &Document, p: Palette) -> View {
     let choices = model::available_targets(&doc.info);
     let source = doc.info.format;
+    let disabled_reason = choices.is_empty().then(|| {
+        doc.warning
+            .as_ref()
+            .map(|warning| crate::i18n::Message::from(warning).resolve())
+            .unwrap_or_else(|| nsh_core::t!("processing.audio-preview-only"))
+    });
     let busy = move || state.io.busy.get();
     studio::panel(p)
         .test_id("wem-converter")
@@ -47,7 +63,10 @@ pub(super) fn converter(state: Workspace, tab: Tab, doc: &Document, p: Palette) 
         )
         .child(wem_target_field(state, tab, p, choices, source))
         .child(dynamic(move || {
-            label(target_detail(tab.target.get(), source), 13.0, 460, p.muted)
+            let detail = disabled_reason
+                .clone()
+                .unwrap_or_else(|| target_detail(tab.target.get(), source));
+            label(detail, 13.0, 460, p.muted)
                 .test_id("wem-target-detail")
                 .mt(px(9.0))
                 .mb(px(15.0))
@@ -62,14 +81,16 @@ pub(super) fn converter(state: Workspace, tab: Tab, doc: &Document, p: Palette) 
                 move || state.convert(tab),
             )
             .test_id("wem-convert")
-            .disabled(busy)
+            .disabled(move || busy() || choices.is_empty())
         }))
-        .child(dynamic(move || {
-            if let Some(output) = tab.output.get() {
-                wem_generated_output(state, tab, output, p)
-            } else {
-                wem_output_placeholder(p)
-            }
+        .child((!choices.is_empty()).then(|| {
+            dynamic(move || {
+                if let Some(output) = tab.output.get() {
+                    wem_generated_output(state, tab, output, p)
+                } else {
+                    wem_output_placeholder(p)
+                }
+            })
         }))
 }
 
@@ -104,12 +125,16 @@ fn wem_target_field(
         .child(label(caption.clone(), 13.0, 560, palette.muted).line_height(px(14.0)))
         .child(
             field_select(palette, 42.0, move || {
-                target_label(tab.target.get(), source).into()
+                if choices.is_empty() {
+                    "—".into()
+                } else {
+                    target_label(tab.target.get(), source).into()
+                }
             })
             .accessibility_label(caption)
             .items(values)
             .value(move || nsh_base::SelectValue::from(target_key(tab.target.get())))
-            .disabled(move || state.io.busy.get())
+            .disabled(move || state.io.busy.get() || choices.is_empty())
             .on_change(move |value: &Option<SharedString>| {
                 if let Some(choice) = choices
                     .iter()
@@ -221,9 +246,12 @@ fn target_key(target: ExportTarget) -> &'static str {
         ExportTarget::Automatic => "automatic",
         ExportTarget::Wav => "wav",
         ExportTarget::Ogg => "ogg",
+        ExportTarget::Opus => "opus",
         ExportTarget::Aac => "aac",
         ExportTarget::PcmWem => "pcm-wem",
-        ExportTarget::AdpcmWem => "adpcm-wem",
+        ExportTarget::PtAdpcmWem => "ptadpcm-wem",
+        ExportTarget::ImaAdpcmWem => "ima-adpcm-wem",
+        ExportTarget::OpusWem => "opus-wem",
         ExportTarget::VorbisWem => "vorbis-wem",
         ExportTarget::AacWem => "aac-wem",
     }

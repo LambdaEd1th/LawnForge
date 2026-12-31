@@ -11,5 +11,8 @@ description = "Internal RSBPatch workspace for LawnForge"
 path = "src/lib.rs"
 
 [dependencies]
-rsb_patch_worker.workspace = true
+rsb-patch.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+thiserror.workspace = true
 lawnforge-worker.workspace = true

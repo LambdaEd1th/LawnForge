@@ -1,26 +1,33 @@
 //! Shared names and metadata display for both archive frontends.
 use pak_archive::{
-    CompressionLevel, FlatProfile, PakArchive, PakCompression, PakEntryKind, PakFormat,
-    PakTimestamp, PathSeparator, ZipCompression,
+    CompressionLevel, FlatProfile, PakArchive, PakCompression, PakDirectoryLayout, PakFormat,
+    PakTimestamp, PathSeparator,
 };
 
 pub fn source_format_label(archive: &PakArchive) -> Option<&'static str> {
-    archive.source_info().map(|info| format_label(info.format))
+    let info = archive.source_info()?;
+    // An all-zlib PS3 PAK has no distinguishing platform field.
+    if info.format == PakFormat::xbox360(PakCompression::Zlib)
+        && info.directory_layout == PakDirectoryLayout::CanonicalZlib
+    {
+        return Some("Xbox 360 / PS3 · zlib");
+    }
+    Some(format_label(info.format))
 }
-pub fn unix_mode_label(mode: Option<u32>) -> String {
-    mode.map(|mode| format!("{mode:o}"))
-        .unwrap_or_else(|| "—".to_string())
+
+pub fn document_format_label(archive: &PakArchive) -> &'static str {
+    if archive
+        .source_info()
+        .is_some_and(|s| s.format == archive.options().format)
+        && let Some(label) = source_format_label(archive)
+    {
+        return label;
+    }
+    format_label(archive.options().format)
 }
-pub fn file_count(archive: &PakArchive) -> usize {
-    archive
-        .entries()
-        .iter()
-        .filter(|entry| entry.kind() != PakEntryKind::Directory)
-        .count()
-}
+
 pub fn normalized_pak_name(name: &str) -> String {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".pak") || lower.ends_with(".zip") {
+    if name.to_ascii_lowercase().ends_with(".pak") {
         name.to_string()
     } else {
         format!("{name}.pak")
@@ -42,92 +49,65 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-pub fn format_label(format: PakFormat) -> &'static str {
+/// One menu item per wire format. PS3's default for new files is edited separately.
+pub const OUTPUT_FORMATS: [PakFormat; 8] = [
+    PakFormat::pc(PakCompression::None),
+    PakFormat::pc(PakCompression::Zlib),
+    PakFormat::plain(PakCompression::None),
+    PakFormat::plain(PakCompression::Zlib),
+    PakFormat::xbox360(PakCompression::None),
+    PakFormat::xbox360_xctd(),
+    PakFormat::xbox360(PakCompression::Zlib),
+    PakFormat::ps3(PakCompression::Zlib),
+];
+
+fn format_item(format: PakFormat) -> (&'static str, &'static str) {
+    use FlatProfile::{PcXor, Plain, Ps3, Xbox360};
+    use PakCompression::{None as Raw, Zlib};
     match format {
+        PakFormat::Xbox360Xctd => ("xbox-xctd", "Xbox 360 · XCTD (LZX)"),
         PakFormat::Flat {
-            profile: FlatProfile::PcXor,
-            compression: PakCompression::None,
-        } => "PC XOR · Raw",
-        PakFormat::Flat {
-            profile: FlatProfile::PcXor,
-            compression: PakCompression::Zlib,
-        } => "PC XOR · zlib",
-        PakFormat::Flat {
-            profile: FlatProfile::Plain,
-            compression: PakCompression::None,
-        } => "Plain · Raw",
-        PakFormat::Flat {
-            profile: FlatProfile::Plain,
-            compression: PakCompression::Zlib,
-        } => "Plain · zlib",
-        PakFormat::Flat {
-            profile: FlatProfile::Xbox360,
-            compression: PakCompression::None,
-        } => "Xbox 360 · Raw",
-        PakFormat::Flat {
-            profile: FlatProfile::Xbox360,
-            compression: PakCompression::Zlib,
-        } => "Xbox 360 · zlib",
-        PakFormat::TvZip {
-            compression: ZipCompression::Stored,
-        } => "TV ZIP · Stored",
-        PakFormat::TvZip {
-            compression: ZipCompression::Deflated,
-        } => "TV ZIP · Deflate",
+            profile,
+            compression,
+        } => match (profile, compression) {
+            (PcXor, Raw) => ("pc-raw", "PC XOR · Raw"),
+            (PcXor, Zlib) => ("pc-zlib", "PC XOR · zlib"),
+            (Plain, Raw) => ("plain-raw", "Plain · Raw"),
+            (Plain, Zlib) => ("plain-zlib", "Plain · zlib"),
+            (Xbox360, Raw) => ("xbox-raw", "Xbox 360 · Raw"),
+            (Xbox360, Zlib) => ("xbox-zlib", "Xbox 360 · zlib"),
+            (Ps3, _) => ("ps3", "PS3 · PvZ"),
+        },
     }
+}
+
+pub fn format_label(format: PakFormat) -> &'static str {
+    format_item(format).1
 }
 
 pub fn format_code(format: PakFormat) -> &'static str {
-    match format {
-        PakFormat::Flat {
-            profile: FlatProfile::PcXor,
-            compression: PakCompression::None,
-        } => "pc-raw",
-        PakFormat::Flat {
-            profile: FlatProfile::PcXor,
-            compression: PakCompression::Zlib,
-        } => "pc-zlib",
-        PakFormat::Flat {
-            profile: FlatProfile::Plain,
-            compression: PakCompression::None,
-        } => "plain-raw",
-        PakFormat::Flat {
-            profile: FlatProfile::Plain,
-            compression: PakCompression::Zlib,
-        } => "plain-zlib",
-        PakFormat::Flat {
-            profile: FlatProfile::Xbox360,
-            compression: PakCompression::None,
-        } => "xbox-raw",
-        PakFormat::Flat {
-            profile: FlatProfile::Xbox360,
-            compression: PakCompression::Zlib,
-        } => "xbox-zlib",
-        PakFormat::TvZip {
-            compression: ZipCompression::Stored,
-        } => "tv-store",
-        PakFormat::TvZip {
-            compression: ZipCompression::Deflated,
-        } => "tv-deflate",
-    }
+    format_item(format).0
 }
 
 pub fn parse_format(value: &str) -> Option<PakFormat> {
-    Some(match value {
-        "pc-raw" => PakFormat::pc(PakCompression::None),
-        "pc-zlib" => PakFormat::pc(PakCompression::Zlib),
-        "plain-raw" => PakFormat::plain(PakCompression::None),
-        "plain-zlib" => PakFormat::plain(PakCompression::Zlib),
-        "xbox-raw" => PakFormat::xbox360(PakCompression::None),
-        "xbox-zlib" => PakFormat::xbox360(PakCompression::Zlib),
-        "tv-store" => PakFormat::TvZip {
-            compression: ZipCompression::Stored,
-        },
-        "tv-deflate" => PakFormat::TvZip {
-            compression: ZipCompression::Deflated,
-        },
-        _ => return None,
-    })
+    OUTPUT_FORMATS
+        .into_iter()
+        .find(|&f| format_code(f) == value)
+}
+
+pub fn ps3_default(format: PakFormat) -> Option<PakCompression> {
+    format.ps3_default()
+}
+
+pub fn uses_console_paths(format: PakFormat) -> bool {
+    format.uses_console_paths()
+}
+
+pub fn storage_label(method: PakCompression) -> &'static str {
+    match method {
+        PakCompression::None => "Raw",
+        PakCompression::Zlib => "zlib",
+    }
 }
 
 pub fn compression_level_code(value: CompressionLevel) -> &'static str {
@@ -158,33 +138,10 @@ pub fn parse_separator(value: &str) -> PathSeparator {
         _ => PathSeparator::Preserve,
     }
 }
-pub fn kind_label(kind: PakEntryKind) -> &'static str {
-    match kind {
-        PakEntryKind::File => "File",
-        PakEntryKind::Directory => "Folder",
-        PakEntryKind::Symlink => "Symlink",
-    }
-}
-
-pub fn zip_compression_label(value: ZipCompression) -> &'static str {
-    match value {
-        ZipCompression::Stored => "Stored",
-        ZipCompression::Deflated => "Deflate",
-    }
-}
 pub fn timestamp_label(value: PakTimestamp) -> String {
     match value {
         PakTimestamp::None => "—".to_string(),
         PakTimestamp::PopCap(value) => format_filetime(value).unwrap_or_else(|| value.to_string()),
-        PakTimestamp::ZipMsDos { date, time } => {
-            let year = 1980 + u32::from(date >> 9);
-            let month = u32::from((date >> 5) & 0x0f);
-            let day = u32::from(date & 0x1f);
-            let hour = u32::from(time >> 11);
-            let minute = u32::from((time >> 5) & 0x3f);
-            let second = u32::from(time & 0x1f) * 2;
-            format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
-        }
     }
 }
 
@@ -222,4 +179,20 @@ fn civil_date_from_unix_days(days: i64) -> Option<(i64, i64, i64)> {
         year += 1;
     }
     (1..=12).contains(&month).then_some((year, month, day))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_formats_and_save_names_are_pak_only() {
+        for format in OUTPUT_FORMATS {
+            assert_eq!(parse_format(format_code(format)), Some(format));
+        }
+        assert_eq!(parse_format("tv-store"), None);
+        assert_eq!(parse_format("tv-deflate"), None);
+        assert_eq!(normalized_pak_name("MAIN.PAK"), "MAIN.PAK");
+        assert_eq!(normalized_pak_name("base.zip"), "base.zip.pak");
+    }
 }

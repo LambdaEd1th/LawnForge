@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
-const { openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
+const { openLoadedFixture } = require('./loaded-fixtures.cjs');
 
 async function check(engine) {
   const channel = engine === chromium ? process.env.PLAYWRIGHT_CHROMIUM_CHANNEL : undefined;
@@ -22,7 +22,7 @@ async function check(engine) {
     const nav = page.getByTestId('lawnforge-nav-toggle');
     if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
     await page.getByTestId('lawnforge-nav-rton').click();
-    await openLoadedFixture(page, false, 'rton', {
+    await openLoadedFixture(page, 'rton', {
       testId: 'rton-workspace', name, files: [
         { name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data, null, 2)) },
       ],

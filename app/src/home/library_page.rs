@@ -14,16 +14,8 @@ use crate::{
     },
 };
 
-pub(crate) fn page(
-    shell: Shell,
-    p: Palette,
-    lang: I18n,
-    content_width: f32,
-    viewport: f32,
-) -> Scroll {
-    let phone = viewport <= 720.0;
-    let width = (content_width - if phone { 24.0 } else { 40.0 }).clamp(0.0, 1120.0);
-    let narrow = width < 600.0;
+pub(crate) fn page(shell: Shell, p: Palette, lang: I18n, layout: portal::Layout) -> Scroll {
+    let narrow = layout.columns == 1;
     scroll()
         .test_id("lawnforge-libraries")
         .flex_1()
@@ -31,11 +23,11 @@ pub(crate) fn page(
         .items_center()
         .child(
             view()
-                .w(px(width))
-                .pt(px(if phone { 2.0 } else { 8.0 }))
+                .w(move || px(layout.width.get().min(1120.0)))
+                .pt(px(if layout.phone { 2.0 } else { 8.0 }))
                 .pb(px(30.0))
                 .gap(px(26.0))
-                .child(hero(p, lang, width))
+                .child(hero(p, lang, narrow, layout.columns == 3))
                 .child(catalog(shell, p, lang, narrow))
                 .child(principles(p, lang, narrow))
                 .child(
@@ -45,9 +37,7 @@ pub(crate) fn page(
         )
 }
 
-fn hero(p: Palette, lang: I18n, width: f32) -> View {
-    let narrow = width < 600.0;
-    let split = width >= 840.0;
+fn hero(p: Palette, lang: I18n, narrow: bool, split: bool) -> View {
     let copy = view()
         .gap(px(12.0))
         .min_w(px(0.0))

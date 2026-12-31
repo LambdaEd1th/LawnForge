@@ -66,9 +66,10 @@ pub(super) fn resource_list(
     palette: Palette,
     ready: Arc<CatalogView>,
     items: Items,
-    narrow: Memo<bool>,
+    panes: browser::Panes,
 ) -> View {
-    let columns = signal(1_usize);
+    let narrow = computed(move || panes.center.get() < 570.0);
+    let columns = computed(move || browser::tile_columns(panes.entry_width()));
     let choices = SelectionList {
         items,
         selection: tab.selection,
@@ -88,37 +89,22 @@ pub(super) fn resource_list(
             move || items.with(|items| items.is_empty()),
             move || center_message(palette, nsh_core::t!("manifest.empty")),
         ))
-        .child(
-            browser::entries()
-                .on_layout(move |bounds: &Bounds<Points>| {
-                    let next = browser::tile_columns(bounds.size.width.0 - 14.0);
-                    if next == columns.get_untracked() {
-                        return;
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    drop(request_animation_frame(move |_| columns.set(next)));
-                    #[cfg(not(target_arch = "wasm32"))]
-                    columns.set(next);
-                })
-                .child(dynamic(move || {
-                    let ready = ready.clone();
-                    let narrow = narrow.get();
-                    let grid = tab.grid.get();
-                    browser::entry_rows(
-                        move || items.with(|items| items.len()),
-                        if grid { columns.get() } else { 1 },
-                        grid,
-                        move |index| {
-                            resource_item(tab, palette, &ready, items, index, grid, narrow)
-                        },
-                    )
-                    .test_id(if grid {
-                        "rsb-resource-grid"
-                    } else {
-                        "rsb-resource-table"
-                    })
-                })),
-        )
+        .child(browser::entries().child(dynamic(move || {
+            let ready = ready.clone();
+            let narrow = narrow.get();
+            let grid = tab.grid.get();
+            browser::entry_rows(
+                move || items.with(|items| items.len()),
+                if grid { columns.get() } else { 1 },
+                grid,
+                move |index| resource_item(tab, palette, &ready, items, index, grid, narrow),
+            )
+            .test_id(if grid {
+                "rsb-resource-grid"
+            } else {
+                "rsb-resource-table"
+            })
+        })))
 }
 
 fn resource_item(

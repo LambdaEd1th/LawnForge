@@ -22,6 +22,7 @@ use crate::ui::{
 pub(super) const ROW_HEIGHT: f32 = 56.0;
 const TILE_PITCH: f32 = 116.0;
 const TILE_GAP: f32 = 6.0;
+const ENTRY_INSET: f32 = 7.0;
 
 pub(super) fn tile_columns(width: f32) -> usize {
     ((width / 158.0) as usize).clamp(2, 8)
@@ -32,7 +33,11 @@ pub(super) fn row_pitch(tiles: bool) -> f32 {
 }
 
 pub(super) fn entries() -> View {
-    view().flex_1().min_h(px(0.0)).px(px(7.0)).py(px(5.0))
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .px(px(ENTRY_INSET))
+        .py(px(5.0))
 }
 
 /// Render only visible rows. The selection model retains every filtered item.
@@ -68,28 +73,37 @@ pub(super) fn entry_rows(
 pub(super) struct Panes {
     pub left: panels::Splitter,
     pub right: panels::Splitter,
+    pub center: Memo<f32>,
 }
 
 impl Panes {
     pub fn new(
         keys: [&'static str; 2],
-        width: impl Fn() -> f32 + Copy + 'static,
-        center_min: f32,
-        folders: impl Fn() -> bool + 'static,
-        details: impl Fn() -> bool + 'static,
+        area: panels::Frame,
+        center_min: impl Fn(f32) -> f32 + 'static,
+        folders: impl Fn(f32) -> bool + 'static,
+        details: impl Fn(f32) -> bool + 'static,
     ) -> Self {
         let tree = panels::Panel::new(keys[0], 174.0, 480.0);
         let info = panels::Panel::new(keys[1], 238.0, 570.0);
-        let layout = panels::Layout::new(
-            width,
+        let width = area.width;
+        let layout = area.layout(
             center_min,
-            move || folders().then(|| tree.request((width() * 0.18).min(340.0))),
-            move || details().then(|| info.request((width() * 0.24).min(410.0))),
+            move |w| folders(w).then(|| tree.request((w * 0.18).min(340.0))),
+            move |w| details(w).then(|| info.request((w * 0.24).min(410.0))),
         );
+        let left = layout.left(tree);
+        let right = layout.right(info);
+        let center = computed(move || (width.get() - left.space() - right.space()).max(0.0));
         Self {
-            left: layout.left(tree),
-            right: layout.right(info),
+            left,
+            right,
+            center,
         }
+    }
+
+    pub fn entry_width(self) -> f32 {
+        (self.center.get() - 2.0 * ENTRY_INSET).max(0.0)
     }
 
     pub fn body<M>(

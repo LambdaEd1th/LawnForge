@@ -2,7 +2,7 @@ use dzip::Compression;
 use lawnforge_handoff::ToolKind;
 use nsh_base::{SelectItem, SelectValue};
 use nsh_core::{keymap::Keystroke, prelude::*};
-use pak_archive::EncodeOptions;
+use pak_archive::{EncodeOptions, PakCompression, PakFormat};
 use pak_tool::model as pak;
 
 use crate::ui::{
@@ -63,31 +63,6 @@ pub(super) fn dialog(
 ) -> nsh_core::element::Dialog {
     let kind = state.kind;
     match dialog {
-        Dialog::Folder(tab) => {
-            let value = signal(String::new());
-            let focus = element_ref();
-            sheet(
-                state,
-                palette,
-                DialogChrome::new(
-                    nsh_core::t!("studio-folder-new"),
-                    nsh_core::t!("archive.create"),
-                )
-                .autofocus(focus),
-                view()
-                    .gap(px(13.0))
-                    .child(text_field(
-                        palette,
-                        nsh_core::t!("archive.folder-name"),
-                        value,
-                        |field| field.placeholder("New Folder").element_ref(&focus),
-                    ))
-                    .when(kind == Kind::Pak, |v| {
-                        v.child(hint(palette, nsh_core::t!("archive.empty-folders")))
-                    }),
-                move || state.folder(tab, value.get_untracked()),
-            )
-        }
         Dialog::Rename(tab, target, name) => {
             let value = signal(name);
             let focus = element_ref();
@@ -491,11 +466,11 @@ fn select_field(
     )
 }
 
-fn options_row(
+fn options_row<const N: usize>(
     p: Palette,
     title: String,
     value: Signal<String>,
-    values: [(&'static str, String); 3],
+    values: [(&'static str, String); N],
 ) -> View {
     let count = values.len();
     field_label(p, title.clone()).child(
@@ -535,6 +510,9 @@ pub(super) struct Settings {
 enum Fields {
     Pak {
         format: Signal<String>,
+        ps3_default: Signal<String>,
+        console_separator: Signal<String>,
+        xctd_level: Signal<String>,
         level: Signal<String>,
         separator: Signal<String>,
     },
@@ -553,6 +531,9 @@ impl Settings {
         let fields = match kind {
             Kind::Pak => Fields::Pak {
                 format: text(),
+                ps3_default: text(),
+                console_separator: text(),
+                xctd_level: text(),
                 level: text(),
                 separator: text(),
             },
@@ -590,6 +571,9 @@ impl Settings {
                         (
                             Fields::Pak {
                                 format,
+                                ps3_default,
+                                console_separator,
+                                xctd_level,
                                 level,
                                 separator,
                             },
@@ -597,9 +581,26 @@ impl Settings {
                         ) => {
                             let options = archive.options();
                             format.set(pak::format_code(options.format).into());
-                            level
-                                .set(pak::compression_level_code(options.compression_level).into());
-                            separator.set(pak::separator_code(options.path_separator).into());
+                            let default = pak::ps3_default(options.format);
+                            ps3_default.set(
+                                pak::storage_label(default.unwrap_or(PakCompression::Zlib)).into(),
+                            );
+                            // Both consoles look up backslash paths. Keep the other
+                            // draft intact if the user switches formats and back.
+                            let paths = pak::separator_code(options.path_separator);
+                            console_separator.set(
+                                if pak::uses_console_paths(options.format) {
+                                    paths
+                                } else {
+                                    "backward"
+                                }
+                                .into(),
+                            );
+                            let effort = pak::compression_level_code(options.compression_level);
+                            level.set(effort.into());
+                            xctd_level
+                                .set(if effort == "fast" { "fast" } else { "default" }.into());
+                            separator.set(paths.into());
                         }
                         (
                             Fields::Dzip {
@@ -645,25 +646,20 @@ impl Settings {
         match self.fields {
             Fields::Pak {
                 format,
+                ps3_default,
+                console_separator,
+                xctd_level,
                 level,
                 separator,
             } => {
-                let formats = [
-                    "pc-raw",
-                    "pc-zlib",
-                    "plain-raw",
-                    "plain-zlib",
-                    "xbox-raw",
-                    "xbox-zlib",
-                    "tv-store",
-                    "tv-deflate",
-                ]
-                .into_iter()
-                .filter_map(|value| {
-                    pak::parse_format(value)
-                        .map(|format| SelectItem::new(value, pak::format_label(format)))
-                })
-                .collect();
+                let formats = pak::OUTPUT_FORMATS
+                    .into_iter()
+                    .map(|f| SelectItem::new(pak::format_code(f), pak::format_label(f)))
+                    .collect();
+                let selected = move || format.with(|code| pak::parse_format(code));
+                let ps3 = move || selected().and_then(pak::ps3_default).is_some();
+                let xctd = move || selected() == Some(PakFormat::Xbox360Xctd);
+                let xbox_raw = move || selected() == Some(PakFormat::xbox360(PakCompression::None));
                 view()
                     .gap(px(13.0))
                     .child(select_field(
@@ -672,39 +668,71 @@ impl Settings {
                         format,
                         formats,
                     ))
+                    .child(when(ps3, move || {
+                        options_row(
+                            palette,
+                            nsh_core::t!("archive.default-compression"),
+                            ps3_default,
+                            [("Raw", "Raw".into()), ("zlib", "zlib".into())],
+                        )
+                        .test_id("pak-ps3-default")
+                    }))
                     .child(
                         view()
                             .test_id("archive-dialog-form-grid")
                             .style_when(split, |v| v.flex_row())
                             .gap(px(12.0))
-                            .child(
-                                options_row(
-                                    palette,
-                                    nsh_core::t!("archive.level"),
-                                    level,
-                                    [
-                                        ("fast", nsh_core::t!("common.fast")),
-                                        ("default", nsh_core::t!("common.default")),
-                                        ("best", nsh_core::t!("archive.best")),
-                                    ],
-                                )
-                                .style_when(split, |v| v.flex_1()),
-                            )
-                            .child(
+                            .child(dynamic(move || {
+                                if xbox_raw() {
+                                    return None;
+                                }
+                                let title = nsh_core::t!("archive.level");
+                                let fast = ("fast", nsh_core::t!("common.fast"));
+                                let default = ("default", nsh_core::t!("common.default"));
+                                let choices = if xctd() {
+                                    options_row(palette, title, xctd_level, [fast, default])
+                                } else {
+                                    options_row(
+                                        palette,
+                                        title,
+                                        level,
+                                        [fast, default, ("best", nsh_core::t!("archive.best"))],
+                                    )
+                                };
+                                Some(choices.style_when(split, |v| v.flex_1()))
+                            }))
+                            .child(dynamic(move || {
                                 options_row(
                                     palette,
                                     nsh_core::t!("archive.separator"),
-                                    separator,
+                                    if selected().is_some_and(pak::uses_console_paths) {
+                                        console_separator
+                                    } else {
+                                        separator
+                                    },
                                     [
                                         ("preserve", nsh_core::t!("archive.keep")),
                                         ("forward", "/".into()),
                                         ("backward", "\\".into()),
                                     ],
                                 )
-                                .style_when(split, |v| v.flex_1()),
-                            ),
+                                .style_when(split, |v| v.flex_1())
+                            })),
                     )
-                    .child(hint(palette, nsh_core::t!("archive.compatibility")))
+                    .child(dynamic(move || {
+                        hint(
+                            palette,
+                            if ps3() {
+                                nsh_core::t!("archive.ps3-info")
+                            } else if xctd() {
+                                nsh_core::t!("archive.xctd-info")
+                            } else if xbox_raw() {
+                                nsh_core::t!("archive.xbox-raw-info")
+                            } else {
+                                nsh_core::t!("archive.pak-info")
+                            },
+                        )
+                    }))
             }
             Fields::Dzip {
                 name,
@@ -809,10 +837,35 @@ impl Settings {
         match self.fields {
             Fields::Pak {
                 format,
+                ps3_default,
+                console_separator,
+                xctd_level,
                 level,
                 separator,
             } => {
                 if let Some(format) = format.with_untracked(|value| pak::parse_format(value)) {
+                    let format = if pak::ps3_default(format).is_some() {
+                        let default = ps3_default.with_untracked(|value| {
+                            if value == "Raw" {
+                                PakCompression::None
+                            } else {
+                                PakCompression::Zlib
+                            }
+                        });
+                        PakFormat::ps3(default)
+                    } else {
+                        format
+                    };
+                    let separator = if pak::uses_console_paths(format) {
+                        console_separator
+                    } else {
+                        separator
+                    };
+                    let level = if format == PakFormat::Xbox360Xctd {
+                        xctd_level
+                    } else {
+                        level
+                    };
                     state.pak_properties(
                         tab,
                         EncodeOptions {
@@ -821,7 +874,6 @@ impl Settings {
                                 .with_untracked(|value| pak::parse_compression_level(value)),
                             path_separator: separator
                                 .with_untracked(|value| pak::parse_separator(value)),
-                            preserve_zip_metadata: true,
                         },
                     );
                 }

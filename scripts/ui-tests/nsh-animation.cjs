@@ -11,7 +11,8 @@ const fixtures = process.env.NSH_ANIMATION_FIXTURE_DIR || resolve(__dirname, '..
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
 const PARTICLE = 'Particle Editor';
 const REANIM = 'REANIM Editor';
-const layouts = ['PC · 32-bit', 'Mobile · 32-bit', 'Mobile · 64-bit'];
+const consoleLayout = 'PS3 / Xbox 360';
+const layouts = ['PC · 32-bit', 'Mobile · 32-bit', 'Mobile · 64-bit', consoleLayout];
 
 async function controls(page, engine) {
   const id = name => page.getByTestId(name);
@@ -282,24 +283,31 @@ async function particleAndTrail(page, h) {
     await h.tab(app, 'untitled.particle.xml').click();
     await selectLayout(name);
     await layout(name);
-    const compiled = await h.save(app, 'particle-export-compiled', 'untitled.particle.compiled');
-    await h.open(app, 'particle', `snow-${index}.particle.compiled`, compiled);
+    const suffix = name === consoleLayout ? 'xml.compiled' : 'particle.compiled';
+    const compiled = await h.save(app, 'particle-export-compiled', `untitled.${suffix}`);
+    if (name === consoleLayout) assert.equal(compiled.readUInt32BE(12), 356);
+    await h.open(app, 'particle', `snow-${index}.${suffix}`, compiled);
     await layout(name);
     await h.active(app, 'particle-emitter-row').filter({ hasText: 'Snow' }).waitFor();
   }
 
   await h.drop(app, 'smoke.trail.xml', '<MaxPoints>20</MaxPoints>');
   await h.active(app, 'trail-properties').waitFor();
-  assert.equal(await h.combo(app, 'Compiled 输出布局').count(), 0);
+  await layout(layouts[0]);
   await h.replace(app, '<MaxPoints>42</MaxPoints><MinPointDistance>2.5</MinPointDistance><WidthOverLength>1 0,100</WidthOverLength>');
   await h.apply(app);
   await h.active(app, 'trail-properties').getByText('42', { exact: true }).waitFor();
   await h.active(app, 'trail-curves').getByText('WidthOverLength', { exact: true }).waitFor();
   await h.active(app, 'particle-node-plot').waitFor();
+  await selectLayout(consoleLayout);
+  await layout(consoleLayout);
   const trail = await h.save(app, 'particle-export-compiled', 'smoke.trail.compiled');
+  assert.equal(trail.readInt32BE(8), 42);
+  assert.equal(trail.readFloatBE(12), 2.5);
   await h.open(app, 'particle', 'roundtrip.trail.compiled', trail);
+  await layout(consoleLayout);
   await h.active(app, 'trail-properties').getByText('2.5', { exact: true }).waitFor();
-  assert.match((await h.save(app, 'particle-export-xml', 'roundtrip.trail.xml')).toString(), /<MaxPoints>42<\/MaxPoints>/);
+  assert.match((await h.save(app, 'particle-export-xml', 'roundtrip.trail')).toString(), /<MaxPoints>42<\/MaxPoints>/);
   await page.setViewportSize({ width: 390, height: 844 });
   await h.tab(app, 'untitled.particle.xml').click();
   await h.active(app, 'particle-emitters').scrollIntoViewIfNeeded();
@@ -591,11 +599,23 @@ async function reanimation(page, h) {
     await h.tab(app, 'untitled.reanim.json').click();
     await h.choose(app, 'Compiled 输出布局', name);
     const bytes = await h.save(app, 'reanim-export-compiled', 'untitled.reanim.compiled');
+    if (name === consoleLayout) assert.equal(bytes.readUInt32BE(20), 12);
     await h.open(app, 'reanim', `walk-${index}.reanim.compiled`, bytes);
     await h.combo(app, 'Compiled 输出布局').filter({ hasText: name }).waitFor();
     assert.equal(await h.cell('X').inputValue(), '-12.5');
   }
 
+  await resizeWorkspace(page, 320, 620);
+  for (const format of ['XML', 'JSON', 'Compiled']) {
+    const action = h.active(app, 'reanim-export-' + format.toLowerCase());
+    assert.equal((await action.innerText()).trim(), format, format + ' label should fit on narrow screens');
+  }
+  await h.capture('reanim-console-compact');
+  await resizeWorkspace(page, 1440, 960);
+  const xml = await h.save(app, 'reanim-export-xml', `walk-${layouts.indexOf(consoleLayout)}.reanim`);
+  assert.match(xml.toString(), /<x>-12\.5<\/x>/);
+  await h.open(app, 'reanim', 'from-console.reanim', xml);
+  assert.equal(await h.cell('X').inputValue(), '-12.5');
   await h.open(app, 'reanim', 'from-yaml.reanim.yaml', 'fps: 25.0\ntracks: []\n');
   assert.equal(await h.cell('帧率').inputValue(), '25');
   await h.drop(app, 'from-toml.reanim.toml', 'fps = 26.0\ntracks = []\n');
@@ -692,9 +712,19 @@ async function archives(page, h) {
   page.on('download', () => downloads++);
   await h.route('PAK Archive');
   await h.pick(h.id('archive-open'), 'animation.pak', pak);
-  for (const [path, dest] of [['Snow.particle.compiled', h.particle], ['Walk.reanim.compiled', h.reanim]]) {
+  for (const [path, dest, layout] of [
+    ['Snow.particle.compiled', h.particle, layouts[0]],
+    ['Walk.reanim.compiled', h.reanim, layouts[2]],
+    ['SparkTrail.xml.compiled', h.particle, consoleLayout],
+    ['Ice.trail.compiled', h.particle, consoleLayout],
+    ['Jump.reanim.compiled', h.reanim, consoleLayout],
+    ['Source.reanim', h.reanim, layouts[0]],
+  ]) {
     await h.id('archive-file-row').and(h.button(h.id('pak-workspace'), path)).dblclick();
     await h.tab(dest, path).waitFor();
+    await h.combo(dest, 'Compiled 输出布局').filter({ hasText: layout }).waitFor();
+    if (path.endsWith('.xml.compiled')) await h.active(dest, 'particle-emitter-row').filter({ hasText: 'ArchiveSnow' }).waitFor();
+    if (path.endsWith('.trail.compiled')) await h.active(dest, 'trail-properties').getByText('42', { exact: true }).waitFor();
     await h.route('PAK Archive');
   }
   const rsb = await read('animation.rsb');

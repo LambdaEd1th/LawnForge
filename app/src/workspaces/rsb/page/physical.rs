@@ -4,28 +4,27 @@ pub(super) fn file_browser(
     state: RsbWorkspace,
     tab: RsbTab,
     palette: Palette,
-    host_width: f32,
+    layout: BrowserLayout,
 ) -> View {
-    let narrow = host_width <= 700.0;
-    let panes = browser_panes(state, state.file_details, host_width);
-    let columns = computed(move || {
-        PhysicalColumns::for_width(host_width - panes.left.space() - panes.right.space())
-    });
-    let show_details = move || host_width > 920.0 && state.file_details.get();
+    let panes = layout.panes;
+    let columns = computed(move || PhysicalColumns::for_width(panes.center.get()));
+    let show_details = move || layout.details && state.file_details.get();
     view()
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
         .test_id("rsb-file-browser")
         .gap(px(8.0))
-        .child(browser_heading(state, tab, palette, host_width))
+        .child(browser_heading(state, tab, palette, layout))
         .child(
             panes.body(
                 palette,
                 ["rsb-folders-splitter", "rsb-inspector-splitter"],
-                (!narrow).then(|| panes.left.dock(file_panes::tree(tab, palette).flex_1())),
+                layout
+                    .folders
+                    .then(|| panes.left.dock(file_panes::tree(tab, palette).flex_1())),
                 browser::table(palette, "rsb-file-table")
-                    .child(file_panes::address(tab, palette, host_width))
+                    .child(file_panes::address(tab, palette, layout))
                     .child(dynamic(move || {
                         tab.file_route_revision.get();
                         let columns = columns.get();

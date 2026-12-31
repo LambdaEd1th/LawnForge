@@ -1,5 +1,5 @@
 //! One policy for archive rows, context menus and opening extracted bytes.
-use super::ToolKind;
+use super::{ToolKind, Xbox360Ptx};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioFormat {
@@ -67,9 +67,9 @@ impl EntryAction {
             Some("mp3") => Self::Audio(AudioFormat::Mp3),
             Some("aac") => Self::Audio(AudioFormat::Aac),
             Some("m4a" | "mp4") => Self::Audio(AudioFormat::M4a),
-            Some("png" | "jpeg" | "jpg" | "webp" | "bmp" | "gif" | "ico" | "tif" | "tiff") => {
-                Self::Image
-            }
+            Some(
+                "png" | "jpeg" | "jpg" | "webp" | "bmp" | "gif" | "ico" | "tif" | "tiff" | "dds",
+            ) => Self::Image,
             Some("txt") if !name.ends_with(".compiled.txt") => Self::Text,
             Some("json" | "yaml" | "yml" | "toml") => match ToolKind::from_name(&name) {
                 Some(kind @ (ToolKind::Pam | ToolKind::Reanim | ToolKind::Newton)) => {
@@ -77,19 +77,19 @@ impl EntryAction {
                 }
                 _ => Self::Text,
             },
-            Some("rsg" | "rsgp" | "apk" | "rar" | "7z" | "tar" | "tgz" | "gz" | "xz" | "bz2") => {
-                Self::Archive
-            }
+            Some(
+                "rsg" | "rsgp" | "zip" | "apk" | "rar" | "7z" | "tar" | "tgz" | "gz" | "xz" | "bz2",
+            ) => Self::Archive,
             Some(ext) if ext.len() == 3 && ext.bytes().all(|b| b.is_ascii_digit()) => Self::Archive,
             _ => match ToolKind::from_name(&name) {
-                Some(kind) if kind.is_archive() => Self::Archive,
-                Some(kind) => Self::Tool(kind),
+                Some(kind) if kind.can_open_from_archive() => Self::Tool(kind),
+                Some(_) => Self::Archive,
                 None => Self::Unknown,
             },
         }
     }
 
-    /// Only inspect headers when opening. Refuse renamed archives even when the
+    /// Only inspect signatures when opening. Refuse renamed archives even when the
     /// suffix would normally select a tool. Specialized compiled formats can
     /// share an SMF header, so prefer their explicit filename.
     pub fn resolve(self, data: &[u8]) -> Self {
@@ -101,7 +101,7 @@ impl EntryAction {
         }
     }
 
-    /// Read only the header. The extension is used for nameless DIDX entries,
+    /// Inspect the header and texture footer. The extension is used for nameless DIDX entries,
     /// where an ID is the only metadata. Wwise PCM and WAV can be identical.
     pub fn identify(data: &[u8]) -> (Self, &'static str) {
         use EntryAction::{Archive, Audio, Image, Tool, Unknown};
@@ -109,14 +109,16 @@ impl EntryAction {
             b"1bsr" | b"rsb1" => (Archive, "rsb"),
             b"pgsr" | b"rsgp" => (Archive, "rsg"),
             b"DTRZ" => (Archive, "dz"),
-            b"BKHD" => (Archive, "bnk"),
-            b"\xc0\x4a\xc0\xba" | b"\x37\xbd\x37\x4d" => (Archive, "pak"),
+            b"BKHD" => (Tool(ToolKind::Bnk), "bnk"),
+            b"\xc0\x4a\xc0\xba" | b"\x37\xbd\x37\x4d" | b"\x0f\xf5\x12\xed" => (Archive, "pak"),
             b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08" => (Archive, "zip"),
             b"Rar!" if data.get(4..6) == Some(b"\x1a\x07") => (Archive, "rar"),
             b"7z\xbc\xaf" if data.get(4..6) == Some(b"\x27\x1c") => (Archive, "7z"),
             _ if data.starts_with(b"\x1f\x8b\x08") => (Archive, "gz"),
             _ if data.starts_with(b"\xfd7zXZ\0") => (Archive, "xz"),
+            _ if Xbox360Ptx::parse(data).is_some() => (Image, "ptx"),
             b"\x89PNG" if data.get(4..8) == Some(b"\r\n\x1a\n") => (Image, "png"),
+            b"DDS " => (Image, "dds"),
             b"GIF8" if matches!(data.get(4..6), Some(b"7a" | b"9a")) => (Image, "gif"),
             b"II*\0" | b"MM\0*" => (Image, "tiff"),
             b"\0\0\x01\0" if data.len() >= 22 && data[4..6] != [0, 0] => (Image, "ico"),
@@ -182,7 +184,7 @@ mod tests {
             assert_eq!(EntryAction::from_path(name), Image, "{name}");
         }
         for name in [
-            "a.rsb", "b.OBB", "c.rsg", "a.Pak", "a.zip", "a.Dz", "a.dzip", "a.001", "a.bnk",
+            "a.rsb", "b.OBB", "c.rsg", "a.Pak", "a.zip", "a.Dz", "a.dzip", "a.001",
         ] {
             assert_eq!(
                 EntryAction::from_path(name).resolve(b"RTON"),
@@ -193,11 +195,11 @@ mod tests {
         for data in [
             b"1bsr",
             b"pgsr",
-            b"BKHD",
             b"PK\x03\x04",
             b"DTRZ",
             b"\x37\xbd\x37\x4d",
             b"\xc0\x4a\xc0\xba",
+            b"\x0f\xf5\x12\xed",
         ] {
             assert_eq!(EntryAction::from_path("wrong.json").resolve(data), Archive);
             assert_eq!(Hex.resolve(data), Archive);
@@ -206,6 +208,13 @@ mod tests {
         assert_eq!(EntryAction::from_path("pam.yaml/x"), Unknown);
         assert_eq!(EntryAction::from_path("images/png"), Unknown);
         assert_eq!(Unknown.resolve(b"RIFF....WEBP"), Image);
+        assert_eq!(EntryAction::from_path("SEEDS.DDS"), Image);
+        assert_eq!(
+            EntryAction::from_path("images/seeds.ptx").resolve(b"DDS "),
+            Image
+        );
+        assert_eq!(EntryAction::from_path("raw.ptx").resolve(b"raw"), Unknown);
+        assert_eq!(Hex.resolve(b"DDS "), Hex);
         assert_eq!(Unknown.resolve(b"RIFF....WAVE"), Tool(Wem));
         assert_eq!(Unknown.resolve(b"RTON"), Tool(Rton));
         assert_eq!(Unknown.resolve(b"data"), Unknown);
@@ -236,11 +245,55 @@ mod tests {
             Tool(CompiledText)
         );
         assert_eq!(EntryAction::identify(b"\x89PNG\r\n\x1a\n"), (Image, "png"));
-        assert_eq!(EntryAction::identify(b"BKHD"), (Archive, "bnk"));
     }
 
     #[test]
-    fn all_non_archive_tools_have_an_automatic_route() {
+    fn banks_open_by_name_or_header_without_bypassing_archive_checks() {
+        assert!(Bnk.is_archive());
+        assert_eq!(EntryAction::identify(b"BKHD"), (Tool(Bnk), "bnk"));
+        assert_eq!(
+            EntryAction::from_path("audio/0001").resolve(b"BKHD"),
+            Tool(Bnk)
+        );
+        assert_eq!(
+            EntryAction::from_path("bank.BnK").resolve(b"BKHD"),
+            Tool(Bnk)
+        );
+        assert_eq!(EntryAction::from_path("bank.bnk").resolve(b"DTRZ"), Archive);
+        assert_eq!(EntryAction::from_path("bank.zip").resolve(b"BKHD"), Archive);
+        assert_eq!(Hex.resolve(b"BKHD"), Hex);
+        assert_eq!(Text.resolve(b"BKHD"), Text);
+    }
+
+    #[test]
+    fn xbox_ptx_uses_a_checked_footer_before_audio_signatures() {
+        // An alpha block can look like an MP3 frame. Exact-width textures
+        // still have a full extra 512 bytes of padding per block row.
+        let mut data = vec![0; 1024 * 9 / 4];
+        data[..4].copy_from_slice(&[0xff, 0xfb, 0x80, 0]);
+        for field in [128u32, 5, 1024, 0x5400_201a] {
+            data.extend_from_slice(&field.to_be_bytes());
+        }
+        assert_eq!(EntryAction::identify(&data), (Image, "ptx"));
+        assert_eq!(EntryAction::from_path("a.PTX").resolve(&data), Image);
+        assert_eq!(Hex.resolve(&data), Hex);
+        assert_eq!(Text.resolve(&data), Text);
+        let texture = super::Xbox360Ptx::parse(&data).unwrap();
+        assert_eq!(
+            texture.block_rows().map(<[u8]>::len).collect::<Vec<_>>(),
+            [512, 512]
+        );
+        for i in [0, 4, 8, 12] {
+            let mut bad = data.clone();
+            let offset = bad.len() - 16 + i;
+            bad[offset..offset + 4].fill(0xff);
+            assert!(super::Xbox360Ptx::parse(&bad).is_none());
+        }
+        assert!(super::Xbox360Ptx::parse(&data[1..]).is_none());
+    }
+
+    #[test]
+    fn every_eligible_destination_has_an_automatic_route() {
         let cases = [
             ("change.rsbp", RsbPatch),
             ("blob.smf", Smf),
@@ -250,14 +303,19 @@ mod tests {
             ("a.pam", Pam),
             ("a.particle.xml", Particle),
             ("a.reanim.compiled", Reanim),
+            ("a.reanim.xml", Reanim),
             ("bgm.wem", Wem),
+            ("soundbanks/effects.BNK", Bnk),
             ("list.newton", Newton),
         ];
         for (name, kind) in cases {
             assert_eq!(EntryAction::from_path(name), Tool(kind), "{name}");
         }
         for kind in super::ToolKind::ALL {
-            assert_eq!(cases.iter().any(|(_, k)| *k == kind), !kind.is_archive());
+            assert_eq!(
+                cases.iter().any(|(_, k)| *k == kind),
+                kind.can_open_from_archive()
+            );
         }
         for ext in [
             "wav", "ogg", "oga", "opus", "flac", "MP3", "aac", "m4a", "MP4",

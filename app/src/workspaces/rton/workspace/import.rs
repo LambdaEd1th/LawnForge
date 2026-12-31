@@ -186,8 +186,8 @@ impl RtonWorkspace {
         batch(|| match result {
             Ok(loaded) => {
                 self.encrypted.set(loaded.source_options.encrypted);
-                self.compact
-                    .set(loaded.source_options.encoding == BinaryEncoding::Compact);
+                self.indexed
+                    .set(loaded.source_options.encoding == BinaryEncoding::Indexed);
                 // An opaque encrypted file already failed to produce a clear
                 // source. In particular, don't bypass the Web crypto budget
                 // by automatically decoding it a second time for a preference.
@@ -276,14 +276,12 @@ impl RtonWorkspace {
                     && self.preferred_open_is_current(&job, preferred)
                 {
                     let result = processing::convert(WorkerModeSwitchRequest {
-                        previous_document_id: None,
-                        source: Some(initial_document_source(&job.initial)),
+                        source: initial_document_source(&job.initial),
                         target_mode: preferred.mode,
                         encode_options: EncodeOptions {
                             encoding: preferred.encoding,
                             encrypted: false,
                         },
-                        search_query: String::new(),
                     })
                     .await;
                     if self.preferred_open_is_current(&job, preferred) {
@@ -299,12 +297,13 @@ impl RtonWorkspace {
                                     });
                                     self.clear_opening(&job, preferred);
                                     if active {
-                                        self.notice(
+                                        self.conversion_notice(
+                                            i18n,
                                             i18n.t_args(
                                                 "status-switched",
                                                 &[("mode", mode_name(preferred.mode).to_owned())],
                                             ),
-                                            false,
+                                            result.compatibility,
                                         );
                                     }
                                 });

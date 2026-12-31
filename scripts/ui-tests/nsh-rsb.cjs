@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium, webkit } = require('playwright');
 const { archiveActions, resourceEditorLayout, sortResources } = require('./rsb/actions.cjs');
+const { chinaPackets } = require('./rsb/china.cjs');
 const { physicalFiles, physicalSelection } = require('./rsb/files.cjs');
 const { fixture, scope, screenshots, sparseArchive } = require('./rsb/fixtures.cjs');
 const { resourceImageWorker } = require('./rsb/image-worker.cjs');
@@ -30,6 +31,7 @@ const scenarios = [
   ['selection', physicalSelection],
   ['navigation', fileNavigation],
   ['packets', packetOperations],
+  ['china', chinaPackets],
   ['contents', packetContents],
   ['menus-scroll', menusAndScroll],
   ['viewer', textureViewer],

@@ -8,6 +8,7 @@ mkdir -p "$fixtures"
 fixtures="$(cd "$fixtures" && pwd -P)"
 
 RSB_EDIT_FIXTURE_PATH="$fixtures/resource-edit.rsb" \
+RSB_CHINA_FIXTURE_PATH="$fixtures/rsb-china.rsb" \
 RSB_NAVIGATION_FIXTURE_PATH="$fixtures/rsb-long-navigation.rsb" \
 RSB_PTX_PREVIEW_FIXTURE_PATH="$fixtures/rsb-ptx-preview.rsb" \
 RSB_IMAGE_WORKER_FIXTURE_PATH="$fixtures/rsb-large-atlas.rsb" \

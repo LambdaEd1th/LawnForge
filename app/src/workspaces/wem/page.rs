@@ -121,7 +121,7 @@ pub(crate) fn page(
                             .min_h(px(0.0))
                             .gap(px(10.0))
                             .child(dynamic(move || {
-                                tabs(state, Palette::current(), viewport.get())
+                                tabs(state, Palette::current(), viewport)
                                     .child(sections.audio(Palette::current()))
                             }))
                             .child(
@@ -206,9 +206,11 @@ fn status_footer(state: Workspace, palette: Palette) -> Option<View> {
     })
 }
 
-fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
+fn tabs(state: Workspace, palette: Palette, width: Memo<f32>) -> View {
+    let tab_layout = crate::ui::document_tabs::Layout::new(width);
     ui::tab_row(
         palette,
+        tab_layout,
         each(
             state.tabs,
             |tab| tab.id(),
@@ -218,8 +220,8 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                 dynamic(move || {
                     ui::file_tab(
                         palette,
-                        width,
-                        doc.name.clone(),
+                        tab_layout,
+                        doc.file.name.clone(),
                         state.active.get() == Some(tab),
                         None,
                         move || {
@@ -322,7 +324,7 @@ fn source(tab: Tab, doc: &Document, p: Palette) -> View {
                         .test_id("wem-source-mark"),
                 )
                 .child(wem_file_labels(
-                    doc.name.clone(),
+                    doc.file.name.clone(),
                     model::format_label(doc.info.format).to_owned(),
                     p,
                 )),

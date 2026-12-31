@@ -5,7 +5,7 @@ use crate::web::resource_edit::EditWorker;
 use crate::{
     archive::domain::{ArchiveDocument, PacketDocument},
     archive::editing::{self, AddedFile, PacketEdits, RemovedPackets},
-    resources::actions::ResourceReader,
+    resources::actions::can_extract,
     resources::manifest_edit::DefinitionChange,
     resources::{self, AtlasRegion, MappedResource, MappingState, ResourceCatalog, ResourceEntry},
 };
@@ -226,6 +226,37 @@ struct PacketDraft {
     files: Vec<UnpackedFile>,
 }
 
+/// Edits require every original file so the transaction can repack the RSG.
+async fn edit_target(
+    archive: &Arc<ArchiveDocument>,
+    edits: &PacketEdits,
+    removed: &RemovedPackets,
+    row: &MappedResource,
+) -> Result<(Arc<PacketDocument>, usize), String> {
+    if !can_extract(row) {
+        return Err(format!(
+            "Resource {} has no unique extractable file ({:?})",
+            row.entry.id, row.state
+        ));
+    }
+    let location = &row.locations[0];
+    if removed.contains(&location.packet_index) {
+        return Err("所属 RSG 已移除，请重新扫描".into());
+    }
+    let packet = packet(archive, edits, location.packet_index).await?;
+    let path = rsb_archive::path_key(&location.path);
+    let mut matches = packet
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| rsb_archive::path_key(&f.path) == path);
+    let index = match (matches.next(), matches.next()) {
+        (Some((index, _)), None) => index,
+        _ => return Err("包内路径缺失或有重名，请重新扫描".into()),
+    };
+    Ok((packet, index))
+}
+
 async fn packet(
     archive: &Arc<ArchiveDocument>,
     edits: &PacketEdits,
@@ -403,6 +434,7 @@ pub async fn apply(
             });
         }
     }
+    let mut packer = editing::PacketPacker::new(&archive);
     for (_, draft) in drafts {
         if draft
             .files
@@ -413,19 +445,16 @@ pub async fn apply(
         {
             continue;
         }
-        let flags = draft
-            .original
-            .record
-            .header
-            .as_ref()
-            .ok_or("RSG 包头不可用")?
-            .flags;
+        let header = draft.original.header()?;
         let name = draft.original.record.info.name.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        let rebuilt = editing::repack_packet(&draft.original, name, flags, draft.files)?;
-        #[cfg(target_arch = "wasm32")]
-        let rebuilt = worker
-            .repack(&draft.original, name, flags, draft.files)
+        let rebuilt = packer
+            .repack(
+                &draft.original,
+                name,
+                header.version,
+                header.flags,
+                draft.files,
+            )
             .await?;
         editing::record_edit(&mut commit.edits, &draft.original, rebuilt);
     }
@@ -460,9 +489,7 @@ async fn validate_region(
     }
     let mut document = archive.as_ref().clone();
     document.ptx_infos = Arc::new(ptx.to_vec());
-    let mut reader =
-        ResourceReader::new(Arc::new(document.clone()), edits.clone(), removed.clone());
-    let (packet, index) = reader.resolve(candidates[0]).await?;
+    let (packet, index) = edit_target(archive, edits, removed, candidates[0]).await?;
     let file = &packet.files[index];
     let (width, height) = if file.is_part1 {
         let metadata = document
@@ -497,8 +524,7 @@ async fn replace_content(
     let mut current = archive.as_ref().clone();
     current.ptx_infos = Arc::new(ptx.to_vec());
     let current = Arc::new(current);
-    let mut reader = ResourceReader::new(current.clone(), edits.clone(), removed.clone());
-    let (packet, index) = reader.resolve(row).await?;
+    let (packet, index) = edit_target(&current, edits, removed, row).await?;
     let file = &packet.files[index];
     let data = if file.is_part1 || row.state == MappingState::AtlasChild || row.entry.atlas {
         let region = if row.state == MappingState::AtlasChild {
@@ -517,6 +543,7 @@ async fn replace_content(
                     .get_mut(metadata.global_index)
                     .ok_or("PTX 元数据索引已失效")?;
                 info.format = encoded.format;
+                info.pitch = encoded.pitch;
                 info.alpha_size = encoded.alpha_size;
                 info.alpha_format = encoded.alpha_format;
                 encoded.data

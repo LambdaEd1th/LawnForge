@@ -1,21 +1,32 @@
 pub(crate) mod labels;
+mod library;
+mod navigation;
+mod playback;
+use library::Group;
+pub(super) use library::Origin;
+pub(super) use navigation::Target;
+use playback::Streams;
+pub(super) use playback::reason;
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::workspaces::archive_browser::{Clicks, entry, preview::Viewer};
-use bnk_archive::{BankChunk, EmbeddedMediaLocation, HierarchyObject, SoundBank};
-use bnk_tool::{model::*, processing};
-use lawnforge_handoff::{EntryAction, ToolFile};
+use bnk_tool::{edit::EditError, model::*, processing};
+use lawnforge_handoff::{EntryAction, ToolFile, ToolKind};
 use nsh_core::{element::create_root, prelude::*};
+use wwise_bnk::{
+    HierarchyObject,
+    media::{BankLinks, WemInfo, external_media_id},
+};
 
 use crate::{
     app_logs::push_application_log,
     file_io::{FileIo, Tone},
-    open_in_tool::OpenInTool,
+    open_in_tool::{CompanionSource, OpenInTool},
     platform::files::{Input, SelectedFile, save_file},
 };
 
-const ACCEPT: &str = ".bnk,application/octet-stream";
+const ACCEPT: &str = ".bnk,.wem,application/octet-stream";
 const MEDIA_ACCEPT: &str = ".wem,application/octet-stream";
 type HircDrafts = BTreeMap<(usize, usize), Arc<str>>;
 
@@ -23,6 +34,9 @@ type HircDrafts = BTreeMap<(usize, usize), Arc<str>>;
 pub(super) struct Tab {
     pub id: u64,
     owner: Owner,
+    pub group: Group,
+    pub asset: Signal<Option<usize>>,
+    original: Signal<Arc<BankLinks>>,
     pub doc: Signal<Arc<BankDocument>>,
     pub index: Memo<Arc<BankIndex>>,
     pub dirty: Signal<bool>,
@@ -52,10 +66,7 @@ impl Tab {
                     object_index: item.object_index,
                 })
             }
-            BrowserSection::Media => doc.media.first().map(|item| BankSelection::Media {
-                index_chunk: item.index_chunk,
-                entry_index: item.entry_index,
-            }),
+            BrowserSection::Media => doc.media.first().map(|item| BankSelection::Media(item.key)),
         };
         batch(|| {
             self.section.set(section);
@@ -67,21 +78,12 @@ impl Tab {
     }
 
     pub(super) fn media(self, selection: BankSelection) -> Option<MediaSummary> {
-        let BankSelection::Media {
-            index_chunk,
-            entry_index,
-        } = selection
-        else {
+        let BankSelection::Media(key) = selection else {
             return None;
         };
         self.index.with(|index| {
-            // The index follows DIDX order, independently of the sorted visible rows.
-            let key = (index_chunk, entry_index);
-            let i = index
-                .media
-                .binary_search_by_key(&key, |media| (media.index_chunk, media.entry_index))
-                .ok()?;
-            Some(index.media[i].clone())
+            let pos = index.media.binary_search_by_key(&key, |m| m.key).ok()?;
+            Some(index.media[pos].clone())
         })
     }
 
@@ -109,6 +111,7 @@ pub(crate) struct Workspace {
     next_id: Signal<u64>,
     handoff: OpenInTool,
     pub(crate) viewer: Viewer,
+    streams: Streams,
 }
 
 impl crate::session::Session for Workspace {
@@ -141,18 +144,23 @@ impl Workspace {
         cleanup(move || {
             for tab in tabs.get_untracked() {
                 tab.owner.dispose();
+                if tab.group.owner.is_live() {
+                    tab.group.owner.dispose();
+                }
             }
         });
+        let active = signal(None);
         Self {
             io: FileIo::new(),
             tabs,
-            active: signal(None),
+            active,
             show_details: signal(true),
             discard: signal(None),
             owner: Owner::current(),
             next_id: signal(1),
             handoff,
             viewer: Viewer::new("BNK"),
+            streams: Streams::new(active),
         }
     }
 
@@ -161,14 +169,54 @@ impl Workspace {
     }
 
     pub fn drop_files(self, files: Vec<SelectedFile>) {
-        self.open(files.into_iter().map(Input::Selected).collect());
+        let (companions, banks): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|f| external_media_id(&Input::Selected(f.clone()).name()).is_some());
+        let files = companions
+            .into_iter()
+            .map(library::named)
+            .collect::<Vec<_>>();
+        if banks.is_empty() && !files.is_empty() {
+            if let Some(tab) = self.active.get_untracked() {
+                tab.group.link(self, files);
+                self.io.notice(
+                    nsh_core::t!(
+                        "bnk.linked",
+                        count = tab.group.files.with_untracked(|f| f.len())
+                    ),
+                    Tone::Normal,
+                );
+            } else {
+                self.io
+                    .notice(nsh_core::t!("bnk.open-first"), Tone::Warning);
+            }
+            return;
+        }
+        self.open(
+            banks.into_iter().map(Input::Selected).collect(),
+            None,
+            files,
+        );
     }
 
     pub fn open_extracted(self, files: Vec<ToolFile>) {
-        self.open(files.into_iter().map(Input::Extracted).collect());
+        self.open(
+            files.into_iter().map(Input::Extracted).collect(),
+            None,
+            Vec::new(),
+        );
     }
 
-    fn open(self, files: Vec<Input>) {
+    pub(crate) fn open_linked(self, file: ToolFile, source: CompanionSource) {
+        self.open(vec![Input::Extracted(file)], Some(source), Vec::new());
+    }
+
+    fn open(
+        self,
+        files: Vec<Input>,
+        origin: Option<CompanionSource>,
+        companions: Vec<(String, SelectedFile)>,
+    ) {
         if files.is_empty()
             || self.discard.get_untracked().is_some()
             || !self.io.begin(nsh_core::t!("bnk.reading"))
@@ -176,42 +224,40 @@ impl Workspace {
             return;
         }
         self.io.task(async move {
+            let (group, asset) = match Group::obtain(self, origin).await {
+                Ok(v) => v,
+                Err(e) => {
+                    self.io.busy.set(false);
+                    self.report("LINK", Err(e));
+                    return;
+                }
+            };
+            if let Some(asset) = asset
+                && let Some(tab) = self.by_asset(group, asset)
+            {
+                self.io.busy.set(false);
+                self.activate(tab);
+                return;
+            }
             let mut errors = Vec::new();
             let mut opened = 0;
             let mut last = None;
             for input in files {
                 let result = async {
                     let file = input.bytes().await?;
-                    let bytes: Arc<[u8]> = file.bytes.into();
-                    let decoded =
-                        processing::decode_bank(bytes.clone())
-                            .await
-                            .map_err(|error| {
-                                nsh_core::t!("common.open-failed", name = file.name, error = error)
-                            })?;
-                    let mode = if decoded.permissive {
-                        ParseMode::LosslessFallback
-                    } else {
-                        ParseMode::Strict
-                    };
-                    let doc = BankDocument::new(
-                        file.name,
-                        bytes,
-                        decoded.bank,
-                        mode,
-                        decoded.strict_error,
-                    );
-                    let extra = if decoded.permissive {
+                    let doc = decode_document(file.name, file.bytes).await?;
+                    let fallback = doc.parse_mode == ParseMode::LosslessFallback;
+                    let extra = if fallback {
                         nsh_core::t!("bnk.fallback")
                     } else {
                         String::new()
                     };
-                    let tone = if decoded.permissive {
+                    let tone = if fallback {
                         Tone::Warning
                     } else {
                         Tone::Normal
                     };
-                    let tab = self.append(doc);
+                    let tab = self.append(doc, group, asset);
                     let index = tab.index.get_untracked();
                     let message = nsh_core::t!(
                         "bnk.opened",
@@ -236,6 +282,15 @@ impl Workspace {
                     }
                 }
             }
+            if opened != 0 {
+                if !companions.is_empty() {
+                    group.link(self, companions)
+                } else if asset.is_some() && !group.scanning.get_untracked() {
+                    group.scan(self)
+                }
+            } else if !group.contains_tabs(self) {
+                group.owner.dispose();
+            }
             batch(|| {
                 self.io.busy.set(false);
                 if errors.is_empty() {
@@ -256,16 +311,28 @@ impl Workspace {
         });
     }
 
-    fn append(self, doc: BankDocument) -> Tab {
+    fn by_asset(self, group: Group, index: usize) -> Option<Tab> {
+        self.tabs.with_untracked(|tabs| {
+            tabs.iter()
+                .copied()
+                .find(|t| t.group.id == group.id && t.asset.get_untracked() == Some(index))
+        })
+    }
+
+    fn append(self, doc: BankDocument, group: Group, asset: Option<usize>) -> Tab {
         let id = self.next_id.get_untracked();
         self.next_id.set(id.wrapping_add(1).max(1));
         let bank_id = doc.bank.header.id.to_string();
         let language = doc.bank.header.language.to_string();
         let (_, tab) = self.owner.run(|| {
             create_root(move || {
+                let original = signal(doc.links.clone());
                 let doc = signal(Arc::new(doc));
                 Tab {
                     id,
+                    group,
+                    original,
+                    asset: signal(asset),
                     owner: Owner::current(),
                     doc,
                     index: computed(move || doc.with(|bank| Arc::new(labels::index(bank)))),
@@ -316,23 +383,26 @@ impl Workspace {
             self.io.status.set(None);
         });
         crate::session::dispose_tab(tab.owner);
+        if !tab.group.contains_tabs(self) {
+            crate::session::dispose_tab(tab.group.owner);
+        }
     }
 
-    fn edit(
+    fn edit<R>(
         self,
         tab: Tab,
-        change: impl FnOnce(&mut SoundBank) -> Result<String, String>,
-    ) -> Result<String, String> {
-        let doc = tab.doc.get_untracked();
-        let mut bank = (*doc.bank).clone();
-        let message = change(&mut bank)?;
-        bank.validate()
-            .map_err(|error| user_facing_validation_error(&error.to_string()))?;
+        change: impl FnOnce(&mut BankDocument) -> Result<R, EditError>,
+    ) -> Result<R, String> {
         batch(|| {
-            tab.doc.set(Arc::new(doc.with_bank(bank)));
+            let mut result = None;
+            tab.doc
+                .update(|doc| result = Some(change(Arc::make_mut(doc))));
+            let value = result
+                .expect("signal updates are synchronous")
+                .map_err(edit_error)?;
             tab.dirty.set(true);
-        });
-        Ok(message)
+            Ok(value)
+        })
     }
 
     pub(super) fn edit_header(self, tab: Tab) {
@@ -349,11 +419,12 @@ impl Workspace {
                 )
             })
         };
-        let result = self.edit(tab, |bank| {
-            bank.header.id = parse("Bank ID", tab.bank_id.get_untracked())?;
-            bank.header.language = parse("Language ID", tab.language.get_untracked())?;
+        let result: Result<String, String> = (|| {
+            let id = parse("Bank ID", tab.bank_id.get_untracked())?;
+            let language = parse("Language ID", tab.language.get_untracked())?;
+            self.edit(tab, |doc| doc.set_header(id, language))?;
             Ok(nsh_core::t!("bnk.applied"))
-        });
+        })();
         if result.is_ok() {
             let doc = tab.doc.get_untracked();
             batch(|| {
@@ -374,18 +445,10 @@ impl Workspace {
         let result = (|| {
             let object: HierarchyObject = serde_json::from_str(text)
                 .map_err(|error| nsh_core::t!("bnk.json-failed", error = error))?;
-            self.edit(tab, |bank| {
-                let Some(BankChunk::Hierarchy(objects)) = bank.chunks.get_mut(chunk) else {
-                    return Err(nsh_core::t!("bnk.chunk-gone"));
-                };
-                let slot = objects
-                    .get_mut(index)
-                    .ok_or_else(|| nsh_core::t!("bnk.object-gone"))?;
-                let id = object.id;
-                *slot = object;
-                Ok(nsh_core::t!("bnk.object-updated", id = id))
-            })
-            .map_err(|error| nsh_core::t!("bnk.validation-failed", error = error))
+            let id = object.id;
+            self.edit(tab, |doc| doc.set_hierarchy_object(chunk, index, object))
+                .map(|()| nsh_core::t!("bnk.object-updated", id = id))
+                .map_err(|error| nsh_core::t!("bnk.validation-failed", error = error))
         })();
         let applied = result.is_ok();
         if applied {
@@ -398,124 +461,68 @@ impl Workspace {
     }
 
     pub(super) fn replace_media(self, tab: Tab, media: MediaSummary) {
+        if !media.replaceable() {
+            return;
+        }
         self.io.pick_one(MEDIA_ACCEPT, move |file| {
-            if !self.io.begin(nsh_core::t!("bnk.replacing")) {
+            if !tab.owner.is_live() || !self.io.begin(nsh_core::t!("bnk.replacing")) {
                 return;
             }
             let media = media.clone();
             self.io.task(async move {
                 let result = async {
                     let file = Input::Selected(file).bytes().await?;
-                    if !looks_like_wem(&file.bytes) {
+                    if !WemInfo::inspect(&file.bytes).is_some_and(|w| w.is_complete()) {
                         return Err(nsh_core::t!("bnk.invalid-wem"));
                     }
-                    let data_chunk = media
-                        .data_chunk
+                    let loc = media
+                        .location
                         .ok_or_else(|| nsh_core::t!("bnk.no-adjacent"))?;
-                    self.edit(tab, |bank| {
-                        bank.replace_embedded_media(
-                            EmbeddedMediaLocation {
-                                index_chunk: media.index_chunk,
-                                data_chunk,
-                                entry_index: media.entry_index,
-                            },
-                            file.bytes,
-                            16,
-                        )
-                        .map_err(|error| error.to_string())?;
-                        Ok(nsh_core::t!(
-                            "bnk.replaced",
-                            id = media.id,
-                            file = file.name
-                        ))
-                    })
+                    if !tab.owner.is_live()
+                        || tab
+                            .doc
+                            .with_untracked(|doc| media.embedded(&doc.bank).is_none())
+                    {
+                        return Err(nsh_core::t!("bnk.gone"));
+                    }
+                    // The catalog reads the document signal. Resolve it before taking the
+                    // mutable document and keep the pre-edit geometry for all comparisons.
+                    let catalog = tab.group.catalog.get_untracked();
+                    let review = self.edit(tab, |doc| {
+                        doc.replace_wem(loc, file.bytes, &catalog, Origin::Tab(tab.id), |object| {
+                            tab.hirc_drafts.with_untracked(|drafts| {
+                                drafts.contains_key(&(object.chunk_index, object.object_index))
+                            })
+                        })
+                    })?;
+                    let message = nsh_core::t!("bnk.replaced", id = media.id, file = file.name);
+                    let check_links = review.uncertain
+                        || review.other_banks
+                        || tab.group.scanning.get_untracked()
+                        || tab.group.skipped.get_untracked() != 0;
+                    Ok((message, check_links))
                 }
                 .await;
                 self.io.busy.set(false);
-                self.report(
-                    "REPLACE_WEM",
-                    result.map_err(|error| nsh_core::t!("bnk.replace-failed", error = error)),
-                );
+                match result {
+                    Ok((message, true)) => {
+                        let message = format!("{message} {}", nsh_core::t!("bnk.replace-review"));
+                        log(Tone::Warning, "REPLACE_WEM", &message);
+                        self.io.notice(message, Tone::Warning);
+                    }
+                    Ok((message, false)) => self.report("REPLACE_WEM", Ok(message)),
+                    Err(error) => self.report(
+                        "REPLACE_WEM",
+                        Err(nsh_core::t!("bnk.replace-failed", error = error)),
+                    ),
+                }
             });
         });
     }
 
-    pub(super) fn export_media(self, tab: Tab, media: MediaSummary) {
-        let message = if media.extension == "wem" {
-            nsh_core::t!("bnk.extracting")
-        } else {
-            nsh_core::t!("rsb.extracting-file")
-        };
-        if !self.io.begin(message) {
-            return;
-        }
-        self.io.task(async move {
-            let doc = tab.doc.get_untracked();
-            let name = media.title.clone();
-            let result = async {
-                let bytes = selected_media(&doc, &media)?;
-                save_file(
-                    &name,
-                    &media.extension.to_ascii_uppercase(),
-                    &[media.extension],
-                    bytes.to_vec(),
-                )
-                .await
-            }
-            .await;
-            self.saved(
-                "EXTRACT_WEM",
-                result,
-                nsh_core::t!("common.extracted", name = name),
-            );
-        });
-    }
-
-    pub(super) fn open_media(self, tab: Tab, media: MediaSummary) {
-        self.open_media_as(tab, media, entry::Open::Auto);
-    }
-
-    pub(super) fn open_media_as(self, tab: Tab, media: MediaSummary, mode: entry::Open) {
-        if self.io.busy.get_untracked()
-            || self.viewer.is_open()
-            || self.discard.get_untracked().is_some()
-        {
-            return;
-        }
-        let doc = tab.doc.get_untracked();
-        let bytes = match selected_media(&doc, &media) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.report("OPEN_MEDIA", Err(error));
-                return;
-            }
-        };
-        let action = mode.apply(media.action).resolve(bytes);
-        match action {
-            EntryAction::Archive => self.io.notice(nsh_core::t!("archive.nested"), Tone::Normal),
-            EntryAction::Image
-            | EntryAction::Text
-            | EntryAction::Hex
-            | EntryAction::Audio(_)
-            | EntryAction::Unknown => {
-                self.viewer
-                    .open(action, ToolFile::new(media.title, bytes.to_vec()));
-            }
-            EntryAction::Tool(kind) => {
-                self.handoff
-                    .enqueue(kind, vec![ToolFile::new(media.title, bytes.to_vec())]);
-                log(
-                    Tone::Normal,
-                    "OPEN_MEDIA",
-                    "Sent embedded media to another tool",
-                );
-            }
-        }
-    }
-
     pub(super) fn validate(self, tab: Tab) {
         let doc = tab.doc.get_untracked();
-        match doc.bank.validate() {
+        match doc.bank.validation_report() {
             Err(error) => self.report(
                 "VALIDATE",
                 Err(nsh_core::t!(
@@ -523,7 +530,7 @@ impl Workspace {
                     error = user_facing_validation_error(&error.to_string())
                 )),
             ),
-            Ok(()) => match doc.bank.validate_twinning_compatibility() {
+            Ok(report) => match report.twinning {
                 Ok(()) => self.report("VALIDATE", Ok(nsh_core::t!("bnk.valid"))),
                 Err(error) => {
                     let message = nsh_core::t!(
@@ -585,6 +592,18 @@ impl Workspace {
     }
 }
 
+fn edit_error(error: EditError) -> String {
+    match error {
+        EditError::MissingChunk => nsh_core::t!("bnk.chunk-gone"),
+        EditError::MissingObject => nsh_core::t!("bnk.object-gone"),
+        EditError::DraftConflict => nsh_core::t!("bnk.replace-draft"),
+        EditError::Prefetch => nsh_core::t!("bnk.replace-prefetch"),
+        EditError::CodecMismatch => nsh_core::t!("bnk.replace-codec"),
+        EditError::Ambiguous => nsh_core::t!("bnk.replace-ambiguous"),
+        EditError::Format(error) => user_facing_validation_error(&error.to_string()),
+    }
+}
+
 fn log(tone: Tone, action: &'static str, message: &str) {
     let level = match tone {
         Tone::Normal => "INFO",
@@ -594,10 +613,21 @@ fn log(tone: Tone, action: &'static str, message: &str) {
     push_application_log("BNK", level, action, message);
 }
 
-fn selected_media<'a>(doc: &'a BankDocument, media: &MediaSummary) -> Result<&'a [u8], String> {
-    let bytes = media_bytes(doc, media)?;
-    if bytes.is_empty() {
-        return Err(nsh_core::t!("bnk.no-bytes"));
-    }
-    Ok(bytes)
+async fn decode_document(name: String, data: Vec<u8>) -> Result<BankDocument, String> {
+    let bytes: Arc<[u8]> = data.into();
+    let decoded = processing::decode_bank(bytes.clone())
+        .await
+        .map_err(|error| nsh_core::t!("common.open-failed", name = name, error = error))?;
+    let mode = if decoded.permissive {
+        ParseMode::LosslessFallback
+    } else {
+        ParseMode::Strict
+    };
+    Ok(BankDocument::new(
+        name,
+        bytes,
+        decoded.bank,
+        mode,
+        decoded.strict_error,
+    ))
 }

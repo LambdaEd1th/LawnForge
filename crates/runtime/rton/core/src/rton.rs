@@ -1,12 +1,10 @@
-use serde_rton::{Value, decrypt_data, encrypt_data, from_reader, to_bytes, to_compact_bytes};
+use serde_rton::{Value, decrypt_data, encrypt_data, from_reader, to_bytes, to_indexed_bytes};
 use std::io::{Read, Seek, SeekFrom};
 
 use crate::{BinaryEncoding, CoreError, DecodedDocument, EncodeOptions, Result};
 
 pub const ENCRYPTED_RTON_PREFIX: &[u8] = &[0x10, 0x00];
 pub(crate) const RTON_CBC_BLOCK_LEN: usize = 24;
-const RTON_FILE_HEADER: &[u8] = b"RTON";
-const COMPACT_RTON_FILE_VERSION: u32 = 0x0001_0001;
 const RTON_DONE_MARKER: &[u8] = b"DONE";
 
 pub fn decode_rton_bytes(bytes: &[u8]) -> Result<DecodedDocument> {
@@ -76,26 +74,21 @@ pub fn decode_rton_reader<R>(mut reader: R) -> Result<DecodedDocument>
 where
     R: Read + Seek,
 {
-    let byte_len = reader
-        .seek(SeekFrom::End(0))
-        .map_err(|error| CoreError::Rton(error.to_string()))
-        .and_then(|len| {
-            usize::try_from(len).map_err(|_| CoreError::Rton("RTON input is too large".into()))
-        })?;
-    reader
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| CoreError::Rton(error.to_string()))?;
+    let io_error = |e: std::io::Error| CoreError::Rton(e.to_string());
+    let start = reader.stream_position().map_err(io_error)?;
+    let end = reader.seek(SeekFrom::End(0)).map_err(io_error)?;
+    let byte_len = end
+        .checked_sub(start)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| CoreError::Rton("Invalid RTON input size".into()))?;
+    reader.seek(SeekFrom::Start(start)).map_err(io_error)?;
+    let mut header = [0; 8];
+    let size = byte_len.min(header.len());
+    reader.read_exact(&mut header[..size]).map_err(io_error)?;
+    reader.seek(SeekFrom::Start(start)).map_err(io_error)?;
 
-    let mut prefix = [0u8; 2];
-    let prefix_len = reader
-        .read(&mut prefix)
-        .map_err(|error| CoreError::Rton(error.to_string()))?;
-    reader
-        .seek(SeekFrom::Start(0))
-        .map_err(|error| CoreError::Rton(error.to_string()))?;
-
-    let (value, encrypted_source, encoding_source) = if prefix_len == ENCRYPTED_RTON_PREFIX.len()
-        && prefix == ENCRYPTED_RTON_PREFIX
+    let (value, encrypted_source, encoding_source) = if header[..size]
+        .starts_with(ENCRYPTED_RTON_PREFIX)
     {
         let mut bytes = Vec::with_capacity(byte_len);
         reader
@@ -110,10 +103,7 @@ where
             encoding_source,
         )
     } else {
-        let encoding_source = rton_binary_encoding_from_reader(&mut reader)?;
-        reader
-            .seek(SeekFrom::Start(0))
-            .map_err(|error| CoreError::Rton(error.to_string()))?;
+        let encoding_source = detect_rton_binary_encoding(&header[..size]);
         (
             from_reader::<_, Value>(reader).map_err(|error| CoreError::Rton(error.to_string()))?,
             false,
@@ -129,38 +119,63 @@ where
     ))
 }
 
-fn rton_binary_encoding_from_reader<R>(reader: &mut R) -> Result<BinaryEncoding>
-where
-    R: Read + Seek,
-{
-    let mut header = [0_u8; 8];
-    let len = reader
-        .read(&mut header)
-        .map_err(|error| CoreError::Rton(error.to_string()))?;
-    if len < header.len() {
-        return Ok(BinaryEncoding::Standard);
+pub fn detect_rton_binary_encoding(bytes: &[u8]) -> BinaryEncoding {
+    match serde_rton::FileVersion::from_header(bytes) {
+        Ok(serde_rton::FileVersion::Indexed) => BinaryEncoding::Indexed,
+        _ => BinaryEncoding::Standard,
     }
-    Ok(detect_rton_binary_encoding(&header))
 }
 
-pub fn detect_rton_binary_encoding(bytes: &[u8]) -> BinaryEncoding {
-    if bytes.len() >= 8
-        && &bytes[..4] == RTON_FILE_HEADER
-        && u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) == COMPACT_RTON_FILE_VERSION
-    {
-        BinaryEncoding::Compact
+pub(super) fn source_frame(bytes: &[u8]) -> Result<serde_rton::Frame> {
+    let plain = decrypt_rton_bytes_if_needed(bytes)?;
+    serde_rton::Frame::from_bytes(plain.as_deref().unwrap_or(bytes))
+        .map_err(|error| CoreError::Rton(error.to_string()))
+}
+
+/// Only an unedited Indexed conversion carries spare array slots. Edited
+/// documents retain string table provenance while rebuilding array counts.
+pub(super) fn encode_frame(
+    frame: &serde_rton::Frame,
+    edited: Option<&Value>,
+    options: EncodeOptions,
+) -> Result<Vec<u8>> {
+    if let Some(value) = edited {
+        require_object(value)?;
+    }
+    let output = match (options.encoding, edited) {
+        (BinaryEncoding::Indexed, None) => frame.to_indexed(),
+        (encoding, value) => frame.encode_edited(
+            value.unwrap_or(frame.value()),
+            match encoding {
+                BinaryEncoding::Standard => serde_rton::FileVersion::Standard,
+                BinaryEncoding::Indexed => serde_rton::FileVersion::Indexed,
+            },
+        ),
+    };
+    finish_encoding(output, options)
+}
+
+fn require_object(value: &Value) -> Result<()> {
+    if matches!(value, Value::Object(_)) {
+        Ok(())
     } else {
-        BinaryEncoding::Standard
+        Err(CoreError::Rton(
+            "RTON requires an object at the root".into(),
+        ))
     }
 }
 
 pub fn encode_rton_bytes(value: &Value, options: EncodeOptions) -> Result<Vec<u8>> {
-    let bytes = match options.encoding {
+    require_object(value)?;
+    let output = match options.encoding {
         BinaryEncoding::Standard => to_bytes(value),
-        BinaryEncoding::Compact => to_compact_bytes(value),
-    }
-    .map_err(|error| CoreError::Rton(error.to_string()))?;
+        BinaryEncoding::Indexed => to_indexed_bytes(value),
+    };
+    finish_encoding(output, options)
+}
 
+fn finish_encoding(output: serde_rton::Result<Vec<u8>>, options: EncodeOptions) -> Result<Vec<u8>> {
+    let bytes = output.map_err(|error| CoreError::Rton(error.to_string()))?;
     if options.encrypted {
         wrap_rton_hex(&bytes)
     } else {

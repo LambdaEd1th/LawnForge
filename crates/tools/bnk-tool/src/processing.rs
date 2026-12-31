@@ -1,6 +1,27 @@
 use std::sync::Arc;
 
-use bnk_archive::SoundBank;
+use wwise_bnk::{DecodeOptions, SoundBank, SoundBankReader, media::BankLinks};
+
+pub fn read_links(bytes: &[u8]) -> Result<BankLinks, String> {
+    SoundBankReader::with_options(std::io::Cursor::new(bytes), DecodeOptions::permissive())
+        .and_then(|mut bank| bank.scan_links())
+        .map_err(|e| e.to_string())
+}
+
+pub async fn index_bank(bytes: Vec<u8>) -> Result<BankLinks, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        lawnforge_archive::open(lawnforge_archive::INDEX_BNK, bytes).await
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        rayon::spawn(move || {
+            let _ = sender.send(read_links(&bytes));
+        });
+        receiver.await.map_err(|e| e.to_string())?
+    }
+}
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct DecodedBank {
@@ -10,13 +31,13 @@ pub struct DecodedBank {
 }
 
 pub fn decode_owned(bytes: &[u8]) -> Result<DecodedBank, String> {
-    match bnk_archive::from_bytes(bytes) {
+    match wwise_bnk::from_bytes(bytes) {
         Ok(bank) => Ok(DecodedBank {
             bank,
             permissive: false,
             strict_error: None,
         }),
-        Err(strict_error) => bnk_archive::from_bytes_lossless(bytes)
+        Err(strict_error) => wwise_bnk::from_bytes_lossless(bytes)
             .map(|bank| DecodedBank {
                 bank,
                 permissive: true,
@@ -43,7 +64,7 @@ pub async fn decode_bank(bytes: Arc<[u8]>) -> Result<DecodedBank, String> {
 pub async fn encode_bank(bank: Arc<SoundBank>) -> Result<Vec<u8>, String> {
     let (sender, receiver) = futures_channel::oneshot::channel();
     rayon::spawn(move || {
-        let result = bnk_archive::to_bytes(&bank).map_err(|error| error.to_string());
+        let result = wwise_bnk::to_bytes(&bank).map_err(|error| error.to_string());
         let _ = sender.send(result);
     });
     receiver

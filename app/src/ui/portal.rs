@@ -6,6 +6,30 @@ use super::{Palette, button, icon, label};
 pub(crate) const EXTERNAL: &str =
     "M13 5h6v6m0-6-9 9M10 6H6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4";
 
+/// The library and About pages share breakpoints. Keep their scroll views
+/// and the library search mounted while only the available width changes.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Layout {
+    pub width: Memo<f32>,
+    pub phone: bool,
+    pub columns: u16,
+}
+
+pub(crate) fn layout(content: Memo<f32>, phone: Memo<bool>) -> Memo<Layout> {
+    let width = computed(move || (content.get() - if phone.get() { 24.0 } else { 40.0 }).max(0.0));
+    computed(move || Layout {
+        width,
+        phone: phone.get(),
+        columns: if width.get() < 600.0 {
+            1
+        } else if width.get() < 840.0 {
+            2
+        } else {
+            3
+        },
+    })
+}
+
 pub(crate) fn wordmark(p: Palette, title: String, size: f32) -> View {
     view()
         .self_start()

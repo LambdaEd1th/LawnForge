@@ -53,6 +53,7 @@ pub(super) fn records(
     summary: Arc<PatchSummary>,
     palette: Palette,
     width: Memo<f32>,
+    table_width: Memo<f32>,
     short: Memo<bool>,
     owner: Stored<Option<ElementRef>>,
 ) -> View {
@@ -110,13 +111,13 @@ pub(super) fn records(
                 ),
         )
         .child(dynamic(move || {
-            columns.get();
             record_table(
                 tab,
                 summary.clone(),
                 displayed,
                 palette,
-                width.get_untracked(),
+                columns.get(),
+                table_width,
                 owner,
             )
         }))
@@ -161,7 +162,8 @@ fn record_table(
     summary: Arc<PatchSummary>,
     displayed: Memo<Vec<usize>>,
     palette: Palette,
-    width: f32,
+    (show_size, full): (bool, bool),
+    table_width: Memo<f32>,
     owner: Stored<Option<ElementRef>>,
 ) -> View {
     let frame = element_ref();
@@ -202,8 +204,6 @@ fn record_table(
             }
         }
     };
-    let show_size = width > 520.0;
-    let full = width > 720.0;
     // Include the inter-column gap, or the trailing inset on the last cell.
     let status = if full {
         92.0 + 8.0
@@ -217,8 +217,6 @@ fn record_table(
     } else {
         0.0
     };
-    // Size the leading column from the space left by the details pane.
-    let measured_width = signal((width - 48.0).max(140.0));
     let rows = {
         let summary = summary.clone();
         computed(move || {
@@ -244,12 +242,6 @@ fn record_table(
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .on_layout(move |frame: &Bounds<Points>| {
-            let measured = frame.size.width.0;
-            if measured > 0.0 {
-                measured_width.set(measured);
-            }
-        })
         .child(
             data_table()
                 .component_ref(&table)
@@ -266,7 +258,7 @@ fn record_table(
                 .column_selectable(false)
                 .scrollbar(false)
                 .columns(move || {
-                    let name = (measured_width.get() - status - delta).max(20.0);
+                    let name = (table_width.get() - status - delta).max(20.0);
                     let mut columns = vec![
                         record_column("rsg", "RSG", name),
                         record_column("status", nsh_core::t!("common.status"), status),

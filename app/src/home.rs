@@ -92,14 +92,47 @@ pub(crate) fn dashboard(
     shell: Shell,
     p: Palette,
     i18n: &I18n,
-    content_width: f32,
-    viewport_width: f32,
+    content_width: Memo<f32>,
+    viewport_width: Memo<f32>,
 ) -> impl IntoElement {
     let lang = *i18n;
-    let phone = viewport_width < 640.0;
-    let width = (content_width - if phone { 24.0 } else { 40.0 }).clamp(0.0, 1312.0);
+    let phone = computed(move || viewport_width.get() < 640.0);
+    let width = computed(move || {
+        (content_width.get() - if phone.get() { 24.0 } else { 40.0 }).clamp(0.0, 1312.0)
+    });
     let io = shell.desk.io;
     let state = shell.dashboard;
+    let split = computed(move || {
+        width.get() >= 896.0
+            && !state.editing.get()
+            && state.pins.with(|pins| (1..=6).contains(&pins.len()))
+    });
+    let side = computed(move || {
+        if split.get() {
+            (width.get() * 0.33).clamp(318.0, 388.0)
+        } else {
+            width.get()
+        }
+    });
+    let hero = computed(move || {
+        if split.get() {
+            width.get() - side.get() - 16.0
+        } else {
+            width.get()
+        }
+    });
+    let small = computed(move || hero.get() < 520.0);
+    let sessions_layout = computed(move || {
+        let width = width.get();
+        let cols = if width < 680.0 {
+            1
+        } else if width < 980.0 {
+            2
+        } else {
+            3
+        };
+        (cols, width < 600.0)
+    });
     let content = scroll()
         .flex_1()
         .min_h(px(0.0))
@@ -107,31 +140,25 @@ pub(crate) fn dashboard(
         .test_id("lawnforge-home-scroll")
         .child(
             view()
-                .w(px(width))
-                .pt(px(if phone { 2.0 } else { 8.0 }))
+                .w(move || px(width.get()))
+                .pt(move || px(if phone.get() { 2.0 } else { 8.0 }))
                 .pb(px(28.0))
                 .gap(px(20.0))
-                .child(dynamic(move || {
-                    let count = state.pins.with(Vec::len);
-                    let split = width >= 896.0 && !state.editing.get() && (1..=6).contains(&count);
-                    let side = if split {
-                        (width * 0.33).clamp(318.0, 388.0)
-                    } else {
-                        width
-                    };
-                    let hero = if split { width - side - 16.0 } else { width };
+                .child(
                     view()
                         .gap(px(16.0))
-                        .when(split, |s| s.flex_row())
-                        .child(welcome(shell, p, lang, hero))
-                        .child(shortcut_section(shell, p, lang, side).w(px(side)))
-                }))
+                        .style_when(move || split.get(), |s| s.flex_row())
+                        .child(dynamic(move || welcome(shell, p, lang, hero, small.get())))
+                        .child(shortcut_section(shell, p, lang, side).w(move || px(side.get()))),
+                )
                 .child(dynamic(move || {
                     io.status.get().map(|(text, _)| {
                         label(text, 14.0, 550, p.error).test_id("lawnforge-open-error")
                     })
                 }))
-                .child(dynamic(move || sessions(shell, p, lang, width)))
+                .child(dynamic(move || {
+                    sessions(shell, p, lang, sessions_layout.get())
+                }))
                 .child(catalog(shell, p, lang, width))
                 .child(footer(shell, p, lang)),
         );
@@ -186,23 +213,28 @@ fn footer(shell: Shell, p: Palette, lang: I18n) -> View {
         )
 }
 
-fn welcome(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
-    let small = width < 520.0;
-    let inset = if small {
-        20.0
-    } else if width < 735.0 {
-        24.0
-    } else {
-        32.0
-    };
-    let copy = if small {
-        width - 2.0 * inset
-    } else {
-        width * 0.54 - inset
-    };
+fn welcome(shell: Shell, p: Palette, lang: I18n, width: Memo<f32>, small: bool) -> View {
+    let inset = computed(move || {
+        if small {
+            20.0
+        } else if width.get() < 735.0 {
+            24.0
+        } else {
+            32.0
+        }
+    });
+    let copy = computed(move || {
+        if small {
+            width.get() - 2.0 * inset.get()
+        } else {
+            width.get() * 0.54 - inset.get()
+        }
+    });
     let title = lang.t("desk-title");
     let measured = measure_text("800 44px system-ui, sans-serif", &title).0;
-    let size = (44.0 * copy / measured.max(1.0)).clamp(24.0, if small { 32.0 } else { 44.0 });
+    let size = computed(move || {
+        (44.0 * copy.get() / measured.max(1.0)).clamp(24.0, if small { 32.0 } else { 44.0 })
+    });
     let opening = lang.t("desk-open");
     let create = lang.t("desk-new");
     let ink = if p.dark { 0x17181a } else { 0xffffff };
@@ -228,7 +260,7 @@ fn welcome(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
     };
     view()
         .test_id("lawnforge-welcome")
-        .w(px(width))
+        .w(move || px(width.get()))
         .min_h(px(if small { 294.0 } else { 288.0 }))
         .rounded(px(if small { 26.0 } else { 32.0 }))
         .overflow_hidden()
@@ -244,8 +276,8 @@ fn welcome(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
         .child(art::scene(p, width))
         .child(
             view()
-                .w(px(copy))
-                .ml(px(inset))
+                .w(move || px(copy.get()))
+                .ml(move || px(inset.get()))
                 .py(px(if small { 20.0 } else { 24.0 }))
                 .gap(px(10.0))
                 .child(
@@ -257,7 +289,9 @@ fn welcome(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
                         .child(icon(workspace::SHIELD, p.on_soft, 15.0))
                         .child(label(lang.t("home-local"), 12.0, 580, p.on_soft)),
                 )
-                .child(crate::ui::portal::wordmark(p, title, size))
+                .child(dynamic(move || {
+                    crate::ui::portal::wordmark(p, title.clone(), size.get())
+                }))
                 .child(
                     label(
                         lang.t("desk-drop"),
@@ -298,19 +332,12 @@ fn welcome(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
         )
 }
 
-fn sessions(shell: Shell, p: Palette, lang: I18n, width: f32) -> Option<View> {
+fn sessions(shell: Shell, p: Palette, lang: I18n, (cols, compact): (usize, bool)) -> Option<View> {
     let last = shell.dashboard.recent.with(|items| items.first().copied());
     let n = shell.document_count();
     if n == 0 && last.is_none() {
         return None;
     }
-    let cols = if width < 680.0 {
-        1
-    } else if width < 980.0 {
-        2
-    } else {
-        3
-    };
     let resume = last.map(|tool| {
         let name = lang.with_tool("home-resume", tool.label);
         button(name.clone(), move || shell.open(tool.route()))
@@ -323,11 +350,7 @@ fn sessions(shell: Shell, p: Palette, lang: I18n, width: f32) -> Option<View> {
             .hover(move |s| s.bg(rgb(mix(p.accent_soft, p.accent, 16))))
             .child(icon(icons::RESUME, p.on_soft, 17.0))
             .child(label(
-                if width < 600.0 {
-                    tool.label.to_owned()
-                } else {
-                    name
-                },
+                if compact { tool.label.to_owned() } else { name },
                 13.0,
                 620,
                 p.on_soft,
@@ -389,7 +412,25 @@ fn sessions(shell: Shell, p: Palette, lang: I18n, width: f32) -> Option<View> {
     )
 }
 
-fn catalog(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
+fn catalog(shell: Shell, p: Palette, lang: I18n, width: Memo<f32>) -> View {
+    let columns = computed(move || {
+        if width.get() >= 1070.0 {
+            4
+        } else if width.get() >= 566.0 {
+            2
+        } else {
+            1
+        }
+    });
+    let filtered_columns = computed(move || {
+        if width.get() > 970.0 {
+            3
+        } else if width.get() > 626.0 {
+            2
+        } else {
+            1
+        }
+    });
     let state = shell.dashboard;
     let target = element_ref();
     if state.reveal_catalog.replace(false) {
@@ -402,9 +443,10 @@ fn catalog(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
         .child(
             view()
                 .gap(px(10.0))
-                .when(width >= 780.0, |s| {
-                    s.flex_row().justify_between().items_center()
-                })
+                .style_when(
+                    move || width.get() >= 780.0,
+                    |s| s.flex_row().justify_between().items_center(),
+                )
                 .child(
                     view()
                         .flex_row()
@@ -443,26 +485,11 @@ fn catalog(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
                     .into_iter()
                     .filter(|t| t.family == group)
                     .collect::<Vec<_>>();
-                return grid(
-                    &items,
-                    if width > 970.0 {
-                        3
-                    } else if width > 626.0 {
-                        2
-                    } else {
-                        1
-                    },
-                    6.0,
-                    |t| workspace_card(shell, p, lang, t, true),
-                );
+                return grid(&items, filtered_columns.get(), 6.0, |t| {
+                    workspace_card(shell, p, lang, t, true)
+                });
             }
-            let columns = if width >= 1070.0 {
-                4
-            } else if width >= 566.0 {
-                2
-            } else {
-                1
-            };
+            let columns = columns.get();
             view()
                 .gap(px(12.0))
                 .children(Family::ALL.chunks(columns).map(|groups| {
@@ -523,17 +550,19 @@ fn grid<T: Copy>(tools: &[T], columns: usize, gap: f32, render: impl Fn(T) -> Vi
         }))
 }
 
-fn shortcut_section(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
+fn shortcut_section(shell: Shell, p: Palette, lang: I18n, width: Memo<f32>) -> View {
     let state = shell.dashboard;
-    let columns = if width < 500.0 {
-        3
-    } else if width < 720.0 {
-        4
-    } else {
-        6
-    };
+    let columns = computed(move || {
+        if width.get() < 500.0 {
+            3
+        } else if width.get() < 720.0 {
+            4
+        } else {
+            6
+        }
+    });
     view()
-        .p(px(if width < 360.0 { 12.0 } else { 16.0 }))
+        .p(move || px(if width.get() < 360.0 { 12.0 } else { 16.0 }))
         .rounded(px(28.0))
         .bg(rgb(p.tool_surface()))
         .gap(px(10.0))
@@ -616,7 +645,7 @@ fn shortcut_section(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
                             .into_iter()
                             .flat_map(|group| TOOLS.into_iter().filter(move |t| t.family == group))
                             .collect::<Vec<_>>(),
-                        columns,
+                        columns.get(),
                         8.0,
                         |t| shortcut(shell, p, lang, t, true),
                     ))
@@ -625,7 +654,7 @@ fn shortcut_section(shell: Shell, p: Palette, lang: I18n, width: f32) -> View {
                 if pins.is_empty() {
                     return view().child(label(lang.t("home-empty"), 14.0, 450, p.muted));
                 }
-                grid(&pins, columns.min(pins.len().max(3)), 8.0, |t| {
+                grid(&pins, columns.get().min(pins.len().max(3)), 8.0, |t| {
                     shortcut(shell, p, lang, t, false)
                 })
             }

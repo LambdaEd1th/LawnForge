@@ -1,6 +1,75 @@
 use super::*;
 
+/// Display compatibility findings in the existing status and its tooltip.
+/// Paths stay out of the application log.
+fn compatibility_message(issue: rton_editor_core::RtonCompatibilityIssue, i18n: I18n) -> String {
+    use rton_editor_core::RtonCompatibilityIssue::*;
+
+    match issue {
+        ExpectedStandardFrame => i18n.t("status-china-standard"),
+        ExpectedObjectRoot => i18n.t("status-china-root"),
+        WideByteLengthMismatch {
+            offset,
+            declared,
+            actual,
+        } => i18n.t_args(
+            "status-china-length",
+            &[
+                ("offset", format!("0x{offset:X}")),
+                ("declared", declared.to_string()),
+                ("actual", actual.to_string()),
+            ],
+        ),
+        ArrayCountMismatch {
+            offset,
+            declared,
+            actual,
+        } => i18n.t_args(
+            "status-china-array",
+            &[
+                ("offset", format!("0x{offset:X}")),
+                ("declared", declared.to_string()),
+                ("actual", actual.to_string()),
+            ],
+        ),
+        UidSlotOutOfRange { path, value } => i18n.t_args(
+            "status-china-uid",
+            &[
+                ("path", path),
+                ("field", "slot".into()),
+                ("value", value.to_string()),
+            ],
+        ),
+        UidGenerationOutOfRange { path, value } => i18n.t_args(
+            "status-china-uid",
+            &[
+                ("path", path),
+                ("field", "generation".into()),
+                ("value", value.to_string()),
+            ],
+        ),
+        AmbiguousRtid { path } => i18n.t_args("status-china-rtid", &[("path", path)]),
+        RuntimeHandleSyntax => i18n.t("status-china-runtime"),
+        EmbeddedNul { path } => i18n.t_args("status-indexed-nul", &[("path", path)]),
+        BinaryMarker { path } => i18n.t_args("status-indexed-marker", &[("path", path)]),
+    }
+}
+
 impl RtonWorkspace {
+    pub(super) fn conversion_notice(
+        self,
+        i18n: I18n,
+        message: String,
+        issue: Option<rton_editor_core::RtonCompatibilityIssue>,
+    ) {
+        if let Some(issue) = issue {
+            let warning = compatibility_message(issue, i18n);
+            self.notice(format!("{warning} · {message}"), false);
+        } else {
+            self.notice(message, false);
+        }
+    }
+
     pub fn switch(self, target: WorkerEditorMode, i18n: I18n) {
         if self.busy.get_untracked() {
             return;
@@ -19,17 +88,16 @@ impl RtonWorkspace {
         }
     }
 
-    pub fn toggle_compact(self, i18n: I18n) {
+    pub fn toggle_indexed(self, i18n: I18n) {
         if self.busy.get_untracked() {
             return;
         }
-        self.compact.update(|compact| *compact = !*compact);
+        self.indexed.update(|indexed| *indexed = !*indexed);
         if let Some(tab) = self.active.get_untracked()
             && tab.surface.with_untracked(Surface::mode) == WorkerEditorMode::RtonHex
             && tab.opening_mode.get_untracked().is_none()
         {
-            // Legacy Compact also changes the active binary view. Changing
-            // Encrypted does not: it is only an explicit export option.
+            // Indexed changes the active binary view. Encryption applies only on export.
             self.convert_display(tab, WorkerEditorMode::RtonHex, true, i18n);
         }
     }
@@ -41,7 +109,7 @@ impl RtonWorkspace {
         refresh_hex: bool,
         i18n: I18n,
     ) {
-        let source = match tab.source() {
+        let source = match tab.conversion_source(target) {
             Ok(source) => source,
             Err(error) => {
                 self.notice(error, true);
@@ -51,11 +119,9 @@ impl RtonWorkspace {
         let revision = tab.revision.get();
         let options = self.display_options();
         let request = WorkerModeSwitchRequest {
-            previous_document_id: None,
-            source: Some(source),
+            source,
             target_mode: target,
             encode_options: options,
-            search_query: String::new(),
         };
         self.busy.set(true);
         self.notice(
@@ -101,7 +167,8 @@ impl RtonWorkspace {
                             rows: result.tree_rows,
                         });
                         log_status(Tone::Normal, "Converted editor view");
-                        self.notice(
+                        self.conversion_notice(
+                            i18n,
                             i18n.t_args(
                                 "status-switched",
                                 &[(
@@ -114,7 +181,7 @@ impl RtonWorkspace {
                                     .to_owned(),
                                 )],
                             ),
-                            false,
+                            result.compatibility,
                         );
                     }
                     Err(error) => {
@@ -165,12 +232,7 @@ impl RtonWorkspace {
         };
         self.busy.set(true);
         self.task(async move {
-            let result = processing::parse(WorkerParseRequest {
-                previous_document_id: None,
-                source: Some(source),
-                search_query: String::new(),
-            })
-            .await;
+            let result = processing::parse(WorkerParseRequest { source }).await;
             batch(|| {
                 self.busy.set(false);
                 if !tab.owner.is_live() || tab.revision.get() != revision {
@@ -183,7 +245,7 @@ impl RtonWorkspace {
                             rows: result.tree_rows,
                         });
                         log_status(Tone::Normal, "Validated document");
-                        self.notice(i18n.t("status-parsed"), false);
+                        self.conversion_notice(i18n, i18n.t("status-parsed"), result.compatibility);
                     }
                     Err(error) => {
                         log_status(Tone::Error, "Could not validate document");

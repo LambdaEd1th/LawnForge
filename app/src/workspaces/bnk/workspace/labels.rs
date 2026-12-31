@@ -1,13 +1,13 @@
 //! SoundBank descriptions participate in filtering and sorting. Rebuild them
 //! only when the document or language changes, never for each keystroke.
-use bnk_archive::{BankChunk, HierarchyBody, HierarchyObject};
 use bnk_tool::model::{BankDocument, BankIndex, format_bytes};
+use wwise_bnk::{BankChunk, HierarchyBody, HierarchyObject};
 
 pub(super) fn index(document: &BankDocument) -> BankIndex {
     document.index(
         |chunk| (chunk_kind_label(chunk), chunk_detail(chunk)),
         hierarchy_object_detail,
-        nsh_core::t!("bnk.wem-audio"),
+        media_label,
     )
 }
 
@@ -52,7 +52,7 @@ fn chunk_kind_label(chunk: &BankChunk) -> String {
 
 pub(crate) fn hierarchy_object_detail(
     object: &HierarchyObject,
-    version: bnk_archive::BankVersion,
+    version: wwise_bnk::BankVersion,
 ) -> String {
     match &object.body {
         HierarchyBody::StatefulPropertySetting(value) => {
@@ -69,7 +69,13 @@ pub(crate) fn hierarchy_object_detail(
         }
         HierarchyBody::Sound(value) => nsh_core::t!(
             "bnk.sound",
-            source = format!("{:?}", value.source.source_type),
+            source = match value.source.source_type {
+                wwise_bnk::AudioSourceType::Embedded => nsh_core::t!("bnk.media"),
+                wwise_bnk::AudioSourceType::Prefetched => nsh_core::t!("bnk.prefetch"),
+                wwise_bnk::AudioSourceType::Streamed => nsh_core::t!("bnk.streamed"),
+                wwise_bnk::AudioSourceType::Unknown(code) =>
+                    format!("{} ({code})", nsh_core::t!("bnk.unknown")),
+            },
             resource = value.source.resource,
             plugin = value.source.plugin
         ),
@@ -104,5 +110,27 @@ pub(crate) fn hierarchy_object_detail(
             nsh_core::t!("bnk.fields", count = fields.fields.len())
         }
         HierarchyBody::Raw(bytes) => nsh_core::t!("bnk.raw-data", size = format_bytes(bytes.len())),
+    }
+}
+
+fn media_label(summary: &bnk_tool::model::MediaSummary) -> String {
+    use wwise_bnk::media::MediaInfo;
+    if summary.streamed() {
+        return nsh_core::t!("bnk.streamed");
+    }
+    let name = match &summary.info {
+        Some(MediaInfo::Wem(wem)) => bnk_tool::media::codec_name(wem.header.codec).to_owned(),
+        Some(MediaInfo::Midi { .. }) => "Wwise MIDI".into(),
+        Some(MediaInfo::Effect) => "Wwise FX".into(),
+        Some(MediaInfo::Adm3) => "ADM3".into(),
+        Some(MediaInfo::Empty) => nsh_core::t!("bnk.placeholder"),
+        Some(MediaInfo::InvalidWem) => nsh_core::t!("bnk.bad-header"),
+        Some(MediaInfo::Unknown) => summary.extension.to_ascii_uppercase(),
+        None => nsh_core::t!("bnk.missing-data"),
+    };
+    if summary.prefetch {
+        format!("{} · {name}", nsh_core::t!("bnk.prefetch"))
+    } else {
+        name
     }
 }

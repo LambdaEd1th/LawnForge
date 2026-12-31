@@ -292,7 +292,7 @@ impl RsbTab {
                     archive: snapshot.document,
                     edits: snapshot.edits,
                     removed: snapshot.removed,
-                    ptx: snapshot.ptx,
+                    ptx: Arc::unwrap_or_clone(snapshot.ptx),
                 };
                 #[cfg(target_arch = "wasm32")]
                 let commit = edit.apply(change).await?;
@@ -322,7 +322,7 @@ impl RsbTab {
                             document: commit.edit.archive,
                             edits: commit.edit.edits,
                             removed: commit.edit.removed,
-                            ptx: commit.edit.ptx,
+                            ptx: Arc::new(commit.edit.ptx),
                         });
                         self.install_file_selection(
                             commit
@@ -691,15 +691,26 @@ impl RsbTab {
                     archive: snapshot.document,
                     packet: original.clone(),
                     edits: snapshot.edits,
-                    ptx: snapshot.ptx,
+                    ptx: Arc::unwrap_or_clone(snapshot.ptx),
                     directories,
                 };
+                let check = matches!(&change, FileChange::Replace { index, .. }
+                    if original.files.get(*index).is_some_and(|file| rsb_tool::resources::is_manifest_path(&file.path)));
+                let apply = async move {
+                    let commit = edit.apply(change).await?;
+                    let warning = if check && commit.packed {
+                        rsb_tool::archive::checks::manifest_issues(&commit.edit.archive, &commit.edit.edits, &snapshot.removed)
+                            .await.into_iter().next()
+                    } else {
+                        None
+                    };
+                    Ok::<_, String>((commit, warning))
+                };
                 #[cfg(target_arch = "wasm32")]
-                let commit = edit.apply(change).await?;
+                let commit = apply.await?;
                 #[cfg(not(target_arch = "wasm32"))]
-                let commit = blocking(move || pollster::block_on(edit.apply(change)))
-                    .await
-                    .map_err(|error| error.to_string())??;
+                let commit = blocking(move || pollster::block_on(apply))
+                    .await.map_err(|error| error.to_string())??;
                 Ok::<_, String>(Some(commit))
             }
             .await;
@@ -709,13 +720,13 @@ impl RsbTab {
             batch(|| {
                 self.operation.set(None);
                 match result {
-                    Ok(Some(commit)) => {
+                    Ok(Some((commit, warning))) => {
                         let selected = self.selected_resource().map(|row| row.entry);
                         if commit.packed {
                             self.data.update(|data| {
                                 data.document = commit.edit.archive;
                                 data.edits = commit.edit.edits;
-                                data.ptx = commit.edit.ptx;
+                                data.ptx = Arc::new(commit.edit.ptx);
                             });
                         }
                         self.file_directories.update(|dirs| {
@@ -743,7 +754,11 @@ impl RsbTab {
                                 "Updated virtual RSG folders"
                             },
                         );
-                        self.status(notices::file(commit.outcome, commit.packed), false);
+                        if let Some(issue) = warning {
+                            self.status(notices::save_issue(issue), true);
+                        } else {
+                            self.status(notices::file(commit.outcome, commit.packed), false);
+                        }
                         if commit.packed
                             && !self.scan.with_untracked(|scan| matches!(scan, Scan::Idle))
                         {

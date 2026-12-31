@@ -1,4 +1,4 @@
-use serde_rton::{BinaryBlob, Rtid, Value, VarInt};
+use serde_rton::{BinaryBlob, BinaryField, Rtid, Value, VarInt};
 use std::fmt::Display;
 use std::str::FromStr;
 
@@ -25,6 +25,7 @@ pub fn scalar_edit_text(value: &Value) -> Option<String> {
         Value::Double(value) => Some(value.to_string()),
         Value::String(value) => Some(value.clone()),
         Value::Binary(value) => Some(value.to_string()),
+        Value::BinaryField(field) => Some(field.to_string()),
         Value::Rtid(value) => Some(value.to_string()),
         Value::Array(_) | Value::Object(_) => None,
     }
@@ -62,9 +63,13 @@ pub fn parse_scalar_edit(existing: &Value, text: &str) -> Result<Value> {
         Value::Float(_) => parse_typed_scalar::<f32>(trimmed, "f32").map(Value::Float),
         Value::Double(_) => parse_typed_scalar::<f64>(trimmed, "f64").map(Value::Double),
         Value::String(_) => Ok(Value::String(text.to_string())),
-        Value::Binary(_) => BinaryBlob::from_str(trimmed)
+        Value::Binary(_) | Value::BinaryField(_) => BinaryBlob::from_str(trimmed)
             .map(Value::Binary)
+            .or_else(|_| {
+                BinaryField::from_str(trimmed).map(|field| Value::BinaryField(Box::new(field)))
+            })
             .map_err(|error| invalid_scalar("binary", error)),
+        Value::Rtid(rtid) if trimmed == rtid.to_string() => Ok(existing.clone()),
         Value::Rtid(_) => Rtid::from_str(trimmed)
             .map(Value::Rtid)
             .map_err(|error| invalid_scalar("rtid", error)),

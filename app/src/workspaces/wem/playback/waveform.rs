@@ -86,9 +86,8 @@ fn idle_levels() -> [f32; BARS] {
     })
 }
 
-// Dioxus applies exactly one attack/release step per reading and eases
-// toward idle on every paused frame. Never multiply a transient by the
-// amount of time the renderer spent away from the screen.
+// Apply one attack/release step per reading and ease toward idle when
+// paused. A delayed frame must not amplify a transient.
 fn smooth(shown: [f32; BARS], live: Option<[f32; BARS]>, idle: [f32; BARS]) -> [f32; BARS] {
     std::array::from_fn(|index| {
         let current = shown[index];

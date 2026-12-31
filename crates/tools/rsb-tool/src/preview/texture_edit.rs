@@ -81,6 +81,18 @@ impl TextureAttributes {
         }
     }
 
+    pub fn default_pitch(self) -> Result<i32, String> {
+        let format = rsb_archive::resolve_rsb_format(
+            self.format.into(),
+            self.metadata(ChannelOrder::Rgba).alpha_size,
+            self.alpha_format,
+        )
+        .map_err(|err| err.to_string())?;
+        format
+            .rsb_pitch(self.width, 0)
+            .map_err(|err| err.to_string())
+    }
+
     pub(crate) fn into_info(self, stride: u32, index: usize) -> Result<RsbPtxInfo, String> {
         if self.width == 0 || self.height == 0 {
             return Err("纹理宽度和高度必须大于 0".into());
@@ -105,16 +117,21 @@ impl TextureAttributes {
         })
     }
 
-    pub(crate) fn validate(self, data: &[u8]) -> Result<(), String> {
-        PtxDescriptor::from_rsb_payload(
+    pub(crate) fn checked(self, data: &[u8]) -> Result<Self, String> {
+        self.validate_payload(data)
+            .map_err(|error| format!("PTX 数据与当前尺寸/格式不匹配：{error}"))
+    }
+
+    pub(crate) fn validate_payload(mut self, data: &[u8]) -> Result<Self, rsb_archive::PtxError> {
+        let descriptor = PtxDescriptor::from_rsb_payload(
             self.width,
             self.height,
             self.metadata(ChannelOrder::Rgba),
             data,
-        )
-        .and_then(|descriptor| PtxPayload::parse(data, descriptor))
-        .map(|_| ())
-        .map_err(|error| format!("PTX 数据与当前尺寸/格式不匹配：{error}"))
+        )?;
+        self.pitch = descriptor.format.rsb_pitch(self.width, self.pitch)?;
+        PtxPayload::parse(data, descriptor)?;
+        Ok(self)
     }
 }
 
@@ -168,19 +185,7 @@ pub fn import_defaults(
                 .map_err(|error| format!("无法识别图片：{error}"))?
                 .into_dimensions()
                 .map_err(|error| format!("无法读取图片尺寸：{error}"))?;
-        attributes.pitch = 0;
-        if let Ok(descriptor) = PtxDescriptor::from_rsb(
-            attributes.width,
-            attributes.height,
-            attributes.metadata(ChannelOrder::Rgba),
-        ) {
-            attributes.pitch = descriptor
-                .format
-                .bytes_per_pixel()
-                .and_then(|bpp| attributes.width.checked_mul(bpp))
-                .and_then(|pitch| i32::try_from(pitch).ok())
-                .unwrap_or_default();
-        }
+        attributes.pitch = attributes.default_pitch().unwrap_or_default();
         format!(
             "{}.ptx",
             file.name
@@ -206,7 +211,7 @@ pub(crate) async fn encode(
 ) -> Result<Vec<u8>, String> {
     let order = preview::effective_channel_order(
         archive.channel_order_mode,
-        preview::detect_archive_channel_order(ptx),
+        preview::archive_channel_order_detection(archive, ptx),
     );
     let result = processing::encode_texture(TextureEncodeRequest {
         source: data,
@@ -221,6 +226,7 @@ pub(crate) async fn encode(
     })
     .await?;
     attributes.format = result.format;
+    attributes.pitch = result.pitch;
     attributes.alpha_size = result.alpha_size;
     attributes.alpha_format = result.alpha_format;
     Ok(result.data)

@@ -68,7 +68,7 @@ pub(super) fn wrap(state: RtonWorkspace, p: Palette, i18n: I18n) -> View {
 
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
-    pub usable: Memo<f32>,
+    pub area: crate::ui::panels::Frame,
     pub files: super::dock::Dock,
     pub inspector: super::dock::Dock,
 }
@@ -82,10 +82,13 @@ pub(super) fn tools(
     layout: Layout,
 ) -> View {
     let Layout {
-        usable,
+        area,
         files,
         inspector,
     } = layout;
+    let usable = area.width;
+    let identity = area.reveal(|w| w >= super::IDENTITY_MIN_WIDTH);
+    let moving = move || identity.get() > 0.0 && identity.get() < 1.0;
     let blocked = move || state.busy.get() || tab.opening_mode().is_some();
     let text = move || tab.surface.with(|s| s.mode().text_format().is_some());
     let short = move || !text() && short_window();
@@ -95,6 +98,15 @@ pub(super) fn tools(
     let controls = view()
         .flex_row()
         .items_center()
+        // The format buttons move with the shrinking title. Keep the
+        // actions at the trailing edge as the row takes over its space.
+        .style_with(move |s| {
+            if moving() {
+                s.flex_grow(1.0 - identity.get()).justify_end()
+            } else {
+                s
+            }
+        })
         .gap(move || px(if usable.get() < 390.0 { 4.0 } else { 6.0 }))
         .child(expressive::pair(
             studio::icon_action(p, i18n.t("toolbar-undo"), studio::UNDO, move || {
@@ -143,7 +155,7 @@ pub(super) fn tools(
     studio::surface(p)
         .test_id("rton-editor-toolbar")
         .flex_shrink_0()
-        .gap(px(7.0))
+        .gap(move || px(if moving() { 7.0 * identity.get() } else { 7.0 }))
         .p(px(10.0))
         .style_when(short, |s| s.p(px(4.0)).gap(px(3.0)))
         .style_when(
@@ -151,7 +163,7 @@ pub(super) fn tools(
             |s| s.flex_row().items_center().justify_between(),
         )
         .child(when(
-            move || usable.get() >= super::IDENTITY_MIN_WIDTH,
+            move || identity.get() > 0.0,
             move || {
                 dynamic(move || {
                     let name = tab
@@ -170,6 +182,17 @@ pub(super) fn tools(
                     )
                     .flex_1()
                     .max_w(px(415.0))
+                    .style_with(move |s| {
+                        let t = identity.get();
+                        if t >= 1.0 {
+                            return s;
+                        }
+                        // The title icon is 46px tall and the actions are 40px.
+                        s.flex_grow(t)
+                            .h(px(40.0 + (6.0 * t).round()))
+                            .opacity(t)
+                            .overflow_hidden()
+                    })
                 })
             },
         ))
@@ -231,12 +254,12 @@ fn export(state: RtonWorkspace, tab: RtonTab, p: Palette, i18n: I18n) -> impl In
                 .child(
                     expressive::switch_row(
                         p,
-                        i18n.t("toolbar-compact"),
+                        i18n.t("toolbar-indexed"),
                         expressive::SwitchSize::Regular,
-                        move || state.compact.get(),
+                        move || state.indexed.get(),
                     )
-                    .test_id("rton-download-compact")
-                    .on_change(move |_: &bool| state.toggle_compact(i18n))
+                    .test_id("rton-download-indexed")
+                    .on_change(move |_: &bool| state.toggle_indexed(i18n))
                     .disabled(blocked),
                 )
                 .child(

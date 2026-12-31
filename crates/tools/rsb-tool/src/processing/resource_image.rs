@@ -1,7 +1,12 @@
+#[cfg(not(target_arch = "wasm32"))]
+use super::background;
+use super::packet_reader::SelectedFile;
 use crate::archive::domain::{ArchiveDocument, PacketDocument};
+use lawnforge_archive::preview::PreviewPng;
+use lawnforge_handoff::EntryFile;
 use rsb_preview_worker::{
     AtlasRegion, AtlasSource, PreviewSpec, ResourceImageReplaceRequest, ResourceImageReplacement,
-    ResourceImageRequest, ResourcePng,
+    ResourceImageRequest,
 };
 use std::sync::Arc;
 
@@ -10,13 +15,9 @@ use {lawnforge_worker::Connection, serde::Serialize};
 #[cfg(not(target_arch = "wasm32"))]
 use {rsb_preview_worker::ResourceImageCache, std::sync::Mutex};
 
-pub(crate) enum ResourceImageFile {
-    Packet {
-        packet: Arc<PacketDocument>,
-        index: usize,
-        ptx: Option<PreviewSpec>,
-    },
-    Raster(Arc<Vec<u8>>),
+pub(crate) struct ResourceImageFile {
+    file: EntryFile,
+    ptx: Option<PreviewSpec>,
 }
 
 impl ResourceImageFile {
@@ -26,64 +27,43 @@ impl ResourceImageFile {
         index: usize,
     ) -> Result<Self, String> {
         let file = packet.files.get(index).ok_or("图像文件索引已失效")?;
-        let ptx = (file.is_part1 || file.path.to_ascii_uppercase().ends_with(".PTX"))
-            .then(|| {
-                crate::preview::prepare_png_export(archive, packet.clone(), index)
-                    .map(|prepared| prepared.spec)
-            })
-            .transpose()?;
-        Ok(Self::Packet { packet, index, ptx })
+        Self::selected(
+            archive,
+            SelectedFile {
+                file: super::packet_file(&packet, index)?,
+                texture: archive.texture_metadata(&packet.record, file),
+                is_part1: file.is_part1,
+            },
+        )
+    }
+
+    pub(crate) fn selected(
+        archive: &ArchiveDocument,
+        source: SelectedFile,
+    ) -> Result<Self, String> {
+        let file = source.file;
+        let ptx = if source.is_part1 || file.name.to_ascii_uppercase().ends_with(".PTX") {
+            let metadata = source.texture.ok_or("归档中缺少该 PTX 的全局纹理元数据")?;
+            Some(crate::preview::texture_spec(
+                &metadata,
+                crate::preview::archive_uses_apple_channel_order(archive),
+                rsb_preview_worker::FULL_RESOLUTION,
+            ))
+        } else {
+            None
+        };
+        Ok(Self { file, ptx })
     }
 
     fn source(&self) -> Result<AtlasSource<&[u8]>, String> {
-        let (data, ptx) = match self {
-            Self::Packet { packet, index, ptx } => {
-                (packet.files[*index].data.as_slice(), ptx.clone())
-            }
-            Self::Raster(bytes) => (bytes.as_slice(), None),
-        };
+        let data = self.file.bytes();
         #[cfg(target_arch = "wasm32")]
         crate::web::file::check_read_size(data.len())?;
-        Ok(AtlasSource { data, ptx })
+        Ok(AtlasSource {
+            data,
+            ptx: self.ptx.clone(),
+        })
     }
-}
-
-/// Decode one ordinary image using the same allocation limits, background
-/// pool and Web Worker as atlas previews. No RSB or texture header is needed.
-pub(crate) async fn raster_png(bytes: Arc<Vec<u8>>) -> Result<ResourcePng, String> {
-    ResourceImages::default()
-        .png(Some(ResourceImageFile::Raster(bytes)), None)
-        .await
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn raster_previews_decode_the_original_size_without_a_packet() {
-    use image::{ImageFormat, Rgba, RgbaImage};
-    use std::io::Cursor;
-    let image = image::DynamicImage::from(RgbaImage::from_pixel(7, 5, Rgba([23, 91, 140, 255])));
-    for format in [
-        ImageFormat::Png,
-        ImageFormat::Gif,
-        ImageFormat::Ico,
-        ImageFormat::Tiff,
-        ImageFormat::Bmp,
-        ImageFormat::WebP,
-        ImageFormat::Jpeg,
-    ] {
-        let mut stream = Cursor::new(Vec::new());
-        image.write_to(&mut stream, format).unwrap();
-        let raw = stream.into_inner();
-        let (kind, _) = lawnforge_handoff::EntryAction::identify(&raw);
-        assert_eq!(kind, lawnforge_handoff::EntryAction::Image, "{format:?}");
-        let png = pollster::block_on(raster_png(Arc::new(raw))).unwrap();
-        assert_eq!([png.width, png.height], [7, 5]);
-        let decoded = image::load_from_memory_with_format(&png.bytes, ImageFormat::Png).unwrap();
-        if format != ImageFormat::Jpeg {
-            assert_eq!(decoded.to_rgba8(), image.to_rgba8());
-        }
-    }
-    assert!(pollster::block_on(raster_png(Arc::new(vec![1, 2]))).is_err());
 }
 
 /// An export or preview owns its decoder. Dropping it releases the browser
@@ -101,7 +81,7 @@ impl ResourceImages {
         &mut self,
         source: Option<ResourceImageFile>,
         region: Option<AtlasRegion>,
-    ) -> Result<ResourcePng, String> {
+    ) -> Result<PreviewPng, String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let cache = self.cache.clone();
@@ -163,19 +143,6 @@ pub(crate) async fn replace_resource_image(
         let mut worker = super::preview_worker()?;
         super::decode_web_response(worker.request("replace_resource_image", request)?).await
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-async fn background<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let (sender, receiver) = futures_channel::oneshot::channel();
-    super::preview_pool().spawn(move || {
-        let _ = sender.send(work());
-    });
-    receiver
-        .await
-        .map_err(|_| "图集后台任务意外终止".to_string())?
 }
 
 #[cfg(target_arch = "wasm32")]

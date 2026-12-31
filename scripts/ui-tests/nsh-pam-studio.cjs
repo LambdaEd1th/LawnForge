@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
 const { chromiumGpuOptions } = require('./web-test-config.cjs');
-const { loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
+const { loadedFixtures, openLoadedFixture } = require('./loaded-fixtures.cjs');
 
 async function check(engine, fixture) {
   const browser = await engine.launch(engine === chromium ? chromiumGpuOptions() : {});
@@ -26,7 +26,7 @@ async function check(engine, fixture) {
     const nav = page.getByTestId('lawnforge-nav-toggle');
     if (await nav.getAttribute('aria-expanded') === 'false') await nav.click();
     await page.getByTestId('lawnforge-nav-pam').click();
-    await openLoadedFixture(page, false, 'pam', fixture);
+    await openLoadedFixture(page, 'pam', fixture);
     await active('scene-main');
     const renderer = await canvas.elementHandle();
     await count('1/165');
@@ -149,7 +149,7 @@ async function check(engine, fixture) {
     await active('clip-labels');
     await active('fields-frame');
     const next = 'short.pam.json';
-    await openLoadedFixture(page, false, 'pam', {
+    await openLoadedFixture(page, 'pam', {
       ...fixture, name: next, files: [{ name: next, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
         version: 6, frame_rate: 30, position: [0, 0], size: [100, 100], image: [], sprite: [],
         main_sprite: { name: 'main', frame_rate: 30, work_area: [0, 1], frame: [{}] },

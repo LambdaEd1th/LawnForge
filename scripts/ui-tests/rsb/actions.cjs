@@ -165,8 +165,8 @@ async function resourceEditorLayout(page, engine) {
   await button('编辑定义').click();
   await opened();
   await page.keyboard.press('Shift+Tab');
-  // A browser can hand reverse Tab to its own chrome when focus is on the
-  // first modal action (legacy does this too); it must never activate the page below.
+  // Shift+Tab may move from the first action to browser chrome.
+  // The page behind the dialog must stay inactive.
   assert.ok(await dialog.evaluate(el => document.activeElement === document.body || el.contains(document.activeElement)));
   await close.focus();
   await opened();

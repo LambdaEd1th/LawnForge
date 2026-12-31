@@ -1,6 +1,87 @@
 use super::model::{Document, Selection, Target};
-use crate::test_support::fixtures::archives::{dz, flat, tv};
+use crate::test_support::fixtures::archives::{dz, flat, ps3, xbox360};
 use pak_archive::{EncodeOptions, PakCompression, PakEntry, PakFormat};
+
+#[test]
+fn xbox_pak_edits_and_raw_conversion_keep_the_texture_and_path() {
+    use super::model::Data;
+    use lawnforge_archive::NamedBytes;
+    use lawnforge_handoff::EntryAction;
+
+    let input = pak_archive::to_bytes(&xbox360()).unwrap();
+    let archive = pak_archive::from_bytes(&input).unwrap();
+    let mut doc = Document::pak("xbox360.pak".into(), archive);
+    assert_eq!(doc.format(), "Xbox 360 · XCTD (LZX)");
+    assert_eq!(doc.catalog.entries_in("images"), 1);
+    doc.add(
+        "",
+        vec![NamedBytes {
+            name: "NOTES.TXT".into(),
+            bytes: b"changed".to_vec(),
+        }],
+    )
+    .unwrap();
+    assert!(doc.dirty);
+    let Data::Pak(original) = &doc.data else {
+        unreachable!()
+    };
+    let options = original.options();
+    let saved = pak_archive::to_bytes(original).unwrap();
+    let reopened = pak_archive::from_bytes(&saved).unwrap();
+    assert_eq!(reopened.options().format, PakFormat::Xbox360Xctd);
+    assert_eq!(reopened.len(), 2);
+    assert_eq!(
+        reopened.entries()[0].timestamp(),
+        pak_archive::PakTimestamp::PopCap(42)
+    );
+    assert_eq!(reopened.entries()[0].data(), b"changed");
+    let texture = reopened.entry(r"images\grid.ptx").unwrap().data();
+    assert_eq!(
+        EntryAction::from_path("grid.ptx").resolve(texture),
+        EntryAction::Image
+    );
+    doc.pak_options(EncodeOptions {
+        format: PakFormat::xbox360(PakCompression::None),
+        ..options
+    })
+    .unwrap();
+    assert_eq!(doc.format(), "Xbox 360 · Raw");
+    let Data::Pak(flat) = &doc.data else {
+        unreachable!()
+    };
+    let output = pak_archive::to_bytes(flat).unwrap();
+    assert_eq!(&output[4096..], texture);
+}
+
+#[test]
+fn ps3_archive_keeps_per_file_storage_and_marks_only_changes_dirty() {
+    use super::model::Data;
+    use pak_archive::PakCompression::{None as Raw, Zlib};
+
+    let input = pak_archive::to_bytes(&ps3()).unwrap();
+    let archive = pak_archive::from_seekable_reader(std::io::Cursor::new(input)).unwrap();
+    let mut doc = Document::pak("ps3.pak".into(), archive);
+    assert_eq!(doc.format(), "PS3 · PvZ");
+    assert_eq!(doc.catalog.entries_in("images"), 1);
+    doc.pak_storage(0, Raw).unwrap();
+    assert!(!doc.dirty);
+    let original = doc.clone();
+    doc.pak_storage(0, Zlib).unwrap();
+    doc.pak_storage(1, Raw).unwrap();
+    assert!(doc.dirty);
+    let (Data::Pak(before), Data::Pak(after)) = (&original.data, &doc.data) else {
+        unreachable!()
+    };
+    assert_eq!(before.entry_flat_compression(0), Some(Raw));
+    let reopened = pak_archive::from_bytes(&pak_archive::to_bytes(after).unwrap()).unwrap();
+    for (index, expected) in [Zlib, Raw, Raw, Zlib].into_iter().enumerate() {
+        assert_eq!(reopened.entry_flat_compression(index), Some(expected));
+        assert_eq!(
+            reopened.entries()[index].data(),
+            before.entries()[index].data()
+        );
+    }
+}
 
 #[test]
 fn directory_edits_leave_similar_prefixes_alone() {
@@ -18,15 +99,24 @@ fn directory_edits_leave_similar_prefixes_alone() {
 }
 
 #[test]
-fn lossless_pak_model_protects_zip_specific_metadata() {
-    let mut model = Document::pak("tvsample.zip".into(), tv());
-    let result = model.pak_options(EncodeOptions {
-        format: PakFormat::plain(PakCompression::None),
-        ..Default::default()
-    });
-    assert!(result.is_err());
-    assert!(!model.dirty);
-    assert_eq!(model.format(), "TV ZIP · Stored");
+fn pak_picker_and_opener_reject_zip_even_with_a_pak_extension() {
+    use super::model::Kind;
+    use crate::platform::files::Input;
+    use lawnforge_handoff::ToolFile;
+
+    assert!(!Kind::Pak.accept().contains("zip"));
+    let mut empty_zip = vec![0; 22];
+    empty_zip[..4].copy_from_slice(b"PK\x05\x06");
+    for name in ["sample.zip", "renamed.pak"] {
+        let input = Input::Extracted(ToolFile::new(name, empty_zip.clone()));
+        assert!(
+            matches!(
+                super::io::read_pak(input),
+                Err(pak_archive::PakError::InvalidMagic { .. })
+            ),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -77,38 +167,40 @@ fn shift_selection_follows_the_original_entry_after_sorting() {
 #[test]
 fn directory_and_file_selection_expands_once_in_storage_order() {
     use super::model::{Data, Scope};
-    let mut archive = tv();
+    let mut archive = flat();
     archive
-        .push_entry(PakEntry::new("empty/leaf.txt", vec![2]))
+        .push_entry(PakEntry::new("assets/dir/tile.png", [3]))
         .unwrap();
-    archive
-        .push_entry(PakEntry::new("empty/dir/tile.png", vec![3]))
-        .unwrap();
-    archive
-        .push_entry(PakEntry::new("empty_extra/keep.txt", vec![4]))
-        .unwrap();
-    let mut doc = Document::pak("tv.zip".into(), archive);
-    let matches = doc
+    // A file may have the same name as an implicit directory.
+    archive.push_entry(PakEntry::new("assets", [4])).unwrap();
+    let mut doc = Document::pak("sample.pak".into(), archive);
+    let rows = doc
         .catalog
-        .rows("", "empty", Default::default(), Scope::Directory);
-    assert_eq!(matches[0].target, Target::Directory("empty".into()));
-    let mut picked = Selection::one(matches[0].target.clone());
-    picked.targets.insert(Target::Entry(2));
-    picked.targets.insert(Target::Directory("empty/dir".into()));
-    assert_eq!(doc.catalog.selected_indices(&picked), [0, 2, 3]);
+        .rows("", "", Default::default(), Scope::Directory);
+    assert_eq!(rows[0].target, Target::Directory("assets".into()));
+    assert_eq!(doc.catalog.entries_in(""), 5);
+    assert_eq!(doc.catalog.entries_in("assets"), 3);
+    assert_eq!(doc.catalog.entries_in("assets/dir"), 1);
+    let mut picked = Selection::one(rows[0].target.clone());
+    picked.targets.insert(Target::Entry(1));
+    picked
+        .targets
+        .insert(Target::Directory("assets/dir".into()));
+    assert_eq!(doc.catalog.selected_indices(&picked), [0, 1, 3]);
     assert!(doc.delete(&Selection::default()).is_err());
     assert!(!doc.dirty);
     doc.delete(&picked).unwrap();
     let Data::Pak(archive) = &doc.data else {
         unreachable!()
     };
-    assert_eq!(archive.zip_comment(), b"keep the archive comment");
     assert_eq!(archive.len(), 2);
     assert_eq!(
-        archive.entries()[0].zip_metadata().unwrap().comment(),
-        "keep this entry comment"
+        archive.entries()[0].path().as_bytes(),
+        b"assets_extra/keep.txt"
     );
     assert_eq!(archive.entries()[1].data(), &[4]);
+    assert!(!doc.catalog.directories.contains("assets"));
+    assert_eq!(doc.catalog.entries_in("assets"), 0);
 }
 
 #[test]

@@ -8,14 +8,14 @@ use std::sync::{
 use nsh_core::prelude::*;
 use rsb_tool::{
     archive::domain::{PacketDocument, RowSelection},
-    archive::editing,
-    processing,
-    resources::actions,
+    export::{Batch, Outcome},
+    resources::actions::packet_file,
 };
 
 use super::super::export;
-use super::{CatalogView, RsbTab, Scan, archive_log, save_small_file};
+use super::{CatalogView, RsbTab, Scan, archive_log};
 use crate::file_io::Tone;
+use crate::platform::files::save_file;
 
 impl RsbTab {
     pub(in crate::workspaces::rsb) fn export_selected(
@@ -33,11 +33,11 @@ impl RsbTab {
         }
         let request = self
             .data
-            .with_untracked(|data| export::Batch::resources(data, ready.catalog.clone(), indices));
+            .with_untracked(|data| Batch::resources(data, ready.catalog.clone(), indices));
         self.run_export(request);
     }
 
-    fn run_export(self, request: export::Batch) {
+    fn run_export(self, request: Batch) {
         let physical = request.is_physical();
         let log = move |tone, resources, entries| {
             archive_log(tone, if physical { entries } else { resources });
@@ -45,14 +45,14 @@ impl RsbTab {
         let stop = Arc::new(AtomicBool::new(false));
         self.export_cancel.set(Some(stop.clone()));
         self.task(async move {
-            let result = request.save(stop).await;
+            let result = export::save(request, stop).await;
             if self.owner.is_live() {
                 batch(|| {
                     self.export_cancel.set(None);
                     self.operation.set(None);
                     match result {
-                        Ok(result) => {
-                            use export::Outcome;
+                        Ok(None) => self.status(nsh_core::t!("rsb.save-cancelled"), false),
+                        Ok(Some(result)) => {
                             match result {
                                 Outcome::Saved { skipped: 0, .. } => log(
                                     Tone::Normal,
@@ -69,9 +69,9 @@ impl RsbTab {
                                     "Cancelled resource export after saving some ZIP parts",
                                     "Cancelled archive extraction after saving some ZIP parts",
                                 ),
-                                Outcome::Cancelled { parts: 0 } | Outcome::Dismissed => {}
+                                Outcome::Cancelled { parts: 0 } => {}
                             }
-                            self.status(result.message(physical), false);
+                            self.status(export::message(&result, physical), false);
                         }
                         Err(error) => {
                             log(
@@ -102,35 +102,13 @@ impl RsbTab {
         })
     }
 
-    pub(in crate::workspaces::rsb) fn export_packet(self, index: usize, name: String) {
+    fn export_packet(self, index: usize) {
         if !self.begin(nsh_core::t!("rsb.extracting-rsg")) {
             return;
         }
         let snapshot = self.data.get_untracked();
-        let name = format!("{}.rsg", actions::safe_path(&name, "packet"));
         self.task(async move {
-            let result = async {
-                if let Some(edit) = snapshot.edits.get(&index) {
-                    return save_small_file(&name, edit.document.raw.clone()).await;
-                }
-                #[cfg(target_arch = "wasm32")]
-                if let Some(file) = snapshot.document.browser_file()
-                    && let Some(record) = snapshot.document.packets.get(index)
-                {
-                    let start = u64::from(record.info.rsg_offset);
-                    let end = start + u64::from(record.info.rsg_length);
-                    if end > snapshot.document.byte_len {
-                        return Err(nsh_core::t!("rsb.outside-file"));
-                    }
-                    let part = file
-                        .slice_with_f64_and_f64(start as f64, end as f64)
-                        .map_err(crate::platform::js_error)?;
-                    return crate::platform::files::web::download_blob(&name, &part).map(|()| true);
-                }
-                let bytes = processing::packet_raw(snapshot.document, index).await?;
-                save_small_file(&name, Arc::new(bytes)).await
-            }
-            .await;
+            let result = export::packet(snapshot, index).await;
             if self.owner.is_live() {
                 self.finish_export(
                     result,
@@ -141,17 +119,15 @@ impl RsbTab {
         });
     }
 
-    pub(in crate::workspaces::rsb) fn export_file(
-        self,
-        name: String,
-        packet: Arc<PacketDocument>,
-        index: usize,
-    ) {
+    fn export_file(self, name: String, packet: Arc<PacketDocument>, index: usize) {
         if !self.begin(nsh_core::t!("rsb.extracting-file")) {
             return;
         }
         self.task(async move {
-            let result = save_small_file(&name, Arc::new(packet.files[index].data.clone())).await;
+            let result = match packet_file(&packet, index) {
+                Ok(file) => save_file(&name, "RSG", &[], file).await,
+                Err(error) => Err(error),
+            };
             if self.owner.is_live() {
                 self.finish_export(
                     result,
@@ -170,11 +146,7 @@ impl RsbTab {
             if self.multiple_file_targets() {
                 let request = self.file_selection.with_untracked(|selection| {
                     self.data.with_untracked(|data| {
-                        export::Batch::physical(
-                            data,
-                            self.packet.get_untracked(),
-                            &selection.targets,
-                        )
+                        Batch::physical(data, self.packet.get_untracked(), &selection.targets)
                     })
                 });
                 match request {
@@ -182,19 +154,13 @@ impl RsbTab {
                         self.run_export(request)
                     }
                     Ok(_) => {}
-                    Err(error) => self.status(error, true),
+                    Err(error) => self.status(crate::i18n::Message::from(error).resolve(), true),
                 }
             }
             return;
         };
         match selection {
-            RowSelection::Packet(index) => {
-                if let Some(record) = self.data.with_untracked(|data| {
-                    editing::packet_record(&data.document, &data.edits, index)
-                }) {
-                    self.export_packet(index, record.info.name);
-                }
-            }
+            RowSelection::Packet(index) => self.export_packet(index),
             RowSelection::File(index) => {
                 if let Some(packet) = self.packet.get_untracked()
                     && let Some(file) = packet.files.get(index)

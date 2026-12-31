@@ -1,6 +1,8 @@
-pub use compiled_text_worker::{
+pub use crate::codec::{
     DecodeRequest, DecodeResponse, DocumentMetadata, EncodeRequest, EncodeResponse, HeaderVariant,
+    WorkerError,
 };
+use lawnforge_worker::TaskError;
 
 #[cfg(target_arch = "wasm32")]
 use lawnforge_worker::WorkerClient;
@@ -11,30 +13,32 @@ use lawnforge_worker::WorkerPool;
 static POOL: WorkerPool = WorkerPool::new(
     2,
     |index| format!("compiled-text-{index}"),
-    "Compiled Text 后台任务意外终止",
+    "compiled-text task disconnected",
 );
 
-pub async fn decode_document(request: DecodeRequest) -> Result<DecodeResponse, String> {
+pub async fn decode_document(
+    request: DecodeRequest,
+) -> Result<DecodeResponse, TaskError<WorkerError>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        POOL.run(move || compiled_text_worker::decode(request))
-            .await
+        POOL.run(move || crate::codec::decode(request)).await
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WorkerClient::request(&WORKER, "decode", request).await
+        WorkerClient::run(&WORKER, "decode", request).await
     }
 }
 
-pub async fn encode_document(request: EncodeRequest) -> Result<EncodeResponse, String> {
+pub async fn encode_document(
+    request: EncodeRequest,
+) -> Result<EncodeResponse, TaskError<WorkerError>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        POOL.run(move || compiled_text_worker::encode(request))
-            .await
+        POOL.run(move || crate::codec::encode(request)).await
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WorkerClient::request(&WORKER, "encode", request).await
+        WorkerClient::run(&WORKER, "encode", request).await
     }
 }
 
@@ -42,9 +46,9 @@ pub async fn encode_document(request: EncodeRequest) -> Result<EncodeResponse, S
 thread_local! {
     static WORKER: WorkerClient = const {
         WorkerClient::new(
-            "./assets/compiled-text/worker/compiled-text-worker.js?v=20260824-compiled-text-1",
-            "Compiled Text Worker 加载失败",
-            "Compiled Text Worker 执行失败",
+            lawnforge_worker::assets::COMPILED_TEXT,
+            "compiled-text worker could not load",
+            "compiled-text worker request failed",
         )
     };
 }

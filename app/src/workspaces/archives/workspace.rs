@@ -8,7 +8,7 @@ use nsh_core::{
     element::{SignalEquals, create_root, signal_with},
     prelude::*,
 };
-use pak_archive::EncodeOptions;
+use pak_archive::{EncodeOptions, PakCompression};
 use pak_tool::model::normalized_pak_name;
 
 use crate::{
@@ -87,7 +87,6 @@ impl Tab {
 
 #[derive(Clone, PartialEq)]
 pub(super) enum Dialog {
-    Folder(Tab),
     Rename(Tab, Target, String),
     Delete(Tab, Selection, String),
     Properties(Tab),
@@ -363,8 +362,7 @@ impl Workspace {
     ) -> Result<T, String> {
         let mut candidate = tab.doc.get_untracked();
         let result = edit(&mut candidate).map_err(crate::i18n::Message::resolve)?;
-        // Publish only validated edits. In particular, a failed rename or a
-        // lossy PAK conversion leaves the old entries and dirty state intact.
+        // Publish only validated edits so failed changes leave the document intact.
         tab.doc.set(candidate);
         Ok(result)
     }
@@ -384,7 +382,7 @@ impl Workspace {
                 match doc.data {
                     Data::Pak(archive) => {
                         let name = normalized_pak_name(&doc.name);
-                        if io::save_pak(&name, archive).await? {
+                        if io::save_pak(&name, archive, doc.pak_source).await? {
                             tab.doc.update(|doc| doc.dirty = false);
                             Ok(Some(nsh_core::t!("archive.saved", name = name)))
                         } else {
@@ -531,15 +529,6 @@ impl Workspace {
         });
     }
 
-    pub(super) fn folder(self, tab: Tab, name: String) {
-        let dir = tab.directory.get_untracked();
-        self.apply_dialog(
-            "New folder",
-            self.edit(tab, |doc| doc.add_folder(&dir, &name)),
-            nsh_core::t!("archive.folder-created"),
-        );
-    }
-
     pub(super) fn rename(self, tab: Tab, target: &Target, name: String) {
         batch(|| {
             let result = self
@@ -626,6 +615,13 @@ impl Workspace {
         }
     }
 
+    pub(super) fn pak_storage(self, tab: Tab, id: usize, method: PakCompression) {
+        if !self.io.busy.get_untracked() && self.active.get_untracked() == Some(tab) {
+            let result = self.edit(tab, |doc| doc.pak_storage(id, method));
+            self.entry_result(result);
+        }
+    }
+
     pub(super) fn dzip_entry(
         self,
         tab: Tab,
@@ -634,22 +630,27 @@ impl Workspace {
         volume: Option<u16>,
     ) {
         if !self.io.busy.get_untracked() {
-            match self.edit(tab, |doc| doc.dzip_entry(id, compression, volume)) {
-                Ok(()) => {
-                    if let (Scope::Volume(active), Some(volume)) =
-                        (tab.scope.get_untracked(), volume)
-                        && active != volume
-                    {
-                        tab.scope.set(Scope::Volume(volume));
-                    }
-                    self.log_action("Entry options", "succeeded", Tone::Warning);
-                    self.io
-                        .notice(nsh_core::t!("archive.file-updated"), Tone::Warning);
-                }
-                Err(err) => {
-                    self.log_action("Entry options", "failed", Tone::Error);
-                    self.io.notice(err, Tone::Error);
-                }
+            let result = self.edit(tab, |doc| doc.dzip_entry(id, compression, volume));
+            if result.is_ok()
+                && let (Scope::Volume(active), Some(volume)) = (tab.scope.get_untracked(), volume)
+                && active != volume
+            {
+                tab.scope.set(Scope::Volume(volume));
+            }
+            self.entry_result(result);
+        }
+    }
+
+    fn entry_result(self, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.log_action("Entry options", "succeeded", Tone::Warning);
+                self.io
+                    .notice(nsh_core::t!("archive.file-updated"), Tone::Warning);
+            }
+            Err(err) => {
+                self.log_action("Entry options", "failed", Tone::Error);
+                self.io.notice(err, Tone::Error);
             }
         }
     }

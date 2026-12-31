@@ -62,13 +62,17 @@ pub(crate) fn frame() -> View {
         .p(px(12.0))
 }
 
-pub(crate) fn document_frame(viewport: Memo<f32>) -> View {
+/// Keep the document's usable width in sync with the padding in this frame.
+/// Panels can size their contents without waiting for a second layout pass.
+pub(crate) fn document_frame(width: Memo<f32>, viewport: Memo<f32>) -> (View, Memo<f32>) {
     let edge = computed(move || viewport.get() <= 1200.0);
-    let inset = move || px(if edge.get() { 2.0 } else { 10.0 });
-    frame()
+    let inset = move || if edge.get() { 2.0 } else { 10.0 };
+    let available = computed(move || (width.get() - 2.0 * inset()).max(0.0));
+    let frame = frame()
         .pt(move || px(if edge.get() { 0.0 } else { 4.0 }))
-        .pb(inset)
-        .px(inset)
+        .pb(move || px(inset()))
+        .px(move || px(inset()));
+    (frame, available)
 }
 
 pub(crate) fn document_card(
@@ -184,9 +188,15 @@ pub(crate) fn board_status_or(
     })
 }
 
-pub fn tab_row(palette: Palette, tabs: impl IntoElement, actions: impl IntoElement) -> View {
+pub fn tab_row(
+    palette: Palette,
+    layout: super::document_tabs::Layout,
+    tabs: impl IntoElement,
+    actions: impl IntoElement,
+) -> View {
     use super::document_tabs;
     document_tabs::strip(palette).child(document_tabs::with_actions(
+        layout,
         document_tabs::scroll(nsh_core::t!("desk-documents")),
         document_tabs::list().child(tabs),
         actions,
@@ -202,7 +212,7 @@ pub enum TabChange {
 
 pub fn file_tab(
     palette: Palette,
-    viewport_width: f32,
+    layout: super::document_tabs::Layout,
     name: String,
     selected: bool,
     change: Option<TabChange>,
@@ -223,7 +233,7 @@ pub fn file_tab(
     .child(matches!(change, Some(TabChange::Pending)).then(super::document_tabs::pending_dot));
     super::document_tabs::tab(
         palette,
-        super::document_tabs::width(viewport_width),
+        layout,
         move || selected,
         tab_label,
         super::document_tabs::close_button(palette, close_name, move || selected, close),

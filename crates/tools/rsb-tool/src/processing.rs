@@ -12,10 +12,7 @@ use rsb_preview_worker::{
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::OnceLock;
 
 #[cfg(target_arch = "wasm32")]
 use js_sys::Promise;
@@ -28,18 +25,11 @@ use std::cell::RefCell;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsValue;
 
+mod packet_reader;
+pub use packet_reader::packet_file;
+pub(crate) use packet_reader::{PacketReader, SelectedFile, read_directory};
 mod resource_image;
-pub(crate) use resource_image::{
-    ResourceImageFile, ResourceImages, raster_png, replace_resource_image,
-};
-
-#[cfg(not(target_arch = "wasm32"))]
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-
-pub struct ProcessedPreview {
-    pub response: PreviewResponse,
-    pub url: String,
-}
+pub(crate) use resource_image::{ResourceImageFile, ResourceImages, replace_resource_image};
 
 pub async fn load_embedded_manifest(
     archive: Arc<ArchiveDocument>,
@@ -106,104 +96,10 @@ pub async fn source_bytes(archive: Arc<ArchiveDocument>) -> Result<Vec<u8>, Stri
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
-    static WORKER_URL: RefCell<Option<String>> = const { RefCell::new(None) };
     static WORKER: RefCell<Option<Connection>> = const { RefCell::new(None) };
     static ENCODE_WORKER: RefCell<Option<Connection>> = const { RefCell::new(None) };
     static EXPORT_WORKER: RefCell<Option<Connection>> = const { RefCell::new(None) };
     static MANIFEST_WORKER: RefCell<Option<Connection>> = const { RefCell::new(None) };
-    static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-pub fn begin_request() -> u64 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        WORKER.with(|slot| {
-            let should_cancel = slot.borrow().as_ref().is_some_and(Connection::has_pending);
-            if should_cancel && let Some(worker) = slot.borrow_mut().take() {
-                worker.cancel("PTX 预览任务已被新的选择替代");
-            }
-        });
-        GENERATION.with(|generation| {
-            let next = generation.get().wrapping_add(1).max(1);
-            generation.set(next);
-            next
-        })
-    }
-}
-
-pub fn is_current(generation: u64) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        GENERATION.load(Ordering::Relaxed) == generation
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        GENERATION.with(|current| current.get() == generation)
-    }
-}
-
-pub async fn perform(
-    packet: Arc<PacketDocument>,
-    file_index: usize,
-    spec: PreviewSpec,
-    generation: u64,
-) -> Result<ProcessedPreview, String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let (sender, receiver) = futures_channel::oneshot::channel();
-        preview_pool().spawn(move || {
-            let result = packet
-                .files
-                .get(file_index)
-                .ok_or_else(|| "PTX 文件索引已失效".to_string())
-                .and_then(|file| {
-                    rsb_preview_worker::perform_borrowed(&file.data, &spec, || {
-                        !is_current(generation)
-                    })
-                    .map_err(|error| error.to_string())
-                })
-                .and_then(|response| {
-                    let url = crate::platform::preview_url(&response.png)?;
-                    Ok(ProcessedPreview { response, url })
-                });
-            let _ = sender.send(result);
-        });
-        receiver
-            .await
-            .map_err(|_| "PTX 后台任务意外终止".to_string())?
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    {
-        if !is_current(generation) {
-            return Err("PTX 预览任务已被新的选择替代".to_string());
-        }
-        let data = packet
-            .files
-            .get(file_index)
-            .ok_or_else(|| "PTX 文件索引已失效".to_string())?
-            .data
-            .clone();
-        let request = rsb_preview_worker::PreviewRequest { data, spec };
-        let serializer = serde_wasm_bindgen::Serializer::new();
-        let request = request
-            .serialize(&serializer)
-            .map_err(|error| error.to_string())?;
-        let promise = WORKER.with(|slot| {
-            Connection::get_or_open(&mut slot.borrow_mut(), preview_worker)?
-                .request("preview", request)
-        })?;
-        let response = decode_web_response::<PreviewResponse>(promise).await?;
-        if !is_current(generation) {
-            return Err("PTX 预览任务已被新的选择替代".to_string());
-        }
-        let url = crate::platform::preview_url(&response.png)?;
-        Ok(ProcessedPreview { response, url })
-    }
 }
 
 pub async fn load_packet(
@@ -225,19 +121,19 @@ pub async fn load_manifest_packet(
 /// decoder that interactive previews can cancel.
 pub(crate) async fn unpack_imported_packet(
     raw: Vec<u8>,
-    _header: &RsgHeader,
+    header: &RsgHeader,
 ) -> Result<Vec<UnpackedFile>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         // The native edit transaction already runs on its blocking executor.
-        rsb_archive::unpack_rsg(&mut std::io::Cursor::new(raw))
+        rsb_archive::unpack_rsg_bytes_with_profile(&raw, header.profile)
             .map_err(|error| format!("RSG 解压失败：{error}"))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let unpacked = (_header.part0_size as usize).saturating_add(_header.part1_size as usize);
+        let unpacked = (header.part0_size as usize).saturating_add(header.part1_size as usize);
         crate::web::file::check_read_size(unpacked)?;
-        let request = serialize_packet_request(raw)?;
+        let request = serialize_packet_request(raw, header.profile)?;
         let mut worker = preview_worker()?;
         let promise = worker.request("unpack", request)?;
         let result = decode_web_response::<PacketResponse>(promise).await?;
@@ -309,7 +205,7 @@ async fn load_packet_impl(
     #[cfg(target_arch = "wasm32")]
     {
         let (record, raw) = archive.read_packet_raw_async(packet_index).await?;
-        let request = serialize_packet_request(raw)?;
+        let request = serialize_packet_request(raw, archive.rsg_profile)?;
         let unpack = |slot: &RefCell<Option<Connection>>| {
             Connection::get_or_open(&mut slot.borrow_mut(), preview_worker)?
                 .request("unpack", request)
@@ -326,8 +222,11 @@ async fn load_packet_impl(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn serialize_packet_request(raw: Vec<u8>) -> Result<JsValue, String> {
-    PacketRequest { raw }
+fn serialize_packet_request(
+    raw: Vec<u8>,
+    profile: rsb_archive::RsgProfile,
+) -> Result<JsValue, String> {
+    PacketRequest { raw, profile }
         .serialize(&serde_wasm_bindgen::Serializer::new())
         .map_err(|error| error.to_string())
 }
@@ -348,7 +247,7 @@ pub(crate) fn unpacked_file(file: PacketFile) -> UnpackedFile {
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn rebuild_archive(
     archive: Arc<ArchiveDocument>,
-    edit: rsb_archive::RsbArchiveEdit,
+    edit: crate::archive::save::SaveEdit,
 ) -> Result<Vec<u8>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -438,6 +337,21 @@ pub async fn decode_png(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+async fn background<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    preview_pool().spawn(move || {
+        if !sender.is_canceled() {
+            let _ = sender.send(work());
+        }
+    });
+    receiver
+        .await
+        .map_err(|_| "RSG 后台任务意外终止".to_string())?
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn preview_pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
@@ -473,7 +387,7 @@ pub(crate) fn open_worker(url: &str) -> Result<Connection, String> {
 
 #[cfg(target_arch = "wasm32")]
 fn preview_worker() -> Result<Connection, String> {
-    open_worker(&worker_url())
+    open_worker(lawnforge_worker::assets::IMAGE)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -485,23 +399,4 @@ async fn decode_web_response<T: DeserializeOwned>(promise: Promise) -> Result<T,
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn web_worker_response(promise: Promise) -> Result<JsValue, String> {
     lawnforge_worker::response(promise, "PTX Preview Worker 执行失败").await
-}
-
-#[cfg(target_arch = "wasm32")]
-fn worker_url() -> String {
-    if let Some(url) = WORKER_URL.with(|url| url.borrow().clone()) {
-        return url;
-    }
-    let root = "./assets/rsb";
-    format!(
-        "{}/worker/rsb-worker.js?v=20261119-resource-image-v2",
-        root.trim_end_matches('/')
-    )
-}
-
-/// Selects the Worker URL used below the Web application's deployment path.
-/// Set it before the first processing request.
-#[cfg(target_arch = "wasm32")]
-pub fn set_worker_url(url: impl Into<String>) {
-    WORKER_URL.with(|stored| stored.replace(Some(url.into())));
 }

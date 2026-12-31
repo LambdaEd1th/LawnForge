@@ -13,7 +13,7 @@ use nsh_core::{
 use pam_editor_core::{ExportKind, PamInfo, SpecialLayerIndices, SpriteKey};
 use pam_editor_formats::{InputFile, LoadedPam, load_pam_document};
 use pam_editor_renderer::StageScene;
-use pam_tool::model::{EditorTab, FrameRange};
+use pam_tool::model::{EditorTab, FrameRange, Preferences};
 
 use crate::app_logs::push_application_log;
 
@@ -24,8 +24,6 @@ mod editing;
 mod export;
 mod playback;
 mod preferences;
-
-use preferences::PlaybackPreferences;
 
 #[derive(Clone, Copy)]
 pub(super) struct PamTab {
@@ -149,7 +147,7 @@ impl crate::session::Session for PamWorkspace {
 
 impl PamWorkspace {
     pub(crate) fn new(height: Memo<f32>) -> Self {
-        let preferences = PlaybackPreferences::load();
+        let preferences = preferences::load();
         let tabs = signal(Vec::<PamTab>::new());
         let active = signal(None);
         let loaded = computed(move || active.get().is_some());
@@ -210,12 +208,8 @@ impl PamWorkspace {
         self.stage.park();
     }
 
-    fn preferences(self) -> pam_tool::model::Preferences {
-        self.playback_preferences().into()
-    }
-
-    fn playback_preferences(self) -> PlaybackPreferences {
-        PlaybackPreferences {
+    fn preferences(self) -> Preferences {
+        Preferences {
             loop_playback: self.loop_playback.get_untracked(),
             reverse: self.reverse.get_untracked(),
             autoplay: self.autoplay.get_untracked(),
@@ -228,7 +222,7 @@ impl PamWorkspace {
     fn set_playback_flag(self, flag: Signal<bool>, value: bool) {
         if flag.get_untracked() != value {
             flag.set(value);
-            self.playback_preferences().save();
+            preferences::save(self.preferences());
         }
     }
 
@@ -261,7 +255,7 @@ impl PamWorkspace {
             self.keep_speed.set(value);
             self.speed_fps.set(speed_fps);
         });
-        self.playback_preferences().save();
+        preferences::save(self.preferences());
     }
 
     pub(super) fn set_boundary(self, value: bool) {

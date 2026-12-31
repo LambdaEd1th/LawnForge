@@ -2,9 +2,11 @@
 
 import hashlib
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -73,6 +75,64 @@ class WebLoaderTest(unittest.TestCase):
             loader.patch_loader(self.bundle)
         self.assertEqual(self.index.read_text(encoding="utf-8"), self.tag)
         self.assertTrue(self.script.is_file())
+
+
+class WorkerAssetsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "stage_workers", Path(__file__).resolve().parents[1] / "stage-nsh-workers.py"
+        )
+        cls.workers = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.workers)
+
+    def test_rejects_missing_modules_and_duplicate_urls_before_compiling(self):
+        manifest = (self.workers.RUNTIME / "assets.json").read_text()
+        with tempfile.TemporaryDirectory() as folder, patch.object(self.workers, "RUNTIME", Path(folder)):
+            staged = Path(folder) / "assets.json"
+            entries = json.loads(manifest)
+            del entries["WEM"]
+            staged.write_text(json.dumps(entries))
+            with self.assertRaisesRegex(ValueError, "differs from workspace"):
+                self.workers.plan()
+            entries = json.loads(manifest)
+            entries["WEM"]["path"] = entries["SMF"]["path"]
+            staged.write_text(json.dumps(entries))
+            with self.assertRaisesRegex(ValueError, "duplicate Worker path"):
+                self.workers.plan()
+
+    def test_packaging_shares_builds_and_propagates_content_changes(self):
+        # Exercise the real manifest and staging code without compiling Wasm.
+        workers = self.workers
+        entries = json.loads((workers.RUNTIME / "assets.json").read_text())
+        modules = {entry["module"] for entry in entries.values()}
+        self.assertEqual(entries["RSB_CATALOG"]["module"], entries["RSB_ZIP"]["module"])
+
+        def stage(content):
+            built = []
+
+            def fake_build(module, _crate, output):
+                built.append(module)
+                output.mkdir()
+                (output / (module + ".js")).write_text(module)
+                (output / (module + "_bg.wasm")).write_bytes(content)
+
+            with tempfile.TemporaryDirectory() as folder:
+                version = workers.stage(Path(folder), fake_build)
+                self.assertCountEqual(built, modules)
+                for entry in entries.values():
+                    path = Path(folder) / "assets" / entry["path"]
+                    script = path.read_text()
+                    self.assertNotIn("__MODULE__", script)
+                    self.assertIn(f"../../worker-runtime.js?v={version}", script)
+                    module = entry["module"]
+                    self.assertIn(f"./pkg/{module}.js?v={version}", script)
+                    self.assertEqual((path.parent / "pkg" / (module + "_bg.wasm")).read_bytes(), content)
+                return version
+
+        original = stage(b"one")
+        self.assertEqual(original, stage(b"one"))
+        self.assertNotEqual(original, stage(b"two"))
 
 
 if __name__ == "__main__":

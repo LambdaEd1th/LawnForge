@@ -97,8 +97,6 @@ impl Shell {
 }
 
 pub(crate) fn shell() -> impl IntoElement {
-    #[cfg(not(target_arch = "wasm32"))]
-    preferences::window();
     let language = i18n::initialize();
     Accent::load();
     let appearance = preferences::appearance();
@@ -186,28 +184,31 @@ pub(crate) fn shell() -> impl IntoElement {
                 if untracked(|| open_in_tool.next() == Some(kind) && !shell.destination_busy(kind))
                     && let Some(request) = open_in_tool.take()
                 {
-                    shell.open_extracted(request.kind, request.files);
+                    shell.open_extracted(request);
                 }
             });
         }
     });
     let open = computed(move || shell.sidebar.get());
-    let docked = computed(move || open.get() && !compact.get());
-    let previous_docked = stored(docked.get_untracked());
-    effect(move || {
-        let docked = docked.get();
-        if previous_docked.replace(docked) != docked && !reduce_motion() {
-            shell.nav_focus.animate_content_inset();
+    let slide = sidebar::slide(open, compact);
+    // Keep the rail's small overshoot out of the layout. The workspace and
+    // all its children share a single width and a fixed trailing edge.
+    let inset = computed(move || {
+        if compact.get() {
+            -12.0
+        } else {
+            (sidebar::DOCKED_INSET * slide.get().clamp(0.0, 1.0)).round()
         }
     });
     let content_width = computed(move || {
-        // A compact rail overlays full-width content. A docked rail shares the row.
         if compact.get() {
             width.get()
         } else {
-            width.get() - if docked.get() { 292.0 } else { 24.0 }
+            width.get() - 24.0 - inset.get()
         }
     });
+    let frame = crate::ui::panels::Frame::new(content_width, inset, sidebar::DOCKED_INSET);
+    let portal = crate::ui::portal::layout(content_width, narrow);
     let rton_active = computed(move || shell.route.get() == AppRoute::Tool(ToolKind::Rton));
     let rton_shortcuts = computed(move || {
         rton_active.get() && !shell.overlay_open() && !(open.get() && compact.get())
@@ -238,148 +239,118 @@ pub(crate) fn shell() -> impl IntoElement {
         .child(sidebar::backdrop(shell, open, compact, narrow))
         // Keep the sidebar before workspaces in the desktop's reading and Tab
         // order, but above them in the compact overlay's visual order.
-        .child(sidebar::panel(shell, open, compact, width, theme_ready))
+        .child(sidebar::panel(
+            shell,
+            open,
+            compact,
+            width,
+            slide,
+            theme_ready,
+        ))
         .child(
             view()
+                .test_id("lawnforge-content")
                 .flex_1()
+                .min_w(px(0.0))
                 .min_h(px(0.0))
-                .flex_row()
                 .z_index(0)
-                .mx(move || px(if compact.get() { -12.0 } else { 0.0 }))
-                .child(
-                    view()
-                        .w(move || {
-                            px(if docked.get() {
-                                sidebar::DOCKED_WIDTH + 12.0
-                            } else {
-                                0.0
-                            })
-                        })
-                        .flex_shrink_0(),
-                )
-                .child(
-                    view()
-                        .element_ref(&shell.nav_focus.content)
-                        .test_id("lawnforge-content")
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .min_h(px(0.0))
-                        .accessibility_elements_hidden(move || open.get() && compact.get())
-                        .child(when(
-                            move || {
-                                !matches!(
-                                    shell.route.get(),
-                                    AppRoute::Home | AppRoute::Libraries | AppRoute::About
-                                )
-                            },
-                            move || tool_backdrop(narrow),
-                        ))
-                        // Changing the route or shell layout never reconstructs a
-                        // mounted RTON Editor, which owns the user's undo history.
-                        .child(rton_page(
-                            shell.rton,
-                            rton_active,
-                            rton_shortcuts,
-                            content_width,
-                            width,
-                            height,
-                            shell.locale,
-                        ))
-                        .child(compiled_text::page(
-                            shell.compiled,
-                            compiled_active,
-                            width,
-                            height,
-                        ))
-                        .child(smf::page(shell.smf, smf_active, width, height))
-                        .child(wem::page(
-                            shell.wem,
-                            wem_active,
-                            width,
-                            height,
-                            content_width,
-                        ))
-                        .child(particle::page(
-                            shell.particle,
-                            particle_active,
-                            content_width,
-                        ))
-                        .child(reanim::page(shell.reanim, reanim_active, content_width))
-                        .child(dynamic(move || {
-                            let palette = Palette::current();
-                            let i18n = I18n::new(shell.locale.get());
-                            let route = shell.route.get();
-                            // Editors own their inputs. Subscribe to size only in their
-                            // layout bindings, never in the route-level dynamic.
-                            match route {
-                                AppRoute::Tool(ToolKind::Rsb) => {
-                                    rsb_page(shell.rsb, palette, content_width, narrow, height)
-                                        .into_element()
-                                }
-                                AppRoute::Home => dashboard(
-                                    shell,
-                                    palette,
-                                    &i18n,
-                                    content_width.get(),
-                                    width.get(),
-                                )
-                                .into_element(),
-                                AppRoute::Libraries => libraries(
-                                    shell,
-                                    palette,
-                                    i18n,
-                                    content_width.get(),
-                                    width.get(),
-                                )
-                                .into_element(),
-                                AppRoute::About => {
-                                    crate::about::page(shell, palette, i18n, content_width.get())
-                                        .into_element()
-                                }
-                                AppRoute::Tool(ToolKind::CryptData) => {
-                                    crypt_data::page(shell.crypt, palette, content_width)
-                                        .into_element()
-                                }
-                                AppRoute::Tool(ToolKind::RsbPatch) => rsb_patch::page(
-                                    shell.rsb_patch,
-                                    palette,
-                                    content_width,
-                                    width,
-                                    height,
-                                )
-                                .into_element(),
-                                AppRoute::Tool(ToolKind::Pak) => {
-                                    archive_page(shell.pak, palette, content_width, width)
-                                        .into_element()
-                                }
-                                AppRoute::Tool(ToolKind::Dzip) => {
-                                    archive_page(shell.dzip, palette, content_width, width)
-                                        .into_element()
-                                }
-                                AppRoute::Tool(ToolKind::Bnk) => {
-                                    bnk::page(shell.bnk, palette, content_width, width, height)
-                                        .into_element()
-                                }
-                                AppRoute::Tool(ToolKind::Newton) => {
-                                    newton::page(shell.newton, palette, content_width)
-                                        .into_element()
-                                }
-                                AppRoute::Tool(ToolKind::Pam) => {
-                                    pam_page(shell.pam, palette, content_width, height, i18n)
-                                        .into_element()
-                                }
-                                // These editors stay mounted above to preserve focus and undo history.
-                                AppRoute::Tool(
-                                    ToolKind::Rton
-                                    | ToolKind::CompiledText
-                                    | ToolKind::Smf
-                                    | ToolKind::Wem
-                                    | ToolKind::Particle
-                                    | ToolKind::Reanim,
-                                ) => view().hidden().into_element(),
-                            }
-                        })),
-                ),
+                .ml(move || px(inset.get()))
+                .mr(move || px(if compact.get() { -12.0 } else { 0.0 }))
+                .w(move || px(content_width.get()))
+                .accessibility_elements_hidden(move || open.get() && compact.get())
+                .child(when(
+                    move || {
+                        !matches!(
+                            shell.route.get(),
+                            AppRoute::Home | AppRoute::Libraries | AppRoute::About
+                        )
+                    },
+                    move || tool_backdrop(narrow),
+                ))
+                // Changing the route or shell layout never reconstructs a
+                // mounted RTON Editor, which owns the user's undo history.
+                .child(rton_page(
+                    shell.rton,
+                    rton_active,
+                    rton_shortcuts,
+                    frame,
+                    width,
+                    height,
+                    shell.locale,
+                ))
+                .child(compiled_text::page(
+                    shell.compiled,
+                    compiled_active,
+                    width,
+                    height,
+                ))
+                .child(smf::page(shell.smf, smf_active, width, height))
+                .child(wem::page(
+                    shell.wem,
+                    wem_active,
+                    width,
+                    height,
+                    content_width,
+                ))
+                .child(particle::page(
+                    shell.particle,
+                    particle_active,
+                    content_width,
+                ))
+                .child(reanim::page(shell.reanim, reanim_active, content_width))
+                .child(dynamic(move || {
+                    let palette = Palette::current();
+                    let i18n = I18n::new(shell.locale.get());
+                    let route = shell.route.get();
+                    // Editors own their inputs. Subscribe to size only in their
+                    // layout bindings, never in the route-level dynamic.
+                    match route {
+                        AppRoute::Tool(ToolKind::Rsb) => {
+                            rsb_page(shell.rsb, palette, frame, narrow, height).into_element()
+                        }
+                        AppRoute::Home => {
+                            dashboard(shell, palette, &i18n, content_width, width).into_element()
+                        }
+                        AppRoute::Libraries => {
+                            libraries(shell, palette, i18n, portal.get()).into_element()
+                        }
+                        AppRoute::About => {
+                            crate::about::page(shell, palette, i18n, portal.get()).into_element()
+                        }
+                        AppRoute::Tool(ToolKind::CryptData) => {
+                            crypt_data::page(shell.crypt, palette, content_width).into_element()
+                        }
+                        AppRoute::Tool(ToolKind::RsbPatch) => {
+                            rsb_patch::page(shell.rsb_patch, palette, content_width, width, height)
+                                .into_element()
+                        }
+                        AppRoute::Tool(ToolKind::Pak) => {
+                            archive_page(shell.pak, palette, frame, width).into_element()
+                        }
+                        AppRoute::Tool(ToolKind::Dzip) => {
+                            archive_page(shell.dzip, palette, frame, width).into_element()
+                        }
+                        AppRoute::Tool(ToolKind::Bnk) => {
+                            bnk::page(shell.bnk, palette, content_width, width, height)
+                                .into_element()
+                        }
+                        AppRoute::Tool(ToolKind::Newton) => {
+                            newton::page(shell.newton, palette, frame).into_element()
+                        }
+                        AppRoute::Tool(ToolKind::Pam) => {
+                            pam_page(shell.pam, palette, frame, height, i18n).into_element()
+                        }
+                        // These editors stay mounted above to preserve focus and undo history.
+                        AppRoute::Tool(
+                            ToolKind::Rton
+                            | ToolKind::CompiledText
+                            | ToolKind::Smf
+                            | ToolKind::Wem
+                            | ToolKind::Particle
+                            | ToolKind::Reanim,
+                        ) => view().hidden().into_element(),
+                    }
+                })),
         )
         .child(dynamic(move || {
             shell.desk.sheet.get().map(|page| {

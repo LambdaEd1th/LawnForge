@@ -12,9 +12,7 @@ use rton_editor_core::BatchExportMode;
 use super::{CLOSE, I18n, Palette, button, card, control, icon, label, sheet_header_card, studio};
 use crate::ui::{
     expressive::{self, Edge},
-    form, output,
-    panels::Splitter,
-    workspace,
+    form, output, workspace,
 };
 use crate::workspaces::rton::{
     MONO_FONT_FAMILY,
@@ -355,7 +353,6 @@ pub(super) fn dock(
     panel: Panel,
     locale: Signal<&'static str>,
     open: Signal<bool>,
-    splitter: Splitter,
 ) -> impl IntoElement {
     let tree = FileTree::new(state, panel, locale);
     let list = tree.list;
@@ -367,8 +364,7 @@ pub(super) fn dock(
             .test_id("rton-file-dock")
             .role(AccessibilityRole::Group)
             .label(title.clone())
-            .w(move || px(splitter.width()))
-            .flex_shrink_0()
+            .flex_1()
             .p(px(14.0))
             .gap(px(12.0))
             .style_when(|| window().height.0 < 680.0, |s| s.p(px(10.0)).gap(px(6.0)))
@@ -505,7 +501,7 @@ pub(super) fn sheet(
                 }
             })
             .child(compact.then(|| {
-                // The original grip was a visual affordance only.
+                // The grip is decorative.
                 view()
                     .test_id("rton-file-sheet-grabber")
                     .self_center()

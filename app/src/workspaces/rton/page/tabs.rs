@@ -10,14 +10,15 @@ use crate::{
     workspaces::rton::workspace::{RtonTab, RtonWorkspace, mode_name},
 };
 
-pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f32) -> View {
+pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: Memo<f32>) -> View {
     use crate::ui::commands as bar;
-    let tab_width = document_tabs::width(width);
-    let reorder = TabOrder::new(state.tabs, |tab| tab.id, tab_width, document_tabs::GAP);
+    let layout = document_tabs::Layout::new(width);
+    let reorder = TabOrder::new(state.tabs, |tab| tab.id, layout.width, document_tabs::GAP);
     let insertion = reorder.insertion();
     document_tabs::strip(palette)
         .test_id("rton-tab-strip")
         .child(document_tabs::with_actions(
+            layout,
             reorder.viewport(document_tabs::scroll(i18n.t("tabs-open-files"))),
             document_tabs::list().child(each(
                 state.tabs,
@@ -28,7 +29,7 @@ pub(super) fn strip(state: RtonWorkspace, palette: Palette, i18n: I18n, width: f
                         tab.get_untracked(),
                         reorder,
                         insertion,
-                        tab_width,
+                        layout,
                         palette,
                         i18n,
                     )
@@ -68,7 +69,7 @@ fn header(
     tab: RtonTab,
     reorder: TabOrder<RtonTab>,
     insertion: Memo<Option<Insertion>>,
-    width: f32,
+    layout: document_tabs::Layout,
     palette: Palette,
     i18n: I18n,
 ) -> View {
@@ -95,7 +96,7 @@ fn header(
     );
     document_tabs::tab(
         palette,
-        width,
+        layout,
         selected,
         reorder.handle(label, tab.id),
         close,

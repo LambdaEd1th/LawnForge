@@ -164,8 +164,6 @@ impl PamWorkspace {
                 file_name(model, kind),
                 model.document.clone(),
                 ExportRequest {
-                    document_id: model.id,
-                    operation_id: 1, // Each disposable worker handles one export.
                     kind,
                     sprite: model.active_sprite,
                     current_frame: frame,

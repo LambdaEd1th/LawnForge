@@ -1,22 +1,24 @@
 //! Read-only extraction over the logical catalog. All actions use the same resolver.
-use crate::archive::domain::{ArchiveDocument, PacketDocument};
+use crate::archive::domain::ArchiveDocument;
 use crate::archive::editing::{PacketEdits, RemovedPackets};
-use crate::processing::{ResourceImageFile, ResourceImages};
+pub use crate::processing::packet_file;
+use crate::processing::{PacketReader, ResourceImageFile, ResourceImages, SelectedFile};
 use crate::resources::{
     AtlasRegion, MappedResource, MappingState, ResourceCatalog, ResourceEntry, ResourceLocation,
     normalize_path,
 };
 use image::RgbaImage;
+use lawnforge_archive::preview::PreviewPng;
 pub use lawnforge_handoff::ToolFile as ResourceFile;
 use lawnforge_handoff::{EntryAction, ToolKind};
-pub use rsb_preview_worker::ResourcePng;
 use std::collections::{BTreeSet, HashMap};
 #[cfg(test)]
 use std::io::Cursor;
 use std::io::{Seek, Write};
 use std::sync::Arc;
 
-use lawnforge_archive::export::MAX_EXPORT_BYTES;
+use lawnforge_archive::export::{exceeds_limit, safe_path};
+use lawnforge_handoff::EntryFile;
 
 pub fn can_extract(row: &MappedResource) -> bool {
     row.locations.len() == 1
@@ -43,11 +45,7 @@ pub fn entry_action(row: &MappedResource) -> EntryAction {
     } else {
         EntryAction::from_path(&row.entry.path)
     };
-    if physical == EntryAction::Archive
-        || logical == EntryAction::Archive
-        || row.entry.kind.eq_ignore_ascii_case("SoundBank")
-        || row.entry.kind.eq_ignore_ascii_case("DecodedSoundBank")
-    {
+    if physical == EntryAction::Archive || logical == EntryAction::Archive {
         return EntryAction::Archive;
     }
     if uses_texture_metadata(row) {
@@ -56,11 +54,20 @@ pub fn entry_action(row: &MappedResource) -> EntryAction {
     if row.entry.kind.eq_ignore_ascii_case("PopAnim") {
         return EntryAction::Tool(ToolKind::Pam);
     }
-    if physical == EntryAction::Unknown {
+    let action = if physical == EntryAction::Unknown {
         logical
     } else {
         physical
+    };
+    // Manifests can omit the extension. Keep explicit WEM paths playable
+    // directly even when they share a bank's resource type.
+    if action == EntryAction::Unknown
+        && (row.entry.kind.eq_ignore_ascii_case("SoundBank")
+            || row.entry.kind.eq_ignore_ascii_case("DecodedSoundBank"))
+    {
+        return EntryAction::Tool(ToolKind::Bnk);
     }
+    action
 }
 
 /// RSB texture dimensions, channel order and atlas coordinates do not exist
@@ -107,118 +114,14 @@ pub fn output_path(row: &MappedResource) -> String {
     path
 }
 
-pub fn safe_path(path: &str, fallback: &str) -> String {
-    let parts = path
-        .split(['/', '\\'])
-        .filter(|part| !part.is_empty() && *part != "." && *part != "..")
-        .map(|part| {
-            part.chars()
-                .map(|ch| {
-                    if ch.is_control() || ":*?\"<>|".contains(ch) {
-                        '_'
-                    } else {
-                        ch
-                    }
-                })
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>();
-    if parts.is_empty() {
-        if fallback.is_empty() {
-            "resource.bin".into()
-        } else {
-            safe_path(fallback, "")
-        }
-    } else {
-        parts.join("/")
-    }
-}
-
 /// A single packet and atlas are cached, keeping memory bounded for large RSBs.
 pub struct ResourceReader {
     archive: Arc<ArchiveDocument>,
     edits: PacketEdits,
     removed: RemovedPackets,
-    packet: Option<Arc<PacketDocument>>,
+    packet: Option<PacketReader>,
     atlas: Option<ResourceLocation>,
     images: ResourceImages,
-}
-
-/// A stored entry can be streamed from the cached packet without cloning its
-/// entire payload. An atlas child owns just its encoded PNG.
-#[derive(Clone)]
-pub struct ResourceExport {
-    pub name: String,
-    contents: ExportContents,
-}
-
-#[derive(Clone)]
-enum ExportContents {
-    Packet(Arc<PacketDocument>, usize),
-    Buffer(Arc<Vec<u8>>),
-}
-
-impl From<ResourceFile> for ResourceExport {
-    fn from(file: ResourceFile) -> Self {
-        Self {
-            name: file.name,
-            contents: ExportContents::Buffer(file.bytes),
-        }
-    }
-}
-
-impl AsRef<[u8]> for ResourceExport {
-    fn as_ref(&self) -> &[u8] {
-        self.bytes()
-    }
-}
-
-impl ResourceExport {
-    /// Preserve the physical path and binary payload, including raw PTX data.
-    pub fn packet_file(packet: Arc<PacketDocument>, index: usize) -> Result<Self, String> {
-        let file = packet.files.get(index).ok_or("包内文件索引已失效")?;
-        Ok(Self {
-            name: safe_path(&file.path, "entry.bin"),
-            contents: ExportContents::Packet(packet, index),
-        })
-    }
-
-    pub fn raw_packet(name: &str, bytes: Arc<Vec<u8>>) -> Self {
-        Self {
-            name: format!("{}.rsg", safe_path(name, "packet")),
-            contents: ExportContents::Buffer(bytes),
-        }
-    }
-
-    pub async fn raster_png(self) -> Result<ResourcePng, String> {
-        match self.contents {
-            ExportContents::Packet(packet, index) => {
-                let source = ResourceImageFile::Packet {
-                    packet,
-                    index,
-                    ptx: None,
-                };
-                ResourceImages::default().png(Some(source), None).await
-            }
-            ExportContents::Buffer(bytes) => crate::processing::raster_png(bytes).await,
-        }
-    }
-
-    pub fn bytes(&self) -> &[u8] {
-        match &self.contents {
-            ExportContents::Packet(packet, index) => &packet.files[*index].data,
-            ExportContents::Buffer(bytes) => bytes,
-        }
-    }
-
-    /// Keep packet storage shared until a destination needs its own editable bytes.
-    pub fn into_file(self) -> ResourceFile {
-        let bytes = match self.contents {
-            ExportContents::Packet(packet, index) => packet.files[index].data.clone(),
-            ExportContents::Buffer(bytes) => Arc::unwrap_or_clone(bytes),
-        };
-        ResourceFile::new(self.name, bytes)
-    }
 }
 
 impl ResourceReader {
@@ -233,74 +136,68 @@ impl ResourceReader {
         }
     }
 
-    pub(crate) async fn resolve(
-        &mut self,
-        row: &MappedResource,
-    ) -> Result<(Arc<PacketDocument>, usize), String> {
+    async fn resolve(&mut self, row: &MappedResource) -> Result<SelectedFile, String> {
         if !can_extract(row) {
             return Err(format!(
                 "Resource {} has no unique extractable file ({:?})",
                 row.entry.id, row.state
             ));
         }
-        let location = &row.locations[0];
-        if self.removed.contains(&location.packet_index) {
+        self.resolve_location(&row.locations[0]).await
+    }
+
+    /// Read a stored file by its physical packet and path, even without a
+    /// resource manifest. Respect pending edits and reject ambiguous names.
+    pub async fn extract_location(
+        &mut self,
+        location: &ResourceLocation,
+    ) -> Result<ResourceFile, String> {
+        Ok(self.resolve_location(location).await?.file.into_file())
+    }
+
+    async fn resolve_location(
+        &mut self,
+        location: &ResourceLocation,
+    ) -> Result<SelectedFile, String> {
+        let index = location.packet_index;
+        if self.removed.contains(&index) {
             return Err("所属 RSG 已移除，请重新扫描".into());
         }
-        let packet = if let Some(edit) = self.edits.get(&location.packet_index) {
-            edit.document.clone()
-        } else if let Some(packet) = self
+        if self
             .packet
             .as_ref()
-            .filter(|packet| packet.record.index == location.packet_index)
+            .is_none_or(|packet| packet.index != index)
         {
-            packet.clone()
-        } else {
-            let packet = Arc::new(
-                crate::processing::load_manifest_packet(
-                    self.archive.clone(),
-                    location.packet_index,
-                )
-                .await?,
-            );
-            self.packet = Some(packet.clone());
-            packet
-        };
-        let matches = packet
-            .files
-            .iter()
-            .enumerate()
-            .filter(|(_, file)| normalize_path(&file.path) == normalize_path(&location.path))
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        if matches.len() != 1 {
-            return Err("包内路径缺失或有重名，请重新扫描".into());
+            self.packet = None;
+            self.packet =
+                Some(PacketReader::open(&self.archive, index, self.edits.get(&index)).await?);
         }
-        Ok((packet, matches[0]))
+        self.packet
+            .as_mut()
+            .ok_or("RSG 包索引已失效")?
+            .read(&self.archive, &location.path)
+            .await
     }
 
     pub async fn extract(&mut self, row: &MappedResource) -> Result<ResourceFile, String> {
         Ok(self.export_entry(row).await?.into_file())
     }
 
-    pub async fn export_entry(&mut self, row: &MappedResource) -> Result<ResourceExport, String> {
-        let contents = if row.state == MappingState::AtlasChild {
-            ExportContents::Buffer(Arc::new(self.png(row).await?))
-        } else {
-            let (packet, index) = self.resolve(row).await?;
-            ExportContents::Packet(packet, index)
-        };
-        Ok(ResourceExport {
-            name: output_path(row),
-            contents,
-        })
+    pub async fn export_entry(&mut self, row: &MappedResource) -> Result<EntryFile, String> {
+        let name = output_path(row);
+        if row.state == MappingState::AtlasChild {
+            return Ok(ResourceFile::new(name, self.png(row).await?).into());
+        }
+        let mut file = self.resolve(row).await?.file;
+        file.name = name;
+        Ok(file)
     }
 
     pub async fn png(&mut self, row: &MappedResource) -> Result<Vec<u8>, String> {
         Ok(self.png_with_size(row).await?.bytes)
     }
 
-    pub async fn png_with_size(&mut self, row: &MappedResource) -> Result<ResourcePng, String> {
+    pub async fn png_with_size(&mut self, row: &MappedResource) -> Result<PreviewPng, String> {
         if !can_preview(row) {
             return Err("此资源不是可预览的图片".into());
         }
@@ -315,12 +212,12 @@ impl ResourceReader {
         let source = if self.atlas.take().is_some_and(|key| key == *location) {
             None
         } else {
-            let (packet, index) = self.resolve(row).await?;
+            let selected = self.resolve(row).await?;
             // A manifest can label an arbitrary packet file as a texture.
-            if EntryAction::identify(&packet.files[index].data).0 == EntryAction::Archive {
+            if EntryAction::identify(selected.file.bytes()).0 == EntryAction::Archive {
                 return Err("归档文件无法作为纹理预览".into());
             }
-            Some(ResourceImageFile::new(&self.archive, packet, index)?)
+            Some(ResourceImageFile::selected(&self.archive, selected)?)
         };
         let result = self.images.png(source, region).await;
         if result.is_ok() {
@@ -399,7 +296,7 @@ impl ResourceReader {
                 return Err("已取消加载 PAM 图片".into());
             }
             match self.png(&catalog.rows[index]).await {
-                Ok(bytes) if total + bytes.len() <= MAX_EXPORT_BYTES => {
+                Ok(bytes) if !exceeds_limit(total, bytes.len()) => {
                     total += bytes.len();
                     files.push(ResourceFile::new(format!("{name}.png"), bytes));
                 }
@@ -621,6 +518,49 @@ impl ResourceZip<Cursor<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn physical_reads_use_pending_edits_and_reject_removed_or_ambiguous_files() {
+        use crate::archive::editing::record_edit;
+        use crate::edit_fixture::{archive, file};
+        use pollster::block_on;
+        let archive = archive();
+        let packet = archive
+            .packets
+            .iter()
+            .find(|p| p.info.name == "Data_Common")
+            .unwrap();
+        let location = ResourceLocation {
+            packet_index: packet.index,
+            packet_name: packet.info.name.clone(),
+            path: r"DATA\CONFIG.TXT".to_owned(),
+        };
+        let previous = block_on(crate::processing::load_manifest_packet(
+            archive.clone(),
+            packet.index,
+        ))
+        .unwrap();
+        let mut edits = PacketEdits::new();
+        let mut changed = previous.clone();
+        changed.files = Arc::new(vec![file("data/config.txt", b"changed".to_vec())]);
+        record_edit(&mut edits, &previous, changed.clone());
+        let mut reader = ResourceReader::new(archive.clone(), edits.clone(), RemovedPackets::new());
+        let bytes = block_on(reader.extract_location(&location))
+            .unwrap()
+            .into_bytes()
+            .1;
+        assert_eq!(bytes, b"changed");
+        let mut removed = ResourceReader::new(
+            archive.clone(),
+            edits.clone(),
+            RemovedPackets::from([packet.index]),
+        );
+        assert!(block_on(removed.extract_location(&location)).is_err());
+        Arc::make_mut(&mut changed.files).push(file("DATA/CONFIG.TXT", b"another".to_vec()));
+        record_edit(&mut edits, &previous, changed);
+        let mut duplicates = ResourceReader::new(archive, edits, RemovedPackets::new());
+        assert!(block_on(duplicates.extract_location(&location)).is_err());
+    }
+
     fn image_row(
         id: &str,
         group: &str,
@@ -664,12 +604,10 @@ mod tests {
         assert_eq!(entry_action(&row), EntryAction::Archive);
         assert!(!can_preview(&row));
         row.locations[0].path = "clip.wav".into();
-        row.entry.path = "nested.bnk".into();
+        row.entry.path = "nested.pak".into();
         assert_eq!(entry_action(&row), EntryAction::Archive);
         row.entry.path = "clip".into();
         row.state = MappingState::File;
-        row.entry.kind = "SoundBank".into();
-        assert_eq!(entry_action(&row), EntryAction::Archive);
         row.entry.kind = "File".into();
         assert_eq!(
             entry_action(&row),
@@ -678,6 +616,30 @@ mod tests {
         row.locations[0].path = "source.bin".into();
         row.entry.path = "clip.reanim.yaml".into();
         assert_eq!(entry_action(&row), EntryAction::Tool(ToolKind::Reanim));
+    }
+
+    #[test]
+    fn soundbank_resources_accept_physical_logical_and_extensionless_paths() {
+        let mut row = image_row("BANK", "Sound", "", "", 0);
+        row.state = MappingState::File;
+        row.entry.path = "audio/effects".into();
+        row.entry.kind = "File".into();
+        row.locations[0].path = "SOUNDBANKS/EFFECTS.BNK".into();
+        let bank = EntryAction::Tool(ToolKind::Bnk);
+        assert_eq!(entry_action(&row), bank);
+        row.locations[0].path = "sound/01.bin".into();
+        row.entry.path = "audio/effects.bnk".into();
+        assert_eq!(entry_action(&row), bank);
+        row.entry.path = "audio/effects".into();
+        for kind in ["SoundBank", "DecodedSoundBank", "soundbank"] {
+            row.entry.kind = kind.into();
+            row.locations[0].path = "audio/effects".into();
+            assert_eq!(entry_action(&row), bank);
+            row.locations[0].path = "audio/42.wem".into();
+            assert_eq!(entry_action(&row), EntryAction::Tool(ToolKind::Wem));
+            row.locations[0].path = "audio/inner.rsg".into();
+            assert_eq!(entry_action(&row), EntryAction::Archive);
+        }
     }
 
     #[test]

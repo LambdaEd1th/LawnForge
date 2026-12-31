@@ -161,8 +161,10 @@ fn busy_notice(palette: Palette) -> View {
 }
 
 fn tabs(state: SmfWorkspace, palette: Palette, viewport: Memo<f32>) -> View {
+    let tab_layout = crate::ui::document_tabs::Layout::new(viewport);
     ui::tab_row(
         palette,
+        tab_layout,
         each(
             state.tabs,
             |tab| tab.id,
@@ -172,7 +174,7 @@ fn tabs(state: SmfWorkspace, palette: Palette, viewport: Memo<f32>) -> View {
                     tab.model.with(|model| {
                         ui::file_tab(
                             palette,
-                            viewport.get(),
+                            tab_layout,
                             model.document.name.clone(),
                             state.active.get() == Some(tab),
                             model.dirty().then_some(ui::TabChange::Pending),

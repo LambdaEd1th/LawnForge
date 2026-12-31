@@ -10,7 +10,7 @@ const tools = [
   ['RSB Archive', 'rsb-workspace-card', 'Drop an RSB archive to open it'],
   ['Crypt-Data', 'crypt-card', 'Drop a raw file or .cdat to open it'],
   ['WEM Audio', 'wem-workspace', 'Drop an audio file to open it'],
-  ['BNK Archive', 'bnk-workspace', 'Drop one or more BNK files to open them'],
+  ['BNK Studio', 'bnk-workspace', 'Drop one or more BNK files to open them'],
   ['SMF Container', 'smf-card', 'Drop an SMF or a file to compress'],
   ['Compiled Text', 'compiled-document-card', 'Drop plain text or Compiled Text to open it'],
   ['NEWTON Manifest', 'newton-workspace', 'Drop NEWTON, JSON, YAML or TOML to open it'],

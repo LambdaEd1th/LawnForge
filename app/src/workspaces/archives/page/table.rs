@@ -2,14 +2,19 @@
 use super::*;
 use lawnforge_handoff::EntryAction;
 
-pub(super) fn file_table(state: Workspace, tab: Tab, palette: Palette, rows: ArchiveRows) -> View {
+pub(super) fn file_table(
+    state: Workspace,
+    tab: Tab,
+    palette: Palette,
+    rows: ArchiveRows,
+    panes: browser::Panes,
+) -> View {
     let kind = state.kind;
-    let width = signal(0.0);
     let height = signal(0.0);
-    let narrow = computed(move || width.get() < 575.0);
+    let narrow = computed(move || panes.entry_width() < 575.0);
     let columns = computed(move || {
         if tab.tiles.get() {
-            browser::tile_columns(width.get())
+            browser::tile_columns(panes.entry_width())
         } else {
             1
         }
@@ -36,7 +41,6 @@ pub(super) fn file_table(state: Workspace, tab: Tab, palette: Palette, rows: Arc
                                 .relative()
                                 .on_layout(move |bounds: &Bounds<Points>| {
                                     height.set(bounds.size.height.0);
-                                    width.set(bounds.size.width.0);
                                 })
                                 .child(when(
                                     move || count.get() > 0,
@@ -81,11 +85,7 @@ pub(super) fn file_table(state: Workspace, tab: Tab, palette: Palette, rows: Arc
                                                     .test_id("archive-list-blank")
                                                     .child(when(
                                                         move || rows.visible.get() == 0,
-                                                        move || {
-                                                            empty_file_list(
-                                                                state.kind, tab, palette,
-                                                            )
-                                                        },
+                                                        move || empty_file_list(tab, palette),
                                                     )),
                                             )
                                     },
@@ -122,7 +122,7 @@ pub(super) fn file_table(state: Workspace, tab: Tab, palette: Palette, rows: Arc
         ))
 }
 
-fn empty_file_list(kind: Kind, tab: Tab, palette: Palette) -> View {
+fn empty_file_list(tab: Tab, palette: Palette) -> View {
     view()
         .flex_1()
         .items_center()
@@ -138,11 +138,11 @@ fn empty_file_list(kind: Kind, tab: Tab, palette: Palette) -> View {
                         nsh_core::t!("archive.retry-search"),
                     )
                 } else {
-                    let hint = match kind {
-                        Kind::Pak => nsh_core::t!("archive.add-hint"),
-                        Kind::Dzip => nsh_core::t!("archive.folder-hint"),
-                    };
-                    (FOLDER, nsh_core::t!("archive.empty"), hint)
+                    (
+                        FOLDER,
+                        nsh_core::t!("archive.empty"),
+                        nsh_core::t!("archive.folder-hint"),
+                    )
                 };
             view()
                 .items_center()
@@ -247,7 +247,7 @@ fn file_row(
     let opened = styled.clone();
     let check = choices.checkbox(palette, &row.path, "archive-row-check", index, &row.target);
     let name = row.name().to_owned();
-    let is_folder = row.kind == PakEntryKind::Directory;
+    let is_folder = row.is_folder();
     let pak = state.kind == Kind::Pak;
     let size = if pak {
         pak::format_bytes(row.size)
@@ -267,7 +267,6 @@ fn file_row(
         RowDetail::Folder(count) if pak => nsh_core::t!("archive-entry-count", count = count),
         RowDetail::Folder(count) => nsh_core::t!("archive-file-count", count = count),
         RowDetail::Pak(timestamp) => pak::timestamp_label(*timestamp),
-        RowDetail::Zip(method) => pak::zip_compression_label(*method).into(),
         RowDetail::Dzip => format!("{packed} · Vol. {volume}"),
     };
     let outside = tab.scope.get() != Scope::Directory || !tab.query.with(String::is_empty);
@@ -276,9 +275,16 @@ fn file_row(
     } else {
         detail.clone()
     };
+    let entry_kind = || {
+        if is_folder {
+            nsh_core::t!("archive-folder")
+        } else {
+            nsh_core::t!("desk-file")
+        }
+    };
     let values = match (pak, compact) {
-        (true, true) => vec![entry_kind(row.kind), size.clone()],
-        (true, false) => vec![entry_kind(row.kind), size.clone(), detail],
+        (true, true) => vec![entry_kind(), size.clone()],
+        (true, false) => vec![entry_kind(), size.clone(), detail],
         (false, true) => vec![codec.clone(), size.clone()],
         (false, false) => vec![size.clone(), packed, codec.clone(), volume],
     };
@@ -327,12 +333,8 @@ fn file_row(
     let title = table_row_text(name, 13.0, 630)
         .text_color(rgb(palette.ink))
         .test_id("archive-row-name");
-    let action = if row.kind == PakEntryKind::File {
-        EntryAction::from_path(&row.path)
-    } else {
-        EntryAction::Unknown
-    };
-    let badge = table_row_badge(row.kind, action, palette);
+    let action = (!is_folder).then(|| EntryAction::from_path(&row.path));
+    let badge = table_row_badge(action, palette);
     let trigger = if tiles {
         let meta = if is_folder {
             size
@@ -369,16 +371,10 @@ fn file_row(
                     })
             }))
     };
-    view().h_full().min_w(px(0.0)).child(
-        archive_menu(
-            state,
-            tab,
-            palette,
-            Some(row.target.clone()),
-            (row.kind == PakEntryKind::File).then_some(action),
-        )
-        .trigger(trigger),
-    )
+    view()
+        .h_full()
+        .min_w(px(0.0))
+        .child(archive_menu(state, tab, palette, Some(row.target.clone()), action).trigger(trigger))
 }
 
 fn table_row_text(value: String, size: f32, weight: u16) -> Text {
@@ -390,21 +386,18 @@ fn table_row_text(value: String, size: f32, weight: u16) -> Text {
         .number_of_lines(1)
 }
 
-fn table_row_badge(kind: PakEntryKind, action: EntryAction, palette: Palette) -> View {
-    let glyph = match action {
-        EntryAction::Tool(kind) => crate::ui::icons::tool(kind),
-        EntryAction::Image => browser::preview::IMAGE,
-        EntryAction::Text => crate::ui::icons::tool(lawnforge_handoff::ToolKind::CompiledText),
-        EntryAction::Audio(_) => crate::ui::icons::tool(lawnforge_handoff::ToolKind::Wem),
-        _ => entry_icon(kind),
-    };
-    let (fill, ink) = match kind {
-        PakEntryKind::Directory => (rgb(palette.warning).alpha(0.12), palette.warning),
-        PakEntryKind::File => (rgb(palette.accent_soft), palette.on_soft),
-        PakEntryKind::Symlink => (
-            rgb(if palette.dark { 0x2c3f4f } else { 0xebf6ff }),
-            if palette.dark { 0x6dbeff } else { 0x0075b1 },
-        ),
+fn table_row_badge(action: Option<EntryAction>, palette: Palette) -> View {
+    let (glyph, fill, ink) = if let Some(action) = action {
+        let glyph = match action {
+            EntryAction::Tool(kind) => crate::ui::icons::tool(kind),
+            EntryAction::Image => browser::preview::IMAGE,
+            EntryAction::Text => crate::ui::icons::tool(lawnforge_handoff::ToolKind::CompiledText),
+            EntryAction::Audio(_) => crate::ui::icons::tool(lawnforge_handoff::ToolKind::Wem),
+            _ => FILE,
+        };
+        (glyph, rgb(palette.accent_soft), palette.on_soft)
+    } else {
+        (FOLDER, rgb(palette.warning).alpha(0.12), palette.warning)
     };
     browser::file_badge(glyph, ink, fill).test_id("archive-row-icon")
 }
@@ -450,14 +443,6 @@ fn archive_menu(
         move || state.extract(tab),
     ))
     .child(file_menu::divider(palette))
-    .child((state.kind == Kind::Pak).then(|| {
-        file_menu::item(
-            palette,
-            nsh_core::t!("studio-folder-new"),
-            file_menu::FOLDER_ADD,
-            move || state.show(Dialog::Folder(tab)),
-        )
-    }))
     .child(
         file_menu::item(palette, nsh_core::t!("archive-rename"), PENCIL, move || {
             if let Some(rename) = &target {

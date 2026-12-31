@@ -1,10 +1,7 @@
-const ready = (async () => {
-    const runtime = await import("./pkg/rsb_catalog_worker.js?v=7");
-    await runtime.default({
-        module_or_path: new URL("./pkg/rsb_catalog_worker_bg.wasm?v=7", import.meta.url),
-    });
-    return runtime;
-})();
+import { loadWorker } from "../../worker-runtime.js";
+
+const url = new URL("./pkg/__MODULE__.js", import.meta.url);
+const ready = loadWorker(url);
 
 let zip;
 let files = [];

@@ -2,9 +2,9 @@
 //! sheet share the same section order, prefix cache and pinned address.
 use nsh_core::prelude::*;
 use rton_editor_core::{
-    ByteDocument, RtonStringInfo, RtonStringInspection, RtonStringMode, RtonStringTableIndex,
-    format_inspector_offset, inspect_ascii_run, inspect_rton_payload, inspect_special_region,
-    read_rton_varint, rton_tag_info,
+    ByteDocument, RtonStringInfo, RtonStringInspection, RtonStringLocation, RtonStringMode,
+    RtonStringTableIndex, format_inspector_offset, inspect_ascii_run, inspect_rton_payload,
+    inspect_special_region, read_rton_varint, rton_tag_info,
 };
 
 use super::{Grid, I18n, Palette, ascii, selected};
@@ -424,10 +424,14 @@ impl Rail {
         if let Some(info) = info {
             block = self.string_rows(block, info);
         }
-        if let Some((ascii, utf8)) = counts {
+        if let Some((narrow, wide)) = counts {
             block = block.child(self.row(
                 "hex-inspector-table-counts",
-                format!("ASCII {ascii} · UTF-8 {utf8}"),
+                if matches!(byte, 0xb0..=0xb7) {
+                    format!("Latin-1 {narrow} · UTF-32LE {wide}")
+                } else {
+                    format!("Latin-1 {narrow} · UTF-8 {wide}")
+                },
                 false,
             ));
         }
@@ -443,9 +447,19 @@ impl Rail {
         block = block
             .child(self.row("hex-inspector-mode", self.i18n.t(mode), false))
             .child(self.row("hex-inspector-encoding", info.encoding, false));
+        if let Some(table) = info.table {
+            block = block.child(self.row("hex-inspector-table", table, false));
+        }
+        if let Some(location) = info.location {
+            let (label, value) = match location {
+                RtonStringLocation::TableIndex(index) => ("hex-inspector-index", index.to_string()),
+                RtonStringLocation::DataOffset(offset) => {
+                    ("hex-inspector-data-offset", offset.to_string())
+                }
+            };
+            block = block.child(self.row(label, value, true));
+        }
         for (key, value, strong) in [
-            ("hex-inspector-table", info.table.map(str::to_owned), false),
-            ("hex-inspector-index", info.index, true),
             ("hex-inspector-length", info.length, false),
             ("hex-inspector-bytes", info.byte_length, false),
             ("hex-inspector-text", info.text, false),

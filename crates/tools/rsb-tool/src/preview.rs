@@ -1,7 +1,10 @@
 pub mod texture_edit;
 
-use crate::archive::domain::{ArchiveChannelOrderMode, ArchiveDocument, PacketDocument};
-use crate::{platform, processing};
+use crate::archive::domain::{
+    ArchiveChannelOrderMode, ArchiveDocument, PacketDocument, TextureMetadata,
+};
+use crate::processing;
+use lawnforge_archive::preview::PreviewAsset;
 use rsb_archive::{
     ChannelOrder, PtxDescriptor, PtxFormat, PtxFormatCode, PtxRsbMetadata, RsbPtxInfo,
 };
@@ -17,6 +20,7 @@ const CACHE_ENTRY_LIMIT: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveChannelOrderInference {
     Apple,
+    IosBundle,
     Rgba,
     Conflicting,
     Unknown,
@@ -33,7 +37,9 @@ pub struct ArchiveChannelOrderDetection {
 impl ArchiveChannelOrderDetection {
     const fn automatic_order(self) -> ChannelOrder {
         match self.inference {
-            ArchiveChannelOrderInference::Apple => ChannelOrder::Bgra,
+            ArchiveChannelOrderInference::Apple | ArchiveChannelOrderInference::IosBundle => {
+                ChannelOrder::Bgra
+            }
             ArchiveChannelOrderInference::Rgba
             | ArchiveChannelOrderInference::Conflicting
             | ArchiveChannelOrderInference::Unknown => ChannelOrder::Rgba,
@@ -53,50 +59,6 @@ impl PreviewQuality {
             Self::Thumbnail => THUMBNAIL_MAX_DIMENSION,
             Self::Detail => DETAIL_MAX_DIMENSION,
         }
-    }
-}
-
-#[derive(Clone)]
-pub struct PreviewAsset(Arc<PreviewAssetInner>);
-
-struct PreviewAssetInner {
-    url: Arc<str>,
-}
-
-impl PreviewAsset {
-    pub fn from_png(bytes: &[u8]) -> Result<Self, String> {
-        platform::preview_url(bytes).map(Self::new)
-    }
-
-    pub(crate) fn new(url: String) -> Self {
-        Self(Arc::new(PreviewAssetInner {
-            url: Arc::from(url),
-        }))
-    }
-
-    pub fn url(&self) -> Arc<str> {
-        Arc::clone(&self.0.url)
-    }
-}
-
-impl PartialEq for PreviewAsset {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl std::fmt::Debug for PreviewAsset {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PreviewAsset")
-            .field("url", &self.0.url.split(':').next().unwrap_or_default())
-            .finish()
-    }
-}
-
-impl Drop for PreviewAssetInner {
-    fn drop(&mut self) {
-        platform::release_preview_url(&self.url);
     }
 }
 
@@ -229,6 +191,23 @@ pub struct PreparedPngExport {
     pub spec: PreviewSpec,
 }
 
+pub(crate) fn texture_spec(
+    metadata: &TextureMetadata,
+    apple_channel_order: bool,
+    max_dimension: u32,
+) -> PreviewSpec {
+    PreviewSpec {
+        width: metadata.width,
+        height: metadata.height,
+        format: metadata.info.format,
+        alpha_size: metadata.info.alpha_size,
+        alpha_format: metadata.info.alpha_format,
+        pitch: metadata.info.pitch,
+        apple_channel_order,
+        max_dimension,
+    }
+}
+
 pub fn prepare_preview(
     archive: &Arc<ArchiveDocument>,
     packet: Arc<PacketDocument>,
@@ -297,16 +276,7 @@ pub fn prepare_preview(
         global_index: metadata.global_index,
         payload_size,
         apple_channel_order,
-        spec: PreviewSpec {
-            width: metadata.width,
-            height: metadata.height,
-            format: metadata.info.format,
-            alpha_size: metadata.info.alpha_size,
-            alpha_format: metadata.info.alpha_format,
-            pitch: metadata.info.pitch,
-            apple_channel_order,
-            max_dimension,
-        },
+        spec: texture_spec(&metadata, apple_channel_order, max_dimension),
     })
 }
 
@@ -328,32 +298,6 @@ pub fn prepare_png_export(
         output_name,
         spec: prepared.spec,
     })
-}
-
-pub async fn decode_prepared(
-    prepared: PreparedPreview,
-    generation: u64,
-) -> Result<(PreviewCacheKey, PtxPreview), String> {
-    let processed = processing::perform(
-        prepared.packet.clone(),
-        prepared.file_index,
-        prepared.spec.clone(),
-        generation,
-    )
-    .await?;
-    if !processing::is_current(generation) {
-        platform::release_preview_url(&processed.url);
-        return Err("PTX 预览任务已被新的选择替代".to_string());
-    }
-    let key = prepared.cache_key;
-    Ok((
-        key,
-        finish_preview(
-            prepared,
-            processed.response,
-            PreviewAsset::new(processed.url),
-        ),
-    ))
 }
 
 /// The caller owns the request lifetime, so a preview in one archive tab
@@ -433,10 +377,15 @@ pub fn detect_archive_channel_order(ptx_infos: &[RsbPtxInfo]) -> ArchiveChannelO
     }
 }
 
-pub(crate) fn archive_channel_order_detection(
+pub fn archive_channel_order_detection(
     archive: &ArchiveDocument,
+    ptx: &[RsbPtxInfo],
 ) -> ArchiveChannelOrderDetection {
-    detect_archive_channel_order(&archive.ptx_infos)
+    let mut detection = detect_archive_channel_order(ptx);
+    if archive.ios_source && detection.inference == ArchiveChannelOrderInference::Unknown {
+        detection.inference = ArchiveChannelOrderInference::IosBundle;
+    }
+    detection
 }
 
 pub(crate) const fn effective_channel_order(
@@ -453,7 +402,7 @@ pub(crate) const fn effective_channel_order(
 pub(crate) fn archive_channel_order(archive: &ArchiveDocument) -> ChannelOrder {
     effective_channel_order(
         archive.channel_order_mode,
-        archive_channel_order_detection(archive),
+        archive_channel_order_detection(archive, &archive.ptx_infos),
     )
 }
 
@@ -509,7 +458,7 @@ mod tests {
         PtxPreview {
             file_index: index,
             name: format!("{index}.ptx"),
-            asset: PreviewAsset::new(format!("data:image/png;base64,{index}")),
+            asset: PreviewAsset::from_png(&index.to_le_bytes()).unwrap(),
             width: dimension,
             height: dimension,
             rendered_width: dimension,

@@ -16,7 +16,7 @@ use rsb_tool::{
 };
 
 use super::{
-    page::{ARCHIVE, FILE, LEFT, RIGHT, workspace_notice},
+    page::{ARCHIVE, BrowserLayout, FILE, LEFT, RIGHT, workspace_notice},
     session::{ArchiveSnapshot, CatalogView, RsbTab, RsbWorkspace, Scan},
 };
 use crate::ui::{
@@ -55,9 +55,11 @@ pub(super) fn explorer(
     state: RsbWorkspace,
     tab: RsbTab,
     palette: Palette,
-    width: f32,
-    height: Memo<f32>,
+    layout: BrowserLayout,
+    stacked: Memo<bool>,
 ) -> View {
+    // On a narrow touch screen the counter fits beside the selection export.
+    let count_below = computed(move || !is_desktop() && layout.width.get() < 400.0);
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -66,15 +68,17 @@ pub(super) fn explorer(
         .gap(px(8.0))
         .role(AccessibilityRole::Region)
         .label(nsh_core::t!("rsb.explorer"))
-        .child(super::page::browser_heading(state, tab, palette, width))
-        .child(address_bar(tab, palette, width, height))
+        .child(super::page::browser_heading(state, tab, palette, layout))
+        .child(address_bar(tab, palette, layout.width, stacked))
         .child(dynamic(move || match tab.scan.get() {
             Scan::Idle | Scan::Loading => {
                 center_message(palette, nsh_core::t!("manifest.scanning"))
                     .test_id("rsb-scan-pending")
             }
             Scan::Failed(error) => center_message(palette, error),
-            Scan::Ready(ready) => catalog_browser(state, tab, palette, ready, width),
+            Scan::Ready(ready) => {
+                catalog_browser(state, tab, palette, ready, layout, count_below.get())
+            }
         }))
 }
 
@@ -88,12 +92,20 @@ struct SelectedResources {
     indices: Memo<Arc<Vec<usize>>>,
 }
 
+#[derive(Clone, Copy)]
+struct ResourceControls {
+    compact: Memo<bool>,
+    paired_edits: bool,
+    editing: Signal<bool>,
+}
+
 fn catalog_browser(
     state: RsbWorkspace,
     tab: RsbTab,
     palette: Palette,
     ready: Arc<CatalogView>,
-    width: f32,
+    layout: BrowserLayout,
+    count_below: bool,
 ) -> View {
     let items = computed({
         let ready = ready.clone();
@@ -126,21 +138,20 @@ fn catalog_browser(
         current: computed(move || tab.selected_resource()),
         indices,
     };
-    // Keep all five view controls stationary when a count appears. On a
-    // narrow touch screen the clear action fits beside the selection export.
-    let count_below = !is_desktop() && width < 400.0;
+    let controls = ResourceControls {
+        compact: computed(move || layout.width.get() < 1070.0),
+        paired_edits: !is_desktop() && !layout.folders,
+        editing: signal(false),
+    };
     let choices = SelectionList {
         items,
         selection: tab.selection,
         clicks: tab.clicks,
     };
-    let narrow = width <= 700.0;
-    let panes = super::page::browser_panes(state, tab.details, width);
-    let narrow_list = computed(move || width - panes.left.space() - panes.right.space() < 570.0);
-    let editing = signal(false);
+    let panes = layout.panes;
     // A taller phone should gain list space, not suddenly dock an inspector.
     // Opening the sheet must not change the desktop pane preference.
-    let sheet = (width <= 920.0).then(|| signal(false));
+    let sheet = (!layout.details).then(|| signal(false));
     let inspector = {
         let ready = ready.clone();
         move || details(state, tab, palette, selected, ready.clone(), sheet)
@@ -151,26 +162,30 @@ fn catalog_browser(
         .min_w(px(0.0))
         .test_id("rsb-catalog-ready")
         .gap(px(8.0))
-        .child(resource_toolbar(
-            tab,
-            palette,
-            (!count_below).then_some(choices),
-            ready.clone(),
-            width,
-            editing,
-            sheet,
-        ))
+        .child(dynamic({
+            let ready = ready.clone();
+            move || {
+                resource_toolbar(
+                    tab,
+                    palette,
+                    (!count_below).then_some(choices),
+                    ready.clone(),
+                    controls,
+                    sheet,
+                )
+            }
+        }))
         .child(
             panes
                 .body(
                     palette,
                     ["rsb-folders-splitter", "rsb-inspector-splitter"],
-                    (!narrow).then(|| {
+                    layout.folders.then(|| {
                         panes
                             .left
                             .dock(folder_tree(tab, palette, ready.clone()).flex_1())
                     }),
-                    resource_list(tab, palette, ready.clone(), items, narrow_list),
+                    resource_list(tab, palette, ready.clone(), items, panes),
                     when(move || sheet.is_none() && tab.details.get(), {
                         let inspector = inspector.clone();
                         move || panes.right.dock(inspector().flex_1())
@@ -223,8 +238,7 @@ fn catalog_browser(
             palette,
             selected,
             ready.clone(),
-            width,
-            editing,
+            controls,
             count_below.then_some(choices),
         ))
         .child(resource_footer(state, tab, palette, &ready, items))

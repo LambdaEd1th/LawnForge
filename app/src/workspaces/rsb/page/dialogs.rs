@@ -117,3 +117,47 @@ pub(super) fn discard_dialog(state: RsbWorkspace, tab: RsbTab, palette: Palette)
         move || state.close(tab),
     )
 }
+
+pub(super) fn save_review(
+    state: RsbWorkspace,
+    tab: RsbTab,
+    palette: Palette,
+    messages: &[String],
+) -> Dialog {
+    let title = nsh_core::t!("rsb-check-title");
+    dialog::dialog_layer(title.clone(), move || tab.save_review.set(None)).child(
+        dialog::panel(palette)
+            .test_id("rsb-save-review")
+            .w_full()
+            .max_w(px(500.0))
+            .max_h(percentage(0.8))
+            .p(px(20.0))
+            .gap(px(16.0))
+            .child(label(title, 20.0, 600, palette.ink).role(AccessibilityRole::Header))
+            .child(scroll().min_h(px(0.0)).flex_shrink(1.0).child(
+                view().gap(px(10.0)).children(
+                    messages.iter().cloned().map(|message| {
+                        label(message, 14.0, 450, palette.muted).line_height(px(20.0))
+                    }),
+                ),
+            ))
+            .child(
+                view()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(dialog::action(
+                        palette,
+                        nsh_core::t!("studio-cancel"),
+                        Action::Cancel,
+                        move || tab.save_review.set(None),
+                    ))
+                    .child(dialog::action(
+                        palette,
+                        nsh_core::t!("rsb-check-save"),
+                        Action::Confirm,
+                        move || state.accept_save(tab),
+                    )),
+            ),
+    )
+}

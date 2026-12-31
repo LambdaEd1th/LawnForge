@@ -68,7 +68,7 @@ impl RtonWorkspace {
         let options = self.options();
         let name = match options.encoding {
             BinaryEncoding::Standard => "Standard",
-            BinaryEncoding::Compact => "Compact",
+            BinaryEncoding::Indexed => "Indexed",
         };
         let encoding = if options.encrypted {
             format!("{name} · {} RTON", i18n.t("toolbar-encrypted"))
@@ -122,8 +122,7 @@ impl RtonWorkspace {
             spawn(async move {
                 let bytes = match tab.inspector_source() {
                     Ok(source) => processing::rton_size(WorkerRtonSizeRequest {
-                        document_id: None,
-                        source: Some(source),
+                        source,
                         encode_options: options,
                     })
                     .await
@@ -155,7 +154,7 @@ mod tests {
     use super::format_panel_bytes;
 
     #[test]
-    fn displays_sizes_using_the_legacy_properties_units() {
+    fn formats_property_sizes_at_binary_unit_boundaries() {
         assert_eq!(format_panel_bytes(1023), "1023 B");
         assert_eq!(format_panel_bytes(1536), "1.5 KB");
         assert_eq!(format_panel_bytes(1_310_720), "1.25 MB");

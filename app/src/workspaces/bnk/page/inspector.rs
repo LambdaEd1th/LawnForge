@@ -1,6 +1,13 @@
 use super::*;
 
 pub(super) fn inspector(state: Workspace, tab: Tab, palette: Palette, compact: bool) -> View {
+    let scroll_ref = element_ref();
+    if !compact {
+        effect(move || {
+            tab.selection.get();
+            after_answer(move || scroll_ref.scroll_to(point(px(0.0), px(0.0)), false));
+        });
+    }
     panel(palette)
         .test_id("bnk-inspector")
         .flex_shrink_0()
@@ -9,7 +16,7 @@ pub(super) fn inspector(state: Workspace, tab: Tab, palette: Palette, compact: b
                 BankSelection::Overview => (BANK, "SoundBank".to_owned()),
                 BankSelection::Chunk(_) => (CHUNKS, nsh_core::t!("common.chunks")),
                 BankSelection::Hierarchy { .. } => (TREE, nsh_core::t!("bnk.objects")),
-                BankSelection::Media { .. } => (AUDIO, nsh_core::t!("bnk.media")),
+                BankSelection::Media(_) => (AUDIO, section_label(tab, BrowserSection::Media)),
             };
             studio::heading(palette, glyph, title)
                 .mx(px(16.0))
@@ -21,6 +28,7 @@ pub(super) fn inspector(state: Workspace, tab: Tab, palette: Palette, compact: b
         } else {
             view().flex_1().min_h(px(0.0)).child(
                 scroll()
+                    .element_ref(&scroll_ref)
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
@@ -55,7 +63,9 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette) -> View {
                         label(nsh_core::t!("bnk.header-note"), 11.0, 400, palette.muted)
                             .line_height(px(14.0)),
                     ),
-            ),
+            )
+            .child(links::folder(state, tab, palette))
+            .child(dynamic(move || links::progress(tab, palette))),
         BankSelection::Chunk(index) => {
             let doc = tab.doc.get();
             let browser = tab.index.get();
@@ -105,6 +115,17 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette) -> View {
                     )
                     .test_id("bnk-hirc-properties"),
                 )
+                .child(dynamic(move || {
+                    links::targets(
+                        state,
+                        tab,
+                        palette,
+                        wwise_bnk::HierarchyObjectLocation {
+                            chunk_index,
+                            object_index,
+                        },
+                    )
+                }))
                 .child(hirc_editor(
                     state,
                     tab,
@@ -113,40 +134,11 @@ fn inspector_content(state: Workspace, tab: Tab, palette: Palette) -> View {
                     hierarchy_json(object),
                 ))
         }
-        selection @ BankSelection::Media { .. } => {
+        selection @ BankSelection::Media(_) => {
             let Some(media) = tab.media(selection) else {
                 return content.child(missing(palette));
             };
-            content
-                .child(
-                    properties(
-                        palette,
-                        if media.extension == "wem" {
-                            nsh_core::t!("bnk.embedded-wem")
-                        } else {
-                            nsh_core::t!("bnk.media")
-                        },
-                        [
-                            (nsh_core::t!("bnk.media-id"), media.id.to_string()),
-                            (nsh_core::t!("bnk.offset"), media.offset.to_string()),
-                            (
-                                nsh_core::t!("archive-size"),
-                                format_bytes(media.size as usize),
-                            ),
-                            (
-                                nsh_core::t!("bnk.data-status"),
-                                if media.data_chunk.is_some() {
-                                    nsh_core::t!("bnk.readable")
-                                } else {
-                                    nsh_core::t!("bnk.missing-data")
-                                },
-                            ),
-                        ],
-                    )
-                    .test_id("bnk-media-properties"),
-                )
-                .child(media_actions(state, tab, palette, &media))
-                .child(media_note(palette).mb(px(9.0)))
+            links::media(content, state, tab, palette, &media)
         }
     }
 }

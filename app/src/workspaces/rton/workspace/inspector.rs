@@ -316,7 +316,10 @@ impl RtonWorkspace {
                     return;
                 }
                 let (request, not_found) = match tab.inspector_source() {
-                    Ok(WorkerDocumentSource::Text { text, format }) => (
+                    Ok(
+                        WorkerDocumentSource::Text { text, format }
+                        | WorkerDocumentSource::EditedText { text, format, .. },
+                    ) => (
                         WorkerInspectRequest::LocateText { text, format, path },
                         "status-text-line-not-found",
                     ),

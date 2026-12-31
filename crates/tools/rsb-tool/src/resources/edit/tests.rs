@@ -1,4 +1,5 @@
 use super::*;
+use crate::resources::actions::ResourceReader;
 use crate::resources::manifest_edit::ManifestDocument;
 use rsb_archive::Rsb;
 
@@ -41,13 +42,7 @@ fn run(
 fn save(archive: &ArchiveDocument, commit: &ResourceCommit) -> Arc<ArchiveDocument> {
     let mut archive = archive.clone();
     archive.metadata_override = commit.metadata.clone();
-    let edit = editing::archive_edit(
-        &commit.edits,
-        &RemovedPackets::new(),
-        archive.packets.len(),
-        &commit.ptx,
-        &archive.ptx_infos,
-    );
+    let edit = editing::archive_edit(&archive, &commit.edits, &RemovedPackets::new(), &commit.ptx);
     let bytes = crate::archive::save::rebuild_native(&archive, &edit).unwrap();
     Arc::new(crate::archive::loader::open_memory("edited.rsb".into(), bytes).unwrap())
 }

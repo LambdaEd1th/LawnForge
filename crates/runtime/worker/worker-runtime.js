@@ -1,19 +1,19 @@
-// Shared by independent request/reply Workers. Each Worker owns its own
-// import and pending messages. Only a later request retries a failed load.
-export function serveWorker(url, dispatch) {
-  let runtime;
+// The loaders are staged beside the JS and Wasm produced by wasm-pack.
+// Keep the query string on both imports, including in deployments below a subpath.
+export async function loadWorker(url) {
   const wasm = new URL(url);
   wasm.pathname = wasm.pathname.replace(/\.js$/, "_bg.wasm");
+  const module = await import(url.href);
+  await module.default({ module_or_path: wasm });
+  return module;
+}
 
-  async function initialize() {
-    const module = await import(url.href);
-    await module.default({ module_or_path: wasm });
-    return module;
-  }
-
+// Only the next independent request retries a failed import.
+export function serveWorker(url, dispatch) {
+  let runtime;
   self.onmessage = async ({ data: { id, request } }) => {
     try {
-      runtime ??= initialize().catch(error => {
+      runtime ??= loadWorker(url).catch(error => {
         runtime = undefined;
         throw error;
       });

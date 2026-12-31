@@ -1,6 +1,8 @@
-pub use smf_worker::{
+pub use crate::codec::{
     HeaderVariant, PrepareRequest, PreparedDocument, RebuildRequest, RebuiltDocument, SourceKind,
+    WorkerError,
 };
+use lawnforge_worker::TaskError;
 
 #[cfg(target_arch = "wasm32")]
 use lawnforge_worker::WorkerClient;
@@ -11,28 +13,32 @@ use lawnforge_worker::WorkerPool;
 static POOL: WorkerPool = WorkerPool::new(
     2,
     |index| format!("smf-container-{index}"),
-    "SMF 后台任务意外终止",
+    "smf task disconnected",
 );
 
-pub async fn prepare_document(request: PrepareRequest) -> Result<PreparedDocument, String> {
+pub async fn prepare_document(
+    request: PrepareRequest,
+) -> Result<PreparedDocument, TaskError<WorkerError>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        POOL.run(move || smf_worker::prepare(request)).await
+        POOL.run(move || crate::codec::prepare(request)).await
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WorkerClient::request(&WORKER, "prepare", request).await
+        WorkerClient::run(&WORKER, "prepare", request).await
     }
 }
 
-pub async fn rebuild_document(request: RebuildRequest) -> Result<RebuiltDocument, String> {
+pub async fn rebuild_document(
+    request: RebuildRequest,
+) -> Result<RebuiltDocument, TaskError<WorkerError>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        POOL.run(move || smf_worker::rebuild(request)).await
+        POOL.run(move || crate::codec::rebuild(request)).await
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WorkerClient::request(&WORKER, "rebuild", request).await
+        WorkerClient::run(&WORKER, "rebuild", request).await
     }
 }
 
@@ -40,9 +46,9 @@ pub async fn rebuild_document(request: RebuildRequest) -> Result<RebuiltDocument
 thread_local! {
     static WORKER: WorkerClient = const {
         WorkerClient::new(
-            "./assets/smf/worker/smf-worker.js?v=20260822-smf-1",
-            "SMF Worker 加载失败",
-            "SMF Worker 执行失败",
+            lawnforge_worker::assets::SMF,
+            "smf worker could not load",
+            "smf worker request failed",
         )
     };
 }

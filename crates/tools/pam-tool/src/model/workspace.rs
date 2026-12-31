@@ -3,8 +3,6 @@ use std::sync::Arc;
 use pam_editor_core::{
     FrameLabel, PamDocument, PamInfo, SpecialLayerIndices, SpriteInfo, SpriteKey,
 };
-#[cfg(target_arch = "wasm32")]
-use pam_editor_core::{RenderDocumentGeometryPayload, RenderViewPayload};
 use pam_editor_renderer::StageScene;
 
 use super::Preferences;
@@ -18,7 +16,6 @@ pub struct FrameRange {
 #[derive(Clone, Debug)]
 pub struct EditorTab {
     pub id: u64,
-    pub processing_id: u64,
     pub document: Arc<PamDocument>,
     pub active_sprite: SpriteKey,
     pub frame_range: FrameRange,
@@ -111,7 +108,6 @@ impl EditorTab {
         };
         Self {
             id,
-            processing_id: id,
             document,
             active_sprite,
             frame_range: range,
@@ -178,24 +174,6 @@ impl EditorTab {
 
     pub fn is_dirty(&self) -> bool {
         self.never_saved || self.document.pam != self.saved_pam
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub fn render_view(&self, boundary: bool, dark_background: bool) -> RenderViewPayload {
-        RenderViewPayload {
-            sprite: self.active_sprite,
-            frame: self.current_frame,
-            image_filter: self.image_filter.clone(),
-            sprite_filter: self.sprite_filter.clone(),
-            zoom: self.zoom,
-            pan: self.pan,
-            document_geometry: Some(RenderDocumentGeometryPayload {
-                position: self.document.pam.position,
-                size: self.document.pam.size,
-            }),
-            boundary,
-            dark_background,
-        }
     }
 
     pub fn stage_scene(&self, boundary: bool, dark_background: bool) -> StageScene {

@@ -1,6 +1,6 @@
 import { serveWorker } from "../../worker-runtime.js";
 
-const url = new URL("./pkg/rsb_patch_worker.js?v=20260822-rsb-patch-1", import.meta.url);
+const url = new URL("./pkg/__MODULE__.js", import.meta.url);
 serveWorker(url, (module, kind, payload) => {
   switch (kind) {
     case "inspect": return module.inspect_rsb_patch(payload);

@@ -79,20 +79,21 @@ fn front(p: Palette) -> String {
     )
 }
 
-pub(super) fn scene(p: Palette, width: f32) -> View {
-    let scale = (width * if width < 520.0 { 0.54 } else { 0.49 } / WIDTH).min(1.08);
-    folder(p, scale)
-        .absolute()
-        .right_0()
-        .bottom(px(if width < 520.0 {
+pub(super) fn scene(p: Palette, width: Memo<f32>) -> View {
+    let scale = computed(move || {
+        (width.get() * if width.get() < 520.0 { 0.54 } else { 0.49 } / WIDTH).min(1.08)
+    });
+    folder(p, scale).absolute().right_0().bottom(move || {
+        px(if width.get() < 520.0 {
             2.0
         } else {
-            (288.0 - HEIGHT * scale) / 2.0
-        }))
+            (288.0 - HEIGHT * scale.get()) / 2.0
+        })
+    })
 }
 
-fn folder(p: Palette, scale: f32) -> View {
-    let side = 490.0 * scale;
+fn folder(p: Palette, scale: Memo<f32>) -> View {
+    let side = move || 490.0 * scale.get();
     static SUNFLOWER: OnceLock<String> = OnceLock::new();
     let src = SUNFLOWER.get_or_init(|| {
         let bytes = include_bytes!("../../assets/home/sunflower-pam.webp");
@@ -106,8 +107,8 @@ fn folder(p: Palette, scale: f32) -> View {
             .h_full()
     };
     view()
-        .w(px(WIDTH * scale))
-        .h(px(HEIGHT * scale))
+        .w(move || px(WIDTH * scale.get()))
+        .h(move || px(HEIGHT * scale.get()))
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .child(layer(backdrop(p)))
@@ -115,10 +116,10 @@ fn folder(p: Palette, scale: f32) -> View {
             view()
                 .test_id("lawnforge-home-preview-stage")
                 .absolute()
-                .left(px(114.0 * scale))
-                .top(px(21.0 * scale))
-                .w(px(148.0 * scale))
-                .h(px(192.0 * scale))
+                .left(move || px(114.0 * scale.get()))
+                .top(move || px(21.0 * scale.get()))
+                .w(move || px(148.0 * scale.get()))
+                .h(move || px(192.0 * scale.get()))
                 .overflow_hidden()
                 .child(
                     image(src.clone())
@@ -126,9 +127,9 @@ fn folder(p: Palette, scale: f32) -> View {
                         .absolute()
                         .left(percentage(0.5))
                         .top(percentage(0.5))
-                        .ml(px(-side / 2.0))
-                        .mt(px(-side / 2.0))
-                        .size(px(side))
+                        .ml(move || px(-side() / 2.0))
+                        .mt(move || px(-side() / 2.0))
+                        .size(move || px(side()))
                         .object_fit(ResizeMode::Contain),
                 ),
         )

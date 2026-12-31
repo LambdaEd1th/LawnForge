@@ -12,17 +12,39 @@ use crate::ui::{
     label, output, panels, studio,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Layout {
+    narrow: bool,
+    compact: bool,
+    captions: bool,
+    save_text: bool,
+}
+
+impl Layout {
+    pub(super) fn new(width: f32, usable: f32) -> Self {
+        Self {
+            narrow: width < 520.0,
+            compact: width < 380.0,
+            captions: usable >= 872.0,
+            save_text: usable >= 335.0,
+        }
+    }
+}
+
 pub(super) fn bar(
     state: PamWorkspace,
     p: Palette,
     locale: I18n,
-    width: f32,
-    usable: f32,
+    layout: Layout,
     overlay: bool,
     scenes: Memo<bool>,
 ) -> View {
-    let narrow = width < 520.0;
-    let compact = width < 380.0;
+    let Layout {
+        narrow,
+        compact,
+        captions,
+        save_text,
+    } = layout;
     let size = if narrow { 34.0 } else { 38.0 };
     let disabled = move || state.busy.get();
     let command = move |title, path: &'static str, run: fn(PamWorkspace)| {
@@ -40,7 +62,7 @@ pub(super) fn bar(
         .items_center()
         .justify_between()
         .child(when(
-            move || usable >= 872.0,
+            move || captions,
             move || {
                 dynamic(move || {
                     let tab = state.active.get()?;
@@ -67,7 +89,7 @@ pub(super) fn bar(
         .child(
             view()
                 .test_id("pam-editor-identity")
-                .style_when(move || usable < 872.0, |s| s.flex_1())
+                .style_when(move || !captions, |s| s.flex_1())
                 .min_w(px(0.0))
                 .child(dynamic(move || {
                     let tab = state.active.get()?;
@@ -102,7 +124,7 @@ pub(super) fn bar(
                                 label(caption, 12.0, 570, if dirty { ink } else { p.muted })
                                     .test_id("pam-save-state-text")
                                     .truncate()
-                                    .style_when(move || usable < 335.0, |s| s.hidden()),
+                                    .style_when(move || !save_text, |s| s.hidden()),
                             ),
                     )
                 })),
@@ -164,7 +186,7 @@ pub(super) fn bar(
                             ),
                         )),
                 )
-                .child(resources(state, p, locale, size, scenes, usable >= 872.0))
+                .child(resources(state, p, locale, size, scenes, captions))
                 .child(
                     panels::toggle(
                         p,
@@ -261,13 +283,13 @@ pub(super) fn file_actions(
     state: PamWorkspace,
     p: Palette,
     locale: I18n,
-    width: f32,
+    width: Memo<f32>,
 ) -> impl IntoElement {
     bar::group(state.active, move |tab, row| {
         let save = locale.pam("save_pam");
         row.child(
             bar::command_in(
-                move || width,
+                move || width.get(),
                 p,
                 "pam-sprites-export",
                 nsh_core::t!("studio-pam-art"),
@@ -282,7 +304,7 @@ pub(super) fn file_actions(
         .child(exports(state, p, locale, width))
         .child(
             bar::command_in(
-                move || width,
+                move || width.get(),
                 p,
                 "pam-save",
                 save.clone(),
@@ -296,11 +318,11 @@ pub(super) fn file_actions(
     })
 }
 
-fn exports(state: PamWorkspace, p: Palette, locale: I18n, width: f32) -> impl IntoElement {
+fn exports(state: PamWorkspace, p: Palette, locale: I18n, width: Memo<f32>) -> impl IntoElement {
     let open = signal(false);
     let title = nsh_core::t!("desk-export");
     let trigger = bar::command_in(
-        move || width,
+        move || width.get(),
         p,
         "pam-render-menu",
         title.clone(),

@@ -1,7 +1,8 @@
-pub use rsb_patch_worker::{
+pub use crate::codec::{
     AppliedArchive, ApplyRequest, CreateRequest, CreatedPatch, InspectRequest, InspectedPatch,
-    PatchMode, PatchRecordSummary, PatchSummary,
+    PatchMode, PatchRecordSummary, PatchSummary, WorkerError,
 };
+use lawnforge_worker::TaskError;
 
 #[cfg(target_arch = "wasm32")]
 use lawnforge_worker::WorkerClient;
@@ -12,39 +13,41 @@ use lawnforge_worker::WorkerPool;
 static POOL: WorkerPool = WorkerPool::new(
     1,
     |_| "rsb-patch-worker".to_string(),
-    "RSBP 后台任务意外终止",
+    "rsb-patch task disconnected",
 );
 
-pub async fn inspect_patch(request: InspectRequest) -> Result<InspectedPatch, String> {
+pub async fn inspect_patch(
+    request: InspectRequest,
+) -> Result<InspectedPatch, TaskError<WorkerError>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        POOL.run(move || rsb_patch_worker::inspect(request)).await
+        POOL.run(move || crate::codec::inspect(request)).await
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WorkerClient::request(&WORKER, "inspect", request).await
+        WorkerClient::run(&WORKER, "inspect", request).await
     }
 }
 
-pub async fn create_patch(request: CreateRequest) -> Result<CreatedPatch, String> {
+pub async fn create_patch(request: CreateRequest) -> Result<CreatedPatch, TaskError<WorkerError>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        POOL.run(move || rsb_patch_worker::create(request)).await
+        POOL.run(move || crate::codec::create(request)).await
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WorkerClient::request(&WORKER, "create", request).await
+        WorkerClient::run(&WORKER, "create", request).await
     }
 }
 
-pub async fn apply_patch(request: ApplyRequest) -> Result<AppliedArchive, String> {
+pub async fn apply_patch(request: ApplyRequest) -> Result<AppliedArchive, TaskError<WorkerError>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        POOL.run(move || rsb_patch_worker::apply(request)).await
+        POOL.run(move || crate::codec::apply(request)).await
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WorkerClient::request(&WORKER, "apply", request).await
+        WorkerClient::run(&WORKER, "apply", request).await
     }
 }
 
@@ -52,9 +55,9 @@ pub async fn apply_patch(request: ApplyRequest) -> Result<AppliedArchive, String
 thread_local! {
     static WORKER: WorkerClient = const {
         WorkerClient::new(
-            "./assets/rsb-patch/worker/rsb-patch-worker.js?v=20260822-rsb-patch-1",
-            "RSBP Worker 加载失败",
-            "RSBP Worker 执行失败",
+            lawnforge_worker::assets::RSB_PATCH,
+            "rsb-patch worker could not load",
+            "rsb-patch worker request failed",
         )
     };
 }

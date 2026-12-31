@@ -1,6 +1,8 @@
 //! Framework-independent REANIM workspace model.
 
-use reanim_codec::{Reanim, ReanimTrack, ReanimTransform, ReanimVersion, decode_with_version};
+use reanim_codec::{
+    Reanim, ReanimFormat, ReanimTrack, ReanimTransform, ReanimVersion, decode_with_format,
+};
 
 pub const FRAMES_PER_PAGE: usize = 36;
 
@@ -22,35 +24,51 @@ pub enum DocumentError {
     EncodeJson(String),
 }
 
-pub fn decode_document(name: &str, bytes: &[u8]) -> Result<(Reanim, ReanimVersion), DocumentError> {
+pub fn decode_document(name: &str, bytes: &[u8]) -> Result<(Reanim, ReanimFormat), DocumentError> {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".json") {
         return serde_json::from_slice(bytes)
-            .map(|reanim| (reanim, ReanimVersion::PC))
+            .map(|reanim| (reanim, ReanimFormat::new(ReanimVersion::PC)))
             .map_err(|error| DocumentError::Decode("JSON", error.to_string()));
     }
     if lower.ends_with(".yaml") || lower.ends_with(".yml") {
         return yaml_serde::from_slice(bytes)
-            .map(|reanim| (reanim, ReanimVersion::PC))
+            .map(|reanim| (reanim, ReanimFormat::new(ReanimVersion::PC)))
             .map_err(|error| DocumentError::Decode("YAML", error.to_string()));
     }
     if lower.ends_with(".toml") {
         let text = std::str::from_utf8(bytes).map_err(DocumentError::InvalidTomlEncoding)?;
         return toml::from_str(text)
-            .map(|reanim| (reanim, ReanimVersion::PC))
+            .map(|reanim| (reanim, ReanimFormat::new(ReanimVersion::PC)))
             .map_err(|error| DocumentError::Decode("TOML", error.to_string()));
     }
-    if let Ok(text) = std::str::from_utf8(bytes)
-        && text
-            .trim_start_matches('\u{feff}')
-            .trim_start()
-            .starts_with('{')
-    {
-        return serde_json::from_str(text)
-            .map(|reanim| (reanim, ReanimVersion::PC))
-            .map_err(|error| DocumentError::Decode("JSON", error.to_string()));
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        let source = text.trim_start_matches('\u{feff}').trim_start();
+        if source.starts_with('<') {
+            return reanim_codec::decode_xml(source)
+                .map(|animation| (animation, ReanimFormat::new(ReanimVersion::PC)))
+                .map_err(|error| DocumentError::Decode("REANIM XML", error.to_string()));
+        }
+        if source.starts_with('{') {
+            return serde_json::from_str(source)
+                .map(|animation| (animation, ReanimFormat::new(ReanimVersion::PC)))
+                .map_err(|error| DocumentError::Decode("JSON", error.to_string()));
+        }
     }
-    decode_with_version(bytes).map_err(|error| DocumentError::Decode("REANIM", error.to_string()))
+    decode_with_format(bytes).map_err(|error| DocumentError::Decode("REANIM", error.to_string()))
+}
+
+pub fn encode_document(
+    animation: &Reanim,
+    source: &ReanimFormat,
+    target: ReanimVersion,
+) -> Result<Vec<u8>, String> {
+    if target == source.version() {
+        reanim_codec::encode_with_format(animation, source)
+    } else {
+        reanim_codec::encode(animation, target)
+    }
+    .map_err(|error| error.to_string())
 }
 
 pub fn format_json(reanim: &Reanim) -> Result<String, DocumentError> {
@@ -143,12 +161,14 @@ pub fn document_stem(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
     for suffix in [
         ".reanim.compiled",
+        ".reanim.xml",
         ".reanim.json",
         ".reanim.yaml",
         ".reanim.yml",
         ".reanim.toml",
         ".compiled",
         ".reanim",
+        ".xml",
         ".json",
         ".yaml",
         ".yml",
@@ -209,6 +229,7 @@ pub const fn version_code(version: ReanimVersion) -> &'static str {
         ReanimVersion::PC => "pc",
         ReanimVersion::Phone32 => "phone32",
         ReanimVersion::Phone64 => "phone64",
+        ReanimVersion::Console => "console",
     }
 }
 
@@ -216,6 +237,7 @@ pub fn parse_version(value: &str) -> ReanimVersion {
     match value {
         "phone32" => ReanimVersion::Phone32,
         "phone64" => ReanimVersion::Phone64,
+        "console" => ReanimVersion::Console,
         _ => ReanimVersion::PC,
     }
 }
@@ -225,6 +247,7 @@ pub const fn version_label(version: ReanimVersion) -> &'static str {
         ReanimVersion::PC => "PC · 32-bit",
         ReanimVersion::Phone32 => "Mobile · 32-bit",
         ReanimVersion::Phone64 => "Mobile · 64-bit",
+        ReanimVersion::Console => "PS3 / Xbox 360",
     }
 }
 
@@ -274,9 +297,13 @@ mod tests {
             ReanimVersion::PC,
             ReanimVersion::Phone32,
             ReanimVersion::Phone64,
+            ReanimVersion::Console,
         ] {
             let bytes = encode(&source, version).unwrap();
-            assert_eq!(decode_document("test.reanim", &bytes).unwrap().1, version);
+            assert_eq!(
+                decode_document("test.reanim", &bytes).unwrap().1.version(),
+                version
+            );
         }
     }
 
@@ -298,5 +325,36 @@ mod tests {
             frame_detail(&transform, "hidden").as_deref(),
             Some("x 1 · α 0.5")
         );
+    }
+
+    #[test]
+    fn reads_popcap_xml_and_exports_the_selected_layout() {
+        let source = b"<fps>7</fps><track><name>A & B</name><t/><t><x>4.5</x></t></track>";
+        let (doc, format) = decode_document("Credits.reanim", source).unwrap();
+        assert_eq!(doc.tracks[0].name, "A & B");
+        assert_eq!(doc.tracks[0].transforms.len(), 2);
+        let encoded = encode_document(&doc, &format, ReanimVersion::Console).unwrap();
+        assert_eq!(encoded[20..24], 12_u32.to_be_bytes());
+        let (other, retained) = decode_document("Credits.reanim.compiled", &encoded).unwrap();
+        assert_eq!(doc, other);
+        assert_eq!(retained.version(), ReanimVersion::Console);
+        assert!(!retained.is_compressed());
+        assert_eq!(document_stem("Credits.reanim.xml"), "Credits");
+        assert!(decode_document("bad.reanim", b"<track>").is_err());
+    }
+
+    #[test]
+    fn json_edits_preserve_big_endian_wrappers() {
+        let format = ReanimFormat::new(ReanimVersion::Console).with_compression(true);
+        let bytes = reanim_codec::encode_with_format(&blank_animation(), &format).unwrap();
+        let (doc, original) = decode_document("Cloth.reanim.compiled", &bytes).unwrap();
+        let mut edited: Reanim = serde_json::from_str(&format_json(&doc).unwrap()).unwrap();
+        edited.fps = 12.5;
+        let changed = encode_document(&edited, &original, ReanimVersion::Console).unwrap();
+        assert_eq!(&changed[..4], &[0xde, 0xad, 0xfe, 0xd4]);
+        assert_eq!(reanim_codec::decode_console(&changed).unwrap(), edited);
+        let pc = encode_document(&edited, &original, ReanimVersion::PC).unwrap();
+        assert_eq!(&pc[..4], &[0xd4, 0xfe, 0xad, 0xde]);
+        assert_eq!(reanim_codec::decode_pc(&pc).unwrap(), edited);
     }
 }

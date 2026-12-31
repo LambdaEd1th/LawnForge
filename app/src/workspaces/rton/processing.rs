@@ -30,15 +30,11 @@ pub(crate) async fn find_bytes(
 pub(crate) async fn convert(
     request: WorkerModeSwitchRequest,
 ) -> Result<WorkerModeSwitchResponse, String> {
-    cpu(move || {
-        rton_editor_core::perform_worker_mode_switch(request).map(|outcome| outcome.response)
-    })
-    .await
+    cpu(move || rton_editor_core::perform_worker_mode_switch(request)).await
 }
 
 pub(crate) async fn parse(request: WorkerParseRequest) -> Result<WorkerParseResponse, String> {
-    cpu(move || rton_editor_core::perform_worker_parse(request).map(|outcome| outcome.response))
-        .await
+    cpu(move || rton_editor_core::perform_worker_parse(request)).await
 }
 
 pub(crate) async fn rton_size(request: WorkerRtonSizeRequest) -> Result<usize, String> {

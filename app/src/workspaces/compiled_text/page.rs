@@ -139,7 +139,7 @@ pub(crate) fn page(
             move || !state.tabs.with(|tabs| tabs.is_empty()),
             move || {
                 dynamic(move || {
-                    tabs(state, Palette::current(), viewport.get())
+                    tabs(state, Palette::current(), viewport)
                         .child(sections.text(Palette::current()))
                 })
             },
@@ -197,9 +197,11 @@ fn busy_overlay(palette: Palette) -> View {
         )
 }
 
-fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
+fn tabs(state: Workspace, palette: Palette, width: Memo<f32>) -> View {
+    let tab_layout = crate::ui::document_tabs::Layout::new(width);
     ui::tab_row(
         palette,
+        tab_layout,
         each(
             state.tabs,
             |tab| tab.id,
@@ -208,7 +210,7 @@ fn tabs(state: Workspace, palette: Palette, width: f32) -> View {
                 dynamic(move || {
                     ui::file_tab(
                         palette,
-                        width,
+                        tab_layout,
                         tab.model.with(|doc| doc.name.clone()),
                         state.active.get() == Some(tab),
                         (!tab.model.with(|doc| doc.encoded_current()))

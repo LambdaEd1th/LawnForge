@@ -189,11 +189,14 @@ pub(super) fn operations(
     palette: Palette,
     selected: SelectedResources,
     ready: Arc<CatalogView>,
-    width: f32,
-    editing: Signal<bool>,
+    controls: ResourceControls,
     counter: Option<SelectionList<BrowserItem>>,
 ) -> View {
-    let compact = width < 1070.0;
+    let ResourceControls {
+        compact,
+        paired_edits,
+        editing,
+    } = controls;
     let SelectedResources { current, indices } = selected;
     let exporting = move || tab.export_cancel.with(Option::is_some);
     let show_edits = move || editing.get() && !exporting();
@@ -232,8 +235,8 @@ pub(super) fn operations(
                 }
             },
         )
-        .when(compact, |s| s.flex_1())
-        .style_when(move || compact && show_edits(), |s| s.hidden())
+        .style_when(move || compact.get(), |s| s.flex_1())
+        .style_when(move || compact.get() && show_edits(), |s| s.hidden())
         .h(px(crate::ui::target_size(40.0)))
         .test_id(if cancel {
             "rsb-cancel-export"
@@ -243,7 +246,7 @@ pub(super) fn operations(
         .disabled(move || !cancel && (tab.busy() || count == 0))
     });
     // The four labels can be longer than a phone screen in translation.
-    let edits = if !is_desktop() && width <= 700.0 {
+    let edits = if paired_edits {
         crate::ui::form::paired_fields()
     } else {
         view().flex_row().flex_wrap()
@@ -251,8 +254,8 @@ pub(super) fn operations(
     .gap(px(6.0))
     .items_center()
     .test_id("rsb-definition-actions")
-    .when(compact, |v| v.flex_1().min_w(px(0.0)))
-    .style_when(move || compact && !show_edits(), |s| s.hidden())
+    .style_when(move || compact.get(), |v| v.flex_1().min_w(px(0.0)))
+    .style_when(move || compact.get() && !show_edits(), |s| s.hidden())
     .child(
         resource_action(
             palette,
@@ -293,7 +296,7 @@ pub(super) fn operations(
         .test_id("rsb-resource-operations")
         .style_when(
             move || {
-                compact
+                compact.get()
                     && !editing.get()
                     && !exporting()
                     && indices.with(|ids| ids.is_empty())

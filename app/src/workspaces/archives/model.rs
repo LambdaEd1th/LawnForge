@@ -8,7 +8,7 @@ use dzip_tool::{draft::DraftError, model::ArchiveSummary};
 pub(super) use lawnforge_archive::editing::{join, leaf, normalized, parent};
 use lawnforge_archive::{NamedBytes, editing::Rename};
 use lawnforge_browser::SelectableRow;
-use pak_archive::{EncodeOptions, PakArchive, PakEntryKind, PakTimestamp, ZipCompression};
+use pak_archive::{EncodeOptions, PakArchive, PakCompression, PakTimestamp};
 use pak_tool::{
     editing::{self as pak_edit, EditError},
     model as pak,
@@ -35,7 +35,7 @@ impl Kind {
 
     pub const fn accept(self) -> &'static str {
         match self {
-            Self::Pak => ".pak,.zip,application/zip,application/octet-stream",
+            Self::Pak => ".pak,application/octet-stream",
             Self::Dzip => ".dz,.dzip,.001,.002,.003,application/octet-stream",
         }
     }
@@ -78,7 +78,6 @@ pub(super) type Row = Arc<EntryRow>;
 pub(super) struct EntryRow {
     pub target: Target,
     pub path: String,
-    pub kind: PakEntryKind,
     pub size: u64,
     pub packed: Option<u64>,
     pub compression: Option<Compression>,
@@ -90,7 +89,6 @@ pub(super) struct EntryRow {
 pub(super) enum RowDetail {
     Folder(usize),
     Pak(PakTimestamp),
-    Zip(ZipCompression),
     Dzip,
 }
 
@@ -107,9 +105,16 @@ impl EntryRow {
         leaf(&self.path)
     }
 
+    pub fn is_folder(&self) -> bool {
+        matches!(self.target, Target::Directory(_))
+    }
+
     fn type_name(&self) -> &'static str {
-        self.compression
-            .map_or_else(|| pak::kind_label(self.kind), compression_label)
+        if self.is_folder() {
+            "Folder"
+        } else {
+            self.compression.map_or("File", compression_label)
+        }
     }
 }
 
@@ -118,8 +123,6 @@ impl From<EditError> for Message {
         match error {
             EditError::InvalidName => message!("archive.invalid-name"),
             EditError::MissingEntry => message!("archive.missing-entry"),
-            EditError::FlatDirectory => message!("archive.flat-empty"),
-            EditError::Conversion(err) => message!("archive.convert-error", err = err),
             EditError::Archive(err) => Self::Detail(err.to_string()),
         }
     }
@@ -159,6 +162,7 @@ pub(super) struct Document {
     pub dirty: bool,
     pub data: Data,
     pub catalog: Arc<Catalog>,
+    pub pak_source: Option<Arc<pak_tool::processing::Source>>,
 }
 
 impl Document {
@@ -169,11 +173,18 @@ impl Document {
             dirty: false,
             data,
             catalog,
+            pak_source: None,
         }
     }
 
     pub fn pak(name: String, archive: PakArchive) -> Self {
         Self::new(name, Data::Pak(Arc::new(archive)))
+    }
+
+    pub fn opened_pak(name: String, opened: pak_tool::processing::Opened) -> Self {
+        let mut document = Self::pak(name, opened.archive);
+        document.pak_source = opened.source;
+        document
     }
 
     pub fn blank_dzip() -> Self {
@@ -187,7 +198,7 @@ impl Document {
 
     pub fn format(&self) -> String {
         match &self.data {
-            Data::Pak(archive) => pak::format_label(archive.options().format).into(),
+            Data::Pak(archive) => pak::document_format_label(archive).into(),
             Data::Dzip(draft) => format!(
                 "{} VOL · {}",
                 draft.options.volumes,
@@ -226,15 +237,6 @@ impl Document {
             Data::Pak(archive) => pak_edit::add(Arc::make_mut(archive), directory, files)?,
             Data::Dzip(draft) => draft.add(directory, files)?,
         }
-        self.update_index();
-        Ok(())
-    }
-
-    pub fn add_folder(&mut self, directory: &str, name: &str) -> Result<(), Message> {
-        let Data::Pak(archive) = &mut self.data else {
-            return Err(message!("archive.dzip-empty"));
-        };
-        pak_edit::add_folder(Arc::make_mut(archive), directory, name)?;
         self.update_index();
         Ok(())
     }
@@ -291,6 +293,18 @@ impl Document {
         {
             pak_edit::set_options(Arc::make_mut(archive), options)?;
             self.update_index();
+        }
+        Ok(())
+    }
+
+    pub fn pak_storage(&mut self, id: usize, method: PakCompression) -> Result<(), Message> {
+        let Data::Pak(archive) = &mut self.data else {
+            return Err(message!("archive.missing-entry"));
+        };
+        if archive.entry_flat_compression(id) != Some(method) {
+            pak_edit::set_storage(Arc::make_mut(archive), id, method)?;
+            // Storage is an output setting. The catalog holds logical sizes only.
+            self.dirty = true;
         }
         Ok(())
     }

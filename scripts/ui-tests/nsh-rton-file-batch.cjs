@@ -5,7 +5,7 @@ const { tmpdir } = require('node:os');
 const { dirname, join } = require('node:path');
 const { inflateRawSync } = require('node:zlib');
 const { chromium, webkit } = require('playwright');
-const { closeRtonFiles } = require('./rton-mode.cjs');
+const { activeRtonMode, closeRtonFiles, selectRtonMode } = require('./rton-mode.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 
@@ -285,7 +285,7 @@ async function responsiveFileSheet(page) {
   const backdrop = h.id('rton-file-sheet-backdrop');
   const first = 'compact-first.json';
   const second = 'compact-second.json';
-  // A short list can be smaller than the legacy height cap. Use enough
+  // A short list can be smaller than the sheet height cap. Use enough
   // entries to exercise the capped sheet as well as real list filtering.
   const files = [first, second, ...Array.from({ length: 22 }, (_, i) => `compact-z-${i}.json`)];
   await h.pick(h.app.getByTestId('rton-open-empty'), files.map((name, i) => ({
@@ -317,7 +317,7 @@ async function responsiveFileSheet(page) {
     const gap = viewport.height - box.y - box.height;
     assert.ok(gap >= 6 && gap <= 16, `sheet follows the bottom workspace edge; gap ${gap}`);
     if (compact) {
-      // Legacy ContextSheet is capped at min(78% of its workspace, 640px).
+      // The compact file sheet is capped at min(78% of its workspace, 640px).
       near(box.height, Math.min((viewport.height - 82 - gap) * 0.78, 640), 8, 'compact bottom sheet height');
     } else {
       near(box.y, 88, 4, 'desktop side sheet begins below the topbar');
@@ -516,12 +516,46 @@ async function batch(page, directory) {
   assert.equal(await h.tab(bad).count(), 0, 'the invalid member is skipped without opening it');
 }
 
+async function editedBinary(page) {
+  const h = await controls(page);
+  // Standard RTON. Preserve i64(1), f32(0.1) and a parent-first raw RTID.
+  // Only the last boolean should change during the trip through JSON.
+  const source = Buffer.from(
+    '52544f4e01000000' + '9001694401' + '90016622cdcccc3d' +
+    '90017283030404426f6f6b04044c656166' + '90016200ff444f4e45', 'hex');
+  const name = 'widths.rton';
+  await h.pick(h.id('rton-open-empty'), { name, mimeType: 'application/octet-stream', buffer: source });
+  await h.file(name).getByTestId('rton-file-open-row').click();
+  await h.close();
+  await selectRtonMode(page, 'json');
+  await activeRtonMode(page, 'json');
+  await h.editing('Leaf@Book');
+  await h.replaceText('{"i":1,"f":0.1,"r":"RTID(Leaf@Book)","b":true}');
+  await h.editing('true');
+
+  const expected = Buffer.from(source);
+  expected[expected.length - 6] = 1;
+  const download = async control => {
+    const pending = page.waitForEvent('download');
+    await h.id(control).click();
+    return readFile(await (await pending).path());
+  };
+  await h.id('rton-export-menu').click();
+  assert.deepEqual(await download('rton-download-binary'), expected);
+  await h.reopen();
+  await h.id('rton-files-select-all').click();
+  await h.selectCount(1);
+  const files = zipEntries(await download('rton-files-export-rton'));
+  assert.deepEqual([...files.values()], [expected]);
+}
+
 async function check(engine, directory) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
     ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
   try {
     for (const [feature, verify] of [
       ['large recycled list', recycler], ['folder selection, four partial ZIP formats and cancellation', page => batch(page, directory)],
+      ['binary field types through edited JSON, single and ZIP exports', editedBinary],
       ['non-modal resizable panels and responsive handoff', resizablePanels],
       ['side/bottom sheet and filtered opening', responsiveFileSheet],
       ['docked dirty-removal confirmation', dirtyRemoval],

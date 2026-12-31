@@ -5,6 +5,6 @@ mod resource_filter;
 mod workspace;
 
 pub use editing::active_sprite_mut;
-pub use preferences::{Locale, Preferences, Theme};
+pub use preferences::Preferences;
 pub use resource_filter::{ResourceFilter, filter_regex};
 pub use workspace::{EditorTab, FrameRange, sprite_for_document};

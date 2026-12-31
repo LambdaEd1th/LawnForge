@@ -6,11 +6,11 @@ pub(super) fn resource_toolbar(
     palette: Palette,
     counter: Option<SelectionList<BrowserItem>>,
     ready: Arc<CatalogView>,
-    host_width: f32,
-    editing: Signal<bool>,
+    controls: ResourceControls,
     sheet: Option<Signal<bool>>,
 ) -> View {
-    let compact = host_width < 1070.0;
+    let compact = controls.compact.get();
+    let editing = controls.editing;
     let filter_open = signal(false);
 
     let filtered = move || {
@@ -141,10 +141,12 @@ fn filters(tab: RsbTab, palette: Palette, ready: &CatalogView, narrow: bool) -> 
     .into_iter()
     .map(|(value, title, count)| SelectItem::new(value, format!("{title} ({count})")))
     .collect();
-    let select_width = if narrow {
-        ((untracked(window).width.0 - 68.0) / 3.0).clamp(82.0, 166.0)
-    } else {
-        172.0
+    let select_width = move || {
+        if narrow {
+            ((window().width.0 - 68.0) / 3.0).clamp(82.0, 166.0)
+        } else {
+            172.0
+        }
     };
     view()
         .flex_row()
@@ -260,7 +262,7 @@ fn filter(
     title: String,
     value: Signal<String>,
     options: Vec<SelectItem>,
-    max_w: f32,
+    max_w: impl Fn() -> f32 + 'static,
 ) -> SelectElement {
     let options = Prop::from(options);
     let caption = SharedString::from(title);
@@ -269,7 +271,7 @@ fn filter(
         selected_title(&caption, value, options)
     })
     .h(px(34.0))
-    .max_w(px(max_w))
+    .max_w(move || px(max_w()))
     .flex_shrink_0();
     select_with_items(
         searchable_select(palette).trigger(trigger),

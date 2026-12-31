@@ -16,6 +16,7 @@ const between = (value, a, b) => value > Math.min(a, b) + 2 && value < Math.max(
 // visual poses instead of asserting on fixed millisecond offsets.
 async function watch(page, selectors, action, target, name) {
   await page.evaluate(selectors => {
+    const initial = new Map(Object.values(selectors).map(key => [key, document.querySelector(key)]));
     function sample(selector) {
       const node = document.querySelector(selector);
       if (!node) return null;
@@ -28,7 +29,7 @@ async function watch(page, selectors, action, target, name) {
         opacity *= Number(css.opacity);
       }
       const { x, y, width, height } = rect;
-      return { x, y, width, height, opacity, visible };
+      return { x, y, width, height, opacity, visible, retained: initial.get(selector) === node };
     }
 
     const frames = [];
@@ -87,33 +88,51 @@ async function focus(page, id) {
   await page.waitForFunction(id => document.activeElement?.getAttribute('data-testid') === id, id);
 }
 
-// The dock uses NSH's frame clock, but its content inset uses Web Animations.
-// Step that element's existing animation on the same clock, keeping its
-// keyframes, easing, duration and cancellation when the dock reverses.
-function syncContentClock(element) {
-  const animate = element.animate.bind(element);
-  element.animate = (...args) => {
-    const animation = animate(...args);
-    const start = performance.now();
-    const { endTime } = animation.effect.getComputedTiming();
-    animation.pause();
-    const step = () => {
-      if (animation.playState === 'idle') return;
-      const elapsed = performance.now() - start;
-      if (elapsed >= endTime) return animation.finish();
-      animation.currentTime = elapsed;
-      requestAnimationFrame(step);
-    };
-    step();
-    return animation;
-  };
+// Layout follows the dock only on wide screens. A compact overlay, a
+// breakpoint switch or reduced motion must never leave half a layout.
+function checkLayout(frames, endpoints, keys, name, animate = false) {
+  const positions = new Set();
+  const direction = Math.sign(frames.at(-1).content.x - frames[0].content.x);
+  let previous = frames[0].content.x;
+  for (const frame of frames) {
+    for (const key of keys) {
+      assert.ok(painted(frame[key]) && frame[key].retained, name + ': keep ' + key + ' mounted');
+    }
+    if (!animate) {
+      const complete = endpoints.some(end => keys.every(key =>
+        ['x', 'y', 'width', 'height'].every(field => near(frame[key][field], end[key][field]))));
+      assert.ok(complete, name + ': mixed or intermediate layout ' + JSON.stringify(frame));
+      continue;
+    }
+
+    const { panel, content, customize } = frame;
+    const right = content.x + content.width;
+    const start = frames[0].content;
+    assert.ok(near(right, start.x + start.width), name + ': fixed right edge');
+    assert.ok(near(content.y, start.y) && near(content.height, start.height), name + ': fixed height');
+    // Only the panel can spring past its destination.
+    const x = Math.max(12, Math.min(280, panel.x + panel.width + 12));
+    assert.ok(near(content.x, x), name + ': drawer and content out of sync ' + JSON.stringify(frame));
+    if (between(content.x, 12, 280)) positions.add(content.x);
+    assert.ok((content.x - previous) * direction >= -1, name + ': content bounced');
+    previous = content.x;
+    if (customize) {
+      const board = Math.min(content.width - 40, 1312);
+      const edge = content.x + (content.width + board) / 2 - 16;
+      assert.ok(near(customize.x + customize.width, edge), name + ': Quick Access detached');
+    }
+  }
+  if (animate && direction) {
+    assert.ok(positions.size >= 3, name + ': expected continuous workspace movement');
+  }
 }
 
 async function sidebar(page, compact, reduced) {
+  const animate = !compact && !reduced;
   const toggle = page.getByTestId('lawnforge-nav-toggle');
-  const panels = { panel: testId('lawnforge-sidebar') };
+  const panels = { panel: testId('lawnforge-sidebar'), content: testId('lawnforge-content') };
   if (compact) panels.scrim = testId('lawnforge-nav-backdrop');
-  else panels.content = testId('lawnforge-content');
+  else panels.customize = testId('lawnforge-customize');
   const closed = { panel: 'gone', ...(compact ? { scrim: 'gone' } : { content: { x: 12 } }) };
   const opened = {
     panel: { x: 12, width: compact ? 280 : 256 },
@@ -125,36 +144,163 @@ async function sidebar(page, compact, reduced) {
     document.querySelector(selector)?.getAttribute('aria-expanded') === String(!compact),
   { selector: testId('lawnforge-nav-toggle'), compact });
   if (!compact) {
-    await page.getByTestId('lawnforge-content').evaluate(syncContentClock);
-    await watch(page, panels, () => toggle.click(), closed, 'initial desktop sidebar close');
+    const initial = await watch(page, panels, () => toggle.click(), closed, 'initial desktop sidebar close');
+    checkLayout(initial, [initial[0], initial.at(-1)], ['content', 'customize'], 'initial sidebar close', animate);
   }
   const opening = await watch(page, panels, () => toggle.click(), opened, 'sidebar open');
   sliding(opening, opening.at(-1).panel, 'sidebar open', reduced);
+  const endpoints = [opening[0], opening.at(-1)];
+  const keys = compact ? ['content'] : ['content', 'customize'];
+  checkLayout(opening, endpoints, keys, 'sidebar open', animate);
   if (compact) {
     fading(opening, 'scrim', 'narrow sidebar scrim open', reduced);
     await focus(page, 'lawnforge-nav-home');
-  } else {
-    assert.equal(opening.some(f => painted(f.content) && between(f.content.x, 12, 280)), !reduced,
-      'desktop content makes room for the sidebar only with intermediate poses when motion is enabled');
   }
 
   const close = compact ? () => page.keyboard.press('Escape') : () => toggle.click();
   if (!reduced) {
     // Reopen before waiting for the exit animation to settle. The previous
     // completion must not hide the new panel or its compact backdrop.
-    await watch(page, panels, async () => {
+    const reversed = await watch(page, panels, async () => {
       await close();
       await page.locator(`${testId('lawnforge-nav-toggle')}[aria-expanded="false"]`).waitFor();
+      if (animate) {
+        await page.waitForFunction(() =>
+          document.querySelector('[data-testid="lawnforge-content"]').getBoundingClientRect().x < 245);
+      }
       await toggle.click();
     }, opened, 'sidebar reopened during exit');
+    checkLayout(reversed, endpoints, keys, 'sidebar reversal', animate);
     if (compact) await focus(page, 'lawnforge-nav-home');
   }
   const closing = await watch(page, panels, close, closed, 'sidebar close');
   sliding(closing, closing[0].panel, 'sidebar close', reduced);
+  checkLayout(closing, endpoints, keys, 'sidebar close', animate);
   if (compact) {
     fading(closing, 'scrim', 'narrow sidebar scrim close', reduced);
     await focus(page, 'lawnforge-nav-toggle');
   }
+}
+
+// Create a local document so this suite needs no external fixtures.
+async function archiveDrawer(page, reduced) {
+  const id = name => page.getByTestId(name);
+  await id('lawnforge-home-workspace-card-dzip').click();
+  await id('archive-new').click();
+  await id('archive-inspector').waitFor();
+  const controls = {
+    content: testId('lawnforge-content'), save: testId('archive-quick-save'),
+    folders: testId('archive-directories'), table: testId('archive-file-table'),
+    inspector: testId('archive-inspector'), search: testId('archive-search'),
+  };
+  const selectors = { ...controls, panel: testId('lawnforge-sidebar') };
+  const toggle = () => id('lawnforge-nav-toggle').click();
+  const opening = await watch(page, selectors, toggle, { panel: { x: 12 }, content: { x: 280 } }, 'archive open');
+  const closing = await watch(page, selectors, toggle, { panel: 'gone', content: { x: 12 } }, 'archive close');
+  const endpoints = [opening[0], opening.at(-1)];
+  sliding(opening, opening.at(-1).panel, 'archive open', reduced);
+  checkLayout(opening, endpoints, Object.keys(controls), 'archive drawer open', !reduced);
+  checkLayout(closing, endpoints, Object.keys(controls), 'archive drawer close', !reduced);
+  for (const { save, folders, table, inspector } of [...opening, ...closing]) {
+    assert.ok(near(save.x, endpoints[0].save.x), 'Save remains right aligned');
+    assert.ok(near(folders.x + folders.width + 12, table.x), 'folders divider');
+    assert.ok(near(table.x + table.width + 12, inspector.x), 'inspector divider');
+    assert.ok(near(inspector.x + inspector.width, page.viewportSize().width - 22), 'inspector stays inside its card');
+  }
+
+  // Crossing the breakpoint restores the default for that layout.
+  for (const width of [1200, 1201, 1200]) {
+    const docked = width > 1200;
+    const target = {
+      content: { x: docked ? 280 : 0, width: docked ? width - 292 : width },
+      panel: docked ? { x: 12 } : 'gone',
+    };
+    const resize = await watch(page, selectors, () => page.setViewportSize({ width, height: 960 }),
+      target, 'archive resize ' + width);
+    checkLayout(resize, [resize[0], resize.at(-1)], Object.keys(controls), 'archive resize ' + width);
+  }
+}
+
+// A sliding drawer can also cross an editor's own dock breakpoint.
+// The document area should interpolate between the two resting
+// layouts even when a pane enters or leaves the row.
+async function editorDocks(page) {
+  const id = name => page.getByTestId(name);
+  const toggle = () => id('lawnforge-nav-toggle').click();
+  for (const [tool, width, documentId, panelId] of [
+    ['pam', 1440, 'pam-stage-card', 'pam-scenes'],
+    ['rton', 1201, 'rton-code-editor-1', 'rton-inspector-dock'],
+    ['newton', 1201, 'newton-records', 'newton-inspector'],
+  ]) {
+    await page.setViewportSize({ width, height: 960 });
+    await page.waitForFunction(width =>
+      document.querySelector('[data-testid="lawnforge-content"]').getBoundingClientRect().right === width - 12, width);
+    if (await id('lawnforge-nav-toggle').getAttribute('aria-expanded') === 'false') await toggle();
+    await id('lawnforge-nav-' + tool).click();
+    await id('lawnforge-sidebar').waitFor({ state: 'hidden' });
+    if (tool === 'rton') await id('rton-view-json').click();
+    await id(tool + '-new').click();
+    await id(documentId).waitFor();
+    await id(panelId).waitFor();
+    if (tool === 'rton' && !await id('rton-file-dock').isVisible()) {
+      await id('rton-toggle-files').click();
+      await id('rton-file-dock').waitFor();
+    }
+    const selectors = {
+      content: testId('lawnforge-content'), panel: testId('lawnforge-sidebar'),
+      document: testId(documentId), dock: testId(panelId),
+    };
+    if (tool === 'rton') {
+      selectors.formats = testId('rton-format-strip');
+      selectors.undo = testId('rton-history-undo');
+    }
+    const open = { content: { x: 280 }, panel: { x: 12 }, dock: 'gone' };
+    const closed = { content: { x: 12 }, panel: 'gone', dock: {} };
+    const entering = await watch(page, selectors, toggle, open, tool + ' open');
+    const leaving = await watch(page, selectors, toggle, closed, tool + ' close');
+    const ends = [entering[0], entering.at(-1)];
+    for (const frames of [entering, leaving]) {
+      // NEWTON swaps the entire board for its scrollable tablet layout.
+      const retained = tool === 'newton' ? ['content'] : ['content', 'document'];
+      if (tool === 'rton') retained.push('formats', 'undo');
+      checkLayout(frames, ends, retained, tool, true);
+      if (tool === 'rton') {
+        const start = ends[0].formats.x;
+        const end = ends[1].formats.x;
+        const positions = new Set(frames.map(frame => frame.formats.x).filter(x => between(x, start, end)));
+        assert.ok(positions.size >= 3, 'format buttons should slide as the title disappears');
+        assert.ok(frames.every(frame => near(frame.undo.x, ends[0].undo.x)), 'keep editing actions right aligned');
+      }
+      for (const frame of frames) {
+        assert.ok(painted(frame.document), tool + ' document disappeared');
+        const t = (frame.content.x - ends[0].content.x) / (ends[1].content.x - ends[0].content.x);
+        for (const key of ['x', 'y', 'width', 'height']) {
+          const expected = (1 - t) * ends[0].document[key] + t * ends[1].document[key];
+          assert.ok(near(frame.document[key], expected, 2), tool + ' document ' + key + ' expected ' + expected + ' in ' + JSON.stringify(frame));
+        }
+      }
+    }
+  }
+}
+
+// The clock is paused after withMotionPage. Skip a few paints to reproduce
+// an expensive first layout, then check both the catch-up and the deadline.
+async function delayedFrame(page) {
+  const content = page.getByTestId('lawnforge-content');
+  const position = async () => (await content.boundingBox()).x;
+  const toggle = await page.getByTestId('lawnforge-nav-toggle').boundingBox();
+  assert.equal(await position(), 12);
+  await page.mouse.click(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2);
+  await page.clock.runFor(16);
+  const first = await position();
+  await page.clock.fastForward(96);
+  const late = await position();
+  await page.clock.runFor(16);
+  const next = await position();
+  assert.ok(late >= first && next > late, 'continue moving after a delayed frame');
+  assert.ok(Math.max(late - first, next - late) < 268 / 3, 'avoid jumping across most of the drawer');
+  await page.clock.runFor(320);
+  assert.equal(await position(), 280, 'catch up by the end of the slide');
 }
 
 async function settings(page, reduced) {
@@ -192,8 +338,13 @@ async function check(engine) {
           page.setDefaultTimeout(10_000);
           await withMotionPage(page, url, async () => {
             await sidebar(page, compact, reduced);
-            if (!compact) await settings(page, reduced);
+            if (!compact) {
+              await settings(page, reduced);
+              await archiveDrawer(page, reduced);
+              if (!reduced) await editorDocks(page);
+            }
           });
+          if (!compact && !reduced) await delayedFrame(page);
           assert.deepEqual(errors, []);
           console.log(`${scenario}: sidebar and shell motion passed`);
         } catch (error) {

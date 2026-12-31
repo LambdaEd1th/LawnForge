@@ -13,7 +13,7 @@ const all = [
   'nsh-pam', 'nsh-pam-studio', 'nsh-pam-actions', 'nsh-pam-properties', 'nsh-pam-export', 'nsh-pam-resources', 'nsh-pam-stage-geometry',
   'nsh-pam-playback', 'nsh-pam-command-parity', 'nsh-pam-timeline-parity',
   'nsh-workspace-motion', 'nsh-rsb', 'nsh-rsb-patch', 'nsh-tool-open', 'nsh-archive-entries',
-  'nsh-audio', 'nsh-bnk-browser-parity', 'nsh-wem-layout-parity', 'nsh-wem-live-waveform', 'nsh-animation', 'nsh-newton', 'nsh-other-archives', 'nsh-archive-worker', 'nsh-worker-recovery',
+  'nsh-audio', 'nsh-bnk-links', 'nsh-bnk-browser-parity', 'nsh-wem-layout-parity', 'nsh-wem-live-waveform', 'nsh-animation', 'nsh-newton', 'nsh-other-archives', 'nsh-archive-worker', 'nsh-worker-recovery',
   'nsh-archive-board-parity', 'nsh-archive-dialog-parity', 'nsh-file-drop-parity',
 ];
 const groups = new Map([
@@ -26,6 +26,7 @@ const groups = new Map([
 
 const fixturePaths = {
   RSB_EDIT_FIXTURE_PATH: 'resource-edit.rsb',
+  RSB_CHINA_FIXTURE_PATH: 'rsb-china.rsb',
   RSB_NAVIGATION_FIXTURE_PATH: 'rsb-long-navigation.rsb',
   RSB_PTX_PREVIEW_FIXTURE_PATH: 'rsb-ptx-preview.rsb',
   RSB_IMAGE_WORKER_FIXTURE_PATH: 'rsb-large-atlas.rsb',

@@ -1,5 +1,5 @@
 // RTON uses the stock Editor. Its scrollbars must stay at the viewport edges,
-// and its legacy line-number gutter must not scroll with the text.
+// and its line-number gutter must not scroll with the text.
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
 const { openRtonFile } = require('./rton-mode.cjs');
@@ -132,7 +132,7 @@ async function check(browser) {
     const initialNumber = await firstNumber.evaluate(textBox);
     assert.ok(viewport && textViewport, 'both native editor scroll viewports have bounds');
     almost(textViewport.x - viewport.x, gutterWidth, 'the horizontal scroller starts after the 76px gutter');
-    almost(initialText.left - textViewport.x, textInset, 'the first line has the legacy text inset');
+    almost(initialText.left - textViewport.x, textInset, 'the first line starts at the editor text inset');
     almost(textViewport.x - initialNumber.right, 11, 'the line number is right-aligned before the inset and divider');
     await checkActiveLine(page, editor, textViewport, firstLine, rows[2]);
     const view = await editor.boundingBox();

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::workspaces::archive_browser::entry;
+use crate::{open_in_tool::CompanionSource, workspaces::archive_browser::entry};
 use lawnforge_handoff::{EntryAction, ToolFile, ToolKind};
 use nsh_core::prelude::*;
 use rsb_tool::archive::domain::PacketDocument;
@@ -233,6 +233,10 @@ impl RsbTab {
                         self.show_file_properties.set(false);
                         self.viewer.open(action, file);
                     }
+                    Ok(Opened::Bank(file, origin)) => {
+                        self.handoff.enqueue_bank(file, origin);
+                        archive_log(Tone::Normal, "Sent bank and archive source to BNK");
+                    }
                     Ok(Opened::Files(kind, files, warnings)) => {
                         if !warnings.is_empty() {
                             push_application_log(
@@ -368,7 +372,7 @@ impl RsbTab {
                 snapshot.document.clone(),
                 snapshot.edits,
                 snapshot.removed,
-                snapshot.ptx,
+                Arc::unwrap_or_clone(snapshot.ptx),
                 ready.catalog.clone(),
                 change,
             );
@@ -389,7 +393,7 @@ impl RsbTab {
                         self.data.update(|data| {
                             Arc::make_mut(&mut data.document).metadata_override = commit.metadata;
                             data.edits = commit.edits;
-                            data.ptx = commit.ptx;
+                            data.ptx = Arc::new(commit.ptx);
                         });
                         self.packet.set(None);
                         self.invalidate_file_preview();
@@ -420,8 +424,9 @@ enum OpenEntry {
 
 enum Opened {
     Archive,
-    Preview(EntryAction, actions::ResourceExport),
+    Preview(EntryAction, lawnforge_handoff::EntryFile),
     Files(ToolKind, Vec<ToolFile>, Vec<String>),
+    Bank(ToolFile, CompanionSource),
 }
 
 async fn files_for_tool(
@@ -433,9 +438,7 @@ async fn files_for_tool(
     let mut reader = snapshot.reader();
     let file = match &source {
         OpenEntry::Logical(row) => reader.export_entry(row).await?,
-        OpenEntry::Physical(packet, index) => {
-            actions::ResourceExport::packet_file(packet.clone(), *index)?
-        }
+        OpenEntry::Physical(packet, index) => actions::packet_file(packet, *index)?,
     };
     let action = entry::resolve(action, &file.name, file.bytes());
     let kind = match action {
@@ -450,6 +453,17 @@ async fn files_for_tool(
         EntryAction::Tool(kind) => kind,
     };
     let mut file = file.into_file();
+    if kind == ToolKind::Bnk {
+        let location = match &source {
+            OpenEntry::Logical(row) => row.locations[0].clone(),
+            OpenEntry::Physical(packet, index) => rsb_tool::resources::ResourceLocation {
+                packet_index: packet.record.index,
+                packet_name: packet.record.info.name.clone(),
+                path: packet.files[*index].path.clone(),
+            },
+        };
+        return Ok(Opened::Bank(file, CompanionSource::new(snapshot, location)));
+    }
     if kind != ToolKind::Pam {
         return Ok(Opened::Files(kind, vec![file], Vec::new()));
     }

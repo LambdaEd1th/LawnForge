@@ -7,7 +7,11 @@ repository.workspace = true
 publish.workspace = true
 description = "Native task pools and Web Worker transport for LawnForge"
 
+[build-dependencies]
+serde_json.workspace = true
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook.workspace = true
 js-sys.workspace = true
 serde.workspace = true
 serde-wasm-bindgen.workspace = true

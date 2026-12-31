@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { join } = require('node:path');
 const { chromium, webkit } = require('playwright');
-const { openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
+const { openLoadedFixture } = require('./loaded-fixtures.cjs');
 
 const name = 'search-50000.pak';
 const files = [join(process.env.NSH_ARCHIVE_FIXTURE_DIR, name)];
@@ -31,7 +31,7 @@ async function sample(engine) {
       requestAnimationFrame(sample);
     });
     const start = performance.now();
-    await openLoadedFixture(page, false, 'pak', { files, name, testId: 'pak-workspace' });
+    await openLoadedFixture(page, 'pak', { files, name, testId: 'pak-workspace' });
     const field = id('archive-search').locator('input');
     await field.focus();
     const openMs = Math.round(performance.now() - start);

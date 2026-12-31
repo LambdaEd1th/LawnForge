@@ -106,13 +106,13 @@ dependencies = [
 name = "archive_worker"
 version = "0.2.0"
 dependencies = [
- "bnk-archive",
  "bnk-tool",
  "dzip-tool",
  "lawnforge-archive",
  "pak-archive",
  "serde_bytes",
  "wasm-bindgen",
+ "wwise-bnk",
  "zip",
 ]
 
@@ -231,21 +231,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "bnk-archive"
-version = "0.1.1"
-source = "git+https://github.com/LambdaEd1th/bnk-archive.git?rev=a1f8d52a0176894e2b4e58584d2e81f0be067fc5#a1f8d52a0176894e2b4e58584d2e81f0be067fc5"
-dependencies = [
- "byteorder",
- "serde",
- "serde_bytes",
- "thiserror",
-]
-
-[[package]]
 name = "bnk-tool"
 version = "0.2.0"
 dependencies = [
- "bnk-archive",
  "futures-channel",
  "lawnforge-archive",
  "lawnforge-browser",
@@ -253,6 +241,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "wwise-bnk",
 ]
 
 [[package]]
@@ -465,20 +454,19 @@ dependencies = [
 name = "compiled-text-tool"
 version = "0.2.0"
 dependencies = [
- "compiled_text_worker",
+ "compiled-text",
  "lawnforge-worker",
+ "serde",
+ "serde_bytes",
+ "thiserror",
 ]
 
 [[package]]
 name = "compiled_text_worker"
 version = "0.2.0"
 dependencies = [
- "compiled-text",
- "console_error_panic_hook",
- "serde",
- "serde-wasm-bindgen",
- "serde_bytes",
- "thiserror",
+ "compiled-text-tool",
+ "lawnforge-worker",
  "wasm-bindgen",
 ]
 
@@ -526,15 +514,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "crc32c"
-version = "0.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
-dependencies = [
- "rustc_version",
 ]
 
 [[package]]
@@ -781,18 +760,6 @@ checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
 dependencies = [
  "num-traits",
 ]
-
-[[package]]
-name = "fallible-iterator"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
-
-[[package]]
-name = "fallible-streaming-iterator"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fancy-regex"
@@ -1065,17 +1032,6 @@ checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
 dependencies = [
  "rustix",
  "windows-link 0.2.1",
-]
-
-[[package]]
-name = "getrandom"
-version = "0.2.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
-dependencies = [
- "cfg-if",
- "libc",
- "wasi",
 ]
 
 [[package]]
@@ -1724,12 +1680,6 @@ dependencies = [
 
 [[package]]
 name = "integer-encoding"
-version = "3.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bb03732005da905c88227371639bf1ad885cc712789c011c31c5fb3ab3ccf02"
-
-[[package]]
-name = "integer-encoding"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "14c00403deb17c3221a1fe4fb571b9ed0370b3dcd116553c77fa294a3d918699"
@@ -1874,8 +1824,8 @@ dependencies = [
 name = "lawnforge"
 version = "0.2.0"
 dependencies = [
+ "arboard",
  "base64",
- "bnk-archive",
  "bnk-tool",
  "compiled-text-tool",
  "crypt-data-tool",
@@ -1886,10 +1836,12 @@ dependencies = [
  "futures-util",
  "gstreamer",
  "hound",
+ "image",
  "js-sys",
  "lawnforge-archive",
  "lawnforge-browser",
  "lawnforge-handoff",
+ "lawnforge-worker",
  "newton-manifest",
  "newton-tool",
  "nsh-base",
@@ -1916,13 +1868,10 @@ dependencies = [
  "rsb-tool",
  "rton-tool",
  "rton_editor_core",
- "rusqlite",
- "rusty-leveldb",
  "semver",
  "serde",
  "serde-rton",
  "serde-wasm-bindgen",
- "serde_bytes",
  "serde_json",
  "smf-tool",
  "symphonia",
@@ -1934,18 +1883,24 @@ dependencies = [
  "web-sys",
  "wem-tool",
  "wgpu",
- "zip",
+ "wwise-bnk",
 ]
 
 [[package]]
 name = "lawnforge-archive"
 version = "0.2.0"
 dependencies = [
+ "base64",
+ "image",
+ "js-sys",
+ "lawnforge-handoff",
  "lawnforge-worker",
  "rmp-serde",
  "serde",
  "serde_bytes",
  "tempfile",
+ "thiserror",
+ "web-sys",
 ]
 
 [[package]]
@@ -1960,11 +1915,13 @@ version = "0.2.0"
 name = "lawnforge-worker"
 version = "0.2.0"
 dependencies = [
+ "console_error_panic_hook",
  "futures-channel",
  "js-sys",
  "rayon",
  "serde",
  "serde-wasm-bindgen",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -2005,17 +1962,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "libsqlite3-sys"
-version = "0.41.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
-dependencies = [
- "cc",
- "pkg-config",
- "vcpkg",
 ]
 
 [[package]]
@@ -2065,6 +2011,18 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lzxc"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce30d2a397f2d68157e98cc443bb430d548df15b80855a75ad1488125f0485ce"
+
+[[package]]
+name = "lzxd"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c17f346186eccb574ba5581acefc514f0c70a642db4f96e245034a0a158a7168"
 
 [[package]]
 name = "mac"
@@ -2788,14 +2746,14 @@ dependencies = [
 [[package]]
 name = "pak-archive"
 version = "0.1.1"
-source = "git+https://github.com/LambdaEd1th/pak-archive.git?rev=a84b7de31e02c5c1799054f14ced5bf296612782#a84b7de31e02c5c1799054f14ced5bf296612782"
+source = "git+https://github.com/LambdaEd1th/pak-archive.git?rev=185214844044e79c65d24bd4463e767c0fa2a842#185214844044e79c65d24bd4463e767c0fa2a842"
 dependencies = [
- "crc32fast",
  "flate2",
+ "lzxc",
+ "lzxd",
  "serde",
  "serde_bytes",
  "thiserror",
- "zip",
 ]
 
 [[package]]
@@ -2804,6 +2762,7 @@ version = "0.2.0"
 dependencies = [
  "lawnforge-archive",
  "pak-archive",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -2868,11 +2827,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "pollster",
  "rayon",
- "serde",
- "serde-wasm-bindgen",
  "thiserror",
- "wasm-bindgen",
- "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
 ]
@@ -2888,8 +2843,6 @@ dependencies = [
  "pam_editor_formats",
  "pam_editor_renderer",
  "pollster",
- "rayon",
- "serde",
  "serde-wasm-bindgen",
  "serde_json",
  "wasm-bindgen",
@@ -2993,7 +2946,7 @@ dependencies = [
 [[package]]
 name = "particle-codec"
 version = "0.1.1"
-source = "git+https://github.com/LambdaEd1th/particle-codec.git?rev=f84e8119a19b3d87728bcb59d298ac1544d1f523#f84e8119a19b3d87728bcb59d298ac1544d1f523"
+source = "git+https://github.com/LambdaEd1th/particle-codec.git?rev=861ac5537bb2b941d935e3396aacd96c34a078bd#861ac5537bb2b941d935e3396aacd96c34a078bd"
 dependencies = [
  "byteorder",
  "flate2",
@@ -3140,15 +3093,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ppv-lite86"
-version = "0.2.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
-dependencies = [
- "zerocopy",
-]
-
-[[package]]
 name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3226,18 +3170,6 @@ version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
 dependencies = [
- "libc",
- "rand_chacha",
- "rand_core",
-]
-
-[[package]]
-name = "rand_chacha"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6c10a63a0fa32252be49d21e7709d4d4baf8d231c2dbce1eaa8141b9b127d88"
-dependencies = [
- "ppv-lite86",
  "rand_core",
 ]
 
@@ -3246,9 +3178,6 @@ name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
-dependencies = [
- "getrandom 0.2.17",
-]
 
 [[package]]
 name = "range-alloc"
@@ -3308,7 +3237,7 @@ dependencies = [
 [[package]]
 name = "reanim-codec"
 version = "0.1.1"
-source = "git+https://github.com/LambdaEd1th/reanim-codec.git?rev=4f289a93cae34d2553236d2d9f3f9dc710b82594#4f289a93cae34d2553236d2d9f3f9dc710b82594"
+source = "git+https://github.com/LambdaEd1th/reanim-codec.git?rev=5d28ddaf559e368c86a7651f1f7d8534529679de#5d28ddaf559e368c86a7651f1f7d8534529679de"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -3479,7 +3408,7 @@ dependencies = [
 [[package]]
 name = "rsb-archive"
 version = "0.1.2"
-source = "git+https://github.com/LambdaEd1th/rsb-archive.git?rev=8f64de3232ac3f75d0d04e04eebf8575f729baca#8f64de3232ac3f75d0d04e04eebf8575f729baca"
+source = "git+https://github.com/LambdaEd1th/rsb-archive.git?rev=3c252dd7a1a54c3a709a754f1e543a2d3c8ebac5#3c252dd7a1a54c3a709a754f1e543a2d3c8ebac5"
 dependencies = [
  "byteorder",
  "flate2",
@@ -3487,12 +3416,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "zstd-native",
 ]
 
 [[package]]
 name = "rsb-patch"
 version = "0.1.1"
-source = "git+https://github.com/LambdaEd1th/rsb-patch.git?rev=fdd8251233337d76fa556c0dd53cbe2ca33da6cb#fdd8251233337d76fa556c0dd53cbe2ca33da6cb"
+source = "git+https://github.com/LambdaEd1th/rsb-patch.git?rev=2b6900c7965ecb7898f777ca5aaab1d170fd711c#2b6900c7965ecb7898f777ca5aaab1d170fd711c"
 dependencies = [
  "byteorder",
  "md-5",
@@ -3505,16 +3435,18 @@ name = "rsb-patch-tool"
 version = "0.2.0"
 dependencies = [
  "lawnforge-worker",
- "rsb_patch_worker",
+ "rsb-patch",
+ "serde",
+ "serde_bytes",
+ "thiserror",
 ]
 
 [[package]]
 name = "rsb-tool"
 version = "0.2.0"
 dependencies = [
- "arboard",
- "base64",
  "futures-channel",
+ "futures-util",
  "gloo-timers",
  "image",
  "js-sys",
@@ -3529,7 +3461,7 @@ dependencies = [
  "postcard",
  "rayon",
  "rsb-archive",
- "rsb_patch_worker",
+ "rsb-patch",
  "rsb_preview_worker",
  "serde",
  "serde-rton",
@@ -3558,12 +3490,8 @@ dependencies = [
 name = "rsb_patch_worker"
 version = "0.2.0"
 dependencies = [
- "console_error_panic_hook",
- "rsb-patch",
- "serde",
- "serde-wasm-bindgen",
- "serde_bytes",
- "thiserror",
+ "lawnforge-worker",
+ "rsb-patch-tool",
  "wasm-bindgen",
 ]
 
@@ -3573,6 +3501,7 @@ version = "0.2.0"
 dependencies = [
  "console_error_panic_hook",
  "image",
+ "lawnforge-archive",
  "rsb-archive",
  "serde",
  "serde-wasm-bindgen",
@@ -3619,19 +3548,6 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "rusqlite"
-version = "0.44.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9"
-dependencies = [
- "bitflags 2.13.2",
- "fallible-iterator",
- "fallible-streaming-iterator",
- "libsqlite3-sys",
- "smallvec",
 ]
 
 [[package]]
@@ -3695,15 +3611,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
-name = "rustc_version"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
-dependencies = [
- "semver",
-]
-
-[[package]]
 name = "rustix"
 version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3733,17 +3640,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "rusty-leveldb"
-version = "4.0.2"
+name = "rusty-opus"
+version = "1.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5cedca2c163b3a98ee5bec9025dfaa7d5b64edc1ff0b8f034bf1977fa58f4c9"
-dependencies = [
- "bytes",
- "crc32c",
- "integer-encoding 3.0.4",
- "rand",
- "snap",
-]
+checksum = "d9d452eee1affa04f1a1ab04e9fc935828840df463117af591f5230b8dde57dd"
 
 [[package]]
 name = "ryu"
@@ -3785,11 +3685,11 @@ dependencies = [
 [[package]]
 name = "serde-rton"
 version = "0.4.1"
-source = "git+https://github.com/LambdaEd1th/serde-rton.git?rev=2647af3479483e96d4989f3f6c7ef0f42c6a5301#2647af3479483e96d4989f3f6c7ef0f42c6a5301"
+source = "git+https://github.com/LambdaEd1th/serde-rton.git?rev=f7d9ee3db8c758523536a3fae24cb488c4d8b446#f7d9ee3db8c758523536a3fae24cb488c4d8b446"
 dependencies = [
  "byteorder",
  "hex",
- "integer-encoding 4.1.0",
+ "integer-encoding",
  "md-5",
  "num_enum",
  "regex",
@@ -3858,9 +3758,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.157"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "itoa",
  "memchr",
@@ -3994,27 +3894,20 @@ name = "smf-tool"
 version = "0.2.0"
 dependencies = [
  "lawnforge-worker",
- "smf_worker",
+ "serde",
+ "serde_bytes",
+ "smf-container",
+ "thiserror",
 ]
 
 [[package]]
 name = "smf_worker"
 version = "0.2.0"
 dependencies = [
- "console_error_panic_hook",
- "serde",
- "serde-wasm-bindgen",
- "serde_bytes",
- "smf-container",
- "thiserror",
+ "lawnforge-worker",
+ "smf-tool",
  "wasm-bindgen",
 ]
-
-[[package]]
-name = "snap"
-version = "1.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 
 [[package]]
 name = "socket2"
@@ -4025,6 +3918,12 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "speexdsp-resampler"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b72d540d5c565dbe1f891d7e21ceb21d2649508306782f1066989fccb0b363d3"
 
 [[package]]
 name = "spirv"
@@ -4311,7 +4210,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -4681,12 +4580,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
-name = "vcpkg"
-version = "0.2.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
-
-[[package]]
 name = "version-compare"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4797,39 +4690,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
-name = "wem-audio"
-version = "0.1.1"
-source = "git+https://github.com/LambdaEd1th/wem-audio.git?rev=4632206654bd101400c29f2e3dd4e7521c30616a#4632206654bd101400c29f2e3dd4e7521c30616a"
-dependencies = [
- "byteorder",
- "hound",
- "ogg",
- "symphonia",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
 name = "wem-tool"
 version = "0.2.0"
 dependencies = [
+ "hound",
  "lawnforge-worker",
- "wem_audio_worker",
+ "ogg",
+ "serde",
+ "serde_bytes",
+ "thiserror",
+ "wwise-wem",
 ]
 
 [[package]]
 name = "wem_audio_worker"
 version = "0.2.0"
 dependencies = [
- "console_error_panic_hook",
- "hound",
- "ogg",
- "serde",
- "serde-wasm-bindgen",
- "serde_bytes",
- "thiserror",
+ "lawnforge-worker",
  "wasm-bindgen",
- "wem-audio",
+ "wem-tool",
 ]
 
 [[package]]
@@ -5227,6 +5106,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "wwise-bnk"
+version = "0.1.1"
+source = "git+https://github.com/LambdaEd1th/wwise-bnk.git?rev=12a7f195692c93f12d921cc797b7088948eb0956#12a7f195692c93f12d921cc797b7088948eb0956"
+dependencies = [
+ "byteorder",
+ "serde",
+ "serde_bytes",
+ "thiserror",
+ "wwise-wem",
+]
+
+[[package]]
+name = "wwise-wem"
+version = "0.1.1"
+source = "git+https://github.com/LambdaEd1th/wwise-wem.git?rev=772a4010de85a68333edaad454195a5fcc65f18d#772a4010de85a68333edaad454195a5fcc65f18d"
+dependencies = [
+ "byteorder",
+ "hound",
+ "ogg",
+ "rusty-opus",
+ "speexdsp-resampler",
+ "symphonia",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "x11rb"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5401,6 +5307,12 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd-native"
+version = "0.5.1+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7bdd18fb12c7730d1be38643fa9e668450ec98bce3e9084c239e3f86d6aeb3f"
 
 [[package]]
 name = "zune-core"

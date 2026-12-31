@@ -9,6 +9,7 @@ const { inflateRawSync } = require('node:zlib');
 const { chromium, webkit } = require('playwright');
 const { selectRtonMode } = require('./rton-mode.cjs');
 const { copyConverterLogs } = require('./converter-logs.cjs');
+const { readPngBytes } = require('./rsb/images.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const dir = process.env.NSH_ARCHIVE_FIXTURE_DIR || resolve(__dirname, '../../target/nsh-archive-fixtures');
@@ -81,7 +82,7 @@ function controls(page, engine, workspace) {
     if (closes) await dialog.waitFor({ state: 'hidden' });
   };
   const capture = async name => {
-    if (screenshots) await page.screenshot({ path: resolve(screenshots, `${engine}-${name}.png`) });
+    if (screenshots) await page.screenshot({ path: resolve(screenshots, `${engine}-${name}.png`), animations: 'disabled' });
   };
   const expectEmpty = async () => {
     const opener = id('archive-open');
@@ -130,7 +131,7 @@ async function checkActions(h, kind, narrow = false) {
     assert.equal(await action.count(), 1, kind + ' has one ' + key);
     await action.click({ trial: true });
   }
-  assert.equal(await h.id('archive-create-folder').count(), kind === 'PAK' ? 1 : 0);
+  assert.equal(await h.id('archive-create-folder').count(), 0);
   for (const key of ['folders', 'details']) {
     const toggle = h.id('archive-toggle-' + key);
     if (narrow) assert.equal(await toggle.count(), 0);
@@ -322,6 +323,7 @@ async function pak(page, h) {
   await h.row('config.txt').click({ button: 'right' });
   await h.inspector.getByText('assets/config.txt', { exact: true }).waitFor();
   assert.equal(await h.menu.count(), 1, 'context click on a row does not also open the blank menu');
+  assert.equal(await h.item('新建文件夹').count(), 0);
   await h.item('重命名').click();
   await h.dialog.getByRole('textbox', { name: '新名称', exact: true }).fill('renamed.txt');
   await h.submit();
@@ -354,7 +356,13 @@ async function pak(page, h) {
   await h.row('renamed.txt').press('Escape');
   await properties.waitFor();
   await h.id('archive-quick-properties').click();
-  await h.select('输出格式', 'PC XOR · zlib');
+  await h.dialog.getByRole('combobox', { name: '输出格式', exact: true }).click();
+  const options = page.getByRole('option');
+  const zlib = page.getByRole('option', { name: 'PC XOR · zlib', exact: true });
+  await zlib.waitFor();
+  assert.equal(await options.count(), 8, 'one choice per PAK output format');
+  assert.equal(await options.filter({ hasText: /ZIP/i }).count(), 0);
+  await zlib.click();
   const levels = h.dialog.getByRole('group', { name: '压缩级别' });
   const best = levels.getByRole('button', { name: '最佳', exact: true });
   await best.click();
@@ -363,6 +371,11 @@ async function pak(page, h) {
   const paths = h.dialog.getByRole('group', { name: '路径分隔符' });
   assert.equal(await paths.getByRole('button').count(), 3);
   assert.equal(await paths.locator('[aria-pressed=true]').count(), 1);
+  await h.button('/', paths).click();
+  await h.select('输出格式', 'PS3 · PvZ');
+  await h.button('\\', paths).and(page.locator('[aria-pressed=true]')).waitFor();
+  await h.select('输出格式', 'PC XOR · zlib');
+  await h.button('/', paths).and(page.locator('[aria-pressed=true]')).waitFor();
   await h.submit();
   await properties.getByText('PC XOR · Raw', { exact: true }).waitFor();
   await properties.getByText('PC XOR · zlib', { exact: true }).waitFor();
@@ -384,49 +397,114 @@ async function pak(page, h) {
   await properties.getByText('输出压缩级别', { exact: true }).waitFor();
   await h.enter('assets');
   await h.row('renamed.txt').click();
-  assert.deepEqual(zipEntries(await h.download(h.id('archive-extract'), 'roundtrip-extracted.zip'))
-    .get('assets/renamed.txt'), changed);
+  const exported = await h.download(h.id('archive-extract'), 'roundtrip-extracted.zip');
+  assert.deepEqual(zipEntries(exported).get('assets/renamed.txt'), changed);
 
-  await h.pick(h.id('archive-open-tab'), [path('tvsample.zip')]);
-  await h.tab('tvsample.zip').waitFor();
-  await properties.getByText('TV ZIP · Stored', { exact: true }).waitFor();
-  assert.equal(await properties.getByText('输出压缩级别', { exact: true }).count(), 0);
-  await h.id('archive-quick-properties').click();
-  await h.select('输出格式', 'Plain · Raw');
-  await h.submit('应用', false);
-  await h.dialog.getByRole('alert').filter({ hasText: /无法无损转换/ }).waitFor();
-  await h.submit('取消');
-  assert.equal(await h.id('archive-dirty-tab').count(), 0);
-  // The space below the rows has its own context menu, including in an
-  // empty directory. New Folder uses the current path, not a selected row.
+  // Exported ZIPs stay outside the editor even if renamed to a PAK.
+  await h.pick(h.id('archive-open-tab'), payload('renamed-zip.pak', exported));
+  await h.status.getByRole('alert').filter({ hasText: /renamed-zip[.]pak.*invalid PAK magic/i }).waitFor();
+  assert.equal(await h.tab('renamed-zip.pak').count(), 0);
+  assert.equal(await h.row('renamed.txt').getAttribute('aria-pressed'), 'true');
   await h.blank.click({ button: 'right' });
   await h.item('重命名').waitFor();
   assert.ok(await h.item('重命名').isDisabled());
   assert.ok(await h.item('删除').isDisabled());
   assert.equal(await h.item('打开').count(), 0);
-  await h.item('新建文件夹').click();
-  await h.dialog.getByRole('textbox', { name: '文件夹名称', exact: true }).fill('new-dir');
-  await h.submit('创建');
-  await h.row('new-dir', true).waitFor();
-  await h.enter('new-dir');
-  await h.blank.getByText('此目录为空', { exact: true }).waitFor();
-  await h.blank.click({ button: 'right' });
-  await h.item('新建文件夹').click();
-  await h.dialog.getByRole('textbox', { name: '文件夹名称', exact: true }).fill('sub-dir');
-  await h.submit('创建');
-  await h.row('sub-dir', true).waitFor();
-  await h.id('archive-breadcrumb').getByRole('button', { name: 'tvsample.zip', exact: true }).click();
-  const zip = await h.save('tvsample.zip');
-  assert.ok(zip.includes(Buffer.from('keep the archive comment')));
-  assert.ok(zip.includes(Buffer.from('keep this entry comment')));
-  assert.equal(zipEntries(zip).get('stored.txt').toString(), 'TV metadata');
-  await h.row('new-dir', true).click();
-  await h.button('删除', h.inspector).click();
-  await h.submit('删除');
-  await h.row('new-dir', true).waitFor({ state: 'hidden' });
-  await h.button('关闭 tvsample.zip').click();
-  await h.submit('放弃更改');
-  await h.tab('tvsample.zip').waitFor({ state: 'hidden' });
+  assert.equal(await h.item('新建文件夹').count(), 0);
+  await page.keyboard.press('Escape');
+  await h.menu.waitFor({ state: 'hidden' });
+}
+
+async function ps3Pak(page, h) {
+  await h.route('PAK Archive');
+  await h.pick(h.id('archive-open-tab'), [path('ps3.pak')]);
+  await h.tab('ps3.pak').waitFor();
+  const properties = h.id('pak-archive-properties');
+  await properties.getByText('PS3 · PvZ', { exact: true }).waitFor();
+  await h.id('archive-quick-properties').click();
+  const defaults = h.dialog.getByTestId('pak-ps3-default');
+  await defaults.waitFor();
+  assert.equal(await h.button('zlib', defaults).getAttribute('aria-pressed'), 'true');
+  await h.select('输出格式', 'Plain · Raw');
+  await defaults.waitFor({ state: 'hidden' });
+  await h.select('输出格式', 'PS3 · PvZ');
+  await h.button('Raw', defaults).click();
+  await h.button('Raw', defaults).and(page.locator('[aria-pressed=true]')).waitFor();
+  await h.capture('pak-ps3-default');
+  await h.submit();
+  await h.pick(h.id('archive-add-files'), payload('added.txt', 'added after changing the default'));
+  await h.row('added.txt').waitFor();
+  const storage = h.id('pak-ps3-storage');
+  const method = async (name, expected) => {
+    await h.row(name).click();
+    await h.button(expected, storage).and(page.locator('[aria-pressed=true]')).waitFor();
+  };
+  await method('packed.txt', 'zlib');
+  await method('raw.txt', 'Raw');
+  await h.button('zlib', storage).click();
+  await h.button('zlib', storage).and(page.locator('[aria-pressed=true]')).waitFor();
+  await h.capture('pak-ps3-entry');
+  await h.row('empty').click();
+  await storage.waitFor({ state: 'hidden' });
+  const saved = await h.save('ps3.pak');
+  await h.pick(h.id('archive-open-tab'), payload('ps3-reopened.pak', saved));
+  await h.tab('ps3-reopened.pak').waitFor();
+  await method('added.txt', 'Raw');
+  await method('raw.txt', 'zlib');
+  await method('packed.txt', 'zlib');
+  await h.enter('images');
+  await h.row('edge.ptx').dblclick();
+  await page.getByTestId('rsb-image-preview').waitFor();
+  assert.equal(await page.getByTestId('rsb-preview-format').innerText(), 'DDS');
+  const png = await h.download(page.getByTestId('rsb-preview-export'), 'edge.png');
+  assert.deepEqual(await readPngBytes(page, png), { size: [3, 2], pixel: [255, 0, 0, 255] });
+  await page.getByTestId('rsb-preview-close').click();
+  await page.getByTestId('rsb-preview-dialog').waitFor({ state: 'hidden' });
+}
+
+async function xbox360Pak(page, h) {
+  const format = 'Xbox 360 · XCTD (LZX)';
+  await h.pick(h.id('archive-open-tab'), [path('xbox360.pak')]);
+  await h.tab('xbox360.pak').waitFor();
+  await h.id('pak-archive-properties').getByText(format, { exact: true }).waitFor();
+  await h.id('archive-quick-properties').click();
+  const levels = h.dialog.getByRole('group', { name: '压缩级别' });
+  await h.button('默认', levels).and(page.locator('[aria-pressed=true]')).waitFor();
+  assert.equal(await levels.getByRole('button').count(), 2);
+  assert.equal(await h.dialog.getByTestId('pak-ps3-default').count(), 0);
+  await h.button('快速', levels).click();
+  await h.select('输出格式', 'Xbox 360 · Raw');
+  await h.dialog.getByText(/PTX.*4 KiB/).waitFor();
+  await levels.waitFor({ state: 'hidden' });
+  await h.select('输出格式', format);
+  await h.button('快速', levels).and(page.locator('[aria-pressed=true]')).waitFor();
+  await h.capture('pak-xbox360-settings');
+  await h.submit();
+  await h.pick(h.id('archive-add-files'), payload('added.txt', 'Xbox 360'));
+  await h.row('added.txt').waitFor();
+  const saved = await h.save('xbox360.pak');
+  assert.equal(saved.readUInt32BE(0), 0x0ff512ed);
+  await h.pick(h.id('archive-open-tab'), payload('xbox-reopened.pak', saved));
+  await h.tab('xbox-reopened.pak').waitFor();
+  await h.row('added.txt').waitFor();
+  await h.id('archive-quick-properties').click();
+  await h.select('输出格式', 'Xbox 360 · Raw');
+  await h.submit();
+  const raw = await h.save('xbox-reopened.pak');
+  assert.equal(raw.readUInt32LE(0), 0xbac04ac0);
+  assert.equal(raw.readUInt16BE(4096 + 8), 0xf800);
+  await h.pick(h.id('archive-open-tab'), payload('xbox-raw.pak', raw));
+  await h.tab('xbox-raw.pak').waitFor();
+  await h.id('pak-archive-properties').getByText('Xbox 360 · Raw', { exact: true }).waitFor();
+  await h.enter('images');
+  await h.row('grid.ptx').dblclick();
+  await page.getByTestId('rsb-image-preview').waitFor();
+  assert.equal(await page.getByTestId('rsb-preview-format').innerText(), 'PTX');
+  await h.capture('pak-xbox360-ptx');
+  const png = await h.download(page.getByTestId('rsb-preview-export'), 'grid.png');
+  assert.deepEqual(await readPngBytes(page, png), { size: [5, 6], pixel: [255, 0, 0, 255] });
+  await page.getByTestId('rsb-preview-close').click();
+  await page.getByTestId('rsb-preview-dialog').waitFor({ state: 'hidden' });
 }
 
 async function dzip(page, h) {
@@ -597,9 +675,8 @@ async function archiveLogs(page) {
   }
   for (const event of [
     '[PAK] [WARN] [ARCHIVE] Rename: succeeded',
-    '[PAK] [WARN] [ARCHIVE] New folder: succeeded',
     '[PAK] [WARN] [ARCHIVE] Delete: succeeded',
-    '[PAK] [ERROR] [ARCHIVE] Archive options: failed',
+    '[PAK] [ERROR] [ARCHIVE] Open: failed',
     '[DZIP] [INFO] [ARCHIVE] Create: succeeded',
     '[DZIP] [WARN] [ARCHIVE] Entry options: succeeded',
     '[DZIP] [WARN] [ARCHIVE] Import: succeeded',
@@ -609,11 +686,11 @@ async function archiveLogs(page) {
   const pakSaveEvents = lines.filter(line => /\[PAK\].*\[ARCHIVE\] Save:/.test(line));
   assert.deepEqual(pakSaveEvents.map(line => line.split('[ARCHIVE] ')[1]), [
     'Save: started', 'Save: succeeded', // filtered batch deletion
-    'Save: started', 'Save: failed', 'Save: started', 'Save: succeeded', 'Save: started', 'Save: succeeded',
+    'Save: started', 'Save: failed', 'Save: started', 'Save: succeeded',
   ]);
   for (const privateData of [
     privateSaveError, 'sample.pak', 'batch.pak', 'split.dz', 'assets/renamed.txt', 'replacement.txt',
-    'updated data from NSH', 'original config', 'fresh LZMA entry', '无法无损转换',
+    'updated data from NSH', 'original config', 'fresh LZMA entry', 'renamed-zip.pak', 'invalid PAK magic',
   ]) assert.ok(lines.every(line => !line.includes(privateData)), 'Archive logs exclude file names, contents and raw errors');
 }
 
@@ -640,7 +717,7 @@ async function nested(page, h) {
   console.log('Nested PAK and DZip remain selected in RSB: OK');
 }
 
-// A long import label used to cover the adjacent create-folder button.
+// A long import label must still leave room for extraction.
 async function narrowArchiveActions(browser) {
   const page = await browser.newPage({
     locale: 'fr-FR', viewport: { width: 320, height: 658 }, reducedMotion: 'reduce',
@@ -654,19 +731,15 @@ async function narrowArchiveActions(browser) {
     await id('archive-open').click();
     await (await picker).setFiles(path('sample.pak'));
     const add = id('archive-add-files');
-    const folder = id('archive-create-folder');
-    await folder.click();
-    await id('archive-dialog-input').waitFor();
-    await page.keyboard.press('Escape');
-    await id('archive-edit-dialog').waitFor({ state: 'hidden' });
+    const extract = id('archive-extract');
     await add.click({ trial: true });
     assert.equal(await add.getAttribute('aria-label'), 'Ajouter des fichiers');
-    const [left, right] = await Promise.all([folder.boundingBox(), add.boundingBox()]);
-    assert.equal(right.x - left.x - left.width, 2);
-    assert.equal(right.width, 40);
+    const [left, right] = await Promise.all([add.boundingBox(), extract.boundingBox()]);
+    assert.ok(left && right && left.x + left.width <= right.x);
+    assert.equal(left.width, 40);
     await page.setViewportSize({ width: 600, height: 658 });
     await add.getByText('Ajouter des fichiers', { exact: true }).waitFor();
-    await folder.click({ trial: true });
+    await extract.click({ trial: true });
     assert.equal(await add.count(), 1);
     const header = id('archive-table-head');
     for (const name of ['Nom', 'Type', 'Taille']) {
@@ -706,11 +779,15 @@ async function check(engine) {
     await page.getByTestId('lawnforge-sidebar').waitFor();
     const helpers = workspace => controls(page, engine.name(), workspace);
     await pak(page, helpers('pak-workspace'));
-    console.log(engine.name(), 'PAK responsive actions, edits, ZIP metadata, validated save/reopen, RTON handoff: OK');
+    console.log(engine.name(), 'PAK responsive actions, edits, ZIP export and rejection, save/reopen, RTON handoff: OK');
     await dzip(page, helpers('dzip-workspace'));
     console.log(engine.name(), 'DZip responsive actions and keyboard creation, partial/full volumes, edits and save: OK');
     await archiveLogs(page);
     console.log(engine.name(), 'PAK and DZip operation logs, failed Save As and redaction: OK');
+    await ps3Pak(page, helpers('pak-workspace'));
+    console.log(engine.name(), 'PS3 PAK storage, save/reopen and DDS preview: OK');
+    await xbox360Pak(page, helpers('pak-workspace'));
+    console.log(engine.name(), 'Xbox 360 PAK XCTD save, Raw conversion and PTX preview: OK');
     await nested(page, helpers('pak-workspace'));
     await narrowArchiveActions(browser);
     assert.deepEqual(errors, []);

@@ -137,16 +137,6 @@ pub(super) fn trail_overview(trail: &Trail, palette: Palette) -> View {
                 ("animation.flags", format!("0x{:08X}", trail.trail_flags)),
             ],
         ))
-        .child(
-            label(
-                nsh_core::t!("animation.trail-layout"),
-                11.0,
-                400,
-                palette.muted,
-            )
-            .mt(px(14.0))
-            .line_height(px(14.85)),
-        )
 }
 
 pub(super) fn curves(
@@ -225,6 +215,7 @@ fn track_list(
     tracks: Vec<TrackSummary<'_>>,
     missing: impl Into<SharedString>,
 ) -> View {
+    let version = tab.doc.with_untracked(|doc| doc.source_version());
     if tracks.is_empty() {
         return empty_list(p, missing);
     }
@@ -273,11 +264,17 @@ fn track_list(
                                 .gap(px(4.0))
                                 .child(label(name, 13.0, 620, p.ink).truncate())
                                 .child(
-                                    label(track.preview.clone(), 12.0, 460, p.muted)
-                                        .font_family(
-                                            "ui-monospace, SFMono-Regular, Menlo, monospace",
-                                        )
-                                        .truncate(),
+                                    label(
+                                        particle_codec::xml::format_track_nodes_for_version(
+                                            track.points,
+                                            version,
+                                        ),
+                                        12.0,
+                                        460,
+                                        p.muted,
+                                    )
+                                    .font_family("ui-monospace, SFMono-Regular, Menlo, monospace")
+                                    .truncate(),
                                 ),
                         )
                         .child(node_plot(p, &track))

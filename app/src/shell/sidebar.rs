@@ -1,8 +1,12 @@
 //! The docked navigation and compact overlay share a mounted, scrollable list.
 use nsh_core::{
-    AccessibilityCurrent, LayoutCurve, LayoutTransition, animation::Easing, keymap::Keystroke,
+    AccessibilityCurrent,
+    animation::{Easing, sample_easing},
+    element::linked_signal,
+    keymap::Keystroke,
     prelude::*,
 };
+use std::sync::LazyLock;
 
 use super::{Shell, route_label};
 use crate::{
@@ -12,9 +16,13 @@ use crate::{
     ui::{Palette, animated_presence, appearance_motion, floating_surface, icon, icons},
 };
 
-pub(super) const DOCKED_WIDTH: f32 = 256.0;
-const SLIDE_MS: f32 = 420.0;
-const SLIDE_CURVE: [f32; 4] = [0.38, 1.21, 0.22, 1.0];
+const DOCKED_WIDTH: f32 = 256.0;
+pub(super) const DOCKED_INSET: f32 = DOCKED_WIDTH + 12.0;
+const SLIDE_MS: usize = 420;
+// Allow at most two 60 Hz frames of catch-up after a costly layout.
+const MAX_STEP_MS: usize = 33;
+static SLIDE: LazyLock<Vec<f32>> =
+    LazyLock::new(|| sample_easing(Easing::Bezier(0.38, 1.21, 0.22, 1.0), SLIDE_MS + 1));
 const FADE_MS: f32 = 240.0;
 const BACKDROP_MS: f32 = 220.0;
 const ENTRIES: usize = TOOLS.len() + 3;
@@ -23,7 +31,6 @@ const ENTRIES: usize = TOOLS.len() + 3;
 pub(super) struct Focus {
     pub(super) trigger: ElementRef,
     pub(super) sidebar: ElementRef,
-    pub(super) content: ElementRef,
     rows: [ElementRef; ENTRIES],
     scroll: ElementRef,
     offset: Signal<f32>,
@@ -35,7 +42,6 @@ impl Focus {
         Self {
             trigger: element_ref(),
             sidebar: element_ref(),
-            content: element_ref(),
             rows: std::array::from_fn(|_| element_ref()),
             scroll: element_ref(),
             offset: signal(0.0),
@@ -69,15 +75,6 @@ impl Focus {
     pub(super) fn dismiss(self, shell: Shell) {
         shell.sidebar.set(false);
         self.restore(shell);
-    }
-
-    pub(super) fn animate_content_inset(self) {
-        // Move the workspace frame with the dock without rebuilding the
-        // workspace at each intermediate width.
-        self.content.animate_layout(LayoutTransition::new(
-            LayoutCurve::Bezier(SLIDE_CURVE),
-            SLIDE_MS,
-        ));
     }
 
     fn restore(self, shell: Shell) {
@@ -187,11 +184,53 @@ fn pointer_events(enabled: bool) -> PointerEvents {
     }
 }
 
+/// The drawer and the workspace need the same position in the same layout
+/// pass. A compositor-only translation would leave the child widths behind.
+pub(super) fn slide(open: Memo<bool>, compact: Memo<bool>) -> Memo<f32> {
+    let position = linked_signal(move || {
+        // Seed from the new layout on a breakpoint change. Ordinary toggles
+        // leave the current position intact, including a mid-slide reversal.
+        compact.get();
+        if reduce_motion() {
+            f32::from(open.get())
+        } else {
+            f32::from(open.get_untracked())
+        }
+    });
+    effect(move || {
+        compact.get();
+        let to = f32::from(open.get());
+        let from = position.get_untracked();
+        if reduce_motion() || from == to {
+            return;
+        }
+        let start = nsh_core::time::now();
+        let task = spawn(async move {
+            let mut sample = 0;
+            loop {
+                let elapsed = next_frame().await.saturating_duration_since(start);
+                let ms = elapsed.as_millis() as usize;
+                if ms >= SLIDE_MS {
+                    position.set(to);
+                    break;
+                }
+                // Remounting a rich pane can stall the first frame. Spread
+                // missed samples over subsequent frames without moving the deadline.
+                sample = ms.min(sample + MAX_STEP_MS);
+                position.set(from + (to - from) * SLIDE[sample]);
+            }
+        });
+        cleanup(move || task.cancel());
+    });
+    computed(move || position.get())
+}
+
 pub(super) fn panel(
     shell: Shell,
     open: Memo<bool>,
     compact: Memo<bool>,
     width: Memo<f32>,
+    slide: Memo<f32>,
     theme_ready: Memo<bool>,
 ) -> View {
     let focus = shell.nav_focus;
@@ -204,32 +243,17 @@ pub(super) fn panel(
         }
     });
     let shown = open.get_untracked();
-    let visible = animated_presence(move || open.get(), || true);
+    let visible = computed(move || open.get() || slide.get() != 0.0);
     let previous = stored(shown);
-    let slide = animated_value(if shown { 0.0 } else { 1.0 });
-    let opacity = animated_value(if shown { 1.0 } else { 0.0 });
-    let distance = animated_value(-rail_width.get_untracked() - 12.0);
-    // Let a breakpoint resize change the travel, not restart the animation.
-    effect(move || distance.set(-rail_width.get() - 12.0));
+    let opacity = animated_value(f32::from(shown));
     effect(move || {
         let show = open.get();
         let changed = previous.replace(show) != show;
-        let x = if show { 0.0 } else { 1.0 };
-        let alpha = if show { 1.0 } else { 0.0 };
+        let alpha = f32::from(show);
         if reduce_motion() {
-            slide.set(x);
             opacity.set(alpha);
         } else if changed {
-            let [x1, y1, x2, y2] = SLIDE_CURVE;
-            let end = slide.timing(x, SLIDE_MS, Easing::Bezier(x1, y1, x2, y2));
             drop(opacity.timing(alpha, FADE_MS, Easing::EASE));
-            if !show {
-                drop(spawn(async move {
-                    if end.await && !open.get_untracked() {
-                        visible.set(false);
-                    }
-                }));
-            }
         }
     });
     let panel = floating_surface()
@@ -247,7 +271,7 @@ pub(super) fn panel(
             }
         })
         .pointer_events(move || pointer_events(open.get()))
-        .bind_translate_x(&slide.mul(&distance))
+        .translate_x(move || px((slide.get() - 1.0) * (rail_width.get() + 12.0)))
         .bind_opacity(&opacity)
         .absolute()
         .z_index(2)
@@ -273,8 +297,8 @@ pub(super) fn panel(
                 .element_ref(&focus.scroll)
                 .flex_1()
                 .min_h(px(0.0))
-                // The Web host's persistent native bar is much brighter than
-                // the legacy overlay indicator. Wheel, touch and key scrolling stay enabled.
+                // Hide the Web host’s persistent scrollbar while retaining
+                // wheel, touch and keyboard scrolling.
                 .scrollbar(cfg!(not(target_arch = "wasm32")))
                 .on_scroll(move |event: &ScrollEvent| {
                     let offset = event.offset.y.0;

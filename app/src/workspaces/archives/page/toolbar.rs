@@ -13,7 +13,7 @@ use crate::{
     },
     workspaces::archives::{
         model::{Data, Kind, Scope},
-        workspace::{Dialog, Tab, Workspace},
+        workspace::{Tab, Workspace},
     },
 };
 
@@ -22,10 +22,9 @@ pub(super) fn summary(
     tab: Tab,
     p: Palette,
     compact: Memo<bool>,
-    width: Signal<f32>,
+    width: Memo<f32>,
     settings_focus: ElementRef,
 ) -> View {
-    let pak = state.kind == Kind::Pak;
     let size = crate::ui::target_size(40.0);
     let emphasize_extract = computed(move || !super::emphasize_save(tab));
     let all = SharedString::from(nsh_core::t!("studio-extract-all"));
@@ -33,7 +32,7 @@ pub(super) fn summary(
     let extract_width = studio::action_width(&all).max(studio::action_width(&selected));
     let blocked = move || state.io.busy.get();
     // Reserve the full extraction caption when long translations can't fit
-    // beside the folder and import controls in a single row.
+    // beside the import control in a single row.
     let icon_only = computed(move || width.get() < 504.0);
     browser::heading(p, "archive-summary")
         .child(when(
@@ -47,10 +46,7 @@ pub(super) fn summary(
                                 format!(
                                     "{} · {} · {} · {}",
                                     doc.format(),
-                                    nsh_core::t!(
-                                        "archive-file-count",
-                                        count = pak::file_count(data)
-                                    ),
+                                    nsh_core::t!("archive-file-count", count = data.len()),
                                     nsh_core::t!(
                                         "archive-folder-count",
                                         count = doc.catalog.directories.len()
@@ -76,7 +72,7 @@ pub(super) fn summary(
                 })
             },
         ))
-        .child((!pak).then(|| {
+        .child((state.kind == Kind::Dzip).then(|| {
             when(
                 move || !compact.get(),
                 move || {
@@ -180,20 +176,7 @@ pub(super) fn summary(
             .test_id("archive-add-files")
             .h(px(size))
             .disabled(blocked);
-            if !pak {
-                return Edge::Single.shape(add, size);
-            }
-            let folder = studio::icon_action(
-                p,
-                nsh_core::t!("studio-folder-new"),
-                file_menu::FOLDER_ADD,
-                move || state.show(Dialog::Folder(tab)),
-            )
-            .size(px(size))
-            .test_id("archive-create-folder")
-            .disabled(blocked);
-            expressive::pair(folder, add, size)
-                .style_when(move || compact.get() && !small, |s| s.flex_1())
+            Edge::Single.shape(add, size)
         }))
         .child(dynamic(move || {
             let label = if tab.selection.with(|s| !s.targets.is_empty()) {

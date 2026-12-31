@@ -51,7 +51,8 @@ pub fn page(
 ) -> View {
     let short = computed(move || height.get() < SHORT_HEIGHT);
     let keyboard_owner = stored(None::<ElementRef>);
-    let page = ui::document_frame(viewport_width)
+    let (frame, available) = ui::document_frame(width, viewport_width);
+    let page = frame
         .style_when(
             move || state.active.get().is_none(),
             crate::ui::launch::frame,
@@ -79,7 +80,7 @@ pub fn page(
         })
         .child(when(
             move || state.tabs.with(|tabs| !tabs.is_empty()),
-            move || dynamic(move || tabs(state, palette, width.get(), keyboard_owner)),
+            move || tabs(state, palette, width, keyboard_owner),
         ))
         .child(
             ui::document_card(palette, state.io, || "launch.patch-drop")
@@ -93,7 +94,7 @@ pub fn page(
                             tab,
                             palette,
                             width,
-                            viewport_width,
+                            available,
                             short,
                             keyboard_owner,
                             state.show_details,
@@ -175,10 +176,17 @@ fn remember_focus(owner: Stored<Option<ElementRef>>) -> ElementRef {
     field
 }
 
-fn tabs(state: Workspace, palette: Palette, width: f32, owner: Stored<Option<ElementRef>>) -> View {
+fn tabs(
+    state: Workspace,
+    palette: Palette,
+    width: Memo<f32>,
+    owner: Stored<Option<ElementRef>>,
+) -> View {
+    let tab_layout = crate::ui::document_tabs::Layout::new(width);
     use crate::ui::commands as bar;
     ui::tab_row(
         palette,
+        tab_layout,
         each(
             state.tabs,
             |tab| tab.id,
@@ -187,7 +195,7 @@ fn tabs(state: Workspace, palette: Palette, width: f32, owner: Stored<Option<Ele
                 dynamic(move || {
                     ui::file_tab(
                         palette,
-                        width,
+                        tab_layout,
                         tab.summary().name.clone(),
                         state.active.get() == Some(tab),
                         None,
@@ -279,24 +287,16 @@ fn document(
     tab: Tab,
     palette: Palette,
     width: Memo<f32>,
-    viewport_width: Memo<f32>,
+    available: Memo<f32>,
     short: Memo<bool>,
     owner: Stored<Option<ElementRef>>,
     show_details: Signal<bool>,
 ) -> View {
     let summary = tab.summary();
-    let narrow = computed(move || viewport_width.get() <= 720.0);
-    let available = move || {
-        width.get()
-            - if viewport_width.get() <= 1200.0 {
-                4.0
-            } else {
-                20.0
-            }
-    };
+    let narrow = computed(move || width.get() <= 720.0);
     let info = panels::Panel::new("panels/rsb-patch-details-width", 236.0, 520.0);
     let right = panels::Layout::responsive(
-        available,
+        move || available.get(),
         move || if width.get() >= 1024.0 { 520.0 } else { 420.0 },
         || None,
         move || {
@@ -305,6 +305,7 @@ fn document(
         },
     )
     .right(info);
+    let table_width = computed(move || (available.get() - right.space()).max(0.0));
     let header = summary.clone();
     view()
         .flex_1()
@@ -348,7 +349,15 @@ fn document(
                 .flex_1()
                 .min_h(px(0.0))
                 .flex_row()
-                .child(records(tab, summary.clone(), palette, width, short, owner))
+                .child(records(
+                    tab,
+                    summary.clone(),
+                    palette,
+                    width,
+                    table_width,
+                    short,
+                    owner,
+                ))
                 .child(when(
                     move || !narrow.get(),
                     move || right.divider(palette, "rsb-patch-inspector-splitter"),

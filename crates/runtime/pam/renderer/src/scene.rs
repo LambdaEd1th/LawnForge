@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pam_editor_core::{PamDocument, Rect, RenderViewPayload, SpriteKey};
+use pam_editor_core::{PamDocument, Rect, SpriteKey};
 use parking_lot::RwLock;
 
 #[derive(Clone, Debug)]
@@ -58,22 +58,6 @@ impl Default for StageScene {
 }
 
 impl StageScene {
-    pub fn apply_view(&mut self, view: RenderViewPayload) {
-        if let (Some(document), Some(geometry)) = (&mut self.document, view.document_geometry) {
-            let document = Arc::make_mut(document);
-            document.pam.position = geometry.position;
-            document.pam.size = geometry.size;
-        }
-        self.sprite = view.sprite;
-        self.frame = view.frame;
-        self.image_filter = view.image_filter;
-        self.sprite_filter = view.sprite_filter;
-        self.zoom = view.zoom;
-        self.pan = view.pan;
-        self.boundary = view.boundary;
-        self.dark_background = view.dark_background;
-    }
-
     pub fn replace(&mut self, mut next: Self) {
         let same_document = same_document(&self.document, &next.document);
         next.document_revision = if same_document {
@@ -108,26 +92,6 @@ impl StageScene {
             })
             .unwrap_or([0.0, 0.0]);
         self.document = document;
-    }
-
-    pub fn active_frame_count(&self) -> usize {
-        let Some(document) = self.document.as_ref() else {
-            return 0;
-        };
-        match self.sprite {
-            SpriteKey::Main => document
-                .pam
-                .main_sprite
-                .as_ref()
-                .map(|sprite| sprite.frame.len())
-                .unwrap_or(0),
-            SpriteKey::Sprite(index) => document
-                .pam
-                .sprite
-                .get(index)
-                .map(|sprite| sprite.frame.len())
-                .unwrap_or(0),
-        }
     }
 
     /// Uniform preview scale in logical points, shared with pointer hit testing.
@@ -255,24 +219,22 @@ mod tests {
     }
 
     #[test]
-    fn view_geometry_updates_the_document_without_reloading_it() {
+    fn replacing_an_edited_snapshot_updates_geometry_without_mutating_the_previous_one() {
+        let original = document("sample.pam");
         let mut scene = StageScene {
-            document: Some(document("sample.pam")),
+            document: Some(original.clone()),
             document_revision: 7,
             ..StageScene::default()
         };
-
-        scene.apply_view(RenderViewPayload {
-            document_geometry: Some(pam_editor_core::RenderDocumentGeometryPayload {
-                position: [12.0, 18.0],
-                size: [96.0, 128.0],
-            }),
-            ..RenderViewPayload::default()
-        });
-
-        let document = scene.document.as_ref().unwrap();
-        assert_eq!(document.pam.position, [12.0, 18.0]);
-        assert_eq!(document.pam.size, [96.0, 128.0]);
-        assert_eq!(scene.document_revision, 7);
+        let mut edited = scene.clone();
+        let pam = &mut Arc::make_mut(edited.document.as_mut().unwrap()).pam;
+        pam.position = [12.0, 18.0];
+        pam.size = [96.0, 128.0];
+        scene.replace(edited);
+        let current = scene.document.as_ref().unwrap();
+        assert_eq!(current.pam.position, [12.0, 18.0]);
+        assert_eq!(current.pam.size, [96.0, 128.0]);
+        assert_eq!(original.pam.size, [64.0, 64.0]);
+        assert_eq!(scene.document_revision, 8);
     }
 }

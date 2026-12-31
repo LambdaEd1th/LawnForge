@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub mod editing;
 pub mod export;
+pub mod preview;
+#[cfg(feature = "raster")]
+pub mod raster;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct NamedBytes {
@@ -15,6 +18,14 @@ pub struct NamedBytes {
 
 pub const OPEN_PAK: &str = "open-pak";
 pub const SAVE_PAK: &str = "save-pak";
+pub const CLOSE_PAK: &str = "close-pak";
+
+/// Keep the session key separate from the one transferable byte buffer.
+pub fn pak_session_kind(kind: &str, id: u64) -> String {
+    format!("{kind}/{id}")
+}
+
+pub const INDEX_BNK: &str = "index-bnk";
 pub const OPEN_BNK: &str = "open-bnk";
 pub const SAVE_BNK: &str = "save-bnk";
 pub const DZIP: &str = "dzip";
@@ -31,8 +42,7 @@ pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>, String> {
     rmp_serde::to_vec_named(message).map_err(|e| e.to_string())
 }
 
-/// Avoid repeating field names in a flat catalog. Use named encoding for
-/// enums whose struct variants require a map, including ZIP timestamps.
+/// Avoid repeating field names for every entry in a PAK catalog.
 pub fn encode_positional<T: Serialize>(message: &T) -> Result<Vec<u8>, String> {
     rmp_serde::to_vec(message).map_err(|e| e.to_string())
 }
@@ -41,8 +51,8 @@ pub fn decode<T: DeserializeOwned>(data: &[u8]) -> Result<T, String> {
     rmp_serde::from_slice(data).map_err(|e| e.to_string())
 }
 
-/// One lazy, ordered connection. DZip sessions and their original volume
-/// bytes stay with the worker until the corresponding document is released.
+/// One ordered connection for DZip sessions, PAK source bytes and stateless
+/// archive tasks. Worker restarts discard the optional PAK cache.
 #[cfg(target_arch = "wasm32")]
 pub async fn request(kind: &str, bytes: impl AsRef<[u8]>) -> Result<Vec<u8>, String> {
     use lawnforge_worker::WorkerClient;
@@ -58,7 +68,7 @@ pub async fn request(kind: &str, bytes: impl AsRef<[u8]>) -> Result<Vec<u8>, Str
     thread_local! {
         static WORKER: WorkerClient = const {
             WorkerClient::new(
-                "./assets/archive/worker/archive-worker.js?v=2",
+                lawnforge_worker::assets::ARCHIVE,
                 "Could not load the archive worker",
                 "Archive task failed",
             )

@@ -1,11 +1,12 @@
 use super::*;
 use lawnforge_handoff::ToolKind;
 
-pub(super) fn archive_tabs(state: RsbWorkspace, palette: Palette, width: f32) -> View {
+pub(super) fn archive_tabs(state: RsbWorkspace, palette: Palette, width: Memo<f32>) -> View {
     use crate::ui::commands as bar;
-    let width = tabs::width(width);
+    let layout = tabs::Layout::new(width);
     tabs::strip(palette)
         .child(tabs::with_actions(
+            layout,
             tabs::scroll(nsh_core::t!("rsb.archive")),
             tabs::list().child(each(
                 state.tabs,
@@ -20,7 +21,7 @@ pub(super) fn archive_tabs(state: RsbWorkspace, palette: Palette, width: f32) ->
                     let dirty = move || tab.data.with(ArchiveSnapshot::dirty);
                     tabs::tab(
                         palette,
-                        width,
+                        layout,
                         selected,
                         tabs::tab_label(
                             palette,

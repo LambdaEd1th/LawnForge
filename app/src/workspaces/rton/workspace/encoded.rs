@@ -105,6 +105,11 @@ pub(super) fn view_encoding(bytes: &ByteDocument) -> BinaryEncoding {
 }
 
 impl RtonTab {
+    pub(super) fn original_document(self) -> Option<ByteDocument> {
+        self.retained_hex
+            .with(|saved| saved.as_ref()?.buffer.current.clone())
+    }
+
     pub(super) fn retain_hex_before_text(self) {
         let surface = self.surface.get_untracked();
         if let Surface::Bytes(_) = &surface

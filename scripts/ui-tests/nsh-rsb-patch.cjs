@@ -2,6 +2,7 @@
 // RSB_PATCH_FIXTURE_DIR="$PWD/target/rsb-patch-fixtures" cargo test -p rsb-tool --no-default-features write_patch_fixtures_when_requested
 const assert = require('node:assert/strict');
 const { assertInputContrast } = require('./input-contrast.cjs');
+const { statSync } = require('node:fs');
 const { readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
@@ -11,6 +12,10 @@ const base = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const fixtures = process.env.RSB_PATCH_FIXTURE_DIR || resolve(__dirname, '../../target/rsb-patch-fixtures');
 const screenshots = process.env.NSH_SCREENSHOT_DIR;
 const fixture = name => resolve(fixtures, name);
+const storedSize = statSync(fixture('after.rsbpatch')).size;
+const targetKiB = (statSync(fixture('after.rsb')).size / 1024).toFixed(2);
+// The fixture has a 48-byte RSBP header and three 152-byte packet records.
+const deltaSize = storedSize - 48 - 3 * 152;
 
 async function workflowLayout(page, dialog, { stacked = false } = {}) {
   const get = part => dialog.getByTestId(`rsb-patch-workflow-${part}`);
@@ -62,7 +67,9 @@ async function emptyRecordDetail(page, { dark, narrow = false }) {
   const overview = page.getByTestId('patch-overview');
   const largest = page.getByTestId('patch-open-largest');
   await largest.getByText('Data_Common', { exact: true }).waitFor();
-  await overview.getByText('196 B', { exact: true }).waitFor();
+  await overview.getByText('复用 · 0 B', { exact: true }).waitFor();
+  assert.equal(await overview.getByText(deltaSize + ' B', { exact: true }).count(), 2,
+    'unchanged metadata leaves the entire VCDIFF payload in RSG records');
   await overview.getByText('1 / 3 RSG', { exact: true }).waitFor();
   const [box, summary, entry] = await Promise.all([pane, overview, largest].map(node => node.boundingBox()));
   assert.ok(box.width >= 236 && (!narrow || box.width === 236));
@@ -199,12 +206,12 @@ async function workspaceNotice(browser, engine, width, height, colorScheme) {
     await id('rsb-patch-details').waitFor({ state: 'hidden' });
     const loaded = await board.boundingBox();
     assert.deepEqual(edges(loaded), phoneShell, 'loaded board restores the editor gutters');
-    assert.equal(loaded.y, 126, 'tab row and gap match the legacy card origin');
+    assert.equal(loaded.y, 126, 'the content starts below the tab row and gap');
     const short = height < 560;
     const inline = false;
     const metrics = await id('rsb-patch-metrics').boundingBox();
     assert.equal(metrics.height, short ? 52 : 68, 'compact summary leaves room for records');
-    await id('rsb-patch-metrics').getByText(/700 B.+40\.00 KiB/).waitFor();
+    await id('rsb-patch-metrics').getByText(storedSize + ' B → ' + targetKiB + ' KiB RSB', { exact: true }).waitFor();
     const opened = await table.boundingBox();
     assert.deepEqual(edges(opened), [2, width - 4, height - 9 - 48]);
     assert.ok(opened.height >= (short ? 105 : height - 460), `compact table is only ${opened.height}px high at H${height}`);

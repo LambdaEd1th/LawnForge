@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use smf_worker::{DocumentMetadata, HeaderVariant, PreparedDocument, SourceKind};
+use crate::codec::{DocumentMetadata, HeaderVariant, PreparedDocument, SourceKind};
 
 #[derive(Clone)]
 pub struct SmfDocument {

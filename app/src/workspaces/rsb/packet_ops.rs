@@ -50,12 +50,12 @@ pub(super) fn dialog(tab: RsbTab, palette: Palette, draft: RsgDialog) -> Dialog 
                     )
             }))
             .child(compression.then(|| {
-                let choices = [
-                    ("0", "Raw"),
-                    ("1", "Part 1 · zlib"),
-                    ("2", "Part 0 · zlib"),
-                    ("3", "Part 0 + Part 1 · zlib"),
-                ];
+                let choices = tab.data.with_untracked(|data| {
+                    rsb_tool::archive::domain::compression_options(
+                        data.document.rsg_profile,
+                        mode == RsgEditMode::Add,
+                    )
+                });
                 view()
                     .gap(px(4.0))
                     .child(label(
@@ -70,11 +70,8 @@ pub(super) fn dialog(tab: RsbTab, palette: Palette, draft: RsgDialog) -> Dialog 
                             nsh_core::t!("rsb.compression"),
                             tab.rsg_compression,
                             choices
-                                .into_iter()
-                                .filter(|(flags, _)| {
-                                    mode != RsgEditMode::Add || matches!(*flags, "0" | "2")
-                                })
-                                .map(|(flags, name)| SelectItem::new(flags, name))
+                                .iter()
+                                .map(|&(flags, name)| SelectItem::new(flags.to_string(), name))
                                 .collect(),
                             || {},
                         )

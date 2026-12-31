@@ -1,5 +1,5 @@
 //! The text inspector and Byte Info share one slot but keep separate widths.
-use crate::ui::panels::{Layout, Panel, Splitter};
+use crate::ui::panels::{Frame, Panel, Splitter};
 use nsh_core::prelude::*;
 
 pub(super) const DOCK_MIN: f32 = 980.0;
@@ -18,21 +18,18 @@ pub(super) struct Panels {
 }
 
 impl Panels {
-    pub fn new(usable: Memo<f32>, left: Memo<bool>, right: Memo<Option<Pane>>) -> Self {
+    pub fn new(area: Frame, left: Memo<bool>, right: Memo<Option<Pane>>) -> Self {
         let files = Panel::new("rton-editor/files-width", 280.0, 560.0);
         let inspector = Panel::new("rton-editor/inspector-width", 304.0, 620.0);
         let bytes = Panel::new("rton-editor/byte-info-width", 220.0, 620.0);
-        let layout = Layout::new(
-            move || usable.get(),
-            360.0,
-            move || left.get().then(|| files.request(320.0)),
-            move || {
-                right.get().map(|pane| match pane {
-                    Pane::Inspector => {
-                        inspector.request((usable.get() * 0.255).clamp(320.0, 380.0))
-                    }
-                    Pane::Bytes => bytes.request(310.0),
-                })
+        let layout = area.layout(
+            |_| 360.0,
+            move |w| (w >= DOCK_MIN && left.get()).then(|| files.request(320.0)),
+            move |w| match right.get()? {
+                Pane::Inspector => {
+                    (w >= DOCK_MIN).then(|| inspector.request((w * 0.255).clamp(320.0, 380.0)))
+                }
+                Pane::Bytes => Some(bytes.request(310.0)),
             },
         );
         let files = layout.left(files);
@@ -40,7 +37,7 @@ impl Panels {
             files,
             inspector: layout.right(inspector),
             bytes: layout.right(bytes),
-            workspace: computed(move || usable.get() - files.space()),
+            workspace: computed(move || area.width.get() - files.space()),
         }
     }
 }

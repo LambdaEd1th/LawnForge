@@ -63,7 +63,7 @@ pub(super) fn candidates(name: &str) -> Vec<ToolKind> {
         .as_str()
     {
         "json" | "yaml" | "yml" | "toml" => vec![Rton, Pam, Newton, Reanim],
-        "xml" => vec![Particle],
+        "xml" => vec![Particle, Reanim],
         "png" => vec![Pam],
         number if number.len() == 3 && number.bytes().all(|b| b.is_ascii_digit()) => vec![Dzip],
         _ => vec![],
@@ -89,7 +89,11 @@ mod tests {
             ("dancer.pam.YML", Pam),
             ("spark.trail.compiled", Particle),
             ("walk.reanim.compiled", Reanim),
+            ("walk.reanim.xml", Reanim),
+            ("Credits.reanim", Reanim),
+            ("snow.xml.compiled", Particle),
             ("sound.aac", Wem),
+            ("sound.opus", Wem),
             ("media.BNK", Bnk),
             ("resources.newton.json", Newton),
         ] {
@@ -116,6 +120,7 @@ mod tests {
         ] {
             assert_eq!(destination(cases.iter().copied()), None);
         }
+        assert_eq!(candidates("example.xml"), vec![Particle, Reanim]);
         assert_eq!(candidates("example.JSON"), vec![Rton, Pam, Newton, Reanim]);
     }
 }

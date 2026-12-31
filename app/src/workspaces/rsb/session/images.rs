@@ -11,7 +11,8 @@ use rsb_tool::{
     resources::actions,
 };
 
-use super::{ArchiveSnapshot, RsbTab, save_small_file};
+use super::{ArchiveSnapshot, RsbTab};
+use crate::platform::files::save_file;
 use crate::workspaces::archive_browser::preview::{PreviewImage, PreviewKind};
 
 impl RsbTab {
@@ -120,12 +121,7 @@ impl RsbTab {
         self.show_file_properties.set(false);
         self.viewer
             .show(PreviewKind::Texture, name, thumbnail, async move {
-                let failed = |error| {
-                    (
-                        error,
-                        actions::ResourceExport::packet_file(packet.clone(), index).ok(),
-                    )
-                };
+                let failed = |error| (error, actions::packet_file(&packet, index).ok());
                 let prepared = preview::prepare_preview(
                     &archive,
                     packet.clone(),
@@ -158,7 +154,7 @@ impl RsbTab {
                 let image =
                     processing::decode_png(prepared.packet, prepared.file_index, prepared.spec)
                         .await?;
-                save_small_file(&prepared.output_name, Arc::new(image.png)).await
+                save_file(&prepared.output_name, "PNG", &[], image.png).await
             }
             .await;
             if self.owner.is_live() {

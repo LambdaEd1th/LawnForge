@@ -1,3 +1,4 @@
+use crate::workspaces::diagnostics::task_error;
 use crate::{
     app_logs::push_application_log,
     file_io::{ExportOutcome, FileIo, Tone, log_file_name},
@@ -112,6 +113,7 @@ impl SmfWorkspace {
                     data: file.bytes,
                 })
                 .await
+                .map_err(task_error)
                 {
                     Ok(document) => {
                         push_application_log(
@@ -137,7 +139,11 @@ impl SmfWorkspace {
                     }
                     Err(error) => {
                         push_application_log(LOG, "ERROR", "OPEN", format!("Open {logged} failed"));
-                        failures.push(format!("{name}：{error}"));
+                        failures.push(nsh_core::t!(
+                            "common.open-failed",
+                            name = name,
+                            error = error
+                        ));
                     }
                 }
             }
@@ -183,7 +189,8 @@ impl SmfWorkspace {
                 variant: snapshot.variant,
                 compression_level: snapshot.compression_level,
             })
-            .await;
+            .await
+            .map_err(task_error);
             batch(|| {
                 self.io.busy.set(false);
                 match result {

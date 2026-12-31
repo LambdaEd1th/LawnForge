@@ -61,8 +61,8 @@ impl EditMenu {
 
     pub(super) fn backdrop(self, focus: ElementRef) -> impl IntoElement {
         let desktop = is_desktop();
-        // Keep the legacy input shield under the stock popup. Otherwise NSH
-        // dismisses on mouse-down and the same click also edits the grid.
+        // Shield the grid so the mouse-down that dismisses an NSH popup
+        // cannot also edit a byte.
         // Touch menus already have their own backdrop.
         when(
             move || desktop && self.open.get() && self.active.get(),

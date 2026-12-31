@@ -1,7 +1,7 @@
-//! Independent entrance tracks for the legacy workspace sheets.
+//! Independent entrance tracks for workspace sheets.
 use nsh_core::prelude::*;
 
-pub(crate) const LEGACY_SPRING: Easing = Easing::Bezier(0.38, 1.21, 0.22, 1.0);
+pub(crate) const SHEET_SPRING: Easing = Easing::Bezier(0.38, 1.21, 0.22, 1.0);
 
 #[derive(Clone, Copy)]
 pub(crate) struct SheetMotion {
@@ -25,7 +25,7 @@ impl SheetMotion {
         };
         let backdrop =
             MotionSpec::new(KeyframeTiming::new(180.0)).values(MotionChannel::Opacity, [0.0, 1.0]);
-        let panel = MotionSpec::new(KeyframeTiming::new(260.0).easing(LEGACY_SPRING))
+        let panel = MotionSpec::new(KeyframeTiming::new(260.0).easing(SHEET_SPRING))
             .values(MotionChannel::Opacity, [0.0, 1.0])
             .values(MotionChannel::Scale, [0.985, 1.0])
             .values(offset, [distance, 0.0]);

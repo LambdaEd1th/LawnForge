@@ -78,7 +78,7 @@ impl ValueStats {
             | Value::Float(_)
             | Value::Double(_) => self.numbers += 1,
             Value::String(_) => self.strings += 1,
-            Value::Binary(_) => self.binaries += 1,
+            Value::Binary(_) | Value::BinaryField(_) => self.binaries += 1,
             Value::Rtid(_) => self.rtids += 1,
             Value::Array(items) => {
                 self.arrays += 1;

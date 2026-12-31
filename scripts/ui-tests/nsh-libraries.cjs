@@ -159,6 +159,11 @@ async function test(browser) {
     await en.id('lawnforge-library-count').getByText('1 / 14').waitFor();
     assert.equal(await en.id('lawnforge-library-card').count(), 1);
     assert.ok(await rsb.isVisible());
+    for (const repo of ['wwise-bnk', 'wwise-wem']) {
+      await query.fill(repo);
+      const link = en.libraries.getByRole('link', { name: `Open ${repo} on GitHub`, exact: true });
+      await popup(() => link.click(), github + repo);
+    }
     await query.fill('unlikely-library-name');
     await en.libraries.getByText('No matches', { exact: true }).waitFor();
     await en.id('lawnforge-library-clear').click();
@@ -180,6 +185,11 @@ async function test(browser) {
     const footerBox = await footer.boundingBox();
     assert.ok(footerBox.y >= 0 && footerBox.y + footerBox.height <= 844, 'footer is reachable by scrolling');
     assert.equal(await footer.getByText('Independent histories · Focused APIs · Shared workspace', { exact: true }).count(), 0);
+    await query.fill('opus');
+    const audio = en.id('lawnforge-library-launch-wem');
+    await audio.getByText('Open WEM Audio', { exact: true }).waitFor();
+    await audio.click();
+    await en.id('wem-workspace').waitFor();
     assert.deepEqual(en.errors, []);
 
     const light = await pageFor({ width: 1440, height: 960 }, 'en-US', 'light');
@@ -195,7 +205,9 @@ async function test(browser) {
       const search = light.id('lawnforge-library-search').locator('input');
       await assertInputContrast(search);
       await search.fill('hirc');
-      await light.id('lawnforge-library-launch-bnk').click();
+      const studio = light.id('lawnforge-library-launch-bnk');
+      await studio.getByText('Open BNK Studio (experimental)', { exact: true }).waitFor();
+      await studio.click();
       await light.id('bnk-workspace').waitFor();
       assert.deepEqual(light.errors, []);
     } finally {

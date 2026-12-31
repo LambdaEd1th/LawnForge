@@ -3,10 +3,7 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use rsb_archive::{
-    ChannelOrder, Part1Extra, PtxDescriptor, PtxFormatCode, PtxPayload, PtxRsbMetadata, RsbPtxInfo,
-    UnpackedFile,
-};
+use rsb_archive::{Part1Extra, RsbPtxInfo, UnpackedFile};
 
 use crate::{
     archive::domain::{
@@ -214,12 +211,16 @@ impl FileEdit {
             }
             FileChange::Replace { index, data } => {
                 let original = self.file(index)?;
+                let path = original.path.clone();
                 if original.is_part1 {
                     let local = original.part1_info.as_ref().ok_or("纹理缺少 Part 1 属性")?;
                     let global = self.global_texture(local.id)?;
-                    validate_ptx(&data, local.width, local.height, &self.ptx[global])?;
+                    let attributes = TextureAttributes::for_file(&self.packet, original, &self.ptx)
+                        .ok_or("PTX 元数据缺失")?
+                        .validate_payload(&data)
+                        .map_err(|error| format!("替换 PTX 与当前尺寸/格式不匹配：{error}"))?;
+                    self.ptx[global].pitch = attributes.pitch;
                 }
-                let path = original.path.clone();
                 for (i, file) in self.packet.files.iter().enumerate() {
                     if i == index {
                         files.push(UnpackedFile {
@@ -368,9 +369,9 @@ impl FileEdit {
                     )
                     .await?;
                 }
+                let attributes = attributes.checked(&data)?;
                 let info =
                     attributes.into_info(self.archive.header.ptx_info_each_length, global)?;
-                attributes.validate(&data)?;
                 #[cfg(target_arch = "wasm32")]
                 crate::web::file::check_read_size(
                     self.packet
@@ -403,7 +404,11 @@ impl FileEdit {
                 let original = self.file(index)?;
                 let path = self.check_file_path(&path, Some(index))?;
                 let previous = TextureAttributes::for_file(&self.packet, original, &self.ptx);
-                let changed_metadata = texture.filter(|attributes| Some(*attributes) != previous);
+                let changed_metadata = texture
+                    .filter(|attributes| Some(*attributes) != previous)
+                    .map(|attributes| attributes.checked(&original.data))
+                    .transpose()?
+                    .filter(|attributes| Some(*attributes) != previous);
                 let changed_path = path != normalize_archive_path(&original.path);
                 let selection = Some(RowSelection::File(index));
                 if !changed_path && changed_metadata.is_none() {
@@ -414,7 +419,6 @@ impl FileEdit {
                     let global = self.global_texture(local.id)?;
                     let info =
                         attributes.into_info(self.archive.header.ptx_info_each_length, global)?;
-                    attributes.validate(&original.data)?;
                     Some((
                         global,
                         info,
@@ -428,7 +432,9 @@ impl FileEdit {
                     None
                 };
                 files.extend(self.packet.files.iter().cloned());
-                files[index].path.clone_from(&path);
+                if changed_path {
+                    files[index].path.clone_from(&path);
+                }
                 if let Some((global, info, local)) = info {
                     files[index].part1_info = Some(local);
                     self.ptx[global] = info;
@@ -438,11 +444,14 @@ impl FileEdit {
             FileChange::CreateDirectory { .. } => unreachable!(),
         };
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let rebuilt = editing::repack_packet(&self.packet, name, flags, files)?;
-        #[cfg(target_arch = "wasm32")]
-        let rebuilt = crate::web::resource_edit::EditWorker::default()
-            .repack(&self.packet, name, flags, files)
+        let rebuilt = editing::PacketPacker::new(&self.archive)
+            .repack(
+                &self.packet,
+                name,
+                self.packet.header()?.version,
+                flags,
+                files,
+            )
             .await?;
         self.packet = editing::record_edit(&mut self.edits, &self.packet, rebuilt);
         if delta != 0 {
@@ -617,6 +626,7 @@ impl FileEdit {
 }
 
 fn check_leaf(name: &str) -> Result<(), String> {
+    rsb_archive::validate_dictionary_name(name).map_err(|e| e.to_string())?;
     if name.trim().is_empty()
         || matches!(name, "." | "..")
         || name.contains(['/', '\\'])
@@ -638,21 +648,7 @@ fn check_directory_name(name: &str) -> Result<(), String> {
 }
 
 fn path_key(path: &str) -> String {
-    normalize_archive_path(path).to_ascii_lowercase()
-}
-
-fn validate_ptx(bytes: &[u8], width: u32, height: u32, info: &RsbPtxInfo) -> Result<(), String> {
-    let metadata = PtxRsbMetadata {
-        format_code: PtxFormatCode::new(info.format),
-        alpha_size: info.alpha_size.and_then(|value| u32::try_from(value).ok()),
-        alpha_format: info.alpha_format,
-        row_pitch: u32::try_from(info.pitch).ok().filter(|pitch| *pitch > 0),
-        channel_order: ChannelOrder::Rgba,
-    };
-    PtxDescriptor::from_rsb_payload(width, height, metadata, bytes)
-        .and_then(|descriptor| PtxPayload::parse(bytes, descriptor))
-        .map(|_| ())
-        .map_err(|error| format!("替换 PTX 与当前尺寸/格式不匹配：{error}"))
+    rsb_archive::path_key(path)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

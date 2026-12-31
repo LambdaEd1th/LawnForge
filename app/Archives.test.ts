@@ -9,6 +9,9 @@ test("mounts the PAK workspace and creates a DZip archive", async () => {
   await app.press("PAK Archive");
   await app.waitFor("id:pak-workspace");
   expect(app.texts()).toContain("打开 PopCap PAK");
+  expect(app.texts()).toContain("XCTD");
+  await app.press("id:workspace-guide-2");
+  await app.waitUntil(() => app.texts().some(text => text.includes("Xbox 360 · Raw")));
   await app.press("id:lawnforge-nav-toggle");
   await app.press("DZip Archive");
   await app.press("id:archive-new");

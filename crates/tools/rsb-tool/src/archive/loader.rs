@@ -2,8 +2,8 @@
 use crate::archive::domain::PacketDocument;
 use crate::archive::domain::{ArchiveChannelOrderMode, ArchiveDocument, PacketRecord};
 #[cfg(not(target_arch = "wasm32"))]
-use rsb_archive::unpack_rsg;
-use rsb_archive::{Rsb, RsgHeader, RsgInfo};
+use rsb_archive::unpack_rsg_bytes_with_profile;
+use rsb_archive::{Rsb, RsgHeader, RsgInfo, RsgProfile};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
@@ -16,6 +16,7 @@ pub enum ArchiveSource {
     WebFile {
         file: web_sys::File,
         metadata: Arc<Vec<u8>>,
+        manifest: crate::web::file::ManifestCache,
     },
 }
 
@@ -27,23 +28,6 @@ impl ArchiveSource {
             Self::Memory(bytes) => Arc::as_ptr(bytes) as usize,
             #[cfg(target_arch = "wasm32")]
             Self::WebFile { metadata, .. } => Arc::as_ptr(metadata) as usize,
-        }
-    }
-
-    fn packet_records(&self, infos: Vec<RsgInfo>) -> Result<Vec<PacketRecord>, String> {
-        match self {
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Native(path) => {
-                let mut reader = std::fs::File::open(path.as_ref())
-                    .map_err(|error| format!("无法读取 {}：{error}", path.as_ref().display()))?;
-                read_packet_records(&mut reader, infos)
-            }
-            Self::Memory(bytes) => {
-                let mut reader = Cursor::new(bytes.as_slice());
-                read_packet_records(&mut reader, infos)
-            }
-            #[cfg(target_arch = "wasm32")]
-            Self::WebFile { .. } => Err("浏览器文件的数据包头需要异步读取".into()),
         }
     }
 
@@ -81,7 +65,10 @@ impl ArchiveSource {
     #[cfg(target_arch = "wasm32")]
     pub async fn read_range_async(&self, offset: u64, length: usize) -> Result<Vec<u8>, String> {
         match self {
-            Self::WebFile { file, .. } => crate::web::file::read_range(file, offset, length).await,
+            Self::WebFile { file, manifest, .. } => match manifest.read(offset, length) {
+                Some(bytes) => crate::web::file::copy_slice(bytes),
+                None => crate::web::file::read_range(file, offset, length).await,
+            },
             Self::Memory(_) => self.read_range(offset, length),
         }
     }
@@ -106,49 +93,20 @@ fn copy_range(bytes: &[u8], offset: u64, length: usize) -> Result<Vec<u8>, Strin
         .ok_or_else(|| "归档条目超出文件范围".to_string())
 }
 
-/// Validate offsets before allocating a browser metadata buffer or iterating tables.
+const INDEX_BUFFER_LIMIT: usize = 128 * 1024 * 1024;
+
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn browser_metadata_length(
     header: &rsb_archive::RsbHeader,
     file_size: u64,
 ) -> Result<usize, String> {
-    let length = u64::from(header.information_section_size);
-    let minimum = if header.version >= 4 { 112 } else { 108 };
-    if length < minimum || length > file_size || length > 128 * 1024 * 1024 {
-        return Err("RSB 索引区段范围无效或超过 128 MiB 限制".into());
+    let length = header
+        .metadata_length(file_size)
+        .map_err(|e| e.to_string())?;
+    if length > INDEX_BUFFER_LIMIT {
+        return Err("RSB 索引区段超过 128 MiB 限制".into());
     }
-    for (name, offset, count, stride, minimum_stride) in [
-        (
-            "资源路径",
-            header.resource_path_section_offset,
-            header.resource_path_section_size,
-            1,
-            1,
-        ),
-        (
-            "RSG",
-            header.rsg_info_begin_offset,
-            header.rsg_number,
-            header.rsg_info_each_length,
-            180,
-        ),
-        (
-            "PTX",
-            header.ptx_info_begin_offset,
-            header.ptx_number,
-            header.ptx_info_each_length,
-            16,
-        ),
-    ] {
-        if count == 0 {
-            continue;
-        }
-        let end = u64::from(offset) + u64::from(count) * u64::from(stride);
-        if stride < minimum_stride || u64::from(offset) < minimum || end > length {
-            return Err(format!("{name} 索引超出 RSB 元数据范围或记录长度无效"));
-        }
-    }
-    Ok(length as usize)
+    Ok(length)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -158,37 +116,50 @@ pub fn open_native(path: std::path::PathBuf) -> Result<ArchiveDocument, String> 
         .and_then(|name| name.to_str())
         .map(str::to_string)
         .unwrap_or_else(|| path.display().to_string());
-    let byte_len = std::fs::metadata(&path)
-        .map_err(|error| error.to_string())?
-        .len();
-    let reader = std::fs::File::open(&path).map_err(|error| error.to_string())?;
-    load_archive(
-        reader,
-        display_name,
-        byte_len,
-        ArchiveSource::Native(Arc::new(path)),
-    )
+    let mut file = std::fs::File::open(&path).map_err(|error| error.to_string())?;
+    let byte_len = file.metadata().map_err(|error| error.to_string())?.len();
+    let source = ArchiveSource::Native(Arc::new(path));
+    let mut prefix = [0; 112];
+    let n = byte_len.min(prefix.len() as u64) as usize;
+    file.read_exact(&mut prefix[..n])
+        .map_err(|e| e.to_string())?;
+    let header = Rsb::open(Cursor::new(&prefix[..n]))
+        .map_err(|e| e.to_string())?
+        .header;
+    let length = header
+        .metadata_length(byte_len)
+        .map_err(|e| e.to_string())?;
+    let (mut document, infos) = if length <= INDEX_BUFFER_LIMIT {
+        let mut metadata = vec![0; length];
+        let copied = length.min(n);
+        metadata[..copied].copy_from_slice(&prefix[..copied]);
+        file.read_exact(&mut metadata[copied..])
+            .map_err(|e| e.to_string())?;
+        read_archive_index(Cursor::new(metadata), display_name, byte_len, source)?
+    } else {
+        file.rewind().map_err(|e| e.to_string())?;
+        read_archive_index(
+            std::io::BufReader::with_capacity(64 * 1024, &mut file),
+            display_name,
+            byte_len,
+            source,
+        )?
+    };
+    document.read_packet_records(&mut file, infos)?;
+    Ok(document)
 }
 
 pub fn open_memory(display_name: String, bytes: Vec<u8>) -> Result<ArchiveDocument, String> {
     let bytes = Arc::new(bytes);
-    let reader = Cursor::new(bytes.as_slice());
-    load_archive(
-        reader,
+    let mut reader = Cursor::new(bytes.as_slice());
+    let byte_len = bytes.len() as u64;
+    let (mut document, infos) = read_archive_index(
+        &mut reader,
         display_name,
-        bytes.len() as u64,
+        byte_len,
         ArchiveSource::Memory(bytes.clone()),
-    )
-}
-
-fn load_archive(
-    reader: impl Read + Seek,
-    display_name: String,
-    byte_len: u64,
-    source: ArchiveSource,
-) -> Result<ArchiveDocument, String> {
-    let (mut document, infos) = read_archive_index(reader, display_name, byte_len, source)?;
-    document.packets = Arc::new(document.source.packet_records(infos)?);
+    )?;
+    document.read_packet_records(&mut reader, infos)?;
     Ok(document)
 }
 
@@ -199,7 +170,23 @@ pub(crate) fn read_archive_index(
     source: ArchiveSource,
 ) -> Result<(ArchiveDocument, Vec<RsgInfo>), String> {
     let mut archive = Rsb::open(reader).map_err(|error| error.to_string())?;
+    // iOS places the RSB in the app bundle. Do not infer the platform from
+    // China compression or ASTC alone, both can also be found on Android.
+    let ios_source = |path: &std::path::Path| {
+        path.parent()
+            .and_then(std::path::Path::extension)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let ios_source = source
+        .native_path()
+        .map_or_else(|| ios_source(display_name.as_ref()), ios_source);
+    #[cfg(target_arch = "wasm32")]
+    let ios_source = ios_source(display_name.as_ref());
     let header = archive.header.clone();
+    header
+        .metadata_length(byte_len)
+        .map_err(|error| error.to_string())?;
     let mut warnings = Vec::new();
     let file_index = match archive.read_file_list() {
         Ok(resources) => resources,
@@ -215,48 +202,70 @@ pub(crate) fn read_archive_index(
             display_name,
             byte_len,
             header,
+            rsg_profile: RsgProfile::default(),
+            profile_ambiguous: false,
             resource_count: file_index.len(),
             file_index: Arc::new(file_index),
             packets: Arc::new(Vec::new()),
             ptx_infos: Arc::new(ptx_infos),
             warnings: Arc::new(warnings),
             channel_order_mode: ArchiveChannelOrderMode::Auto,
+            ios_source,
             metadata_override: None,
+            original_names: Default::default(),
             source,
         },
         infos,
     ))
 }
 
-fn read_packet_records(
-    reader: &mut (impl Read + Seek),
-    infos: Vec<RsgInfo>,
-) -> Result<Vec<PacketRecord>, String> {
-    let mut records = Vec::with_capacity(infos.len());
-    for (index, info) in infos.into_iter().enumerate() {
-        let result = if info.rsg_length < 80 {
-            Err("RSG 包短于固定头部".to_string())
-        } else {
-            reader
-                .seek(SeekFrom::Start(u64::from(info.rsg_offset)))
-                .map_err(|error| error.to_string())
-                .and_then(|_| RsgHeader::read_from(reader).map_err(|error| error.to_string()))
-        };
-        let (header, error) = match result {
+pub(crate) fn packet_record(
+    index: usize,
+    info: RsgInfo,
+    profile: RsgProfile,
+    result: Result<RsgHeader, String>,
+) -> PacketRecord {
+    let (header, error) =
+        match result.and_then(|h| h.with_profile(profile).map_err(|e| e.to_string())) {
             Ok(header) => (Some(header), None),
             Err(error) => (None, Some(error)),
         };
-        records.push(PacketRecord {
-            index,
-            info,
-            header,
-            error,
-        });
+    PacketRecord {
+        index,
+        info,
+        header,
+        error,
     }
-    Ok(records)
 }
 
 impl ArchiveDocument {
+    fn read_packet_records(
+        &mut self,
+        reader: &mut (impl Read + Seek),
+        infos: Vec<RsgInfo>,
+    ) -> Result<(), String> {
+        self.set_detection(
+            RsgProfile::detect_known(reader, self.header.version, &infos, self.byte_len)
+                .map_err(|error| error.to_string())?,
+        );
+        let records = infos
+            .into_iter()
+            .enumerate()
+            .map(|(index, info)| {
+                let result = info
+                    .packet_range(self.byte_len)
+                    .and_then(|range| {
+                        reader.seek(SeekFrom::Start(range.start))?;
+                        RsgHeader::read_from(reader)
+                    })
+                    .map_err(|error| error.to_string());
+                packet_record(index, info, self.rsg_profile, result)
+            })
+            .collect();
+        self.packets = Arc::new(records);
+        Ok(())
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub fn browser_file(&self) -> Option<&web_sys::File> {
         match &self.source {
@@ -289,6 +298,10 @@ impl ArchiveDocument {
             .get(packet_index)
             .cloned()
             .ok_or_else(|| "RSG 包索引已失效".to_string())?;
+        record
+            .info
+            .packet_range(self.byte_len)
+            .map_err(|e| e.to_string())?;
         let raw = self.source.read_range(
             u64::from(record.info.rsg_offset),
             record.info.rsg_length as usize,
@@ -306,6 +319,10 @@ impl ArchiveDocument {
             .get(packet_index)
             .cloned()
             .ok_or_else(|| "RSG 包索引已失效".to_string())?;
+        record
+            .info
+            .packet_range(self.byte_len)
+            .map_err(|e| e.to_string())?;
         let raw = self
             .source
             .read_range_async(
@@ -319,8 +336,8 @@ impl ArchiveDocument {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load_packet(&self, packet_index: usize) -> Result<PacketDocument, String> {
         let (record, raw) = self.read_packet_raw(packet_index)?;
-        let files =
-            unpack_rsg(&mut Cursor::new(&raw)).map_err(|error| format!("RSG 解压失败：{error}"))?;
+        let files = unpack_rsg_bytes_with_profile(&raw, self.rsg_profile)
+            .map_err(|error| format!("RSG 解压失败：{error}"))?;
         Ok(PacketDocument::new(record, raw, files))
     }
 }
@@ -331,6 +348,31 @@ mod tests {
     use crate::preview::{PreviewQuality, prepare_png_export, prepare_preview};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+
+    #[test]
+    fn a_bad_packet_is_local_to_that_record_in_memory_and_on_disk() {
+        let mut bytes = crate::edit_fixture::bytes();
+        let original = crate::edit_fixture::archive();
+        let at = original.header.rsg_info_begin_offset as usize + 132;
+        bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let second = original.packets[1].info.rsg_offset as usize;
+        bytes[second..second + 4].copy_from_slice(b"oops");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.rsb");
+        std::fs::write(&path, &bytes).unwrap();
+        for doc in [
+            super::open_memory("broken.rsb".into(), bytes).unwrap(),
+            open_native(path).unwrap(),
+        ] {
+            assert!(doc.packets[0].error.is_some());
+            assert!(doc.packets[1].error.is_some());
+            assert!(doc.read_packet_raw(0).is_err());
+            assert_eq!(
+                doc.load_packet(2).unwrap().files[0].data,
+                original.load_packet(2).unwrap().files[0].data
+            );
+        }
+    }
 
     #[test]
     fn browser_metadata_validation_does_not_scale_with_archive_size() {
@@ -385,6 +427,9 @@ mod tests {
     }
 
     fn pvz2_toolkit_sample_path(name: &str) -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os("RSB_ARCHIVE_PALETTE_SAMPLE") {
+            return Some(path.into());
+        }
         let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../pvz2-toolkit/test_data")
             .join(name);
@@ -472,7 +517,7 @@ mod tests {
     #[test]
     fn decodes_pvz2cn_palette_ptx_from_zombie_archive() -> Result<(), String> {
         let Some(path) = pvz2_toolkit_sample_path("zombie1.rsb") else {
-            eprintln!("skipping PvZ2CN palette preview test; zombie1.rsb is unavailable");
+            eprintln!("skipping PvZ2CN palette preview test; set RSB_ARCHIVE_PALETTE_SAMPLE");
             return Ok(());
         };
 
@@ -526,6 +571,6 @@ mod tests {
             }
         }
 
-        Err("zombie1.rsb contains no ETC1 palette PTX".to_string())
+        Err("sample contains no ETC1 palette PTX".to_string())
     }
 }

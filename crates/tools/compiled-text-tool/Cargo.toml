@@ -11,5 +11,8 @@ description = "Internal Compiled Text workspace for LawnForge"
 path = "src/lib.rs"
 
 [dependencies]
-compiled_text_worker.workspace = true
+compiled-text.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+thiserror.workspace = true
 lawnforge-worker.workspace = true

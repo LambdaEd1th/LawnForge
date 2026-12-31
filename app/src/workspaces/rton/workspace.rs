@@ -236,6 +236,23 @@ impl RtonTab {
         }
     }
 
+    fn conversion_source(self, target: WorkerEditorMode) -> Result<WorkerDocumentSource, String> {
+        let source = self.source()?;
+        if target == WorkerEditorMode::RtonHex
+            && let WorkerDocumentSource::Text { text, format } = source
+        {
+            return Ok(match self.original_document() {
+                Some(original) => WorkerDocumentSource::EditedText {
+                    text,
+                    format,
+                    original: original.to_vec(),
+                },
+                None => WorkerDocumentSource::Text { text, format },
+            });
+        }
+        Ok(source)
+    }
+
     fn replace_surface(self, surface: Surface, encoding: BinaryEncoding) {
         let dirty = self.dirty.get_untracked();
         let baseline = surface.baseline();
@@ -369,7 +386,7 @@ pub(crate) struct RtonWorkspace {
     pub status: Memo<Option<(String, bool)>>,
     preferred_mode: Signal<Option<WorkerEditorMode>>,
     pub wrap: Signal<bool>,
-    pub compact: Signal<bool>,
+    pub indexed: Signal<bool>,
     pub encrypted: Signal<bool>,
     pub search_open: Signal<bool>,
     pub search: Signal<String>,
@@ -436,7 +453,7 @@ impl RtonWorkspace {
             }),
             preferred_mode: signal(preference::load_mode()),
             wrap: signal(preference::load_wrap()),
-            compact: signal(false),
+            indexed: signal(false),
             encrypted: signal(false),
             search_open: signal(false),
             search: signal(String::new()),
@@ -637,8 +654,8 @@ impl RtonWorkspace {
 
     fn options(self) -> EncodeOptions {
         EncodeOptions {
-            encoding: if self.compact.get() {
-                BinaryEncoding::Compact
+            encoding: if self.indexed.get() {
+                BinaryEncoding::Indexed
             } else {
                 BinaryEncoding::Standard
             },

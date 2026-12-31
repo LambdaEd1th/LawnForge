@@ -1,297 +1,288 @@
+use serde_rton::RtonTag;
+
 use super::types::RtonTagInfo;
 
 pub fn rton_tag_info(byte: u8) -> Option<RtonTagInfo> {
-    Some(match byte {
-        0x00 => RtonTagInfo {
+    Some(match RtonTag::try_from(byte).ok()? {
+        RtonTag::BooleanFalse => RtonTagInfo {
             name: "BoolFalse",
             category: "bool",
             payload_kind: "none",
         },
-        0x01 => RtonTagInfo {
+        RtonTag::BooleanTrue => RtonTagInfo {
             name: "BoolTrue",
             category: "bool",
             payload_kind: "none",
         },
-        0x02 => RtonTagInfo {
-            name: "StrNull (*)",
+        RtonTag::StringAsterisk => RtonTagInfo {
+            name: "StringAsterisk",
             category: "string",
             payload_kind: "literal *",
         },
-        0x08 => RtonTagInfo {
+        RtonTag::I8 => RtonTagInfo {
             name: "Int8",
             category: "number",
             payload_kind: "i8",
         },
-        0x09 => RtonTagInfo {
+        RtonTag::I8Zero => RtonTagInfo {
             name: "Int8Zero",
             category: "number",
             payload_kind: "zero",
         },
-        0x0a => RtonTagInfo {
+        RtonTag::U8 => RtonTagInfo {
             name: "UInt8",
             category: "number",
             payload_kind: "u8",
         },
-        0x0b => RtonTagInfo {
-            name: "UIntZero",
+        RtonTag::U8Zero => RtonTagInfo {
+            name: "UInt8Zero",
             category: "number",
             payload_kind: "zero",
         },
-        0x10 => RtonTagInfo {
+        RtonTag::I16 => RtonTagInfo {
             name: "Int16",
             category: "number",
             payload_kind: "i16le",
         },
-        0x11 => RtonTagInfo {
+        RtonTag::I16Zero => RtonTagInfo {
             name: "Int16Zero",
             category: "number",
             payload_kind: "zero",
         },
-        0x12 => RtonTagInfo {
+        RtonTag::U16 => RtonTagInfo {
             name: "UInt16",
             category: "number",
             payload_kind: "u16le",
         },
-        0x13 => RtonTagInfo {
+        RtonTag::U16Zero => RtonTagInfo {
             name: "UInt16Zero",
             category: "number",
             payload_kind: "zero",
         },
-        0x20 => RtonTagInfo {
+        RtonTag::I32 => RtonTagInfo {
             name: "Int32",
             category: "number",
             payload_kind: "i32le",
         },
-        0x21 => RtonTagInfo {
+        RtonTag::I32Zero => RtonTagInfo {
             name: "Int32Zero",
             category: "number",
             payload_kind: "zero",
         },
-        0x22 => RtonTagInfo {
+        RtonTag::F32 => RtonTagInfo {
             name: "Float",
             category: "number",
             payload_kind: "f32le",
         },
-        0x23 => RtonTagInfo {
+        RtonTag::F32Zero => RtonTagInfo {
             name: "FloatZero",
             category: "number",
             payload_kind: "zero",
         },
-        0x24 => RtonTagInfo {
-            name: "VarIntU32",
+        RtonTag::I32RawVarInt => RtonTagInfo {
+            name: "I32RawVarInt",
             category: "varint",
-            payload_kind: "varint u32",
+            payload_kind: "raw varint i32",
         },
-        0x25 => RtonTagInfo {
-            name: "VarIntI32",
+        RtonTag::I32ZigZagVarInt => RtonTagInfo {
+            name: "I32ZigZagVarInt",
             category: "varint",
             payload_kind: "zigzag i32",
         },
-        0x26 => RtonTagInfo {
+        RtonTag::U32 => RtonTagInfo {
             name: "UInt32",
             category: "number",
             payload_kind: "u32le",
         },
-        0x27 => RtonTagInfo {
+        RtonTag::U32Zero => RtonTagInfo {
             name: "UInt32Zero",
             category: "number",
             payload_kind: "zero",
         },
-        0x28 => RtonTagInfo {
-            name: "VarIntU32Alt",
+        RtonTag::U32VarInt => RtonTagInfo {
+            name: "U32VarInt",
             category: "varint",
             payload_kind: "varint u32",
         },
-        0x29 => RtonTagInfo {
-            name: "VarIntI32Alt",
-            category: "varint",
-            payload_kind: "zigzag i32",
-        },
-        0x40 => RtonTagInfo {
+        RtonTag::I64 => RtonTagInfo {
             name: "Int64",
             category: "number",
             payload_kind: "i64le",
         },
-        0x41 => RtonTagInfo {
+        RtonTag::I64Zero => RtonTagInfo {
             name: "Int64Zero",
             category: "number",
             payload_kind: "zero",
         },
-        0x42 => RtonTagInfo {
+        RtonTag::F64 => RtonTagInfo {
             name: "Double",
             category: "number",
             payload_kind: "f64le",
         },
-        0x43 => RtonTagInfo {
+        RtonTag::F64Zero => RtonTagInfo {
             name: "DoubleZero",
             category: "number",
             payload_kind: "zero",
         },
-        0x44 => RtonTagInfo {
-            name: "VarIntU64",
+        RtonTag::I64RawVarInt => RtonTagInfo {
+            name: "I64RawVarInt",
             category: "varint",
-            payload_kind: "varint u64",
+            payload_kind: "raw varint i64",
         },
-        0x45 => RtonTagInfo {
-            name: "VarIntI64",
+        RtonTag::I64ZigZagVarInt => RtonTagInfo {
+            name: "I64ZigZagVarInt",
             category: "varint",
             payload_kind: "zigzag i64",
         },
-        0x46 => RtonTagInfo {
+        RtonTag::U64 => RtonTagInfo {
             name: "UInt64",
             category: "number",
             payload_kind: "u64le",
         },
-        0x47 => RtonTagInfo {
+        RtonTag::U64Zero => RtonTagInfo {
             name: "UInt64Zero",
             category: "number",
             payload_kind: "zero",
         },
-        0x48 => RtonTagInfo {
-            name: "VarIntU64Alt",
+        RtonTag::U64VarInt => RtonTagInfo {
+            name: "U64VarInt",
             category: "varint",
             payload_kind: "varint u64",
         },
-        0x49 => RtonTagInfo {
-            name: "VarIntI64Alt",
-            category: "varint",
-            payload_kind: "zigzag i64",
-        },
-        0x81 => RtonTagInfo {
-            name: "StrAsciiDirect",
+        RtonTag::StringLatin1Direct => RtonTagInfo {
+            name: "StringLatin1Direct",
             category: "string",
-            payload_kind: "ascii direct",
+            payload_kind: "Latin-1 direct",
         },
-        0x82 => RtonTagInfo {
-            name: "StrUtf8Direct",
+        RtonTag::StringWideDirect => RtonTagInfo {
+            name: "StringWideDirect",
             category: "string",
-            payload_kind: "utf8 direct",
+            payload_kind: "wide direct",
         },
-        0x83 => RtonTagInfo {
+        RtonTag::Rtid => RtonTagInfo {
             name: "Rtid",
             category: "rtid",
             payload_kind: "rtid payload",
         },
-        0x84 => RtonTagInfo {
-            name: "RtidZero",
+        RtonTag::RtidNull => RtonTagInfo {
+            name: "RtidNull",
             category: "rtid",
             payload_kind: "none",
         },
-        0x85 => RtonTagInfo {
+        RtonTag::ObjectBegin => RtonTagInfo {
             name: "ObjectStart",
             category: "container",
             payload_kind: "object entries",
         },
-        0x86 => RtonTagInfo {
+        RtonTag::ArrayBegin => RtonTagInfo {
             name: "ArrayStart",
             category: "container",
             payload_kind: "array capacity",
         },
-        0x87 => RtonTagInfo {
+        RtonTag::BinaryBlob => RtonTagInfo {
             name: "BinaryBlob",
             category: "binary",
             payload_kind: "binary blob",
         },
-        0x90 => RtonTagInfo {
-            name: "StrAsciiDef",
+        RtonTag::StringLatin1Definition => RtonTagInfo {
+            name: "StringLatin1Definition",
             category: "string table",
-            payload_kind: "ascii definition",
+            payload_kind: "Latin-1 definition",
         },
-        0x91 => RtonTagInfo {
-            name: "StrAsciiRef",
+        RtonTag::StringLatin1Reference => RtonTagInfo {
+            name: "StringLatin1Reference",
             category: "string table",
-            payload_kind: "ascii reference",
+            payload_kind: "Latin-1 reference",
         },
-        0x92 => RtonTagInfo {
-            name: "StrUtf8Def",
+        RtonTag::StringWideDefinition => RtonTagInfo {
+            name: "StringWideDefinition",
             category: "string table",
-            payload_kind: "utf8 definition",
+            payload_kind: "wide definition",
         },
-        0x93 => RtonTagInfo {
-            name: "StrUtf8Ref",
+        RtonTag::StringWideReference => RtonTagInfo {
+            name: "StringWideReference",
             category: "string table",
-            payload_kind: "utf8 reference",
+            payload_kind: "wide reference",
         },
-        0xb0 => RtonTagInfo {
-            name: "StrCompactAsciiDef",
-            category: "compact string table",
-            payload_kind: "ascii definition",
+        RtonTag::IndexedLatin1StringDefinition => RtonTagInfo {
+            name: "StrIndexedLatin1Def",
+            category: "indexed string table",
+            payload_kind: "Latin-1 definition",
         },
-        0xb1 => RtonTagInfo {
-            name: "StrCompactAsciiRef",
-            category: "compact string table",
-            payload_kind: "ascii reference",
+        RtonTag::IndexedLatin1StringReference => RtonTagInfo {
+            name: "StrIndexedLatin1Ref",
+            category: "indexed string table",
+            payload_kind: "Latin-1 reference",
         },
-        0xb2 => RtonTagInfo {
-            name: "StrCompactUtf8Def",
-            category: "compact string table",
-            payload_kind: "utf8 definition",
+        RtonTag::IndexedUtf32StringDefinition => RtonTagInfo {
+            name: "StrIndexedUtf32Def",
+            category: "indexed string table",
+            payload_kind: "UTF-32LE definition",
         },
-        0xb3 => RtonTagInfo {
-            name: "StrCompactUtf8Ref",
-            category: "compact string table",
-            payload_kind: "utf8 reference",
+        RtonTag::IndexedUtf32StringReference => RtonTagInfo {
+            name: "StrIndexedUtf32Ref",
+            category: "indexed string table",
+            payload_kind: "UTF-32LE reference",
         },
-        0xb4 => RtonTagInfo {
-            name: "StrCompactPair1",
-            category: "compact string table",
-            payload_kind: "ascii definition",
+        RtonTag::IndexedLatin1StringDefinitionWithValueEndOffset => RtonTagInfo {
+            name: "StrIndexedLatin1DefWithValueEndOffset",
+            category: "indexed string table",
+            payload_kind: "Latin-1 definition + value-end offset",
         },
-        0xb5 => RtonTagInfo {
-            name: "StrCompactPair2",
-            category: "compact string table",
-            payload_kind: "ascii reference",
+        RtonTag::IndexedLatin1StringReferenceWithValueEndOffset => RtonTagInfo {
+            name: "StrIndexedLatin1RefWithValueEndOffset",
+            category: "indexed string table",
+            payload_kind: "Latin-1 reference + value-end offset",
         },
-        0xb6 => RtonTagInfo {
-            name: "StrCompactPair3",
-            category: "compact string table",
-            payload_kind: "utf8 definition",
+        RtonTag::IndexedUtf32StringDefinitionWithValueEndOffset => RtonTagInfo {
+            name: "StrIndexedUtf32DefWithValueEndOffset",
+            category: "indexed string table",
+            payload_kind: "UTF-32LE definition + value-end offset",
         },
-        0xb7 => RtonTagInfo {
-            name: "StrCompactPair4",
-            category: "compact string table",
-            payload_kind: "utf8 reference",
+        RtonTag::IndexedUtf32StringReferenceWithValueEndOffset => RtonTagInfo {
+            name: "StrIndexedUtf32RefWithValueEndOffset",
+            category: "indexed string table",
+            payload_kind: "UTF-32LE reference + value-end offset",
         },
-        0xb8 => RtonTagInfo {
-            name: "ObjectStartCompact",
+        RtonTag::IndexedObjectBegin => RtonTagInfo {
+            name: "ObjectStartIndexed",
             category: "container",
             payload_kind: "object entries",
         },
-        0xb9 => RtonTagInfo {
-            name: "ArrayStartCompact",
+        RtonTag::IndexedArrayBegin => RtonTagInfo {
+            name: "ArrayStartIndexed",
             category: "container",
-            payload_kind: "array capacity",
+            payload_kind: "u32 capacity + offset table",
         },
-        0xba => RtonTagInfo {
-            name: "RtidCompact",
+        RtonTag::IndexedRtid => RtonTagInfo {
+            name: "RtidIndexed",
             category: "rtid",
             payload_kind: "rtid payload",
         },
-        0xbb => RtonTagInfo {
-            name: "BinaryBlobCompact",
+        RtonTag::IndexedBinaryBlob => RtonTagInfo {
+            name: "BinaryBlobIndexed",
             category: "binary",
             payload_kind: "binary blob",
         },
-        0xbc => RtonTagInfo {
-            name: "BoolCompact",
+        RtonTag::IndexedBoolean => RtonTagInfo {
+            name: "BoolIndexed",
             category: "bool",
             payload_kind: "u8 bool",
         },
-        0xfd => RtonTagInfo {
+        RtonTag::ArrayCapacity => RtonTagInfo {
             name: "ArrayCapacity",
             category: "container",
-            payload_kind: "varint capacity",
+            payload_kind: "array capacity",
         },
-        0xfe => RtonTagInfo {
+        RtonTag::ArrayEnd => RtonTagInfo {
             name: "ArrayEnd",
             category: "container",
             payload_kind: "none",
         },
-        0xff => RtonTagInfo {
+        RtonTag::ObjectEnd => RtonTagInfo {
             name: "ObjectEnd",
             category: "container",
             payload_kind: "none",
         },
-        _ => return None,
     })
 }

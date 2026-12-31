@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
 const { chromiumGpuOptions } = require('./web-test-config.cjs');
-const { loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
+const { loadedFixtures, openLoadedFixture } = require('./loaded-fixtures.cjs');
 
 const locales = ['zh-CN', 'zh-TW', 'en-US', 'fr-FR', 'es-ES', 'ru-RU'];
 
@@ -92,10 +92,14 @@ async function check(engine, fixtures) {
         const guide = await launch.getByTestId('workspace-guide-text').innerText();
         assert.ok(guide.trim(), name);
         guides.get(slug).add(guide);
+        if (slug === 'bnk') {
+          await launch.getByTestId('workspace-guide-2').click();
+          await launch.getByTestId('workspace-guide-text').filter({ hasText: 'WEM Audio' }).waitFor();
+        }
         await checkLabels(launch, locale, name);
 
         const fixture = fixtures.get(slug);
-        await openLoadedFixture(page, false, slug, fixture);
+        await openLoadedFixture(page, slug, fixture);
         await checkLabels(id(fixture.testId), locale, name + ' with a document');
         if (slug === 'newton' && locale === 'en-US') {
           await id('newton-groups').getByText('1 resource', { exact: true }).waitFor();

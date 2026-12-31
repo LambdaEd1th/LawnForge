@@ -1,3 +1,4 @@
+use crate::TaskError;
 use std::sync::OnceLock;
 
 /// A separate lazy Rayon pool per tool keeps CPU-heavy conversions isolated.
@@ -25,10 +26,10 @@ impl WorkerPool {
     pub async fn run<T, E>(
         &'static self,
         job: impl FnOnce() -> Result<T, E> + Send + 'static,
-    ) -> Result<T, String>
+    ) -> Result<T, TaskError<E>>
     where
         T: Send + 'static,
-        E: std::fmt::Display,
+        E: Send + 'static,
     {
         let pool = self.pool.get_or_init(|| {
             rayon::ThreadPoolBuilder::new()
@@ -39,8 +40,11 @@ impl WorkerPool {
         });
         let (sender, receiver) = futures_channel::oneshot::channel();
         pool.spawn(move || {
-            let _ = sender.send(job().map_err(|error| error.to_string()));
+            let _ = sender.send(job());
         });
-        receiver.await.map_err(|_| self.disconnected.to_string())?
+        receiver
+            .await
+            .map_err(|_| TaskError::Transport(self.disconnected.to_string()))?
+            .map_err(TaskError::Job)
     }
 }

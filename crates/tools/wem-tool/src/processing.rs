@@ -1,7 +1,8 @@
-pub use wem_audio_worker::{
+pub use crate::codec::{
     AudioInfo, ConvertRequest, ConvertedAudio, ExportTarget, PrepareRequest, PreparedAudio,
-    SourceFormat,
+    SourceFormat, WorkerError, is_ogg_opus,
 };
+use lawnforge_worker::TaskError;
 
 #[cfg(target_arch = "wasm32")]
 use lawnforge_worker::WorkerClient;
@@ -12,38 +13,98 @@ use lawnforge_worker::WorkerPool;
 static POOL: WorkerPool = WorkerPool::new(
     2,
     |index| format!("wem-audio-{index}"),
-    "音频后台任务意外终止",
+    "wem task disconnected",
 );
 
-pub async fn prepare_audio(request: PrepareRequest) -> Result<PreparedAudio, String> {
+pub async fn prepare_audio(
+    request: PrepareRequest,
+) -> Result<PreparedAudio, TaskError<WorkerError>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        POOL.run(move || wem_audio_worker::prepare(request)).await
+        POOL.run(move || crate::codec::prepare(request)).await
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WorkerClient::request(&WORKER, "prepare", request).await
+        WorkerClient::run(&WORKER, "prepare", request).await
     }
 }
 
-pub async fn convert_audio(request: ConvertRequest) -> Result<ConvertedAudio, String> {
+pub async fn convert_audio(
+    request: ConvertRequest,
+) -> Result<ConvertedAudio, TaskError<WorkerError>> {
+    convert_shared(request.name, request.data, request.target).await
+}
+
+/// Native jobs keep the document or archive owner alive. Web requests serialize
+/// its slice directly into the existing worker message.
+pub async fn prepare_shared(
+    name: String,
+    data: impl AsRef<[u8]> + Send + 'static,
+) -> Result<PreparedAudio, TaskError<WorkerError>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        POOL.run(move || wem_audio_worker::convert(request)).await
+        POOL.run(move || {
+            crate::codec::prepare_source(&name, std::borrow::Cow::Borrowed(data.as_ref()))
+        })
+        .await
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WorkerClient::request(&WORKER, "convert", request).await
+        WorkerClient::run(
+            &WORKER,
+            "prepare",
+            SharedRequest {
+                name,
+                data: data.as_ref(),
+                target: None,
+            },
+        )
+        .await
     }
+}
+
+pub async fn convert_shared(
+    name: String,
+    data: impl AsRef<[u8]> + Send + 'static,
+    target: ExportTarget,
+) -> Result<ConvertedAudio, TaskError<WorkerError>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        POOL.run(move || crate::codec::convert_source(&name, data.as_ref(), target))
+            .await
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        WorkerClient::run(
+            &WORKER,
+            "convert",
+            SharedRequest {
+                name,
+                data: data.as_ref(),
+                target: Some(target),
+            },
+        )
+        .await
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(serde::Serialize)]
+struct SharedRequest<'a> {
+    name: String,
+    #[serde(with = "serde_bytes")]
+    data: &'a [u8],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<ExportTarget>,
 }
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
     static WORKER: WorkerClient = const {
         WorkerClient::new(
-            "./assets/wem/worker/wem-worker.js?v=20260729-wem-audio-1",
-            "WEM Audio Worker 加载失败",
-            "WEM Audio Worker 执行失败",
+            lawnforge_worker::assets::WEM,
+            "wem worker could not load",
+            "wem worker request failed",
         )
     };
 }

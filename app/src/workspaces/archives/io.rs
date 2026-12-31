@@ -1,6 +1,8 @@
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use lawnforge_archive::export::Entries;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::platform::files::choose_directory;
@@ -8,7 +10,8 @@ use crate::platform::files::{self, Input, NamedFile};
 use dzip_tool::{model::NamedBytes, processing};
 #[cfg(not(target_arch = "wasm32"))]
 use nsh_core::prelude::*;
-use pak_archive::{PakArchive, PakEntryKind};
+use pak_archive::PakArchive;
+use pak_tool::processing as pak_io;
 
 use super::model::{Document, dzip_main, dzip_volume};
 use crate::i18n::{Message, message};
@@ -19,23 +22,23 @@ impl From<NamedFile> for NamedBytes {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn read_pak(input: Input) -> pak_archive::Result<pak_io::Opened> {
+    match input {
+        Input::Selected(path) => pak_io::open_path(path),
+        Input::Extracted(file) => pak_io::open_bytes(file.bytes),
+    }
+}
+
 pub(super) async fn open_pak(input: Input) -> Result<Document, String> {
     let name = input.name();
     #[cfg(not(target_arch = "wasm32"))]
     let document = {
         let filename = name.clone();
         blocking(move || {
-            let archive = match input {
-                Input::Selected(path) => {
-                    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-                    pak_archive::from_seekable_reader(std::io::BufReader::new(file))
-                }
-                Input::Extracted(file) => pak_archive::from_bytes(&file.bytes),
-            };
-            // Catalog construction is proportional to the entry count. Keep
-            // it on the same background thread as decoding.
-            archive
-                .map(|archive| Document::pak(filename, archive))
+            // Keep catalog construction on the decoding thread.
+            read_pak(input)
+                .map(|opened| Document::opened_pak(filename, opened))
                 .map_err(|error| error.to_string())
         })
         .await
@@ -44,14 +47,13 @@ pub(super) async fn open_pak(input: Input) -> Result<Document, String> {
     #[cfg(target_arch = "wasm32")]
     let document = async {
         let file = input.bytes().await?;
-        let archive: PakArchive =
-            lawnforge_archive::open(lawnforge_archive::OPEN_PAK, file.bytes).await?;
-        if archive.len() > super::model::Kind::Pak.page_size() {
+        let opened = pak_io::open_bytes(file.bytes).await?;
+        if opened.archive.len() > super::model::Kind::Pak.page_size() {
             // Give the browser a chance to paint between deserializing
             // a large reply and building the directory tree.
             nsh_core::prelude::timer(std::time::Duration::from_millis(1)).await;
         }
-        Ok::<_, String>(Document::pak(name.clone(), archive))
+        Ok::<_, String>(Document::opened_pak(name.clone(), opened))
     }
     .await;
     document.map_err(|error| nsh_core::t!("common.open-failed", name = name, error = error))
@@ -84,17 +86,21 @@ pub(super) async fn open_dzip(files: Vec<Input>) -> Result<Document, String> {
         .map_err(|error| nsh_core::t!("common.open-failed", name = main.name, error = error))
 }
 
-pub(super) async fn save_pak(name: &str, archive: Arc<PakArchive>) -> Result<bool, String> {
+pub(super) async fn save_pak(
+    name: &str,
+    archive: Arc<PakArchive>,
+    source: Option<Arc<pak_io::Source>>,
+) -> Result<bool, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let dialog = FileDialog::new()
             .file_name(name)
-            .filter(FileFilter::new("PopCap PAK", ["pak", "zip"]));
+            .filter(FileFilter::new("PopCap PAK", ["pak"]));
         let Some(path) = dialog.save_file().await? else {
             return Ok(false);
         };
         blocking(move || {
-            pak_archive::to_path_atomic(&archive, path)
+            pak_io::save(&archive, source.as_deref(), path)
                 .map(|_| true)
                 .map_err(|error| error.to_string())
         })
@@ -103,7 +109,7 @@ pub(super) async fn save_pak(name: &str, archive: Arc<PakArchive>) -> Result<boo
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let bytes = lawnforge_archive::save(lawnforge_archive::SAVE_PAK, archive.as_ref()).await?;
+        let bytes = pak_io::save(&archive, source.as_deref()).await?;
         crate::platform::files::web::download(name, &bytes).map(|()| true)
     }
 }
@@ -149,8 +155,6 @@ pub(super) enum Files {
     Dzip(Vec<NamedBytes>),
 }
 
-type ExportEntry<'a> = (PathBuf, Option<&'a [u8]>);
-
 impl Files {
     pub fn is_empty(&self) -> bool {
         match self {
@@ -159,44 +163,32 @@ impl Files {
         }
     }
 
-    fn entries(&self) -> Result<Vec<ExportEntry<'_>>, Message> {
-        use std::collections::BTreeSet;
-
+    fn entries(&self) -> Result<Entries<'_>, Message> {
         let entries = match self {
-            Self::Pak(archive, ids) => {
-                ids.iter()
-                    .map(|id| {
-                        let entry = archive
-                            .entry_at(*id)
-                            .ok_or(message!("archive.missing-entry"))?;
-                        let path = entry.path().to_safe_relative_path().map_err(|error| {
-                            message!("archive.invalid-path", path = entry.path(), error = error)
-                        })?;
-                        // Export legacy ZIP symlinks as target-text files, never links.
-                        Ok((
-                            path,
-                            (entry.kind() != PakEntryKind::Directory).then(|| entry.data()),
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, Message>>()?
-            }
+            Self::Pak(archive, ids) => ids
+                .iter()
+                .map(|id| {
+                    let entry = archive
+                        .entry_at(*id)
+                        .ok_or(message!("archive.missing-entry"))?;
+                    let path = entry.path().to_safe_relative_path().map_err(|error| {
+                        message!("archive.invalid-path", path = entry.path(), error = error)
+                    })?;
+                    Ok((path, entry.data()))
+                })
+                .collect::<Result<Vec<_>, Message>>()?,
             Self::Dzip(files) => files
                 .iter()
                 .map(|entry| {
                     let path = dzip::path::resolve_relative_path(&entry.name).map_err(|error| {
                         message!("archive.invalid-path", path = entry.name, error = error)
                     })?;
-                    Ok((path, Some(entry.bytes.as_slice())))
+                    Ok((path, entry.bytes.as_slice()))
                 })
                 .collect::<Result<Vec<_>, Message>>()?,
         };
-        let mut names = BTreeSet::new();
-        for (path, _) in &entries {
-            if !names.insert(path) {
-                return Err(message!("archive.duplicate-output", path = path.display()));
-            }
-        }
-        Ok(entries)
+        Entries::new(entries)
+            .map_err(|path| message!("archive.duplicate-output", path = path.display()))
     }
 }
 
@@ -241,86 +233,19 @@ fn stem(path: &str) -> &str {
 
 #[cfg(target_arch = "wasm32")]
 async fn write_zip(files: &Files, deflate: bool) -> Result<Vec<u8>, String> {
-    use lawnforge_archive::{ZIP, ZipRequest, save};
-
-    let entries = files.entries().map_err(Message::resolve)?;
-    let total = entries
-        .iter()
-        .filter_map(|(_, bytes)| *bytes)
-        .fold(0usize, |acc, bytes| acc.saturating_add(bytes.len()));
-    if total > lawnforge_archive::export::MAX_EXPORT_BYTES {
-        return Err(nsh_core::t!("archive.browser-limit"));
-    }
-    let entries = entries
-        .into_iter()
-        .map(|(path, bytes)| {
-            let name = path.to_string_lossy().replace('\\', "/");
-            (name, bytes.map(serde_bytes::Bytes::new))
-        })
-        .collect();
-    save(ZIP, &ZipRequest { deflate, entries }).await
+    use lawnforge_archive::{ZIP, save};
+    let request = files
+        .entries()
+        .map_err(Message::resolve)?
+        .into_zip(deflate)
+        .ok_or_else(|| nsh_core::t!("archive.browser-limit"))?;
+    save(ZIP, &request).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn write_directory(root: PathBuf, files: &Files) -> Result<usize, Message> {
+    use lawnforge_archive::export::{Directory, DirectoryLinks, ExistingFile};
     let entries = files.entries()?;
-    let root = root.canonicalize().map_err(|error| error.to_string())?;
-    let mut written = 0;
-    for (path, bytes) in entries {
-        let target = safe_target(&root, &path, bytes.is_none())?;
-        if let Some(bytes) = bytes {
-            lawnforge_archive::export::write_atomic(&target, bytes)?;
-            written += 1;
-        }
-    }
-    Ok(written)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn safe_target(root: &Path, relative: &Path, directory: bool) -> Result<PathBuf, Message> {
-    use std::{io::ErrorKind, path::Component};
-    let mut target = root.to_path_buf();
-    let mut components = relative.components().peekable();
-    while let Some(part) = components.next() {
-        let Component::Normal(part) = part else {
-            return Err(message!("archive.unsafe-path", path = relative.display()));
-        };
-        target.push(part);
-        let needs_dir = components.peek().is_some() || directory;
-        match target.symlink_metadata() {
-            Ok(meta) if meta.is_symlink() => {
-                return Err(message!("archive.symlink", path = target.display()));
-            }
-            Ok(meta) if meta.is_dir() == needs_dir => {
-                if needs_dir
-                    && !target
-                        .canonicalize()
-                        .map_err(|e| e.to_string())?
-                        .starts_with(root)
-                {
-                    return Err(message!("archive.outside", path = target.display()));
-                }
-            }
-            Ok(_) => return Err(message!("archive.conflict", path = target.display())),
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                if needs_dir {
-                    std::fs::create_dir(&target).map_err(|error| {
-                        message!(
-                            "archive.create-error",
-                            path = target.display(),
-                            error = error
-                        )
-                    })?;
-                }
-            }
-            Err(error) => {
-                return Err(message!(
-                    "archive.access-error",
-                    path = target.display(),
-                    error = error
-                ));
-            }
-        }
-    }
-    Ok(target)
+    let output = Directory::open(&root, ExistingFile::Replace, DirectoryLinks::Reject)?;
+    entries.write_to(&output).map_err(Message::from)
 }

@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use nsh_core::prelude::blocking;
-use reanim_codec::{Reanim, ReanimTrack, ReanimTransform, ReanimVersion};
+use reanim_codec::{Reanim, ReanimFormat, ReanimTrack, ReanimTransform, ReanimVersion};
 use reanim_tool::model;
 
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
 pub(crate) struct Document {
     pub animation: Reanim,
     pub version: ReanimVersion,
+    original: ReanimFormat,
 }
 
 pub(crate) type ReanimWorkspace = Workspace<Document>;
@@ -53,12 +54,15 @@ impl Model for Document {
     const TITLE: &'static str = "REANIM";
     const LOG: &'static str = "REANIM";
     const FORMAT: &'static str = "JSON";
-    const ACCEPT: &'static str =
-        ".reanim,.compiled,.json,.yaml,.yml,.toml,application/json,application/octet-stream";
+    const ACCEPT: &'static str = ".reanim,.compiled,.xml,.json,.yaml,.yml,.toml,application/xml,text/xml,application/json,application/octet-stream";
 
     fn decode(name: &str, bytes: &[u8]) -> Result<Self, Message> {
-        let (animation, version) = model::decode_document(name, bytes)?;
-        Ok(Self { animation, version })
+        let (animation, original) = model::decode_document(name, bytes)?;
+        Ok(Self {
+            animation,
+            version: original.version(),
+            original,
+        })
     }
 
     fn apply(&self, draft: &str) -> Result<Self, Message> {
@@ -66,6 +70,7 @@ impl Model for Document {
             .map(|animation| Self {
                 animation,
                 version: self.version,
+                original: self.original.clone(),
             })
             .map_err(|error| Message::Detail(error.to_string()))
     }
@@ -74,7 +79,7 @@ impl Model for Document {
         model::format_json(&self.animation).map_err(Message::from)
     }
     fn encode(&self) -> Result<Vec<u8>, String> {
-        reanim_codec::encode(&self.animation, self.version).map_err(|error| error.to_string())
+        model::encode_document(&self.animation, &self.original, self.version)
     }
 
     fn output_name(&self, source_name: &str, binary: bool) -> String {
@@ -252,6 +257,7 @@ impl Workspace<Document> {
             Document {
                 animation: model::blank_animation(),
                 version: ReanimVersion::PC,
+                original: ReanimFormat::new(ReanimVersion::PC),
             },
             nsh_core::t!("animation.created"),
         );
@@ -333,6 +339,7 @@ impl Workspace<Document> {
                     Document {
                         animation,
                         version: ReanimVersion::PC,
+                        original: ReanimFormat::new(ReanimVersion::PC),
                     },
                 )))
             })
@@ -343,6 +350,17 @@ impl Workspace<Document> {
         #[cfg(target_arch = "wasm32")]
         self.io
             .notice(nsh_core::t!("animation.desktop-import"), Tone::Warning);
+    }
+
+    pub fn export_xml(self, tab: ReanimTab) {
+        let file = tab
+            .name
+            .with(|name| format!("{}.reanim", model::document_stem(name)));
+        self.export_file(tab, "XML", file, |doc| {
+            reanim_codec::encode_xml(&doc.animation)
+                .map(String::into_bytes)
+                .map_err(|error| error.to_string())
+        });
     }
 
     pub fn export_xfl(self, tab: ReanimTab) {

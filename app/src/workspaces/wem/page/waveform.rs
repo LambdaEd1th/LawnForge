@@ -41,9 +41,7 @@ pub(super) fn waveform(palette: Palette, playback: Playback, sizes: Memo<(f32, f
 
     // On macOS individual blurred shadows can blink as their paths change.
     // Blur the whole silhouette once, behind the sharp bars. Both layers
-    // read the same levels; neither samples audio or advances the envelope.
-    // Half the canvas shadow radius and 92% opacity match the glow in the
-    // gaps between bars in the original WebKit player.
+    // read the same levels without advancing the envelope twice.
     #[cfg(target_os = "macos")]
     let meter = meter.child(
         bars()

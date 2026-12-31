@@ -268,7 +268,12 @@ async function checkCompletion(page, ui, fixture, name) {
 }
 
 async function checkWemContainers(page, ui, name) {
-  for (const [filename, codec] of [['two-tone-pcm.wem', 'PCM'], ['two-tone-adpcm.wem', 'Wwise IMA ADPCM']]) {
+  for (const [filename, codec] of [
+    ['two-tone-pcm.wem', 'PCM'],
+    ['two-tone-ptadpcm.wem', 'Wwise PTADPCM'],
+    ['two-tone-ima.wem', 'Wwise IMA ADPCM'],
+    ['two-tone-opus.wem', 'Wwise Opus'],
+  ]) {
     const fixture = { name: filename, mimeType: 'application/octet-stream', label: codec + ' WEM',
       codec: 'audio/wav', buffer: await readFile(resolve(audioDir, filename)) };
     assert.ok((await open(page, ui, fixture, true)).ready, name + ': WEM must decode to playable PCM');

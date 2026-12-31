@@ -117,29 +117,6 @@ pub(crate) fn read_path(path: SelectedFile) -> Result<(String, Vec<u8>), Message
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) async fn save_small_file(
-    name: &str,
-    bytes: std::sync::Arc<Vec<u8>>,
-) -> Result<bool, String> {
-    web::download(name, &bytes).map(|()| true)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) async fn save_small_file(
-    name: &str,
-    bytes: std::sync::Arc<Vec<u8>>,
-) -> Result<bool, String> {
-    let dialog = FileDialog::new().file_name(name);
-    let Some(path) = dialog.save_file().await? else {
-        return Ok(false);
-    };
-    blocking(move || write_path(&path, &bytes))
-        .await
-        .map_err(|error| error.to_string())?
-        .map(|()| true)
-}
-
-#[cfg(target_arch = "wasm32")]
 pub async fn save_file(
     name: &str,
     _: &str,

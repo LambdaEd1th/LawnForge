@@ -25,7 +25,7 @@ async function captureActiveTab(page, strip, engineName) {
   });
 }
 
-async function checkLegacyRail(page, strip, engineName) {
+async function checkTabRail(page, strip, engineName) {
   await page.mouse.move(2, 2);
   // Inactive fills and indicators fade, so wait for the resting state.
   await page.waitForFunction(() => {
@@ -198,7 +198,32 @@ async function check(engine) {
       elements.push(await editor().elementHandle());
       if (i === 0) await captureActiveTab(page, strip, engine.name());
     }
-    await checkLegacyRail(page, strip, engine.name());
+    await checkTabRail(page, strip, engine.name());
+
+    // Tabs are already at their maximum width. Only the scroll viewport
+    // shrinks when the drawer docks, so the last tab must be revealed again.
+    await page.setViewportSize({ width: 1201, height: 960 });
+    await id('lawnforge-nav-toggle').click();
+    await page.waitForFunction(() => {
+      const list = document.querySelector('[data-testid="rton-tab-strip"] [role="tablist"]');
+      const tab = list?.querySelector('[aria-selected="true"]')?.closest('[data-testid="document-tab-frame"]');
+      const content = document.querySelector('[data-testid="lawnforge-content"]').getBoundingClientRect();
+      if (content.x !== 280 || !tab || !list.scrollLeft) return false;
+      const bounds = list.getBoundingClientRect();
+      const active = tab.getBoundingClientRect();
+      return active.left >= bounds.left - 1 && active.right <= bounds.right + 1;
+    });
+    assert.equal(await tab(names[2]).getAttribute('aria-selected'), 'true');
+    await id('lawnforge-nav-toggle').click();
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.waitForFunction(() => {
+      const list = document.querySelector('[data-testid="rton-tab-strip"] [role="tablist"]');
+      // Tabs can fit while still sliding. Measure drag targets only once
+      // both the viewport resize and the drawer's exit have taken effect.
+      const content = document.querySelector('[data-testid="lawnforge-content"]').getBoundingClientRect();
+      return content.x === 12 && content.right === innerWidth - 12
+        && list && list.clientWidth >= list.scrollWidth && !list.scrollLeft;
+    });
 
     async function order(indices) {
       const namesInOrder = indices.map(index => names[index]);

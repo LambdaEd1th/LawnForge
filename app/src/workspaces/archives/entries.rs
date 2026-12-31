@@ -2,7 +2,6 @@
 use dzip_tool::processing;
 use lawnforge_archive::export::MAX_EXPORT_BYTES;
 use lawnforge_handoff::{EntryAction, ToolFile, ToolKind};
-use pak_archive::PakEntryKind;
 use std::borrow::Cow;
 
 use super::{
@@ -31,7 +30,7 @@ impl Document {
                 .position(|row| row.target == *target)?,
         };
         let row = self.catalog.entries.get(index)?;
-        (row.target == *target && row.kind == PakEntryKind::File).then_some(index)
+        (row.target == *target).then_some(index)
     }
 
     async fn read_entry(&self, index: usize) -> Result<Cow<'_, [u8]>, Message> {
@@ -74,7 +73,6 @@ impl Document {
             entries
                 .iter()
                 .enumerate()
-                .filter(|(_, row)| row.kind == PakEntryKind::File)
                 .map(|(i, row)| (i, row.path.as_str())),
         )
         .map_err(|error| error.to_string())?;
@@ -171,7 +169,7 @@ mod tests {
     use super::*;
     use crate::{
         platform::files::Input,
-        test_support::fixtures::archives::{dz, tv},
+        test_support::fixtures::archives::{dz, flat},
     };
     use lawnforge_archive::NamedBytes;
     use pollster::block_on;
@@ -234,14 +232,14 @@ mod tests {
     }
 
     #[test]
-    fn zip_directories_are_not_opened_as_file_payloads() {
-        let doc = Document::pak("tv.zip".into(), tv());
-        assert_eq!(doc.entry_index(&Target::Directory("empty".into())), None);
-        assert_eq!(doc.entry_index(&Target::Entry(0)), None);
-        assert_eq!(doc.entry_index(&Target::Entry(1)), Some(1));
+    fn folders_are_not_opened_as_file_payloads() {
+        let doc = Document::pak("sample.pak".into(), flat());
+        assert_eq!(doc.entry_index(&Target::Directory("assets".into())), None);
+        assert_eq!(doc.entry_index(&Target::Entry(0)), Some(0));
+        assert_eq!(doc.entry_index(&Target::Entry(3)), None);
         assert_eq!(
-            block_on(doc.read_entry(1)).unwrap().as_ref(),
-            b"TV metadata"
+            block_on(doc.read_entry(0)).unwrap().as_ref(),
+            b"original config"
         );
     }
 }

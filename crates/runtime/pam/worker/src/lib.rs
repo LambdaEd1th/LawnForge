@@ -1,168 +1,17 @@
-use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
 
-use pam_editor_core::{
-    ExportKind, ExportRequest, LoadedPamPayload, PamDocument, PamDocumentPayload, WorkerRequest,
-    WorkerResponse,
-};
-use pam_editor_formats::{InputFile, TextFormat};
+use pam_editor_core::{ExportKind, ExportRequest, PamDocument};
+use pam_editor_formats::TextFormat;
 
 mod images_export;
+#[cfg(any(target_arch = "wasm32", test))]
+mod session;
 
 pub use images_export::export_images;
 
-static DOCUMENTS: OnceLock<Mutex<HashMap<u64, Arc<PamDocument>>>> = OnceLock::new();
-static EXPORTS: OnceLock<Mutex<HashMap<u64, Arc<AtomicBool>>>> = OnceLock::new();
-
-fn documents() -> &'static Mutex<HashMap<u64, Arc<PamDocument>>> {
-    DOCUMENTS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn with_documents<T>(operation: impl FnOnce(&mut HashMap<u64, Arc<PamDocument>>) -> T) -> T {
-    let mut documents = documents()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    operation(&mut documents)
-}
-
-fn with_exports<T>(operation: impl FnOnce(&mut HashMap<u64, Arc<AtomicBool>>) -> T) -> T {
-    let mut exports = EXPORTS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    operation(&mut exports)
-}
-
-pub async fn perform_worker_request(request: WorkerRequest) -> WorkerResponse {
-    match request {
-        WorkerRequest::Batch { requests } => {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                use rayon::prelude::*;
-
-                let responses = requests
-                    .into_par_iter()
-                    .map(|request| {
-                        if matches!(request, WorkerRequest::Batch { .. }) {
-                            WorkerResponse::Error {
-                                message: "Nested Worker batches are not supported".to_string(),
-                            }
-                        } else {
-                            pollster::block_on(perform_single_request(request))
-                        }
-                    })
-                    .collect();
-                WorkerResponse::Batch { responses }
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                let mut responses = Vec::with_capacity(requests.len());
-                for request in requests {
-                    if matches!(request, WorkerRequest::Batch { .. }) {
-                        responses.push(WorkerResponse::Error {
-                            message: "Nested Worker batches are not supported".to_string(),
-                        });
-                    } else {
-                        responses.push(perform_single_request(request).await);
-                    }
-                }
-                WorkerResponse::Batch { responses }
-            }
-        }
-        request => perform_single_request(request).await,
-    }
-}
-
-async fn perform_single_request(request: WorkerRequest) -> WorkerResponse {
-    let result = match request {
-        WorkerRequest::Ping => return WorkerResponse::Pong,
-        WorkerRequest::Load { document_id, files } => {
-            let files = files
-                .into_iter()
-                .map(|file| InputFile::new(file.path, Arc::<[u8]>::from(file.bytes)))
-                .collect::<Vec<_>>();
-            pam_editor_formats::load_pam_document(&files)
-                .map_err(|error| error.to_string())
-                .map(|loaded| {
-                    let document = Arc::new(loaded.document);
-                    let payload = LoadedPamPayload {
-                        document: PamDocumentPayload::from(document.as_ref()),
-                        loaded_images: loaded.loaded_images,
-                        missing_images: loaded.missing_images,
-                        original_pam_bytes: loaded.original_pam_bytes.unwrap_or_default(),
-                    };
-                    with_documents(|documents| {
-                        documents.insert(document_id, document);
-                    });
-                    WorkerResponse::Loaded {
-                        loaded: Box::new(payload),
-                    }
-                })
-        }
-        WorkerRequest::RegisterDocument {
-            document_id,
-            document,
-        } => document
-            .into_document()
-            .map_err(|error| error.to_string())
-            .map(|document| {
-                with_documents(|documents| {
-                    documents.insert(document_id, Arc::new(document));
-                });
-                WorkerResponse::Registered
-            }),
-        WorkerRequest::Export(request) => {
-            let operation_id = request.operation_id;
-            let cancelled = Arc::new(AtomicBool::new(false));
-            with_exports(|exports| {
-                exports.insert(operation_id, Arc::clone(&cancelled));
-            });
-            let result = export_registered_document(request, &cancelled)
-                .await
-                .map(|bytes| WorkerResponse::Exported { bytes });
-            with_exports(|exports| {
-                if exports
-                    .get(&operation_id)
-                    .is_some_and(|current| Arc::ptr_eq(current, &cancelled))
-                {
-                    exports.remove(&operation_id);
-                }
-            });
-            result
-        }
-        WorkerRequest::CancelExport { operation_id, .. } => {
-            with_exports(|exports| {
-                if let Some(cancelled) = exports.get(&operation_id) {
-                    cancelled.store(true, Ordering::Relaxed);
-                }
-            });
-            Ok(WorkerResponse::Cancelled)
-        }
-        WorkerRequest::ReleaseDocument { document_id } => {
-            with_documents(|documents| {
-                documents.remove(&document_id);
-            });
-            Ok(WorkerResponse::Released)
-        }
-        WorkerRequest::Batch { .. } => unreachable!("batches are handled by the outer dispatcher"),
-    };
-
-    result.unwrap_or_else(|message| WorkerResponse::Error { message })
-}
-
-async fn export_registered_document(
-    request: ExportRequest,
-    cancelled: &AtomicBool,
-) -> Result<Vec<u8>, String> {
-    let document = with_documents(|documents| documents.get(&request.document_id).cloned())
-        .ok_or_else(|| format!("Worker document {} is not registered", request.document_id))?;
-    export_document(document, request, cancelled).await
-}
-
 /// Exports an already-loaded document without copying assets through a worker
 /// payload. The caller owns the snapshot and runs this away from its UI loop.
-/// The document and operation IDs are used by the worker registry only.
 pub async fn export_document(
     document: Arc<PamDocument>,
     request: ExportRequest,
@@ -327,30 +176,10 @@ fn ensure_not_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-mod wasm {
-    use serde::Serialize;
-    use wasm_bindgen::prelude::*;
-
-    use super::*;
-
-    #[wasm_bindgen]
-    pub async fn perform(request: JsValue) -> Result<JsValue, JsValue> {
-        console_error_panic_hook::set_once();
-        let request = serde_wasm_bindgen::from_value(request)
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        let response = perform_worker_request(request).await;
-        let serializer =
-            serde_wasm_bindgen::Serializer::new().serialize_large_number_types_as_bigints(true);
-        response
-            .serialize(&serializer)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use pam_editor_core::{ExportRequest, PamInfo, SpriteKey};
+    use pam_editor_core::{PamDocumentPayload, PamInfo, SpriteKey};
+    use pam_editor_formats::InputFile;
 
     use super::*;
 
@@ -372,10 +201,8 @@ mod tests {
         }
     }
 
-    fn export_request(document_id: u64, kind: ExportKind) -> ExportRequest {
+    fn export_request(kind: ExportKind) -> ExportRequest {
         ExportRequest {
-            document_id,
-            operation_id: document_id,
             kind,
             sprite: SpriteKey::Main,
             current_frame: 0,
@@ -411,12 +238,12 @@ mod tests {
     }
 
     #[test]
-    fn direct_serializer_uses_the_passed_snapshot_without_a_registry_entry() {
+    fn text_exports_reopen_with_the_same_animation() {
         let document = animated_document();
         for kind in [ExportKind::Json, ExportKind::Yaml, ExportKind::Toml] {
             let bytes = pollster::block_on(export_document(
                 document.clone(),
-                export_request(0, kind),
+                export_request(kind),
                 &AtomicBool::new(false),
             ))
             .unwrap();
@@ -436,7 +263,7 @@ mod tests {
     fn rejects_impossible_requests_before_gpu_or_encoder_allocation() {
         let document = animated_document();
         let not_cancelled = AtomicBool::new(false);
-        let mut request = export_request(0, ExportKind::Apng);
+        let mut request = export_request(ExportKind::Apng);
         request.frame_range = [0, usize::MAX];
         let error = pollster::block_on(export_document(document.clone(), request, &not_cancelled))
             .unwrap_err();
@@ -445,13 +272,13 @@ mod tests {
             "{error}"
         );
 
-        let mut request = export_request(0, ExportKind::Png);
+        let mut request = export_request(ExportKind::Png);
         request.size = [u32::MAX, 2];
         let error = pollster::block_on(export_document(document.clone(), request, &not_cancelled))
             .unwrap_err();
         assert!(error.contains("not a valid RGBA image size"), "{error}");
 
-        let mut request = export_request(0, ExportKind::Png);
+        let mut request = export_request(ExportKind::Png);
         request.render_scale = 0;
         let error = pollster::block_on(export_document(document.clone(), request, &not_cancelled))
             .unwrap_err();
@@ -462,7 +289,7 @@ mod tests {
 
         let error = pollster::block_on(export_document(
             document,
-            export_request(0, ExportKind::Png),
+            export_request(ExportKind::Png),
             &AtomicBool::new(true),
         ))
         .unwrap_err();
@@ -495,7 +322,7 @@ mod tests {
     fn directly_exports_rendered_png_apng_and_webp() {
         let document = animated_document();
         let encode = |kind| {
-            let mut request = export_request(0, kind);
+            let mut request = export_request(kind);
             request.size = [32, 16];
             request.render_scale = 2;
             request.current_frame = 1;
@@ -550,86 +377,49 @@ mod tests {
     }
 
     #[test]
-    fn registered_documents_are_exported_and_released() {
-        let document_id = 0xA11CE;
-        let registered =
-            pollster::block_on(perform_worker_request(WorkerRequest::RegisterDocument {
-                document_id,
-                document: document_payload(),
-            }));
-        assert!(matches!(registered, WorkerResponse::Registered));
-
-        let exported = pollster::block_on(perform_worker_request(WorkerRequest::Export(
-            export_request(document_id, ExportKind::Json),
-        )));
-        let WorkerResponse::Exported { bytes } = exported else {
-            panic!("unexpected export response: {exported:?}");
-        };
-        let decoded: PamInfo = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(decoded, document_payload().pam);
-
-        let released = pollster::block_on(perform_worker_request(WorkerRequest::ReleaseDocument {
-            document_id,
-        }));
-        assert!(matches!(released, WorkerResponse::Released));
-        let missing = pollster::block_on(perform_worker_request(WorkerRequest::Export(
-            export_request(document_id, ExportKind::Json),
-        )));
-        assert!(matches!(missing, WorkerResponse::Error { .. }));
-    }
-
-    #[test]
-    fn replacing_a_document_exports_edited_pam_bytes() {
-        let document_id = 0xED17;
-        let mut payload = document_payload();
-        pollster::block_on(perform_worker_request(WorkerRequest::RegisterDocument {
-            document_id,
-            document: payload.clone(),
-        }));
-        payload.pam.size = [320.0, 240.0];
-        payload.pam.frame_rate = 24;
-        payload.pam.main_sprite = Some(pam_editor_core::SpriteInfo {
-            name: Some("edited".into()),
-            frame_rate: Some(24.0),
-            work_area: Some([0, 1]),
-            frame: vec![pam_editor_core::FrameInfo {
-                label: Some("start".into()),
-                stop: true,
-                ..Default::default()
-            }],
-        });
-        let expected = payload.pam.clone();
-        pollster::block_on(perform_worker_request(WorkerRequest::RegisterDocument {
-            document_id,
-            document: payload,
-        }));
-        let result = pollster::block_on(perform_worker_request(WorkerRequest::Export(
-            export_request(document_id, ExportKind::Pam),
-        )));
+    fn export_session_consumes_its_document_once() {
+        use pam_editor_core::{WorkerRequest, WorkerResponse};
+        let mut session = session::ExportSession::default();
+        let export = || WorkerRequest::Export(export_request(ExportKind::Json));
+        assert!(pollster::block_on(session.run(export())).is_err());
+        let document = document_payload();
+        let expected = document.pam.clone();
+        let reply = pollster::block_on(session.run(WorkerRequest::RegisterDocument { document }));
+        assert!(matches!(reply, Ok(WorkerResponse::Registered)));
+        let result = pollster::block_on(session.run(export())).unwrap();
         let WorkerResponse::Exported { bytes } = result else {
-            panic!("{result:?}");
+            panic!("expected exported bytes");
         };
-        assert_eq!(pam_editor_core::decode_pam_bytes(&bytes).unwrap(), expected);
-        pollster::block_on(perform_worker_request(WorkerRequest::ReleaseDocument {
-            document_id,
-        }));
+        assert_eq!(serde_json::from_slice::<PamInfo>(&bytes).unwrap(), expected);
+        assert!(pollster::block_on(session.run(export())).is_err());
     }
 
     #[test]
-    fn cancellation_request_sets_the_active_export_token() {
-        let operation_id = 0xCA11CE;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        with_exports(|exports| {
-            exports.insert(operation_id, Arc::clone(&cancelled));
-        });
-        let response = pollster::block_on(perform_worker_request(WorkerRequest::CancelExport {
-            document_id: 1,
-            operation_id,
-        }));
-        assert!(matches!(response, WorkerResponse::Cancelled));
-        assert!(cancelled.load(Ordering::Relaxed));
-        with_exports(|exports| {
-            exports.remove(&operation_id);
-        });
+    fn simultaneous_export_sessions_keep_their_own_documents() {
+        use pam_editor_core::{WorkerRequest, WorkerResponse};
+        let mut sessions = [
+            session::ExportSession::default(),
+            session::ExportSession::default(),
+        ];
+        for (session, rate) in sessions.iter_mut().zip([12, 24]) {
+            let mut document = document_payload();
+            document.pam.frame_rate = rate;
+            pollster::block_on(session.run(WorkerRequest::RegisterDocument { document })).unwrap();
+        }
+        for (session, rate) in sessions.iter_mut().zip([12, 24]) {
+            let result = pollster::block_on(
+                session.run(WorkerRequest::Export(export_request(ExportKind::Pam))),
+            )
+            .unwrap();
+            let WorkerResponse::Exported { bytes } = result else {
+                panic!("expected PAM export")
+            };
+            assert_eq!(
+                pam_editor_core::decode_pam_bytes(&bytes)
+                    .unwrap()
+                    .frame_rate,
+                rate
+            );
+        }
     }
 }

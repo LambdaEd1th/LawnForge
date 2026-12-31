@@ -1,11 +1,13 @@
 //! Read-only content mounted in the archive preview's existing focus scope.
+use lawnforge_browser::format_bytes;
+use lawnforge_handoff::EntryFile;
 use lawnforge_handoff::{AudioFormat, TextEncoding, ToolKind};
 use nsh_base::{Editor, EditorApi, EditorContextMenuEvent, EditorSelection, editor};
 use nsh_core::{prelude::*, t};
-use rsb_tool::{archive::domain::format_bytes, resources::actions::ResourceExport};
 
 use super::{Viewer, controls};
 use crate::{
+    open_in_tool::OpenInTool,
     ui::{
         Palette,
         editor::{EditMenu, editor_scrollbars, editor_styles},
@@ -24,7 +26,7 @@ pub(super) enum Content {
 }
 
 impl Content {
-    pub(super) fn detect(source: &ResourceExport, named_text: bool) -> Self {
+    pub(super) fn detect(source: &EntryFile, named_text: bool) -> Self {
         if (named_text || !source.bytes().is_empty())
             && let Some(encoding) = TextEncoding::detect(source.bytes())
         {
@@ -53,15 +55,17 @@ impl Content {
 
 #[derive(Clone)]
 pub(super) struct FilePreview {
-    pub source: ResourceExport,
+    pub source: EntryFile,
     pub content: Content,
+    pub target: Option<(ToolKind, OpenInTool)>,
 }
 
 impl FilePreview {
-    pub(super) fn fallback(source: ResourceExport) -> Self {
+    pub(super) fn fallback(source: EntryFile) -> Self {
         Self {
             source,
             content: Content::Hex { failed: true },
+            target: None,
         }
     }
 

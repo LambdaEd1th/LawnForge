@@ -42,10 +42,10 @@ async function check(browser, tool, file, logical = false) {
     let downloads = 0;
     page.on('pageerror', e => errors.push(e.message));
     page.on('download', () => downloads++);
-    async function route() {
+    async function route(destination = tool) {
       const toggle = id('lawnforge-nav-toggle');
       if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-      await id('lawnforge-sidebar').getByRole('button', { name: tool, exact: true }).click();
+      await id('lawnforge-sidebar').getByRole('button', { name: destination, exact: true }).click();
     }
     async function download(trigger) {
       const pending = page.waitForEvent('download');
@@ -73,6 +73,12 @@ async function check(browser, tool, file, logical = false) {
     await page.addInitScript(() => {
       // Keep copy assertions local to the test in both WebKit and Chromium.
       let clipboard = '';
+      const revoke = URL.revokeObjectURL;
+      window.releasedPreviews = new Set();
+      URL.revokeObjectURL = function (url) {
+        window.releasedPreviews.add(url);
+        return revoke.call(this, url);
+      };
       const exec = document.execCommand;
       document.execCommand = function(command, ...args) {
         return command === 'copy' ? false : exec.call(this, command, ...args);
@@ -82,6 +88,10 @@ async function check(browser, tool, file, logical = false) {
         value: {
           writeText: async text => { clipboard = text; },
           readText: async () => clipboard,
+          write: async ([item]) => {
+            const png = await item.getType('image/png');
+            window.copiedPreview = [...new Uint8Array(await png.arrayBuffer())];
+          },
         },
       });
       // The player is a detached HTMLAudioElement. Check its actual lifetime
@@ -172,7 +182,7 @@ async function check(browser, tool, file, logical = false) {
       await page.waitForFunction(() => window.lastPlayed?.paused && !window.lastPlayed.hasAttribute('src'));
       await retained(row, name);
     }
-    for (const name of ['inner.rsb', 'hidden.json', 'hidden.png', 'hidden.ptx']) {
+    for (const name of ['inner.rsb', 'hidden.json', 'hidden.png', 'hidden.ptx', 'hidden.bnk']) {
       const row = await locate(name);
       await row.dblclick();
       const message = '归档内的归档文件需要先导出才能打开。';
@@ -295,11 +305,22 @@ async function check(browser, tool, file, logical = false) {
           assert.ok(box && box.x >= 0 && box.x + box.width <= 391 && box.y + box.height <= 845);
         }
       }
-      if (name === 'companion.png') await capture('preview');
+      const previewUrl = await inside('rsb-image-preview').evaluate(node =>
+        (node instanceof HTMLImageElement ? node : node.querySelector('img')).src);
+      assert.match(previewUrl, /^blob:/);
+      if (name === 'companion.png') {
+        await capture('preview');
+        await inside('rsb-preview-canvas').click({ button: 'right', position: { x: 18, y: 15 } });
+        await page.getByRole('menuitem', { name: '复制图像', exact: true }).click();
+        await inside('rsb-preview-result').getByText('已复制预览图像').waitFor();
+        const bytes = Buffer.from(await page.evaluate(() => window.copiedPreview));
+        assert.deepEqual(await readPngBytes(page, bytes), expected);
+      }
       await id('rsb-preview-out').click();
       assert.deepEqual(await readPng(page, await download(id('rsb-preview-export'))), expected);
       await page.keyboard.press('Escape');
       await id('rsb-preview-dialog').waitFor({ state: 'hidden' });
+      await page.waitForFunction(url => window.releasedPreviews.has(url), previewUrl);
       if (compact) await page.setViewportSize({ width: 1440, height: 960 });
       await retained(row, name);
     }
@@ -314,12 +335,28 @@ async function check(browser, tool, file, logical = false) {
       ['sample.smf', 'smf-save-payload'],
       ['sample.rsbp', 'rsb-patch-records-table'],
       ['sample.wem', 'wem-ready'],
+      ['sample.bnk', 'bnk-section'],
       ['sample.pam', 'pam-gpu-ready'],
     ]) {
       const row = await locate(name);
       const before = downloads;
       await row.dblclick();
       await id(ready).filter({ visible: true }).first().waitFor({ timeout: 45_000 });
+      if (name === 'sample.bnk') {
+        const bank = id('bnk-workspace');
+        await bank.getByRole('tab', { name, exact: true }).waitFor();
+        await bank.getByTestId('bnk-section').and(bank.getByRole('button', { name: '内嵌媒体', exact: true })).click();
+        const filter = bank.getByTestId('bnk-search').locator('input');
+        await filter.fill('99');
+        const media = bank.getByRole('button', { name: '99.wem', exact: true });
+        await media.dblclick();
+        const wem = id('wem-workspace');
+        await wem.getByRole('tab', { name: '99.wem', exact: true }).waitFor();
+        await wem.getByTestId('wem-ready').waitFor();
+        await route('BNK Studio');
+        await media.waitFor();
+        assert.equal(await filter.inputValue(), '99');
+      }
       assert.equal(downloads, before, 'opening an editor does not download a temporary file');
       if (name === 'sample.pam') {
         const zip = await readFile(await (await download(id('pam-sprites-export'))).path());
@@ -356,7 +393,7 @@ async function check(browser, tool, file, logical = false) {
     }
     assert.deepEqual(errors, []);
     console.log(browser.browserType().name(), file, logical ? 'logical' : 'physical',
-      '10 handoffs, inline read-only text, Hex, images, audio, blocked archives and restored selection: OK');
+      '11 handoffs including BNK → WEM, inline text, Hex, images, audio, blocked archives and restored selection: OK');
   } finally {
     await page.close();
   }

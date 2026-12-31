@@ -1,3 +1,4 @@
+use crate::TaskError;
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -34,6 +35,19 @@ impl WorkerClient {
         }
     }
 
+    /// The worker sends a serialized Result inside a successful response.
+    /// A load failure or malformed envelope is never a business error.
+    pub async fn run<I: Serialize, O: DeserializeOwned, E: DeserializeOwned>(
+        client: &'static LocalKey<Self>,
+        kind: &str,
+        request: I,
+    ) -> Result<O, TaskError<E>> {
+        Self::request::<_, Result<O, E>>(client, kind, request)
+            .await
+            .map_err(TaskError::Transport)?
+            .map_err(TaskError::Job)
+    }
+
     /// Send a typed request on the tool's existing Worker. Dropping the
     /// future stops waiting; it does not cancel the Worker job.
     pub async fn request<I: Serialize, O: DeserializeOwned>(
@@ -59,6 +73,17 @@ impl WorkerClient {
         })?;
         decode_response(promise, request_error).await
     }
+}
+
+/// Worker side of WorkerClient::run. Keep even a failed job on the typed
+/// channel. Throwing a JS exception is reserved for transport failures.
+pub fn dispatch<I: DeserializeOwned, O: Serialize, E: Serialize>(
+    request: JsValue,
+    job: fn(I) -> Result<O, E>,
+) -> Result<JsValue, JsValue> {
+    console_error_panic_hook::set_once();
+    let input = serde_wasm_bindgen::from_value(request)?;
+    Ok(serde_wasm_bindgen::to_value(&job(input))?)
 }
 
 struct PendingRequest {
@@ -146,15 +171,6 @@ impl Connection {
 
     pub fn failed(&self) -> bool {
         self.failed.get()
-    }
-
-    pub fn has_pending(&self) -> bool {
-        !self.pending.borrow().is_empty()
-    }
-
-    /// Stop the Worker and let awaiting callers distinguish cancellation from a load error.
-    pub fn cancel(mut self, reason: &'static str) {
-        self.closed = reason;
     }
 
     pub fn request(&mut self, kind: &str, payload: JsValue) -> Result<Promise, String> {

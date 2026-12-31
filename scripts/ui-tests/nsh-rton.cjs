@@ -559,7 +559,7 @@ async function run(engine, launchOptions) {
     assert.deepEqual(JSON.parse((await save('roundtrip.json')).toString()), {
       ...value, marker: 'Raw-payload-xyz-xyz',
     });
-    assert.ok(workers.some(url => url.endsWith('/assets/rton/worker/rton-worker-runtime.js')));
+    assert.ok(workers.some(url => new URL(url).pathname.endsWith('/assets/rton/worker/rton-worker-runtime.js')));
     if (screenshots) await page.screenshot({ path: join(screenshots, `rton-${engine.name()}-loaded-dark.png`) });
 
     // A long, valid YAML document with both a soft-wrapped first line and a

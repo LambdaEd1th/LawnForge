@@ -58,10 +58,14 @@ impl Shell {
         (binding(kind).session)(&self).handoff_blocked()
     }
 
-    pub(super) fn open_extracted(self, kind: ToolKind, files: Vec<ToolFile>) {
+    pub(super) fn open_extracted(self, request: crate::open_in_tool::Request) {
+        use crate::open_in_tool::Request;
         batch(|| {
-            self.open(AppRoute::Tool(kind));
-            (binding(kind).extracted)(self, files);
+            self.open(AppRoute::Tool(request.kind()));
+            match request {
+                Request::Files { kind, files } => (binding(kind).extracted)(self, files),
+                Request::Bank { file, source } => self.bnk.open_linked(file, source),
+            }
         });
     }
 }

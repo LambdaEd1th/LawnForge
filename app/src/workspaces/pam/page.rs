@@ -35,17 +35,19 @@ const EDITOR_PROPERTIES: &str = "M21 4h-7m-4 0H3m18 8h-9m-4 0H3m18 8h-5m-4 0H3M1
 pub(crate) fn pam_page(
     state: PamWorkspace,
     palette: Palette,
-    width: Memo<f32>,
+    frame: panels::Frame,
     height: Memo<f32>,
     locale: I18n,
 ) -> View {
     let size = signal([0.0, 0.0]);
     let loaded = state.loaded;
+    let width = frame.width;
     let narrow = computed(move || width.get() <= 720.0);
     let dock_properties = computed(move || width.get() > 780.0);
     let roomy_properties = computed(move || width.get() > 1050.0);
     let inset = move || if narrow.get() { 6.0 } else { 10.0 };
-    let usable = computed(move || width.get() - 2.0 * inset());
+    let area = frame.padded(inset);
+    let usable = area.width;
     let compact_transport = computed(move || width.get() <= 520.0);
     let condensed = state.condensed;
     // Put the frame rail in the transport before it crowds out the stage.
@@ -66,7 +68,8 @@ pub(crate) fn pam_page(
         condensed.get()
             && height.get() >= minimum + if compact_transport.get() { 45.0 } else { 0.0 }
     });
-    let scenes = computed(move || usable.get() >= 1140.0 && !condensed.get() && !focus.get());
+    let can_dock = move |w: f32| w >= 1140.0 && !condensed.get() && !focus.get();
+    let scenes = computed(move || can_dock(area.widest()));
     // Promote an explicitly opened sheet to a panel when the window grows.
     effect(move || {
         if scenes.get()
@@ -78,16 +81,20 @@ pub(crate) fn pam_page(
     });
     let nav = panels::Panel::new("panels/pam-resources-width", 246.0, 500.0);
     let info = panels::Panel::new("panels/pam-details-width", 276.0, 550.0);
-    let panes = panels::Layout::new(
-        move || usable.get(),
-        428.0,
-        move || {
-            (scenes.get() && (state.show_scenes.get() || state.resource_dock.get().is_some()))
+    let panes = area.layout(
+        |_| 428.0,
+        move |w| {
+            (can_dock(w) && (state.show_scenes.get() || state.resource_dock.get().is_some()))
                 .then(|| nav.request(260.0))
         },
-        move || {
-            (dock_properties.get() && state.show_details.get() && !focus.get())
-                .then(|| info.request(if roomy_properties.get() { 318.0 } else { 276.0 }))
+        move |w| {
+            (dock_properties.get() && state.show_details.get() && !focus.get()).then(|| {
+                info.request(if w + 2.0 * inset() > 1050.0 {
+                    318.0
+                } else {
+                    276.0
+                })
+            })
         },
     );
     let left = panes.left(nav);
@@ -134,45 +141,42 @@ pub(crate) fn pam_page(
                 const INLINE_WIDTH: f32 = 300.0;
                 let combined =
                     computed(move || condensed.get() && usable.get() >= INLINE_WIDTH + 300.0);
+                let tab_span = computed(move || {
+                    if combined.get() {
+                        usable.get() - INLINE_WIDTH - 8.0
+                    } else {
+                        usable.get()
+                    }
+                });
+                let layout = computed(move || {
+                    if combined.get() {
+                        commands::Layout::new(INLINE_WIDTH, INLINE_WIDTH)
+                    } else {
+                        commands::Layout::new(width.get(), usable.get())
+                    }
+                });
                 view()
                     .min_w(px(0.0))
                     .gap(px(8.0))
                     .flex_shrink_0()
                     .style_when(move || combined.get(), |s| s.flex_row().items_center())
+                    .child(
+                        tabs::strip(state, palette, locale, tab_span)
+                            .style_when(move || combined.get(), |s| s.flex_1().min_w(px(0.0))),
+                    )
                     .child(dynamic(move || {
-                        let inline = combined.get();
-                        let span = if inline {
-                            usable.get() - INLINE_WIDTH - 8.0
-                        } else {
-                            usable.get()
-                        };
-                        tabs::strip(state, palette, locale, span)
-                            .when(inline, |s| s.flex_1().min_w(px(0.0)))
-                    }))
-                    .child(dynamic(move || {
-                        if combined.get() {
-                            commands::bar(
-                                state,
-                                palette,
-                                locale,
-                                INLINE_WIDTH,
-                                INLINE_WIDTH,
-                                !dock_properties.get(),
-                                scenes,
-                            )
-                            .w(px(INLINE_WIDTH))
-                            .h(px(42.0))
-                        } else {
-                            commands::bar(
-                                state,
-                                palette,
-                                locale,
-                                width.get(),
-                                usable.get(),
-                                !dock_properties.get(),
-                                scenes,
-                            )
-                        }
+                        commands::bar(
+                            state,
+                            palette,
+                            locale,
+                            layout.get(),
+                            !dock_properties.get(),
+                            scenes,
+                        )
+                        .style_when(
+                            move || combined.get(),
+                            |s| s.w(px(INLINE_WIDTH)).h(px(42.0)),
+                        )
                     }))
             },
         ))

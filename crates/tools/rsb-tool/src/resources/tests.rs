@@ -301,6 +301,8 @@ fn physical_index_uses_pool_ids_and_reflects_pending_edits_and_removals() {
     };
     let archive = ArchiveDocument {
         display_name: "test".into(),
+        rsg_profile: Default::default(),
+        profile_ambiguous: false,
         byte_len: 0,
         header: RsbHeader::default(),
         resource_count: 1,
@@ -312,8 +314,10 @@ fn physical_index_uses_pool_ids_and_reflects_pending_edits_and_removals() {
         ptx_infos: Arc::new(Vec::new()),
         warnings: Arc::new(Vec::new()),
         channel_order_mode: ArchiveChannelOrderMode::Auto,
+        ios_source: false,
         source: ArchiveSource::Memory(Arc::new(Vec::new())),
         metadata_override: None,
+        original_names: Default::default(),
     };
     assert_eq!(
         physical_files(&archive, &PacketEdits::new(), &RemovedPackets::new())[0].packet_index,

@@ -187,13 +187,7 @@ mod tests {
     fn image_export_ignores_sprite_frame_size_and_visibility_settings() {
         use pam_editor_core::{ExportKind, ExportRequest, SpriteKey};
 
-        let document_id = 0x1A6E5;
-        super::super::with_documents(|documents| {
-            documents.insert(document_id, Arc::new(document()));
-        });
         let request = ExportRequest {
-            document_id,
-            operation_id: document_id,
             kind: ExportKind::ImagesZip,
             sprite: SpriteKey::Sprite(usize::MAX),
             current_frame: usize::MAX,
@@ -204,13 +198,11 @@ mod tests {
             render_scale: 0,
             fps: 0,
         };
-        let result = pollster::block_on(super::super::export_registered_document(
+        let result = pollster::block_on(super::super::export_document(
+            Arc::new(document()),
             request,
             &AtomicBool::new(false),
         ));
-        super::super::with_documents(|documents| {
-            documents.remove(&document_id);
-        });
         let zip = zip::ZipArchive::new(Cursor::new(result.unwrap())).unwrap();
         assert_eq!(
             zip.file_names()

@@ -1,3 +1,4 @@
+use crate::workspaces::diagnostics::task_error;
 use std::sync::Arc;
 
 use compiled_text_tool::model::{
@@ -375,7 +376,8 @@ impl Workspace {
                 max_output_size: MAX_OUTPUT_BYTES,
                 allow_base64_whitespace: true,
             })
-            .await;
+            .await
+            .map_err(task_error);
             batch(|| {
                 self.io.busy.set(false);
                 match result {
@@ -437,7 +439,8 @@ impl Workspace {
                 variant: model.variant,
                 compression_level: model.level,
             })
-            .await;
+            .await
+            .map_err(task_error);
             batch(|| {
                 self.io.busy.set(false);
                 match result {

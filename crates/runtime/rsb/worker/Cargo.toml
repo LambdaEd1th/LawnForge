@@ -15,6 +15,7 @@ wasm-opt = false
 
 [dependencies]
 image.workspace = true
+lawnforge-archive = { workspace = true, features = ["raster"] }
 rsb-archive.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true

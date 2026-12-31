@@ -67,7 +67,7 @@ async function exercise(page, compact, reduced) {
     assert.equal(entering.some(frame => intermediate(frame.scrim)), !reduced, `${panel}: scrim entrance fade`);
     const exiting = await watch(page, { panel, scrim }, dismiss, true);
     assert.ok(!exiting.some(frame => intermediate(frame.panel) || intermediate(frame.scrim)),
-      `${panel}: legacy context sheets dismiss without a fade-out`);
+      `${panel}: context sheets dismiss without a fade-out`);
   };
 
   await openTool('PAM Editor');

@@ -167,11 +167,18 @@ pub(super) fn media_actions(
     tab: Tab,
     palette: Palette,
     media: &MediaSummary,
+    verified: bool,
 ) -> View {
     use lawnforge_handoff::EntryAction;
-    let disabled = media.data_chunk.is_none() || media.size == 0;
+    let disabled = !media.readable() || media.streamed() && !verified;
     let action = media.action;
     let (label, glyph) = match action {
+        EntryAction::Tool(ToolKind::Wem) if media.prefetch && verified => {
+            (nsh_core::t!("bnk.open-full"), PLAY)
+        }
+        EntryAction::Tool(ToolKind::Wem) if media.prefetch => {
+            (nsh_core::t!("bnk.open-prefix"), PLAY)
+        }
         EntryAction::Tool(ToolKind::Wem) => (nsh_core::t!("bnk.open-wem"), PLAY),
         _ if disabled => (nsh_core::t!("bnk.open-wem"), PLAY),
         _ => crate::workspaces::archive_browser::entry::command(action)
@@ -197,7 +204,9 @@ pub(super) fn media_actions(
         .child(
             media_action(
                 palette,
-                if media.extension == "wem" {
+                if media.prefetch {
+                    nsh_core::t!("bnk.extract-prefix")
+                } else if media.extension == "wem" {
                     nsh_core::t!("bnk.extract-wem")
                 } else {
                     nsh_core::t!("archive-extract")
@@ -205,20 +214,34 @@ pub(super) fn media_actions(
                 SAVE_WEM,
                 false,
                 blocked,
-                move || state.export_media(tab, save.clone()),
+                move || state.export_media(tab, save.clone(), false),
             )
             .test_id("bnk-media-export"),
         )
-        .child(
+        .child((media.prefetch && verified).then(|| {
+            let full = media.clone();
             media_action(
                 palette,
-                nsh_core::t!("bnk.replace-wem"),
-                REPLACE,
+                nsh_core::t!("bnk.extract-full"),
+                SAVE_WEM,
                 false,
                 blocked,
-                move || state.replace_media(tab, replace.clone()),
+                move || state.export_media(tab, full.clone(), true),
             )
-            .test_id("bnk-media-replace"),
+            .test_id("bnk-media-export-full")
+        }))
+        .child(
+            (media.replaceable() || !media.readable() && !media.needs_external()).then(|| {
+                media_action(
+                    palette,
+                    nsh_core::t!("bnk.replace-wem"),
+                    REPLACE,
+                    false,
+                    blocked,
+                    move || state.replace_media(tab, replace.clone()),
+                )
+                .test_id("bnk-media-replace")
+            }),
         )
 }
 

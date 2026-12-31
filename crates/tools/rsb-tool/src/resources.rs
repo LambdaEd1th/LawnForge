@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod browser;
 pub mod catalog;
+pub(crate) mod consistency;
 pub mod edit;
 mod manifest;
 pub mod manifest_edit;
@@ -52,10 +53,14 @@ pub struct ManifestData {
     pub resources: Vec<ResourceEntry>,
     pub sources: Vec<String>,
     pub warnings: Vec<String>,
+    pub(crate) pairs: consistency::ManifestPairs,
 }
 
 impl ManifestData {
     pub fn merge(&mut self, next: Self) {
+        for difference in self.pairs.merge(next.pairs) {
+            self.warnings.push(difference.description());
+        }
         // RTON, NEWTON and embedded descriptions are complementary, not a
         // precedence list. Never replace a complete definition with a sparse one.
         // Conflicting definitions remain separate, with their own provenance.
@@ -581,36 +586,38 @@ pub async fn load_manifests(
     let files = physical_files(&archive, &edits, &removed);
     let candidates = manifest_candidates(&archive, &files, &removed);
     for (packet_index, selected_paths) in candidates {
-        let packet = if let Some(edit) = edits.get(&packet_index) {
-            Ok(edit.document.clone())
-        } else {
-            crate::processing::load_manifest_packet(archive.clone(), packet_index)
-                .await
-                .map(Arc::new)
-        };
-        match packet {
-            Ok(packet) => {
-                for file in packet
-                    .files
-                    .iter()
-                    .filter(|file| matches_manifest(&file.path, &selected_paths))
-                {
-                    match crate::processing::parse_resource_manifest(
-                        crate::archive::editing::AddedFile {
-                            name: file.path.clone(),
-                            data: file.data.clone(),
-                        },
-                    )
-                    .await
-                    {
-                        Ok(data) => output.merge(data),
-                        Err(error) => output.warnings.push(format!("{}：{error}", file.path)),
-                    }
-                }
+        let mut reader = match crate::processing::PacketReader::open(
+            &archive,
+            packet_index,
+            edits.get(&packet_index),
+        )
+        .await
+        {
+            Ok(reader) => reader,
+            Err(error) => {
+                output
+                    .warnings
+                    .push(format!("RSG #{packet_index}：{error}"));
+                continue;
             }
-            Err(error) => output
-                .warnings
-                .push(format!("RSG #{packet_index}：{error}")),
+        };
+        for (index, name) in reader.matching(|path| matches_manifest(path, &selected_paths)) {
+            let file = match reader.read_at(&archive, index).await {
+                Ok(input) => input.file.into_file(),
+                Err(error) => {
+                    output.warnings.push(format!("{name}：{error}"));
+                    continue;
+                }
+            };
+            match crate::processing::parse_resource_manifest(crate::archive::editing::AddedFile {
+                name: name.clone(),
+                data: Arc::unwrap_or_clone(file.bytes),
+            })
+            .await
+            {
+                Ok(data) => output.merge(data),
+                Err(error) => output.warnings.push(format!("{name}：{error}")),
+            }
         }
     }
     output

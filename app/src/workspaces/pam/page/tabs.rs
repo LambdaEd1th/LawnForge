@@ -9,14 +9,15 @@ use crate::{
     workspaces::pam::workspace::{PamTab, PamWorkspace},
 };
 
-pub(super) fn strip(state: PamWorkspace, palette: Palette, locale: I18n, width: f32) -> View {
+pub(super) fn strip(state: PamWorkspace, palette: Palette, locale: I18n, width: Memo<f32>) -> View {
     let file_open = signal(false);
-    let tab_width = document_tabs::width(width);
-    let reorder = TabOrder::new(state.tabs, |tab| tab.id, tab_width, document_tabs::GAP);
+    let layout = document_tabs::Layout::new(width);
+    let reorder = TabOrder::new(state.tabs, |tab| tab.id, layout.width, document_tabs::GAP);
     let insertion = reorder.insertion();
     document_tabs::strip(palette)
         .test_id("pam-tab-strip")
         .child(document_tabs::with_actions(
+            layout,
             reorder.viewport(document_tabs::scroll(locale.pam("animations"))),
             document_tabs::list().child(each(
                 state.tabs,
@@ -27,7 +28,7 @@ pub(super) fn strip(state: PamWorkspace, palette: Palette, locale: I18n, width: 
                         tab.get_untracked(),
                         reorder,
                         insertion,
-                        tab_width,
+                        layout,
                         palette,
                         locale,
                     )
@@ -78,7 +79,7 @@ fn header(
     tab: PamTab,
     reorder: TabOrder<PamTab>,
     insertion: Memo<Option<Insertion>>,
-    width: f32,
+    layout: document_tabs::Layout,
     palette: Palette,
     locale: I18n,
 ) -> View {
@@ -115,7 +116,7 @@ fn header(
 
     document_tabs::tab(
         palette,
-        width,
+        layout,
         active,
         reorder.handle(choose, tab.id),
         close,

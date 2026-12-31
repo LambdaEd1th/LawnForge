@@ -17,6 +17,10 @@ pub(in crate::workspaces::rsb) fn inspector(tab: RsbTab, palette: Palette) -> Vi
                 view()
                     .gap(px(14.0))
                     .child(dynamic(move || selected_inspector(tab, palette)))
+                    .child(when(
+                        move || tab.data.with(|data| data.document.profile_ambiguous),
+                        move || profile_choice(tab, palette),
+                    ))
                     .child(channel_order(tab, palette)),
             ),
         )
@@ -69,10 +73,49 @@ pub(in crate::workspaces::rsb) fn properties_dialog(tab: RsbTab, palette: Palett
     )
 }
 
+fn profile_choice(tab: RsbTab, palette: Palette) -> View {
+    use rsb_archive::RsgProfile;
+    let title = t!("rsb-profile-name");
+    studio::surface(palette)
+        .p(px(12.0))
+        .gap(px(9.0))
+        .bg(rgb(palette.control))
+        .test_id("rsb-file-profile")
+        .child(label(title.clone(), 13.0, 650, palette.ink))
+        .child(
+            expressive::connected()
+                .role(AccessibilityRole::Group)
+                .label(title)
+                .children(
+                    [
+                        (
+                            RsgProfile::Standard,
+                            t!("rsb-profile-standard"),
+                            Edge::First,
+                        ),
+                        (RsgProfile::China, t!("rsb-profile-china"), Edge::Last),
+                    ]
+                    .into_iter()
+                    .map(|(choice, name, edge)| {
+                        expressive::choice(
+                            palette,
+                            name,
+                            edge,
+                            move || tab.data.with(|data| data.document.rsg_profile == choice),
+                            move || tab.choose_profile(choice),
+                        )
+                        .flex_1()
+                        .disabled(move || tab.busy() || tab.data.with(|data| data.dirty()))
+                    }),
+                ),
+        )
+        .child(label(t!("rsb-profile-hint"), 11.0, 450, palette.muted).line_height(px(16.0)))
+}
+
 fn channel_order(tab: RsbTab, palette: Palette) -> View {
     let detection = computed(move || {
         tab.data
-            .with(|data| detect_archive_channel_order(&data.ptx))
+            .with(|data| archive_channel_order_detection(&data.document, &data.ptx))
     });
     let mode = computed(move || tab.data.with(|data| data.document.channel_order_mode));
     let title = t!("rsb-channels-name");
@@ -110,6 +153,11 @@ fn channel_order(tab: RsbTab, palette: Palette) -> View {
         .child(dynamic(move || {
             let info = detection.get();
             let (result, detail, color) = match info.inference {
+                Inference::IosBundle => (
+                    t!("rsb-channels-ios"),
+                    t!("rsb-channels-apple-hint"),
+                    palette.accent_text,
+                ),
                 Inference::Apple => (
                     t!("rsb-channels-apple", count = info.apple_evidence),
                     t!("rsb-channels-apple-hint"),

@@ -10,10 +10,18 @@ pub(crate) fn byte_to_hex(byte: u8) -> String {
 }
 
 pub fn read_rton_varint(bytes: &impl ByteRead, offset: usize) -> Option<RtonVarintInfo> {
-    if offset >= bytes.len() {
-        return None;
-    }
+    let (value, cursor) = varint(bytes, offset)?;
+    Some(RtonVarintInfo {
+        value: value.to_string(),
+        zigzag: decode_zigzag(value).to_string(),
+        length: cursor - offset,
+        bytes: bytes_to_spaced_hex(bytes, offset, cursor),
+        next_offset: cursor,
+        raw_value: value,
+    })
+}
 
+pub(super) fn varint(bytes: &impl ByteRead, offset: usize) -> Option<(u128, usize)> {
     let mut value = 0_u128;
     let mut shift = 0_u32;
     let mut cursor = offset;
@@ -22,14 +30,7 @@ pub fn read_rton_varint(bytes: &impl ByteRead, offset: usize) -> Option<RtonVari
         value |= (byte & 0x7f) << shift;
         cursor += 1;
         if byte & 0x80 == 0 {
-            return Some(RtonVarintInfo {
-                value: value.to_string(),
-                zigzag: decode_zigzag(value).to_string(),
-                length: cursor - offset,
-                bytes: bytes_to_spaced_hex(bytes, offset, cursor),
-                next_offset: cursor,
-                raw_value: value,
-            });
+            return Some((value, cursor));
         }
         shift += 7;
     }
@@ -111,7 +112,7 @@ pub(crate) fn decode_latin1(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn decode_utf8(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).to_string()
+    serde_rton::de::preview_wide_string(bytes)
 }
 
 pub(crate) const STRING_PREVIEW_CHARS: usize = 96;

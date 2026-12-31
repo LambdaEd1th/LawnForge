@@ -46,7 +46,25 @@ keeps its tabs while you switch workspaces. Save before quitting or reloading.
 | Particle | Select an emitter or an active track to locate its XML. Apply and validate edits before exporting. |
 | REANIM | Scrub through the track, select a transform and edit its values in the frame inspector. |
 | WEM | Preview the audio, check its codec and choose an output format. Convert before saving the result. |
-| BNK | Select a chunk by size, filter HIRC objects by type or double-click an embedded WEM to open it in WEM Audio. |
+| BNK Studio | Inspect media, follow Sound and MusicTrack references across banks or open a WEM in WEM Audio. |
+
+## Edit PS3 and Xbox 360 animations
+
+Double-click a Particle, Trail or REANIM file in **PAK Archive** or open it
+directly in its editor. Both consoles use **PS3 / Xbox 360** in **Compiled
+layout**. LawnForge detects this layout for compiled files and keeps the
+original compression when you export to the same target. For a new file or
+XML source, select the target layout before choosing **Compiled**.
+
+- In **Particle Editor**, apply XML changes before exporting. Console particles
+  use `.xml.compiled` and trails use `.trail.compiled`. A name like
+  `SnowPeaTrail.xml.compiled` still identifies a particle. Choose **XML** to
+  save the corresponding `.xml` or `.trail` source.
+- In **REANIM Editor**, choose **XML** to save a PopCap `.reanim` source,
+  **JSON** to save the editable model or **Compiled** for `.reanim.compiled`.
+
+To update a PAK, replace the original entry with the exported file and save
+the archive. Editing an open document leaves the PAK unchanged.
 
 ## Arrange side panels
 
@@ -64,6 +82,39 @@ switch views or open a sheet to reach the same controls.
 Choose RTON, JSON, YAML or TOML above the editor. Use **+** to create a
 document. The adjacent arrow opens files, folders or a new document of a
 specific format. Drag tabs to reorder them.
+
+Use an object at the root when exporting RTON. JSON, YAML and TOML use
+`Int32` for integers that fit, `Int64` for more negative values, and
+`UInt32` or `UInt64` for larger positive values. For example, `2147483648`
+becomes `UInt32` and `4294967296` becomes `UInt64`. To keep unchanged fields
+at their original widths, open the binary file and edit its text view in
+the same tab.
+
+Standard RTON uses an implicit root. Turn on **Indexed** in the export menu
+to write Indexed RTON with an explicit `0xB8` root and offsets for array
+elements and object fields. The offsets let the game skip values during
+loading and usually increase file size. In Hex, the switch updates the
+displayed bytes. The encryption switch applies only to export.
+
+Both layouts require string keys and a separate `0xFE` terminator for each
+array. If a terminator is missing, you can still inspect the raw bytes in Hex.
+
+In `RTID(Leaf@Book)`, `Leaf` is the object and `Book` is its parent. In
+`RTID(12.34.0000abcd@.)`, the first two numbers are decimal, the third
+is hexadecimal and the dot after `@` indicates an unnamed UID. Check older
+text exports before importing. The editor never guesses hexadecimal IDs or
+reverses names. For example, `RTID(a.b.c@Book)` refers to the name `a.b.c`.
+
+Use **Validate** to check compatibility with the PvZ2 China client. The
+status line identifies fields that exceed 32 bits, ambiguous RTID text,
+inconsistent lengths or counts, and strings that may appear truncated in
+Indexed RTON. Hover over the message for the full path. Generic conversion keeps
+the full ID and text. Standalone RTON files do not identify their region.
+
+A binary block normally appears as `$BINARY("0102", 2)`. If its description
+or marker is independent, `$BINARY("0102", 2, 7, "696D67")` preserves the
+payload, byte count, marker and Latin-1 description in hex. Keep the extended
+form when editing other fields. Indexed RTON omits the standard marker.
 
 Use the folder and tree buttons beside **Search** in the lower editor
 controls to toggle **File List** on the left and **Inspector** on the right.
@@ -176,9 +227,44 @@ In PAK and DZip, **Extract selection** exports the checked entries. Clearing
 the selection restores **Extract all**, which includes the whole archive.
 Review the entry count before confirming **Delete selected**.
 
+**PAK Archive** opens and saves standalone `.pak` files. Folders come from
+file paths and disappear when you remove their last file. On the Web,
+**Extract selection** and **Extract all** download a ZIP. Use **Save** to
+keep the PAK format and its metadata.
+
+### Xbox 360 PvZ archives
+
+Open a standalone PAK in **PAK Archive**. The editor detects
+**Xbox 360 · XCTD (LZX)** and **Xbox 360 · Raw** and keeps the source
+format when saving.
+Use **Archive properties** → **Output format** to convert between them.
+An empty Raw file has no platform marker. Choose **Xbox 360 · Raw** before
+adding entries to an empty PAK such as `na.pak`. LIVE containers are unsupported.
+
+XCTD compresses groups across files. Choose **Fast** for quicker saves or
+**Default** for smaller output. Both Xbox 360 PvZ formats align PTX textures
+to 4 KiB and other files to 8 bytes. Use backslashes for game paths.
+Importing a file with a different ASCII case updates the existing entry.
+
+### PS3 PvZ archives
+
+Open each PAK in **PAK Archive**. Mixed and raw PS3 PvZ archives are
+detected automatically. Fully compressed archives such as `compressed.pak`
+share the Xbox 360 zlib layout and appear as **Xbox 360 / PS3 · zlib**.
+For those files, choose **PS3 · PvZ** under **Output format** before
+adding empty files or changing individual storage methods.
+
+Select a file to switch between **Raw** and **zlib** in **Properties**.
+Renaming or replacing a file preserves its method. Empty files always use
+Raw. The default in **Archive properties** applies to new files and the
+initial conversion from another format. A PAK stores methods per file,
+so the editor infers the default again on reopen. Converting to PS3
+selects backslashes for game paths. Save to a new copy to keep the
+original archive.
+
 ### Preview or open a file
 
-In PAK, DZip, either RSB view or BNK **Embedded media**, double-click a file
+In PAK, DZip, either RSB view or **Embedded media** in BNK Studio, double-click a file
 or focus its row and press Enter. Right-click a single file to choose
 **Text preview** or **Hex preview** directly. Closing the preview keeps
 the current selection and search.
@@ -188,12 +274,18 @@ the current selection and search.
   and splits large files into pages. Right-click the text or byte grid
   to copy a selection or select all. Text selection covers the current page.
 - Zoom, copy or export a full-size PNG from PNG, JPEG, WebP, BMP, GIF,
-  ICO or TIFF. Animated images show a still frame. RSB supplies the
-  metadata for PTX textures and atlas regions.
+  ICO, TIFF or DDS. The viewer also supports Xbox 360 PvZ PTX textures
+  with a linear DXT5 footer and PS3 PvZ PTX textures with a DDS/DXT5
+  header. Use **Extract selection** to keep the original PTX bytes.
+  Animated images show a still frame. RSB supplies the metadata for
+  headerless PTX textures and atlas regions.
 - Play WAV, Ogg, FLAC, MP3, AAC and M4A in the preview. Playback starts
   when you press **Play**. Press Escape to stop playback and close the
   preview. For a WEM, right-click and choose **Audio preview** to listen
   without opening the editor. Codec support depends on the host.
+- Open a `.bnk` from PAK, DZip or either RSB view in **BNK Studio**.
+  Double-click a WEM under **Embedded media** or **Media** to open it in
+  **WEM Audio**. You can also open it from the preview header.
 - Unknown binary files and undecodable media open in a read-only **Hex**
   grid. Select bytes in the Hex or ASCII column and copy with Ctrl/⌘+C.
 - **Export** in the text, Hex or audio preview saves the entire entry,
@@ -203,7 +295,8 @@ the current selection and search.
   `walk.reanim.json` and `scene.pam.yaml` open an independent copy in the
   corresponding editor. A PAM can use nearby images. Use **Replace** in
   the archive to bring an edited file back.
-- Extract nested archives before opening them. For split DZip files, include
+- Extract nested file archives and banks inside another BNK before opening
+  them. For split DZip files, include
   the volume containing the selected entry. PAK and DZip support direct
   opening of individual entries up to 512 MiB.
 
@@ -268,6 +361,10 @@ are retained. Changing an atlas ID updates child references. Editing paths
 or groups leaves physical files in place. Deleting a definition preserves
 the file and is blocked for referenced atlases. Use **Save** to commit edits.
 
+When adding or replacing a plaintext `.rton` in a China packet, LawnForge
+checks the file before repacking. Fix reported errors in the named file.
+Unchanged files and other packet profiles keep their original behavior.
+
 **Replace content** accepts same-size PNG, WebP or JPEG images for textures
 and atlas children. The original texture format is re-encoded. Lossy encoding
 can affect the whole atlas. Check references in PAMs, levels and scripts
@@ -291,6 +388,42 @@ combine rebuilt metadata, changed packets and unchanged slices. The browser
 limits metadata to 128 MiB and individual reads to 256 MiB. Use desktop for
 larger packets. RSB offsets have a 4 GiB format limit.
 
+## BNK Studio
+
+Opening a bank from either RSB view links the banks and numbered WEM files
+in that archive, including pending packet edits at the time of opening.
+For standalone files, open several banks together or choose **Link BNK and
+WEM folder** in **Overview**. You can also drop files such as `99.wem`
+onto an open bank. Only the selected stream is loaded for matching.
+
+- Click a **Source media** entry on a Sound or MusicTrack to jump to its
+  media. **Referenced by** takes you back to a direct HIRC reference,
+  opening another bank if needed. Search for `#99` to match an exact ID.
+- A prefetched WEM contains only the beginning of a stream. The inspector
+  verifies the prefix and declared length before offering **Extract full
+  WEM**. **Extract prefetch** saves the bank's original bytes. Text and
+  Hex previews of embedded entries also use those bytes.
+- For an external stream with no prefix, LawnForge requires a unique
+  numbered WEM and checks known codec families. Double-click to open the
+  matched file or use **Audio preview** to listen in place.
+- Only complete embedded WEMs can be replaced. A bank rebuild leaves
+  external files untouched. Wwise MIDI, ADM3 and effect records can be
+  inspected as bytes and extracted separately.
+
+## WEM conversion
+
+Open a WEM directly or double-click embedded media in BNK Studio. **Automatic**
+exports the original Vorbis, Opus or AAC stream as `.ogg`, `.opus` or `.m4a`.
+For PCM and ADPCM it writes a WAV. Choose **WAV** to decode other codecs
+for editing.
+
+When converting a 16-bit PCM WAV, choose **PTADPCM WEM** for PvZ2 files
+using tag `0x8311`, or **IMA ADPCM WEM** for classic Wwise `0x0002`.
+**Opus WEM** encodes mono or stereo WAV at 48 kHz (`0x3041`). Opening an
+existing Ogg Opus file and converting it to WEM keeps the original packets
+in an Ogg wrapper (`0x3040`). Check the target game's codec before replacing
+an embedded file.
+
 ## Other controls
 
 - In **PAK and DZip**, switch between **Archive settings** and the selected
@@ -298,7 +431,7 @@ larger packets. RSB offsets have a 4 GiB format limit.
   draft. Choose **Apply** to update the archive or **Cancel** to discard it.
   On phones, switch panels above the list.
 - On phones, choose a **NEWTON** group and then a record, or choose
-  **All** for all three panels. **BNK** offers separate browse and edit views.
+  **All** for all three panels. **BNK Studio** offers separate browse and edit views.
 - In **WEM**, focus the playback controls. Space or K toggles playback, Left and
   Right skip five seconds, Home and End seek to either end, and M toggles
   mute. Unmuting at zero volume restores the last audible level for that tab.

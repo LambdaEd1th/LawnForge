@@ -1,4 +1,4 @@
-// Exercise the original RTON preferences against the packaged NSH Web host.
+// Exercise saved RTON preferences against the packaged NSH Web host.
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium, webkit } = require('playwright');
@@ -7,9 +7,9 @@ const { hexByteSelector } = require('./rton-hex-selectors.cjs');
 
 const url = process.env.UI_TEST_URL || 'http://127.0.0.1:8099/';
 const keys = ['rton-editor-editor-mode', 'rton-editor-line-wrapping'];
-const legacyMode = ' YaML ';
-const legacyWrap = ' ON ';
-const marker = 'legacy_seed_marker';
+const savedMode = 'yaml';
+const savedWrap = 'true';
+const marker = 'saved_mode_marker';
 const long = 'A'.repeat(1500);
 const fixture = { marker, long };
 
@@ -132,7 +132,7 @@ async function gatePreferredConversion(page) {
   });
 }
 
-async function upgrade(page) {
+async function savedPreferences(page) {
   await gatePreferredConversion(page);
   const h = await controls(page);
   await page.goto(url);
@@ -142,10 +142,10 @@ async function upgrade(page) {
   assert.match(initialBlank, /^untitled-\d+\.yaml$/);
   await h.closeClean(initialBlank);
 
-  await h.load('legacy.json', JSON.stringify(fixture));
+  await h.load('preferred.json', JSON.stringify(fixture));
   await h.modeText('yaml', marker);
   await h.activeModeIs('yaml');
-  await h.assertPrefs(legacyMode, legacyWrap);
+  await h.assertPrefs(savedMode, savedWrap);
   await h.overflowIs(false);
   const editor = await h.editor.elementHandle();
   const input = await h.field.elementHandle();
@@ -154,23 +154,23 @@ async function upgrade(page) {
     assert.ok(await h.field.evaluate((node, earlier) => node === earlier, input), `${message} (actual text input)`);
   };
 
-  const json = await h.exportJson('legacy.json');
+  const json = await h.exportJson('preferred.json');
   assert.deepEqual(JSON.parse(json.toString()), fixture, 'JSON export from YAML keeps semantic content');
   await h.activeModeIs('yaml');
-  await h.assertPrefs(legacyMode, legacyWrap);
+  await h.assertPrefs(savedMode, savedWrap);
   await sameEditor('semantic Export does not switch the current Editor');
 
   await h.toggleWrap();
   await h.wrapIs(false);
-  await h.assertPrefs(legacyMode, 'false');
+  await h.assertPrefs(savedMode, 'false');
   await h.overflowIs(true);
   await sameEditor('changing line wrapping retains the mounted Editor');
   await h.mode('yaml');
   await h.assertPrefs('yaml', 'false');
   await sameEditor('explicitly selecting the already active mode also persists without remounting');
 
-  const yaml = (await h.save('legacy.yaml')).toString();
-  assert.match(yaml, /^marker:\s*legacy_seed_marker\s*$/m);
+  const yaml = (await h.save('preferred.yaml')).toString();
+  assert.match(yaml, /^marker:\s*saved_mode_marker\s*$/m);
   assert.ok(yaml.includes(long), 'the visible YAML Save includes the whole, unmodified logical line');
   await h.mode('toml');
   await h.modeText('toml', marker);
@@ -282,7 +282,7 @@ async function run(engine) {
   const browser = await engine.launch(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
     ? { channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } : {});
   try {
-    for (const [mode, wrap, verify] of [[legacyMode, legacyWrap, upgrade], ['xml', 'invalid', invalidPreferences]]) {
+    for (const [mode, wrap, verify] of [[savedMode, savedWrap, savedPreferences], ['xml', 'invalid', invalidPreferences]]) {
       const context = await browser.newContext({
         locale: 'en-US', colorScheme: 'dark', viewport: { width: 1440, height: 960 }, acceptDownloads: true,
         storageState: { cookies: [], origins: [{ origin: new URL(url).origin, localStorage: keys.map((name, i) => ({ name, value: [mode, wrap][i] })) }] },
@@ -298,7 +298,7 @@ async function run(engine) {
         await context.close();
       }
     }
-    console.log(`${engine.name()} RTON preferences: legacy seed/reload, retained Editor/wrap layout, independent exports, archive mode, blank modes, fallbacks and late-conversion edit guard passed`);
+    console.log(`${engine.name()} RTON preferences: saved mode and reload, retained Editor/wrap layout, independent exports, archive mode, blank modes, fallbacks and late-conversion edit guard passed`);
   } finally {
     await browser.close();
   }

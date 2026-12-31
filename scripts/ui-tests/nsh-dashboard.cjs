@@ -47,7 +47,7 @@ async function check(engine) {
     await id('home').click();
     await ready();
     await pressed('filter-audio');
-    assert.equal(await id('resume').getAttribute('aria-label'), 'Return to BNK Archive');
+    assert.equal(await id('resume').getAttribute('aria-label'), 'Return to BNK Studio');
     await id('resume').click();
     await page.getByTestId('bnk-open').waitFor();
     await id('home').click();

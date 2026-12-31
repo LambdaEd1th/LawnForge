@@ -1,17 +1,16 @@
-// Use the same documents as the Dioxus/NSH visual comparison. Generate the
-// synthetic inputs once with build-nsh-fixtures.sh before running this suite.
+// Generate synthetic inputs with build-nsh-fixtures.sh before running this suite.
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { basename, resolve } = require('node:path');
 const { chromium, webkit } = require('playwright');
-const { loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
+const { loadedFixtures, openLoadedFixture } = require('./loaded-fixtures.cjs');
 
 const url = process.env.UI_TEST_URL;
 const tools = [
   ['rton', 'RTON Editor'], ['pam', 'PAM Editor'], ['rsb', 'RSB Archive'],
   ['crypt-data', 'Crypt-Data'], ['smf', 'SMF Container'], ['compiled-text', 'Compiled Text'],
   ['pak', 'PAK Archive'], ['dzip', 'DZip Archive'], ['rsb-patch', 'RSB Patch'],
-  ['wem', 'WEM Audio'], ['bnk', 'BNK Archive'], ['newton', 'NEWTON Manifest'],
+  ['wem', 'WEM Audio'], ['bnk', 'BNK Studio'], ['newton', 'NEWTON Manifest'],
   ['particle', 'Particle Editor', 'particle-new', 'untitled.particle.xml'],
   ['reanim', 'REANIM Editor', 'reanim-new', 'untitled.reanim.json'],
 ];
@@ -111,7 +110,7 @@ async function assertCryptKeyboardStops(page, workspace, fixture, first) {
   // override that workspace's focus policy.
   const second = 'second-crypt.bin';
   const source = fixture.files[0];
-  await openLoadedFixture(page, false, 'crypt-data', {
+  await openLoadedFixture(page, 'crypt-data', {
     ...fixture, name: second, files: [{ ...source, name: second }],
   });
   const inactive = workspace.getByRole('tab', { name: first, exact: true, selected: false });
@@ -256,7 +255,7 @@ async function checkTouch(browser, fixtures) {
       if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.tap();
       await page.getByTestId('lawnforge-nav-' + slug).tap();
       await page.getByTestId('lawnforge-sidebar').waitFor({ state: 'hidden' });
-      await openLoadedFixture(page, false, slug, fixture);
+      await openLoadedFixture(page, slug, fixture);
       if (slug === 'rton') {
         const editor = workspace.locator('[data-testid^="rton-code-editor-"]:visible');
         await editor.click({ position: { x: 90, y: 13 } });
@@ -264,7 +263,7 @@ async function checkTouch(browser, fixtures) {
         await page.keyboard.insertText(' ');
       }
       const next = await secondDocument(fixture);
-      await openLoadedFixture(page, false, slug, next);
+      await openLoadedFixture(page, slug, next);
       await selected(next.name).waitFor();
       const inactive = list.getByRole('tab', { name: fixture.name, exact: true, selected: false });
       const box = await inactive.locator('..').boundingBox();
@@ -298,6 +297,31 @@ async function checkTouch(browser, fixtures) {
   await page.close();
 }
 
+// Open the drawer for the next tool while the current document is still
+// visible. A relayout must keep the tab list, Close buttons and commands.
+async function openDrawerWithDocument(page, workspace, toggle, tool) {
+  const controls = await workspace.evaluateHandle(root => {
+    const lane = root.querySelector('[data-testid="document-tab-lane"]');
+    const tabs = lane.querySelectorAll('[role="tab"]');
+    const close = lane.querySelectorAll('[data-testid="document-tab-close"]');
+    if (!tabs.length || tabs.length !== close.length) throw new Error('Expected a Close button per tab');
+    return [lane, ...tabs, ...close, ...root.querySelectorAll('[data-testid="workspace-commands"]')];
+  });
+  try {
+    await toggle.click();
+    await page.waitForFunction(() =>
+      document.querySelector('[data-testid="lawnforge-content"]').getBoundingClientRect().x === 280);
+    await controls.evaluate(nodes => {
+      for (const node of nodes) {
+        if (!node.isConnected) throw new Error('Opening the drawer replaced ' + (node.dataset.testid || node.role));
+      }
+    });
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true', tool + ' opened drawer');
+  } finally {
+    await controls.dispose();
+  }
+}
+
 async function check(engine, fixtures) {
   const browser = await engine.launch({
     ...(engine === chromium && process.env.PLAYWRIGHT_CHROMIUM_CHANNEL
@@ -323,21 +347,25 @@ async function check(engine, fixtures) {
         // Exercise the native New actions as well as opening files.
         let input = newName;
         if (create) await workspace.getByTestId(create).click();
-        else ({ input } = await openLoadedFixture(page, false, slug, fixture));
+        else ({ input } = await openLoadedFixture(page, slug, fixture));
         const tab = workspace.getByRole('tab', { name: input, exact: true, selected: true });
         await tab.waitFor();
         await page.mouse.move(1, 1);
         await assertDocumentTab(page, tab, tool);
         await assertControlSurfaces(workspace, tool);
         if (slug === 'crypt-data') await assertCryptKeyboardStops(page, workspace, fixture, input);
+        await openDrawerWithDocument(page, workspace, toggle, tool);
       } catch (error) {
         throw new Error(`${tool}: ${error.message}`, { cause: error });
       }
     }
+    // The last check leaves the desktop drawer open. Wait for the compact
+    // breakpoint to close it before pressing the mobile toggle.
+    await page.setViewportSize({ width: 320, height: 640 });
+    await sidebar.waitFor({ state: 'hidden' });
     // Revisit the same live documents at a 320 px phone width.
     // The tabs scroll, but opening a file must never require scrolling past
     // the last document, and file actions cannot sit on top of Close.
-    await page.setViewportSize({ width: 320, height: 640 });
     for (const [slug, tool] of tools) {
       if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
       await page.getByTestId('lawnforge-nav-' + slug).click();

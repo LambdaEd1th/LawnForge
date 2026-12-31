@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { chromium, webkit } = require('playwright');
 const { chromiumGpuOptions } = require('./web-test-config.cjs');
-const { loadedFixtures, openLoadedFixture } = require('./parity-loaded-fixtures.cjs');
+const { loadedFixtures, openLoadedFixture } = require('./loaded-fixtures.cjs');
 
 const fields = {
   pam: 'pam-sprite-name', pak: 'archive-search', dzip: 'archive-search',
@@ -28,7 +28,7 @@ async function check(engine, fixtures) {
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
       await id('lawnforge-nav-' + slug).click();
       await id('lawnforge-sidebar').waitFor({ state: 'hidden' });
-      await openLoadedFixture(page, false, slug, fixtures.get(slug));
+      await openLoadedFixture(page, slug, fixtures.get(slug));
       if (slug === 'bnk') await id('bnk-section').nth(1).click();
       const field = id(key).locator('input').or(id(key).and(page.locator('input')));
       const original = await field.inputValue();
