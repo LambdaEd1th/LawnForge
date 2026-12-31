@@ -47,14 +47,13 @@ check_metadata() {
 }
 
 check_windows_launcher() {
-  local archive="$1" machine
+  local launcher="$1" machine
   case "$artifact" in
     *-x86_64) machine=6486 ;; # IMAGE_FILE_MACHINE_AMD64
     *-aarch64) machine=64aa ;; # IMAGE_FILE_MACHINE_ARM64
     *) fail "Windows artifact must end in -x86_64 or -aarch64: $artifact" ;;
   esac
-  local launcher="$work/launcher.exe" offset header
-  unzip -p "$archive" "$name/$name.exe" > "$launcher"
+  local offset header
   if [[ "$(od -An -tx1 -N2 "$launcher" | tr -d '[:space:]')" != 4d5a ]]; then
     fail "The packaged Windows launcher is not an MZ executable"
   fi
@@ -83,9 +82,9 @@ case "$platform" in
   windows)
     # Include the nsh/ directory next to its executable, not just the PE.
     archive="$bundle/$name.zip"
-    unzip -tq "$archive" >&2
-    check_windows_launcher "$archive"
-    check_metadata "$(unzip -p "$archive" "$name/nsh/app.json")"
+    bash "$repo/scripts/extract-nsh-zip.sh" "$archive" "$work/check" >&2
+    check_windows_launcher "$work/check/$name/$name.exe"
+    check_metadata "$(<"$work/check/$name/nsh/app.json")"
     path="$out/$artifact-$tag.zip"
     install -m 644 "$archive" "$path"
     ;;

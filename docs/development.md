@@ -17,6 +17,7 @@ menus during macOS tests.
 - On **macOS**, install Xcode Command Line Tools. The Apple silicon release
   targets macOS 14 and newer.
 - On **Windows**, use Git Bash, the MSVC C++ build tools and the Windows SDK.
+  Install PowerShell 7 or `unzip` to extract NSH and verify the portable ZIP.
   Check `rustc -vV` for `x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`.
 - On **Linux**, the Debian package requires GTK 4.14+ and glibc 2.39+. WEM
   playback uses GStreamer's base and good plugins. For a local build on

@@ -18,6 +18,7 @@ case "$1-$2" in
 esac
 platform="$1"
 arch="$2"
+scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 mkdir -p "$3"
 tools_dir="$(cd "$3" && pwd -P)"
 install_dir="$(mktemp -d "$tools_dir/native-shell-$version.XXXXXX")"
@@ -32,7 +33,11 @@ if command -v sha256sum >/dev/null 2>&1; then
 else
   printf '%s  %s\n' "$sha" "$asset" | shasum -a 256 -c - >&2
 fi
-if [[ $suffix == zip ]]; then unzip -q "$asset"; else tar -xzf "$asset"; fi
+if [[ $suffix == zip ]]; then
+  bash "$scripts/extract-nsh-zip.sh" "$asset" .
+else
+  tar -xzf "$asset"
+fi
 bin="$install_dir/nsh/bin"
 command="$bin/nsh"
 if [[ $platform == windows ]]; then command="$command.exe"; fi
